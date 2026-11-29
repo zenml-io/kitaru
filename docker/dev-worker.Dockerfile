@@ -52,7 +52,7 @@ ARG USER_UID
 ARG USER_GID
 
 COPY --from=uv /uv /uvx /bin/
-COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock README.md ./
+COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock README.md hatch_build.py ./
 COPY --chown=$USERNAME:$USER_GID src ./src
 
 ENV UV_COMPILE_BYTECODE=1 \

@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from importlib.resources import files
 
+from kitaru.mcp.docs_index import build_index, find_repo_root
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import MCPModel
@@ -61,8 +62,13 @@ class _DocsIndex(MCPModel):
 
 @lru_cache(maxsize=1)
 def _load_index() -> _DocsIndex:
-    resource = files("kitaru.mcp.data").joinpath("docs_index.json")
-    return _DocsIndex.model_validate(json.loads(resource.read_text(encoding="utf-8")))
+    repo_root = find_repo_root()
+    if repo_root is not None:
+        raw = build_index(repo_root)
+    else:
+        resource = files("kitaru.mcp.data").joinpath("docs_index.json")
+        raw = resource.read_bytes()
+    return _DocsIndex.model_validate(json.loads(raw))
 
 
 def _stem(token: str) -> str:
