@@ -18,6 +18,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
 from typing import Any
 
+import pytest
+
 from kitaru.api_models.v1.session import SessionDetailResponse
 from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
@@ -585,11 +587,23 @@ def test_cost_reports_unavailable_for_unpriced_sibling_root() -> None:
     assert result.value == "unavailable"
 
 
-def test_cost_reports_unavailable_when_any_node_cost_is_negative() -> None:
-    """Reject sessions containing malformed negative node costs."""
+@pytest.mark.parametrize(
+    "bad_cost",
+    [
+        Decimal("-1"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+    ],
+)
+def test_cost_reports_unavailable_when_any_node_cost_is_invalid(
+    bad_cost: Decimal,
+) -> None:
+    """Reject sessions containing malformed negative or non-finite node costs."""
     root_id = uuid.uuid4()
-    negative_tool = _view(cost=Decimal("0.05"))
-    negative_tool.nodes = [
+    invalid_tool = _view(cost=Decimal("0.05"))
+    invalid_tool.nodes = [
         SessionNodeResponse.model_construct(
             id=root_id,
             node_type=NodeType.SPAN,
@@ -599,55 +613,72 @@ def test_cost_reports_unavailable_when_any_node_cost_is_negative() -> None:
         ),
         SessionNodeResponse.model_construct(
             node_type=NodeType.LLM_CALL,
-            parent_external_id="root_id",
+            parent_external_id=str(root_id),
             name="model request",
             cost=Decimal("0.01"),
         ),
         SessionNodeResponse.model_construct(
             node_type=NodeType.TOOL_CALL,
-            parent_external_id="root_id",
+            parent_external_id=str(root_id),
             name="corrupt tool",
-            cost=Decimal("-1"),
+            cost=bad_cost,
         ),
     ]
-    negative_root = _view(cost=Decimal("0.01"))
-    negative_root.nodes = [
+    invalid_root = _view(cost=Decimal("0.01"))
+    invalid_root.nodes = [
         SessionNodeResponse.model_construct(
             id=root_id,
             node_type=NodeType.SPAN,
             parent_external_id=None,
             name="corrupt root",
-            cost=Decimal("-1"),
+            cost=bad_cost,
         ),
         SessionNodeResponse.model_construct(
             node_type=NodeType.LLM_CALL,
-            parent_external_id="root_id",
+            parent_external_id=str(root_id),
             name="model request",
             cost=Decimal("0.01"),
         ),
     ]
 
-    for view in (negative_tool, negative_root):
+    for view in (invalid_tool, invalid_root):
         result = cost(view)
         assert result.score is None
         assert result.value == "unavailable"
 
 
 def test_cost_reports_zero_for_tool_only_session_with_zero_rollup() -> None:
-    """Report a zero session rollup when there are no unpriced LLM calls."""
-    view = _view(cost=Decimal("0"))
-    view.nodes = [
+    """Report zero when there are no unpriced LLM calls, with or without a zero root."""
+    rollup_only = _view(cost=Decimal("0"))
+    rollup_only.nodes = [
         SessionNodeResponse.model_construct(
             node_type=NodeType.TOOL_CALL,
             name="ordinary tool",
             cost=None,
         )
     ]
+    root_id = uuid.uuid4()
+    zero_root = _view(cost=Decimal("0"))
+    zero_root.nodes = [
+        SessionNodeResponse.model_construct(
+            id=root_id,
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="agent run",
+            cost=Decimal("0"),
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.TOOL_CALL,
+            parent_external_id=str(root_id),
+            name="ordinary tool",
+            cost=None,
+        ),
+    ]
 
-    result = cost(view)
-
-    assert result.score == 0.0
-    assert result.value is None
+    for view in (rollup_only, zero_root):
+        result = cost(view)
+        assert result.score == 0.0
+        assert result.value is None
 
 
 def test_tool_call_patterns_counts_repeated_tools() -> None:

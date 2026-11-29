@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fix edge cases in `timing_profile`, `workflow_conformance`, `trajectory_signals`, and `basic.cost`: make zero-length interval overlap order-independent, keep decisive `workflow_conformance` failures when tool names are missing, exclude single-tool repetitions from `short_cycles`, reject negative or non-finite node costs in `cost`, and report zero cost rollups for sessions without unpriced LLM calls.
+- Fix edge cases in `timing_profile`, `workflow_conformance`, `trajectory_signals`, and `basic.cost`: make zero-length interval overlap order-independent, keep decisive `workflow_conformance` failures when tool names are missing (including impossible call counts on terminal sessions), exclude single-tool repetitions from `short_cycles`, reject negative or non-finite node costs in `cost`, and report zero cost totals for sessions without unpriced LLM calls.
 
 ## 0.3.0 - 2026-11-02
 
