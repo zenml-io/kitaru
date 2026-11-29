@@ -37,6 +37,7 @@ from kitaru.client.credential_store import CredentialStore
 from kitaru.client.credentials import ApiToken, ApiType
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.control_plane import (
+    ConfirmedWorkspace,
     ControlPlaneAuthenticator,
     ControlPlaneError,
     ControlPlaneUser,
@@ -160,6 +161,7 @@ async def api_client(
             client=authorizer,
             account_repository=account_repository,
             server_settings_repository=FakeServerSettingsRepository(),
+            confirmed_workspace=ConfirmedWorkspace(),
             server_id=settings.SERVER_ID or uuid.uuid4(),
         ),
     )

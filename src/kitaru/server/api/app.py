@@ -35,7 +35,10 @@ from kitaru.analytics.source import (
 from kitaru.api_models.v1.base import ValidationErrorBody
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER
-from kitaru.server.adapters.auth.control_plane import ControlPlaneClient
+from kitaru.server.adapters.auth.control_plane import (
+    ConfirmedWorkspace,
+    ControlPlaneClient,
+)
 from kitaru.server.adapters.db.errors import (
     is_connection_unavailable,
     is_deadlock,
@@ -329,6 +332,7 @@ def create_app(settings: APISettings) -> FastAPI:
         app.state.database = database
         if settings.AUTH_SCHEME is AuthScheme.CONTROL_PLANE:
             app.state.control_plane_client = ControlPlaneClient(settings)
+            app.state.confirmed_workspace = ConfirmedWorkspace()
         if settings.BLOB_STORAGE.s3 is not None:
             from kitaru.server.adapters.blobstore.s3 import S3BlobDataStore
 
@@ -408,6 +412,8 @@ def create_app(settings: APISettings) -> FastAPI:
     app.state.analytics = analytics
     # Replaced with a live client at startup under the control plane scheme.
     app.state.control_plane_client = None
+    # Replaced at startup under the control plane scheme.
+    app.state.confirmed_workspace = None
     # Replaced with the persisted server id at startup.
     app.state.server_id = None
     # Replaced with a live recorder at startup.

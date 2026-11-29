@@ -25,6 +25,7 @@ from kitaru.server.adapters.auth.auth_service import (
     AuthService,
 )
 from kitaru.server.adapters.auth.control_plane import (
+    ConfirmedWorkspace,
     ControlPlaneAuthenticator,
     ControlPlaneClient,
 )
@@ -151,10 +152,12 @@ def get_auth_service(
         # Settings validation requires SERVER_ID under the control plane
         # scheme, the only scheme that constructs the client.
         assert settings.SERVER_ID is not None
+        confirmed_workspace: ConfirmedWorkspace = request.app.state.confirmed_workspace
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,
             server_settings_repository=SQLServerSettingsRepository(auth_session),
+            confirmed_workspace=confirmed_workspace,
             server_id=settings.SERVER_ID,
             analytics=analytics,
         )

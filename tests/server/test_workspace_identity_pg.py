@@ -11,19 +11,25 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Restart attribution of a server built without its workspace names."""
+"""Storing and restoring the workspace a server built without its names serves."""
 
 import uuid
+from typing import Any
 
+import httpx
 import pytest
+from sqlalchemy import event
 
 from conftest import control_plane_settings, drop_test_database, postgres_available
+from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
+from kitaru.server.adapters.auth.control_plane import ControlPlaneUser
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
     SQLServerSettingsRepository,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.database.service import DatabaseService
+from kitaru_test_support import FakeControlPlaneClient
 
 
 async def test_restarted_server_names_the_stored_workspace() -> None:
@@ -53,3 +59,53 @@ async def test_restarted_server_names_the_stored_workspace() -> None:
     assert context["organization_id"] == identity.organization_id
     assert context["organization_name"] == "acme"
     assert context["workspace_name"] == "ml"
+
+
+async def test_the_stored_workspace_is_read_until_a_later_request_confirms_it() -> None:
+    """Write the workspace once, read it back once, then skip it on every call."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = control_plane_settings(use_db=True)
+    workspace = WorkspaceIdentity(
+        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
+    )
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if "workspace_name" in statement:
+            statements.append(statement.split(maxsplit=1)[0].upper())
+
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            live_client = app.state.control_plane_client
+            app.state.control_plane_client = FakeControlPlaneClient(
+                user=ControlPlaneUser(
+                    id=uuid.uuid4(), username="alice", workspace=workspace
+                )
+            )
+            engine = app.state.database.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", record)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+                headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}key"},
+            ) as client:
+                per_request = []
+                for _ in range(4):
+                    response = await client.get("/api/v1/accounts/me")
+                    assert response.status_code == 200, response.text
+                    per_request.append(statements.copy())
+                    statements.clear()
+            event.remove(engine, "before_cursor_execute", record)
+            await live_client.close()
+            async for session in app.state.database.get_async_session():
+                stored = await SQLServerSettingsRepository(
+                    session
+                ).get_workspace_identity()
+    finally:
+        await drop_test_database(settings)
+
+    assert per_request == [["SELECT", "UPDATE"], ["SELECT"], [], []]
+    assert stored == workspace

@@ -236,6 +236,14 @@ class ControlPlaneClient:
             raise ControlPlaneError("Control plane API request failed.") from exc
 
 
+class ConfirmedWorkspace:
+    """Workspace identity this process has read back from the database."""
+
+    def __init__(self) -> None:
+        """Start with no workspace confirmed."""
+        self.workspace: WorkspaceIdentity | None = None
+
+
 class ControlPlaneAuthenticator:
     """Resolve control plane credentials into locally mirrored accounts."""
 
@@ -244,6 +252,7 @@ class ControlPlaneAuthenticator:
         client: ControlPlaneClient,
         account_repository: AccountRepository,
         server_settings_repository: ServerSettingsRepository,
+        confirmed_workspace: ConfirmedWorkspace,
         server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
     ) -> None:
@@ -254,12 +263,15 @@ class ControlPlaneAuthenticator:
             account_repository: Account repository holding mirrored accounts.
             server_settings_repository: Repository storing the workspace this
                 server serves.
+            confirmed_workspace: Process-wide record of the stored workspace,
+                shared across requests so a stored workspace is read once.
             server_id: Server instance this API represents.
             analytics: Analytics tracker, None skips tracking.
         """
         self._client = client
         self._account_repository = account_repository
         self._server_settings_repository = server_settings_repository
+        self._confirmed_workspace = confirmed_workspace
         self._server_id = server_id
         self._analytics = analytics
 
@@ -286,11 +298,16 @@ class ControlPlaneAuthenticator:
         # Before the account is mirrored, so its first tracked events name
         # the workspace. Stored, so a restarted server names it before anyone
         # signs in. The stored row decides, because a request that fails
-        # after this rolls the write back.
+        # after this rolls the write back: only a value read back from the
+        # database is confirmed, never one this request wrote.
         if self._analytics is not None:
             self._analytics.set_workspace(workspace)
+        if self._confirmed_workspace.workspace == workspace:
+            return
         stored = await self._server_settings_repository.get_workspace_identity()
-        if stored != workspace:
+        if stored == workspace:
+            self._confirmed_workspace.workspace = workspace
+        else:
             await self._server_settings_repository.save_workspace_identity(workspace)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:
