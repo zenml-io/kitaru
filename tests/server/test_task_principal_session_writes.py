@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from conftest import local_settings, stub_auth_session
+from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.api_models.v1.task import TaskStatus
@@ -39,6 +40,7 @@ from kitaru.server.application.models.auth import (
     GrantKind,
     TaskPrincipal,
 )
+from kitaru.server.application.models.evaluation import EvaluationCreate
 from kitaru.server.application.models.session import SessionCreate, SessionUpdate
 from kitaru.server.application.models.session_node import SessionNodeUpsert
 from kitaru.server.application.services.evaluation_service import EvaluationService
@@ -471,6 +473,7 @@ async def test_http_endpoints_enforce_task_principal_write_boundaries() -> None:
             headers=done_headers,
         )
         assert node_resp.status_code == 409
+        assert "not running" in node_resp.json()["detail"]
 
         eval_done_resp = await client.post(
             f"/api/v1/sessions/{imported_session.id}/evaluations",
@@ -478,6 +481,7 @@ async def test_http_endpoints_enforce_task_principal_write_boundaries() -> None:
             headers=done_headers,
         )
         assert eval_done_resp.status_code == 409
+        assert "not running" in eval_done_resp.json()["detail"]
 
         # 3. Running analysis task with import read grant cannot post evaluations (403)
         eval_analysis_resp = await client.post(
@@ -523,3 +527,76 @@ async def test_http_endpoints_enforce_task_principal_write_boundaries() -> None:
             headers=other_headers,
         )
         assert unowned_node_resp.status_code == 403
+
+
+async def test_legacy_analysis_task_session_link_cannot_write_or_evaluate() -> None:
+    """A pre-existing session linked to an analysis task still denies writes."""
+    sessions = FakeSessionRepository()
+    nodes = FakeSessionNodeRepository()
+    evaluations = FakeEvaluationRepository()
+    tasks = FakeTaskRepository()
+    payload_store = build_payload_store().store
+    session_service = SessionService(
+        repository=sessions,
+        task_repository=tasks,
+        agent_version_repository=FakeAgentVersionRepository(FakeAgentRepository()),
+        replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=payload_store,
+    )
+    node_service = SessionNodeService(
+        repository=nodes,
+        session_repository=sessions,
+        task_repository=tasks,
+        payload_store=payload_store,
+    )
+    evaluation_service = EvaluationService(
+        repository=evaluations,
+        session_repository=sessions,
+        task_repository=tasks,
+    )
+    analysis_task = await tasks.create(
+        AnalysisTask(
+            job_id=uuid.uuid4(),
+            plugin_version_id=uuid.uuid4(),
+            agent_id=uuid.uuid4(),
+            import_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
+    owner_id = uuid.uuid4()
+    in_progress = await create_session(
+        sessions,
+        owner_id,
+        agent_id=uuid.uuid4(),
+        task_id=analysis_task.id,
+        status=SessionStatus.IN_PROGRESS,
+    )
+    completed = await create_session(
+        sessions,
+        owner_id,
+        agent_id=uuid.uuid4(),
+        task_id=analysis_task.id,
+        status=SessionStatus.COMPLETED,
+    )
+    actor = _task_actor(analysis_task.id)
+
+    with pytest.raises(SessionAccessDenied):
+        await session_service.update_session(
+            in_progress.id, SessionUpdate(name="renamed"), actor=actor
+        )
+    with pytest.raises(SessionAccessDenied):
+        await node_service.ingest_nodes(in_progress.id, [_node_upsert()], actor=actor)
+    with pytest.raises(SessionAccessDenied):
+        await evaluation_service.create_evaluations(
+            completed.id,
+            [
+                EvaluationCreate(
+                    name="forged",
+                    data_type=EvaluationDataType.FLOAT,
+                    score=1.0,
+                )
+            ],
+            actor=actor,
+        )

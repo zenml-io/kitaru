@@ -120,7 +120,7 @@ class SessionNodeService:
         Returns:
             Stored nodes in batch order, without payloads.
         """
-        await check_task_running_attempt(actor, self._tasks)
+        task = await check_task_running_attempt(actor, self._tasks)
         # Node ids are minted for external ids this read does not find, so
         # two concurrent batches for one external id would both insert and
         # collide on the (session, external id) key. The lock also
@@ -128,7 +128,7 @@ class SessionNodeService:
         session = await self._sessions.get(
             session_id, include_payloads=False, exclusive=True
         )
-        check_task_session_write(session_id, session.task_id, actor)
+        check_task_session_write(session_id, session.task_id, actor, task)
         session.check_node_ingest()
         if not batch:
             return []

@@ -26,7 +26,7 @@ from kitaru.server.application.interfaces.session_repository import (
     SessionRepository,
 )
 from kitaru.server.application.interfaces.task_repository import TaskRepository
-from kitaru.server.application.models.auth import AuthContext, TaskPrincipal
+from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session import (
     SessionCreate,
     SessionFilter,
@@ -145,16 +145,10 @@ class SessionService:
         Returns:
             Created session.
         """
-        task_id = None
-        task = None
+        task = await check_task_running_attempt(actor, self._tasks)
+        task_id = task.id if task is not None else None
         import_ = None
-        if isinstance(actor.principal, TaskPrincipal):
-            task_id = actor.principal.task_id
-            task = await self._tasks.get(task_id, exclusive=True)
-            task.check_running()
-            # Check the attempt on the locked task so a requeue cannot race
-            # the result link.
-            task.check_attempt(actor.principal.attempt)
+        if task is not None:
             if isinstance(task, AgentTask):
                 if (
                     await self._repository.get_by_task_id(
@@ -408,11 +402,11 @@ class SessionService:
         Returns:
             Updated session.
         """
-        await check_task_running_attempt(actor, self._tasks)
+        task = await check_task_running_attempt(actor, self._tasks)
         session = await self._repository.get(
             session_id, include_payloads=False, exclusive=True
         )
-        check_task_session_write(session_id, session.task_id, actor)
+        check_task_session_write(session_id, session.task_id, actor, task)
         session.check_update()
         fields = command.model_fields_set
         target_status = session.status

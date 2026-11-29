@@ -140,13 +140,13 @@ class EvaluationService:
         Returns:
             Stored evaluations in request order.
         """
-        await check_task_running_attempt(actor, self._tasks)
+        task = await check_task_running_attempt(actor, self._tasks)
         # Lock the session so a concurrent delete cannot land between this
         # read and the create insert, whose foreign key would otherwise fail.
         session = await self._sessions.get(
             session_id, include_payloads=False, exclusive=True
         )
-        check_task_session_evaluate(session, actor)
+        check_task_session_evaluate(session, actor, task)
         session.check_evaluate()
         seen: set[str] = set()
         for command in commands:
