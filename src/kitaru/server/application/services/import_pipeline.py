@@ -74,6 +74,8 @@ async def record_import_outcome(
     else:
         import_.record_error(task.error)
     await import_repository.update(import_)
+    # Every live cancel path for an import job stamps cancel_requested_at on
+    # its import task under lock, so a stamped task skips fan-out cleanly.
     if (
         stats is None
         or task.cancel_requested_at is not None

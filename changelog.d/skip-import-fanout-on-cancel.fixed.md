@@ -1,1 +1,1 @@
-- Prevent canceled import jobs from fanning out follow-up evaluator and analysis tasks when the in-flight import task still finishes as completed.
+- Skip evaluator and analysis fan-out when an import task finishes as completed after cancellation has already been recorded on the import task.
