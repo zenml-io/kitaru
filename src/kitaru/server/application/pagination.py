@@ -19,7 +19,7 @@ import json
 from pydantic import ValidationError as PydanticValidationError
 
 from kitaru.server.base import FrozenModel
-from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.base import InvalidCursorError
 
 
 class DecodedCursor(FrozenModel):
@@ -69,9 +69,9 @@ def decode_cursor(cursor: str, sort: str, filter_hash: str) -> DecodedCursor:
     try:
         payload = json.loads(base64.urlsafe_b64decode(cursor))
     except ValueError as exc:
-        raise ValidationError("Invalid cursor") from exc
+        raise InvalidCursorError() from exc
     if not isinstance(payload, dict):
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     try:
         decoded = DecodedCursor(
             sort=payload.get("sort"),
@@ -79,7 +79,7 @@ def decode_cursor(cursor: str, sort: str, filter_hash: str) -> DecodedCursor:
             filter_hash=payload.get("filter_hash"),
         )
     except PydanticValidationError as exc:
-        raise ValidationError("Invalid cursor") from exc
+        raise InvalidCursorError() from exc
     if decoded.sort != sort or decoded.filter_hash != filter_hash:
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     return decoded

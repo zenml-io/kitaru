@@ -34,7 +34,11 @@ class InsightNotFound(NotFoundError):
         Args:
             insight_id: Id of the missing insight.
         """
-        super().__init__(f"Insight {insight_id} was not found")
+        super().__init__(
+            f"Insight {insight_id} was not found",
+            resource="insight",
+            resource_id=insight_id,
+        )
 
 
 def validate_title(value: str) -> str:

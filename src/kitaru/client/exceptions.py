@@ -14,11 +14,13 @@
 """Typed client exceptions."""
 
 import re
+from collections.abc import Mapping
 
 import httpx
 
 from kitaru.api_models.v1.agent import AgentResponse
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest
+from kitaru.api_models.v1.base import JsonValue
 
 
 class KitaruClientError(Exception):
@@ -57,7 +59,12 @@ class APIError(KitaruClientError):
     """API error."""
 
     def __init__(
-        self, status_code: int, detail: str, *, code: str | None = None
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str | None = None,
+        details: Mapping[str, JsonValue] | None = None,
     ) -> None:
         """Initialize the error.
 
@@ -65,11 +72,15 @@ class APIError(KitaruClientError):
             status_code: HTTP status code.
             detail: Error detail.
             code: Optional machine-readable error code.
+            details: Optional structured error details.
         """
         super().__init__(f"{status_code}: {detail}")
         self.status_code = status_code
         self.detail = detail
         self.code = code
+        self.details: dict[str, JsonValue] | None = (
+            dict(details) if details is not None else None
+        )
 
 
 _MASTRA_REPLAY_REFUSAL = re.compile(
@@ -124,6 +135,7 @@ class TokenGrantError(APIError):
         error: str,
         *,
         code: str | None = None,
+        details: Mapping[str, JsonValue] | None = None,
     ) -> None:
         """Initialize the error.
 
@@ -132,8 +144,9 @@ class TokenGrantError(APIError):
             detail: Error detail.
             error: OAuth 2.0 error code.
             code: Optional machine-readable API error code.
+            details: Optional structured error details.
         """
-        super().__init__(status_code, detail, code=code)
+        super().__init__(status_code, detail, code=code, details=details)
         self.error = error
 
 
@@ -141,12 +154,43 @@ class InvalidServerResponseError(KitaruClientError):
     """Invalid server response error."""
 
 
+_MAX_VALIDATION_ISSUES = 10
+
 _STATUS_ERRORS: dict[int, type[APIError]] = {
     401: AuthenticationError,
     403: AuthorizationError,
     404: NotFoundError,
     422: ValidationError,
 }
+
+
+def _extract_validation_issues(raw_items: list[object]) -> list[JsonValue]:
+    """Extract bounded field-level issues from a FastAPI 422 ``detail`` list."""
+    issues: list[JsonValue] = []
+    for item in raw_items[:_MAX_VALIDATION_ISSUES]:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("loc")
+        msg = item.get("msg")
+        if not isinstance(loc, list) or not isinstance(msg, str):
+            continue
+        location: list[JsonValue] = [
+            str(part)
+            for part in loc
+            if isinstance(part, (str, int)) and not isinstance(part, bool)
+        ]
+        raw_type = item.get("type")
+        issue_type = (
+            raw_type if isinstance(raw_type, str) and raw_type else "validation_error"
+        )
+        issues.append(
+            {
+                "type": issue_type,
+                "location": location,
+                "message": msg,
+            }
+        )
+    return issues
 
 
 def raise_for_response(response: httpx.Response) -> None:
@@ -168,14 +212,25 @@ def raise_for_response(response: httpx.Response) -> None:
     except ValueError:
         payload = None
     code = None
+    details: dict[str, JsonValue] | None = None
     if isinstance(payload, dict):
         code = payload.get("code")
         if code is not None and not isinstance(code, str):
             raise InvalidServerResponseError(
                 "Error response code must be a string or null"
             )
-        if isinstance(payload.get("detail"), str):
-            detail = payload["detail"]
+        raw_details = payload.get("details")
+        if isinstance(raw_details, dict):
+            details = dict(raw_details)
+        raw_detail = payload.get("detail")
+        if isinstance(raw_detail, str):
+            detail = raw_detail
+        elif response.status_code == httpx.codes.UNPROCESSABLE_ENTITY and isinstance(
+            raw_detail, list
+        ):
+            issues = _extract_validation_issues(raw_detail)
+            if issues:
+                details = {**(details or {}), "issues": issues}
     if response.status_code == httpx.codes.BAD_REQUEST and isinstance(payload, dict):
         error = payload.get("error")
         if isinstance(error, str):
@@ -184,9 +239,11 @@ def raise_for_response(response: httpx.Response) -> None:
             description = payload.get("error_description")
             if isinstance(description, str):
                 detail = description
-            raise TokenGrantError(response.status_code, detail, error, code=code)
+            raise TokenGrantError(
+                response.status_code, detail, error, code=code, details=details
+            )
 
     error_class = _STATUS_ERRORS.get(response.status_code)
     if error_class is None:
         error_class = ServerError if response.status_code >= 500 else APIError
-    raise error_class(response.status_code, detail, code=code)
+    raise error_class(response.status_code, detail, code=code, details=details)

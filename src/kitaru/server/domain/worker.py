@@ -45,7 +45,11 @@ class WorkerNotFound(NotFoundError):
         Args:
             worker_id: Id of the missing worker.
         """
-        super().__init__(f"Worker {worker_id} was not found")
+        super().__init__(
+            f"Worker {worker_id} was not found",
+            resource="worker",
+            resource_id=worker_id,
+        )
 
 
 class WorkerCredentialRequired(ForbiddenError):

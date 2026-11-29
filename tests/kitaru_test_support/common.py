@@ -28,7 +28,7 @@ from kitaru.server.adapters.auth.control_plane import (
 )
 from kitaru.server.application.pagination import decode_cursor, encode_cursor
 from kitaru.server.base import ListFilter
-from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.base import InvalidCursorError
 from kitaru.server.filtering import (
     AndExpression,
     FilterCondition,
@@ -173,7 +173,7 @@ def _paginate_fake(
         try:
             last_id = uuid.UUID(cursor.id)
         except ValueError as exc:
-            raise ValidationError("Invalid cursor") from exc
+            raise InvalidCursorError() from exc
         ordered = [
             item
             for item in ordered

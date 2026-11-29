@@ -5776,6 +5776,13 @@ export interface components {
              * @description Error message.
              */
             detail: string;
+            /**
+             * Details
+             * @description Structured error details.
+             */
+            details?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * EvaluationAggregateResponse
@@ -10368,10 +10375,22 @@ export interface components {
          */
         ValidationErrorBody: {
             /**
+             * Code
+             * @description Machine-readable error code.
+             */
+            code?: string | null;
+            /**
              * Detail
              * @description Error detail.
              */
             detail: string | components["schemas"]["ValidationErrorItem"][];
+            /**
+             * Details
+             * @description Structured error details.
+             */
+            details?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * ValidationErrorItem

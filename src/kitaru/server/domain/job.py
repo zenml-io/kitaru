@@ -36,7 +36,9 @@ class JobNotFound(NotFoundError):
         Args:
             job_id: Id of the missing job.
         """
-        super().__init__(f"Job {job_id} was not found")
+        super().__init__(
+            f"Job {job_id} was not found", resource="job", resource_id=job_id
+        )
 
 
 class IllegalJobStatusTransition(ConflictError):

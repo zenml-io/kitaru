@@ -42,7 +42,11 @@ class SecretNotFound(NotFoundError):
         Args:
             secret_id: Id of the missing secret.
         """
-        super().__init__(f"Secret {secret_id} was not found")
+        super().__init__(
+            f"Secret {secret_id} was not found",
+            resource="secret",
+            resource_id=secret_id,
+        )
 
 
 class DuplicateSecretName(ConflictError):

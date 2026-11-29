@@ -37,7 +37,9 @@ class AgentNotFound(NotFoundError):
         Args:
             agent_id: Id of the missing agent.
         """
-        super().__init__(f"Agent {agent_id} was not found")
+        super().__init__(
+            f"Agent {agent_id} was not found", resource="agent", resource_id=agent_id
+        )
 
 
 class DuplicateAgentName(ConflictError):

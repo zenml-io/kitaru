@@ -162,6 +162,9 @@ class ErrorBody(ResponseModel):
 
     detail: str = Field(description="Error message.")
     code: str | None = Field(default=None, description="Machine-readable error code.")
+    details: dict[str, JsonValue] | None = Field(
+        default=None, description="Structured error details."
+    )
 
 
 class ValidationErrorItem(ResponseModel):
@@ -178,3 +181,7 @@ class ValidationErrorBody(ResponseModel):
     """Validation error body."""
 
     detail: str | list[ValidationErrorItem] = Field(description="Error detail.")
+    code: str | None = Field(default=None, description="Machine-readable error code.")
+    details: dict[str, JsonValue] | None = Field(
+        default=None, description="Structured error details."
+    )
