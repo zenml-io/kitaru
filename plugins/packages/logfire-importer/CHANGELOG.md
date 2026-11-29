@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+## 0.5.0 - 2026-11-25
+
+- Import prompt-cache writes from `gen_ai.usage.details.cache_write_tokens` or `gen_ai.usage.cache_creation.input_tokens` as `cache_write_input_tokens`.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
 ## 0.4.1 - 2026-10-08
 
 - Send API import queries through the Logfire SDK query client, which gives them the SDK's 30 second query timeout instead of the 5 second HTTP default, and stop importing the private `logfire._internal` region helper.

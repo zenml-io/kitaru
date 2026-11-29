@@ -8,7 +8,7 @@
 import json
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +20,8 @@ from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpe
 from kitaru.api_models.v1.evaluator import EvaluatorCreateRequest
 from kitaru.api_models.v1.importer import ImporterCreateRequest
 from kitaru.cli import app as app_module
+from kitaru.cli import invocation_context
+from kitaru.cli.agents import load_agent_register_spec, normalize_agent_source
 from kitaru.cli.output import CLIError
 from kitaru.cli.registration import (
     PackageSource,
@@ -27,13 +29,12 @@ from kitaru.cli.registration import (
     get_agent_version,
     get_plugin_version,
     list_params,
-    load_agent_register_spec,
-    normalize_agent_source,
     page_result,
     parse_version_reference,
     plugin_parent_request,
     prepare_plugin_source,
     register_agent,
+    register_agent_version,
     register_plugin,
     register_plugin_version,
     resolve_analyzer_configs,
@@ -79,6 +80,7 @@ class StubResource:
         self.version_idempotency_keys: list[str | None] = []
         self.create_error: Exception | None = None
         self.version_error: Exception | None = None
+        self.refresh_error: Exception | None = None
         self.parent = StubModel("created")
         self.version = StubModel("version", version=2)
         self.deleted: list[uuid.UUID] = []
@@ -91,11 +93,12 @@ class StubResource:
     async def list(self, params: Any = None) -> Any:
         """Return one configured bounded parent page."""
         assert params is not None
-        assert params.size == 2
         return SimpleNamespace(items=self.items[: params.size], next_cursor=None)
 
     async def get(self, item_id: uuid.UUID) -> StubModel:
         """Return one exact configured UUID."""
+        if self.version_requests and self.refresh_error:
+            raise self.refresh_error
         for item in self.items:
             if item.id == item_id:
                 return item
@@ -140,6 +143,17 @@ class StubResource:
         self.version_idempotency_keys.append(idempotency_key)
         if self.version_error:
             raise self.version_error
+        parent = next(
+            (item for item in self.items if item.id == parent_id), self.parent
+        )
+        self.items = [item for item in self.items if item.id != parent_id]
+        self.items.append(
+            replace(
+                parent,
+                latest_version=max(parent.latest_version, self.version.version),
+                values={"updated": "after version creation"},
+            )
+        )
         return self.version
 
 
@@ -167,20 +181,92 @@ class StubClient:
         self.agents = StubResource()
         self.importers = StubResource()
         self.evaluators = StubResource()
+        self.analyzers = StubResource()
+        self.sessions = StubResource()
+        self.cohorts = StubResource()
         self.blobs = StubBlobs()
 
 
-def test_agent_source_normalization_accepts_only_explicit_commands() -> None:
-    """Agent registration stores commands and rejects removed entrypoint syntax."""
+@pytest.mark.parametrize("kind", ["agent", "importer", "evaluator", "analyzer"])
+@pytest.mark.parametrize(
+    ("new_parent", "previous_version"), [(True, 0), (False, 1), (False, 5)]
+)
+@pytest.mark.parametrize("refresh_fails", [False, True])
+async def test_registration_receipt_returns_fresh_parent(
+    kind: str, new_parent: bool, previous_version: int, refresh_fails: bool
+) -> None:
+    """Receipts refresh state and preserve successful writes if the read fails."""
+    client = StubClient()
+    resource = getattr(client, f"{kind}s")
+    resource.parent.latest_version = previous_version
+    resource.parent.values = {"updated": "before version creation"}
+    resource.items = [resource.parent]
+    if refresh_fails:
+        resource.refresh_error = RuntimeError("read unavailable")
+    version_request = AgentVersionCreateRequest(run_spec=RunSpec(command="run"))
+    if kind == "agent":
+        result = (
+            await register_agent(
+                client, AgentCreateRequest(name="demo"), version_request
+            )
+            if new_parent
+            else await register_agent_version(
+                client, "created", version_request, idempotency_key="retry-key"
+            )
+        )
+    else:
+        options: dict[str, Any] = {
+            "kind": kind,
+            "source": PackageSource("demo==1.0", "demo:run"),
+            "display_version": None,
+        }
+        result = (
+            await register_plugin(
+                client,
+                parent_request=plugin_parent_request(
+                    kind,
+                    "demo",
+                    description=None,
+                    provider=None,
+                    metadata=None,
+                    agent_id=None,
+                ),
+                **options,
+            )
+            if new_parent
+            else await register_plugin_version(
+                client, reference="created", idempotency_key="retry-key", **options
+            )
+        )
+
+    assert result.item[kind]["latest_version"] == max(previous_version, 2)
+    assert result.item[kind]["updated"] == (
+        "before version creation" if refresh_fails else "after version creation"
+    )
+    assert result.item["version"]["version"] == 2
+    assert result.item["phases"]["version"]["completed"] is True
+    assert result.exit_code == 0
+    assert len(resource.created_requests) == int(new_parent)
+    assert len(resource.version_requests) == 1
+    assert resource.parent.latest_version == previous_version
+    if refresh_fails:
+        assert len(result.warnings) == 1
+        assert "Registration succeeded" in result.warnings[0]
+        assert "Do not retry registration" in result.warnings[0]
+    else:
+        assert result.warnings == []
+
+
+def test_agent_source_normalization_accepts_optional_commands() -> None:
+    """Agent registration allows omitting --command and rejects removed entrypoint."""
     assert normalize_agent_source(command="run-agent --fast", entrypoint=None) == (
         "run-agent --fast"
     )
+    assert normalize_agent_source(command=None, entrypoint=None) is None
     with pytest.raises(CLIError, match="not supported"):
         normalize_agent_source(command=None, entrypoint="pkg.agent:run")
     with pytest.raises(CLIError, match="not supported"):
         normalize_agent_source(command="run", entrypoint="pkg.agent:run")
-    with pytest.raises(CLIError, match="requires --command"):
-        normalize_agent_source(command=None, entrypoint=None)
     with pytest.raises(CLIError, match="cannot be blank"):
         normalize_agent_source(command="  ", entrypoint=None)
 
@@ -326,7 +412,7 @@ def test_cli_evaluator_register_forwards_connection_schema(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(
@@ -375,8 +461,79 @@ async def test_uploaded_blob_is_reported_when_version_registration_fails() -> No
         )
 
     assert error.value.kind == "partial_failure"
+    assert "Created the" not in error.value.message
+    assert "Uploaded the importer script blob" in error.value.message
     assert error.value.details["blob"]["id"] == str(client.blobs.blob.id)
-    assert error.value.details["parent"]["id"] == str(parent.id)
+    assert error.value.details["parent"] == {"id": str(parent.id)}
+
+
+@pytest.mark.parametrize("kind", ["importer", "evaluator", "analyzer"])
+async def test_builtin_plugin_version_registration_refuses_before_upload(
+    kind: str,
+) -> None:
+    """Built-in kitaru/ plugins fail as forbidden without uploading a blob."""
+    builtin = StubModel("kitaru/default-plugin")
+    client = StubClient()
+    resource = getattr(client, f"{kind}s")
+    resource.items = [builtin]
+
+    with pytest.raises(CLIError) as error:
+        await register_plugin_version(
+            client,
+            kind=kind,
+            reference="kitaru/default-plugin",
+            source=ScriptSource(Path("plugin.py"), b"script bytes", "run"),
+            display_version=None,
+        )
+
+    assert error.value.kind == "forbidden"
+    assert error.value.exit_code == 3
+    assert "kitaru/default-plugin" in error.value.message
+    assert "read-only" in error.value.message
+    assert f"`kitaru {kind} register`" in error.value.message
+    assert client.blobs.uploads == []
+    assert resource.version_requests == []
+
+
+def test_cli_builtin_plugin_version_register_exits_forbidden_without_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """CLI version registration on a built-in plugin exits 3 and skips upload."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("kitaru/tool-policy")]
+    script = tmp_path / "evaluator.py"
+    script.write_text("def evaluate(sessions, **params):\n    return []\n")
+
+    @asynccontextmanager
+    async def fake_open_client():
+        yield client
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+
+    exit_code = app_module.main(
+        [
+            "evaluator",
+            "version",
+            "register",
+            "kitaru/tool-policy",
+            "--script",
+            str(script),
+            "--entrypoint",
+            "evaluate",
+            "--output",
+            "json",
+        ]
+    )
+
+    assert exit_code == 3
+    payload = json.loads(capsys.readouterr().err)
+    assert payload["error"]["kind"] == "forbidden"
+    assert "kitaru/tool-policy" in payload["error"]["message"]
+    assert "kitaru evaluator register" in payload["error"]["message"]
+    assert client.blobs.uploads == []
+    assert client.evaluators.version_requests == []
 
 
 def test_cli_agent_register_uses_shared_runner_and_output_contract(
@@ -389,7 +546,7 @@ def test_cli_agent_register_uses_shared_runner_and_output_contract(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(
@@ -426,7 +583,7 @@ def test_cli_agent_entrypoint_is_rejected_before_api_mutation(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(
@@ -452,7 +609,7 @@ def test_cli_agent_delete_requires_force_before_network_access(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert app_module.main(["agent", "delete", "demo"]) == 2
     error = json.loads(capsys.readouterr().err)
@@ -463,7 +620,16 @@ def test_cli_agent_delete_requires_force_before_network_access(
     assert app_module.main(["agent", "delete", str(parent.id), "--force"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == "agent.delete"
-    assert payload["item"] == {"id": str(parent.id), "deleted": True}
+    assert payload["item"] == {
+        "id": str(parent.id),
+        "name": "demo",
+        "deleted": True,
+        "soft_deleted": True,
+        "retained_sessions": 0,
+        "retained_sessions_truncated": False,
+        "retained_cohorts": 0,
+        "retained_cohorts_truncated": False,
+    }
     assert client.agents.deleted == [parent.id]
 
 
@@ -540,7 +706,7 @@ def test_cli_agent_register_rejects_invalid_env_before_api_mutation(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     exit_code = app_module.main(
         ["agent", "register", "demo", "--command", "run", *args]
@@ -650,7 +816,7 @@ def test_agent_spec_loading_rejects_unusable_documents(
     [
         ({"sort": "name:asc"}, "--sort must be created:asc or created:desc."),
         ({"size": 0}, "--size must be between 1 and 1000."),
-        ({"filter": "not json"}, "--filter must be a valid JSON filter expression."),
+        ({"filter": "not json"}, "--filter is not valid JSON:"),
     ],
 )
 def test_list_params_name_the_offending_option(
@@ -669,7 +835,7 @@ def test_list_params_name_the_offending_option(
         list_params("agent", **options)
 
     assert raised.value.kind == "invalid_arguments"
-    assert raised.value.message == fragment
+    assert fragment in raised.value.message
 
 
 def test_version_list_params_reject_out_of_range_size() -> None:

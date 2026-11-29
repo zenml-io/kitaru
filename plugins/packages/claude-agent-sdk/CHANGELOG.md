@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+## 0.2.0 - 2026-11-25
+
+- Record Claude's `cache_creation_input_tokens` as `cache_write_input_tokens` on model nodes and on the terminal remainder. `input_tokens` still counts cache writes, as before.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
+## 0.1.2 - 2026-11-02
+
+- Set `output_text_selector` on model-call nodes to the turn's text block when the turn has exactly one, so the dashboard shows Claude's reply instead of the raw output JSON.
+
 ## 0.1.1 - 2026-10-08
 
 - Simplify internal return syntax without changing recording behavior.

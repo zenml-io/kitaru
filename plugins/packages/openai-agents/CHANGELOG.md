@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+## 0.5.0 - 2026-11-25
+
+- Record `input_tokens_details.cache_write_tokens` as `cache_write_input_tokens` and include cache writes in genai-prices cost estimates.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
+## 0.4.2 - 2026-11-02
+
+- Set `output_text_selector` on model-call nodes to the response's output text or refusal part when it has exactly one, and point text and reasoning selectors inside the truncation wrapper of shortened strings so they still resolve to text.
+
+## 0.4.1 - 2026-10-30
+
+- Support OpenAI Agents SDK 0.23 and 0.24.
+
 ## 0.4.0 - 2026-10-08
 
 - Record the configured model, provider, and estimated cost on model-call nodes, and store reasoning items as reasoning on their model-call node instead of as `unsupported_openai_item` spans.

@@ -20,10 +20,11 @@ import io
 import json
 import signal
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, get_args
+from typing import Any, TextIO, get_args
 
 import httpx
 import pytest
@@ -37,12 +38,14 @@ from kitaru.api_models.v1.worker import (
     WorkerRuntime,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import workers
+from kitaru.cli import command_registry, worker_commands, workers
 from kitaru.cli.config import ResolvedTarget
 from kitaru.cli.output import (
     CLIError,
     CommandResult,
     OutputContext,
+    emit_event,
+    emit_result,
     reset_output_context,
     set_output_context,
 )
@@ -106,7 +109,7 @@ def _response(name: str, *, live: bool) -> WorkerResponse:
     )
 
 
-def _output_context(stdout: io.StringIO, stderr: io.StringIO) -> OutputContext:
+def _output_context(stdout: TextIO, stderr: TextIO) -> OutputContext:
     return OutputContext(
         command="worker.start",
         mode="jsonl",
@@ -162,9 +165,9 @@ def test_config_merge_parses_a_versioned_agent_claim() -> None:
 
 def test_claim_help_lists_every_task_kind() -> None:
     """The --claim help and schema name every kind the parser accepts."""
-    spec = app_module._FUNCTION_SPECS[app_module.worker_start]
+    spec = command_registry.FUNCTION_SPECS[worker_commands.worker_start]
     schema = next(item for item in spec.parameters if item.name == "--claim")
-    annotation = inspect.signature(app_module.worker_start).parameters["claims"]
+    annotation = inspect.signature(worker_commands.worker_start).parameters["claims"]
     help_text = get_args(annotation.annotation)[1].help
     for kind in TaskKind:
         assert kind.value in schema.type
@@ -523,9 +526,67 @@ def test_closed_output_cannot_prevent_signal_drain(
     assert process.stop.is_set()
 
 
+class _SignalDuringFlushRaw(io.RawIOBase):
+    """Raw pipe that delivers a signal while its buffered writer is flushing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written = bytearray()
+        self.on_first_write: Callable[[], None] | None = None
+
+    def writable(self) -> bool:
+        """Accept writes like a stdout pipe."""
+        return True
+
+    def write(self, data: Any) -> int:
+        """Record bytes, then run the pending handler under the writer's lock."""
+        self.written.extend(data)
+        handler, self.on_first_write = self.on_first_write, None
+        if handler is not None:
+            handler()
+        return len(data)
+
+
+async def test_signal_during_stdout_flush_still_drains() -> None:
+    """A signal that lands mid-flush must not write to the locked stdout."""
+    raw = _SignalDuringFlushRaw()
+    stdout = io.TextIOWrapper(io.BufferedWriter(raw), encoding="utf-8")
+    stderr = io.StringIO()
+
+    class ReadyWorker:
+        async def run(self, stop: asyncio.Event | None = None) -> None:
+            assert stop is not None
+            raw.on_first_write = process.handle_sigint
+            emit_event("ready")
+            await stop.wait()
+
+        def cancel_inflight(self) -> None:
+            """Not exercised by this test."""
+
+    token = set_output_context(_output_context(stdout, stderr))
+    try:
+        process = workers.ForegroundWorkerProcess(ReadyWorker(), {"name": "local"})
+        result = await process.run()
+        emit_result(result)
+    finally:
+        reset_output_context(token)
+
+    events = [json.loads(line) for line in raw.written.decode().splitlines()]
+    assert [event["event"] for event in events] == [
+        "starting",
+        "ready",
+        "draining",
+        "stopped",
+    ]
+    assert events[2]["item"] == {"reason": "sigint"}
+    assert result.exit_code == 130
+
+
 def test_worker_start_schema_describes_safe_graceful_signals() -> None:
     """Offline discovery promises only the safe first-signal drain."""
-    description = app_module._FUNCTION_SPECS[app_module.worker_start].description
+    description = command_registry.FUNCTION_SPECS[
+        worker_commands.worker_start
+    ].description
     assert "first SIGINT or SIGTERM requests a safe drain" in description
     assert "exits immediately" not in description
 
@@ -593,7 +654,9 @@ async def test_worker_list_rejects_unsupported_sort_before_network_call() -> Non
 
 def test_worker_list_defaults_to_newest_first() -> None:
     """The CLI requests workers from newest to oldest by default."""
-    default_sort = inspect.signature(app_module.worker_list).parameters["sort"].default
+    default_sort = (
+        inspect.signature(worker_commands.worker_list).parameters["sort"].default
+    )
     assert WorkerListParams(sort=default_sort).sort == "created:desc"
 
 

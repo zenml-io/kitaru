@@ -35,7 +35,7 @@ Uploads are capped by the server's configurable blob limit. Split a larger expor
 Register the agent the traces belong to, if needed, and run a worker:
 
 ```bash
-kitaru agent register support-agent --command "python support.py"
+kitaru agent register support-agent
 kitaru worker start
 ```
 
@@ -110,7 +110,7 @@ The importer reads common OpenInference and OpenTelemetry GenAI attributes for:
 
 - inputs and outputs, including model messages, tool arguments and results, and Google ADK request and response payloads;
 - requested and resolved model names, model provider, and model parameters;
-- input, output, cached-input, and reasoning token counts;
+- input, output, cached-input, cache-write input, and reasoning token counts;
 - recorded cost;
 - tool name;
 - PydanticAI or Google ADK framework identity when provider-specific attributes establish it.

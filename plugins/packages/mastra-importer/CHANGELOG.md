@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+## 0.3.0 - 2026-11-25
+
+- Import Mastra's `inputDetails.cacheWrite` usage as `cache_write_input_tokens`.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
 ## 0.2.0 - 2026-09-21
 
 - Emit `reasoning_selectors` pointing at visible reasoning in the span output instead of extracted `reasoning` text.

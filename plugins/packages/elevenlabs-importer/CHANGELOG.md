@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+## 0.2.0 - 2026-11-25
+
+- Import the `input_cache_write` usage category as `cache_write_input_tokens`. Input tokens still include it.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
 ## 0.1.0 - 2026-10-08
 
 - Add file and API imports for finished ElevenLabs Agents conversations.

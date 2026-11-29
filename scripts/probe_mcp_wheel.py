@@ -11,7 +11,7 @@ import json
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,20 +26,28 @@ EXPECTED_TOOLS = {
     "read-only": [
         "kitaru_registry_read",
         "kitaru_activity_read",
+        "kitaru_session_read",
         "kitaru_review_read",
         "kitaru_connection_read",
         "kitaru_docs_search",
+        "kitaru_feedback_draft",
         "kitaru_failure_matrix",
         "kitaru_failure_matrix_cell",
+        "kitaru_session_view",
+        "kitaru_viewer_read",
     ],
     "standard": [
         "kitaru_registry_read",
         "kitaru_activity_read",
+        "kitaru_session_read",
         "kitaru_review_read",
         "kitaru_connection_read",
         "kitaru_docs_search",
+        "kitaru_feedback_draft",
         "kitaru_failure_matrix",
         "kitaru_failure_matrix_cell",
+        "kitaru_session_view",
+        "kitaru_viewer_read",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -48,15 +56,20 @@ EXPECTED_TOOLS = {
         "kitaru_evaluators_manage",
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
+        "kitaru_viewer_write",
     ],
     "destructive": [
         "kitaru_registry_read",
         "kitaru_activity_read",
+        "kitaru_session_read",
         "kitaru_review_read",
         "kitaru_connection_read",
         "kitaru_docs_search",
+        "kitaru_feedback_draft",
         "kitaru_failure_matrix",
         "kitaru_failure_matrix_cell",
+        "kitaru_session_view",
+        "kitaru_viewer_read",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -65,6 +78,7 @@ EXPECTED_TOOLS = {
         "kitaru_evaluators_manage",
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
+        "kitaru_viewer_write",
         "kitaru_workflow_cancel",
         "kitaru_delete",
     ],
@@ -114,7 +128,7 @@ class _StubHandler(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def _stub_server() -> Iterator[str]:
+def _stub_server() -> Generator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -1,7 +1,7 @@
 [project]
 name = "kitaru"
-version = "0.27.2+dev"
-description = "Record, replay, and improve AI agents in production."
+version = "0.27.8+dev"
+description = "Insights, checks, and tested fixes from your AI agent's traces."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
@@ -50,13 +50,14 @@ mcp = [
     "packaging>=24.0",
 ]
 cli = [
-    "cyclopts>=4.25.1",
+    # cyclopts 5.0.0–5.3.3 broke combined short flags on the CLI meta-app; fixed in 5.4.0.
+    "cyclopts>=4.25.1,!=5.0.*,!=5.1.*,!=5.2.*,!=5.3.*",
     "packaging>=24.0",
     "pyyaml>=6.0",
     "rich>=13.0",
 ]
 examples = [
-    "langfuse>=4.14,<5",
+    "langfuse>=5,<6",
 ]
 server = [
     "fastapi>=0.139",
@@ -101,7 +102,7 @@ Documentation = "https://docs.zenml.io/kitaru"
 Repository = "https://github.com/zenml-io/kitaru"
 
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build]
@@ -119,10 +120,6 @@ exclude = ["src/kitaru/server/application/services/sample_data.json"]
 
 [tool.uv]
 exclude-newer = "3 days"
-# Exempt certifi from the cooldown so the eMudhra/emSign root removal in
-# certifi 2026.10.19 (GHSA-6q48-6c7w-9gw2) lands immediately. Remove this
-# entry once the locked certifi is older than the cooldown window.
-exclude-newer-package = { certifi = false }
 
 [dependency-groups]
 dev = [
@@ -143,6 +140,7 @@ dev = [
     "flask>=3.1",
     "flask-cors>=6.0",
     "pytest-xdist>=3.8",
+    "markdown-it-py>=4.2",
 ]
 fuzz = [
     "schemathesis>=4.25,<5",
@@ -184,6 +182,7 @@ select = [
     "DTZ001", "DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006", "DTZ007",
     "DTZ012", "DTZ901",
     "ERA001",  # Commented-out code; explanations of why remain a review standard.
+    "SLF001",  # Private members stay private to their class.
     "TID251",  # Runtime annotation policy, configured below.
     "TRY002", "TRY201", "TRY203",
 ]
@@ -197,7 +196,10 @@ select = [
 "scripts/google_adk_fakes.py" = ["D1"]
 # Production signatures are mandatory; fixture/callback and standalone script
 # signatures retain their own contracts. This also covers future support folders.
-"!src/**" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206"]
+"!src/**" = [
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
+    "SLF001",
+]
 # These fixtures intentionally exercise naive datetimes or JSON redaction.
 "tests/api_models/test_wire_properties.py" = ["DTZ001"]
 "tests/cli/test_redaction_properties.py" = ["DTZ001"]
@@ -223,7 +225,7 @@ known-first-party = [
 ]
 
 [tool.ty.src]
-include = ["src/**/*.py", "scripts/**/*.py", "tests/**/*.py", "examples/**/*.py"]
+include = ["src/**/*.py", "scripts/**/*.py", "tests/**/*.py", "examples/**/*.py", "devtools/**/*.py"]
 # Exclude the Python adapter examples: they import plugin packages (kitaru-langgraph,
 # kitaru-openai-agents) from the separate plugins workspace, which are not installed
 # in the root environment. The TypeScript examples' Python drivers import only kitaru
@@ -232,7 +234,7 @@ exclude = ["examples/python/**"]
 
 [tool.ty.environment]
 python-version = "3.11"
-root = [".", "src", "scripts", "tests"]
+root = [".", "src", "scripts", "tests", "devtools"]
 
 [tool.ty.rules]
 missing-type-argument = "error"
@@ -265,7 +267,7 @@ missing-type-argument = "ignore"
 include = ["scripts/generate_sdk_docs.py"]
 
 [tool.ty.overrides.rules]
-unresolved-import = "ignore"
+import-not-found = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -75,9 +75,9 @@ Treat `tests/mcp/snapshots/metrics.json` and `src/kitaru/mcp/registry.py` as the
 
 ## CLI Structure
 
-The `kitaru` console script is defined in `pyproject.toml` under `[project.scripts]`. `src/kitaru/cli/__init__.py` is the lazy entry point, `src/kitaru/cli/app.py` registers the shared Cyclopts applications, and command implementations live under `src/kitaru/cli/`.
+The `kitaru` console script is defined in `pyproject.toml` under `[project.scripts]`. `src/kitaru/cli/__init__.py` is the lazy entry point, `src/kitaru/cli/app.py` runs one command and converts its errors, `src/kitaru/cli/command_registry.py` defines the shared Cyclopts applications, each `src/kitaru/cli/*_commands.py` module registers one family of leaf commands, and command implementations live under `src/kitaru/cli/`.
 
-Register new leaf commands through the `_spec(...)` and `_register(...)` metadata in `src/kitaru/cli/app.py`. Tests should call `main([...])` with an explicit argument list and assert the returned integer exit code.
+Register new leaf commands with `build_spec(...)` and `register_command(...)` from `src/kitaru/cli/command_registry.py`, in the matching `*_commands.py` module; a new command module must also be imported in `src/kitaru/cli/app.py` so its commands register. Tests should call `main([...])` with an explicit argument list and assert the returned integer exit code.
 
 When changing evaluation, replay, or experiment commands or contracts, read [Evaluation contracts](references/evaluation-contracts.md).
 
@@ -106,4 +106,4 @@ Use a clear human-readable title without a `[Codex]` prefix. Include what change
 
 Add a `changelog.d/<pr-number>.<section>.md` fragment for user-facing changes instead of editing `CHANGELOG.md`. Any slug works in place of the number while the PR does not exist yet. See `changelog.d/README.md` for the format.
 
-Every PR description should include a `Reviewer Notes` H2 or H3 section that explains the story and risks of the change, plus a concrete `Reproduction` subsection. Keep local hygiene commands as a short note after reproduction rather than using them as a substitute for reviewer guidance.
+Every PR description should include a concise `Reviewer Notes` H2 or H3 section that highlights only what is unusual, risky, or needs special reviewer attention—skip routine narration. Follow it with collapsed `<details>` blocks for `Release context`, `Reproduction`, and `Local checks run`, keeping local hygiene commands secondary to reproduction and surfacing any notable release dependencies or failed/skipped checks in the `<summary>` line or outside the disclosure block.

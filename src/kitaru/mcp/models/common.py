@@ -28,6 +28,7 @@ from kitaru.api_models.v1.investigation import (
     InvestigationSessionResponse,
 )
 from kitaru.api_models.v1.job import JobResponse
+from kitaru.api_models.v1.plugin import AnalyzerConfig
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayResponse
 from kitaru.api_models.v1.session import SessionDetailResponse, SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeResponse
@@ -106,6 +107,12 @@ class ToolSuccessPayload(MCPModel):
         description="Plain-language summary sent as the text result instead of "
         "the JSON envelope; the structured result keeps the full data.",
     )
+    redact: bool = Field(
+        default=True,
+        description="Mask credential-shaped strings in `data`. Off only for data "
+        "that comes from the user's own files rather than from Kitaru; warnings, "
+        "links, and text are masked either way.",
+    )
 
 
 RegistryItem = (
@@ -139,7 +146,7 @@ class _MCPJob(JobResponse):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    kind: Literal["session_run", "import", "evaluation", "replay"]
+    kind: Literal["session_run", "import", "evaluation", "replay"]  # ty: ignore[incompatible-attribute-override]
 
 
 ActivityItem = (
@@ -155,10 +162,17 @@ ActivityItem = (
 )
 
 
+class ActivityPageData(PageData[ActivityItem]):
+    """Bounded page of activity records."""
+
+    # Accept generic PageData instances as well as dictionaries.
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ActivityReadResult(ToolResult):
     """Typed activity read result."""
 
-    data: ActivityItem | PageData[ActivityItem] | None = None
+    data: ActivityItem | ActivityPageData | None = None
     links: dict[Literal["inspect"], str] = Field(default_factory=dict)
 
 
@@ -266,6 +280,16 @@ class EvaluationStartReceipt(MCPModel):
     result: JobResponse
 
 
+class AnalysisStartReceipt(MCPModel):
+    """Immediate receipt for a queued analysis job."""
+
+    operation: Literal["analysis"]
+    agent_id: uuid.UUID
+    filter: dict[str, JsonValue] | None
+    analyzers: list[AnalyzerConfig]
+    result: JobResponse
+
+
 class ExperimentRunStartReceipt(MCPModel):
     """Immediate receipt for a started experiment run."""
 
@@ -280,7 +304,9 @@ class ExperimentRunStartReceipt(MCPModel):
 class WorkflowStartResult(ToolResult):
     """Workflow start result with an authoritative typed receipt."""
 
-    data: EvaluationStartReceipt | ExperimentRunStartReceipt | None = None
+    data: (
+        EvaluationStartReceipt | AnalysisStartReceipt | ExperimentRunStartReceipt | None
+    ) = None
 
 
 class WorkflowCancellationReceipt(MCPModel):

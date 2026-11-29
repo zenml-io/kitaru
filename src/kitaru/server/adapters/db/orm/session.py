@@ -16,7 +16,7 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import (
     BigInteger,
@@ -47,6 +47,14 @@ from kitaru.server.adapters.db.orm.orm_utils import (
 from kitaru.server.domain.payload import Payload, PayloadMediaType
 from kitaru.server.domain.session import Session
 
+
+class _SessionPayloads(TypedDict, total=False):
+    """Session payload fields included in a database read."""
+
+    inputs: Payload | None
+    outputs: Payload | None
+
+
 SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT = unique_constraint_name(
     "session", ["imported_from", "external_id", "agent_id"]
 )
@@ -62,6 +70,8 @@ SESSION_INPUTS_BLOB_ID_FOREIGN_KEY = foreign_key_name("session", ["inputs_blob_i
 SESSION_OUTPUTS_BLOB_ID_FOREIGN_KEY = foreign_key_name("session", ["outputs_blob_id"])
 SESSION_AGENT_ID_ID_INDEX = index_name("session", ["agent_id", "id"])
 SESSION_AGENT_VERSION_ID_ID_INDEX = index_name("session", ["agent_version_id", "id"])
+SESSION_STARTED_AT_ID_INDEX = index_name("session", ["started_at", "id"])
+SESSION_NUMBER_ID_INDEX = index_name("session", ["number", "id"])
 SESSION_STATUS_INDEX = index_name("session", ["status"])
 SESSION_TASK_ID_INDEX = index_name("session", ["task_id"])
 SESSION_IMPORT_ID_INDEX = index_name("session", ["import_id"])
@@ -125,6 +135,8 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index(SESSION_AGENT_ID_ID_INDEX, "agent_id", "id"),
         Index(SESSION_AGENT_VERSION_ID_ID_INDEX, "agent_version_id", "id"),
+        Index(SESSION_STARTED_AT_ID_INDEX, "started_at", "id"),
+        Index(SESSION_NUMBER_ID_INDEX, "number", "id"),
         Index(SESSION_STATUS_INDEX, "status"),
         Index(SESSION_TASK_ID_INDEX, "task_id"),
         Index(SESSION_IMPORT_ID_INDEX, "import_id"),
@@ -158,6 +170,7 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cached_input_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_write_input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     reasoning_tokens: Mapped[int | None] = mapped_column(BigInteger)
     llm_call_count: Mapped[int]
     tool_call_count: Mapped[int]
@@ -220,6 +233,9 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         self.cached_input_tokens = (
             tokens.cached_input_tokens if tokens is not None else None
         )
+        self.cache_write_input_tokens = (
+            tokens.cache_write_input_tokens if tokens is not None else None
+        )
         self.reasoning_tokens = tokens.reasoning_tokens if tokens is not None else None
         self.llm_call_count = session.llm_call_count
         self.tool_call_count = session.tool_call_count
@@ -228,7 +244,7 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         """Build a domain session from this row.
 
         The token columns collapse back to ``None`` only when every one of
-        them is null, matching a session that has never rolled up a node.
+        them is null, meaning no complete token measurement is available.
 
         Args:
             exclude: Keys of payload columns to leave unread and unset on
@@ -244,6 +260,7 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 self.input_tokens,
                 self.output_tokens,
                 self.cached_input_tokens,
+                self.cache_write_input_tokens,
                 self.reasoning_tokens,
             )
         )
@@ -252,12 +269,13 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 input_tokens=self.input_tokens,
                 output_tokens=self.output_tokens,
                 cached_input_tokens=self.cached_input_tokens,
+                cache_write_input_tokens=self.cache_write_input_tokens,
                 reasoning_tokens=self.reasoning_tokens,
             )
             if has_tokens
             else None
         )
-        payloads: dict[str, Payload | None] = {}
+        payloads: _SessionPayloads = {}
         if "inputs" not in exclude:
             payloads["inputs"] = payload_from_columns(
                 self.inputs, self.inputs_blob_id, media_type=PayloadMediaType.JSON

@@ -20,7 +20,9 @@ from typing import Any, Literal
 import pytest
 from rich.console import Console
 from rich.text import Text
+from tests.cli.output_rendering import render_text
 
+from kitaru.cli import app as app_module
 from kitaru.cli.output import (
     ERROR_EXIT_CODES,
     CLIError,
@@ -34,40 +36,7 @@ from kitaru.cli.output import (
     resolve_output_mode,
     set_output_context,
 )
-
-
-def _render_text(
-    command: str,
-    result: CommandResult,
-    *,
-    rich: bool,
-    columns: int = 120,
-    strip_ansi: bool = True,
-) -> tuple[str, str]:
-    """Render one text result with a deterministic terminal width."""
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command=command,
-            mode="text",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=stderr,
-            rich=rich,
-            terminal_width=columns,
-        )
-    )
-    try:
-        emit_result(result)
-    finally:
-        reset_output_context(token)
-    if strip_ansi:
-        return Text.from_ansi(stdout.getvalue()).plain, Text.from_ansi(
-            stderr.getvalue()
-        ).plain
-    return stdout.getvalue(), stderr.getvalue()
+from kitaru.cli.skill_discovery import SKILLS_URL
 
 
 @pytest.mark.parametrize("rich", [False, True])
@@ -79,7 +48,7 @@ def test_text_redacts_fields_and_metadata_before_rendering(rich: bool) -> None:
         links={"inspect": "https://example.test/KITKEY_link-secret"},
         next_actions=["Use ZENPROKEY_action-secret"],
     )
-    stdout, stderr = _render_text("example.get", result, rich=rich)
+    stdout, stderr = render_text("example.get", result, rich=rich)
     assert "unmarked-secret" not in stdout
     assert "link-secret" not in stdout
     assert "action-secret" not in stdout
@@ -337,7 +306,7 @@ def test_redaction_masks_secret_fields_and_recognizable_values() -> None:
 def test_annotation_text_escapes_terminal_control_characters(rich: bool) -> None:
     """Stored annotation text cannot emit terminal control sequences."""
     payload = "move\x1b[999Dlink\x1b]8;;https://evil.example\x07text"
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "annotation.get",
         CommandResult(item={"id": "annotation-id", "value": payload}),
         rich=rich,
@@ -384,6 +353,66 @@ def test_annotation_json_redacts_nested_secret_fields() -> None:
     }
 
 
+def test_cli_output_preserves_provider_token_counts_and_masks_secrets() -> None:
+    """CLI output preserves numeric provider token counts and masks credentials."""
+    item = {
+        "usage": {
+            "input_tokens": 10,
+            "cache_read_tokens": 5,
+            "total_tokens": 15,
+            "request_tokens": 3,
+        },
+        "model_settings": {"max_tokens": 1024},
+        "metadata": {
+            "api_key": "KITKEY_secret",
+            "access_token": "secret-access",
+            "access_tokens": 123,
+            "github_token": 789,
+            "max_tokens": "not-a-count",
+        },
+    }
+    stdout = io.StringIO()
+    token = set_output_context(
+        OutputContext(
+            command="session.get",
+            mode="json",
+            debug=False,
+            traceback=False,
+            stdout=stdout,
+            stderr=io.StringIO(),
+            rich=False,
+        )
+    )
+    try:
+        emit_result(CommandResult(item=item))
+    finally:
+        reset_output_context(token)
+
+    assert json.loads(stdout.getvalue())["item"] == {
+        "usage": {
+            "input_tokens": 10,
+            "cache_read_tokens": 5,
+            "total_tokens": 15,
+            "request_tokens": 3,
+        },
+        "model_settings": {"max_tokens": 1024},
+        "metadata": {
+            "api_key": "***",
+            "access_token": "***",
+            "access_tokens": "***",
+            "github_token": "***",
+            "max_tokens": "***",
+        },
+    }
+
+    text_out, _ = render_text("session.get", CommandResult(item=item), rich=False)
+    assert '"cache_read_tokens": 5' in text_out
+    assert '"max_tokens": 1024' in text_out
+    assert "KITKEY_secret" not in text_out
+    assert "secret-access" not in text_out
+    assert "not-a-count" not in text_out
+
+
 @pytest.mark.parametrize(
     ("columns", "shown", "hidden"),
     [
@@ -418,7 +447,7 @@ def test_human_session_list_selects_columns_for_terminal_width(
 ) -> None:
     """Human tables remain useful at common widths and never shorten IDs."""
     session_id = "019f0000-1111-7222-8333-444444444444"
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "session.list",
         CommandResult(
             items=[
@@ -451,7 +480,7 @@ def test_human_session_list_selects_columns_for_terminal_width(
 
 def test_human_values_preserve_literal_rich_markup_characters() -> None:
     """Server values display literally instead of being interpreted as Rich markup."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "session.list",
         CommandResult(
             items=[
@@ -515,7 +544,7 @@ def test_human_worker_scope_shows_claims_and_restrictions(
         if command == "worker.list"
         else CommandResult(item=worker)
     )
-    stdout, _ = _render_text(command, result, rich=True, columns=320)
+    stdout, _ = render_text(command, result, rich=True, columns=320)
 
     for text in expected:
         assert text in stdout
@@ -524,7 +553,7 @@ def test_human_worker_scope_shows_claims_and_restrictions(
 
 def test_human_status_shows_live_worker_scopes_and_heartbeat_meaning() -> None:
     """Status distinguishes a worker heartbeat from its task claims."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "status",
         CommandResult(
             item={
@@ -549,7 +578,7 @@ def test_human_status_shows_live_worker_scopes_and_heartbeat_meaning() -> None:
 
 def test_human_list_renders_empty_state_pagination_and_next_actions() -> None:
     """Human lists explain empty pages and expose exact continuation data."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "worker.list",
         CommandResult(
             items=[],
@@ -569,7 +598,7 @@ def test_human_list_renders_empty_state_pagination_and_next_actions() -> None:
 
 def test_human_detail_uses_sections_and_pretty_prints_nested_values() -> None:
     """Human detail views separate summary fields from nested payloads."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "session.get",
         CommandResult(
             item={
@@ -601,14 +630,14 @@ def test_machine_text_ignores_human_view_metadata() -> None:
         "status": "completed",
         "inputs": {"prompt": "Hello"},
     }
-    stdout, _ = _render_text("session.list", CommandResult(items=[item]), rich=False)
+    stdout, _ = render_text("session.list", CommandResult(items=[item]), rich=False)
 
     assert stdout == json.dumps(item, sort_keys=True) + "\n"
 
 
 def test_machine_text_renders_links_and_next_actions_after_the_item() -> None:
     """Plain text retains the rich footer's stable link and action labels."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "session.get",
         CommandResult(
             item={"id": "019f0000-1111-7222-8333-444444444444"},
@@ -625,9 +654,44 @@ def test_machine_text_renders_links_and_next_actions_after_the_item() -> None:
     ]
 
 
+@pytest.mark.parametrize("installed", [False, True])
+@pytest.mark.parametrize("mode", ["text", "json"])
+def test_root_help_summarizes_skills_only_in_text(
+    installed: bool, mode: str, monkeypatch, capsys
+) -> None:
+    """Piped help stays concise while JSON retains full discovery evidence."""
+    names = [f"kitaru-example-{number}" for number in range(6)] if installed else []
+    discovery = {
+        "installed": installed,
+        "skill_count": len(names),
+        "skills": names,
+        "installations": [{"path": "/private/project/.agents/skills"}],
+        "locations_checked": ["/private/home/.codex/skills"],
+    }
+    monkeypatch.setattr(app_module, "get_kitaru_skill_status", lambda: discovery)
+
+    assert app_module.main(["--output", mode, "--help"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    if mode == "json":
+        assert json.loads(captured.out)["item"]["skills"] == discovery
+    else:
+        assert "locations_checked" not in captured.out
+        assert "/private/project" not in captured.out
+        assert "/private/home" not in captured.out
+        assert "\x1b" not in captured.out
+        assert SKILLS_URL in captured.out
+        if installed:
+            assert "Kitaru agent skills detected" in captured.out
+            assert "and 1 more" in captured.out
+        else:
+            assert "Install the Kitaru agent skills" in captured.out
+
+
 def test_root_rich_text_escapes_disk_derived_skill_names() -> None:
     """Detected skill names cannot inject terminal control sequences."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "kitaru",
         CommandResult(
             item={
@@ -681,7 +745,7 @@ def test_human_error_uses_a_clear_headline_and_recovery_hint() -> None:
 
 def test_human_doctor_renders_checks_as_an_operational_table() -> None:
     """Doctor output is readable without decoding a nested JSON array."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "doctor",
         CommandResult(
             item={
@@ -739,7 +803,7 @@ def test_human_doctor_renders_checks_as_an_operational_table() -> None:
 
 def test_human_registration_receipt_keeps_parent_and_version_identity() -> None:
     """Successful multi-phase registrations never render an empty human result."""
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "agent.register",
         CommandResult(
             item={
@@ -859,10 +923,24 @@ def test_human_not_found_outside_listable_groups_has_no_hint() -> None:
     assert "Try:" not in rendered
 
 
+def test_forbidden_error_uses_forbidden_title_and_exit_code() -> None:
+    """Forbidden errors exit 3 and do not falsely suggest `kitaru login`."""
+    assert ERROR_EXIT_CODES["forbidden"] == 3
+    rendered = _emit_error_to(
+        "evaluator.version.register",
+        CLIError("forbidden", "kitaru/default is read-only."),
+        rich=True,
+    )
+
+    assert "Error: Forbidden" in rendered
+    assert "kitaru/default is read-only." in rendered
+    assert "kitaru login" not in rendered
+
+
 def test_human_setup_renders_steps_and_the_manual_mcp_snippet() -> None:
     """Setup shows each step and the snippet to paste when no client was found."""
     snippet = {"mcpServers": {"kitaru": {"command": "uvx", "args": ["kitaru-mcp"]}}}
-    stdout, _ = _render_text(
+    stdout, _ = render_text(
         "setup",
         CommandResult(
             item={

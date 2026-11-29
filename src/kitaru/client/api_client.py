@@ -39,6 +39,7 @@ from kitaru.client.exceptions import (
 from kitaru.client.resources.accounts import AccountsResource
 from kitaru.client.resources.agent_versions import AgentVersionsResource
 from kitaru.client.resources.agents import AgentsResource
+from kitaru.client.resources.analyses import AnalysesResource
 from kitaru.client.resources.analyzers import AnalyzersResource
 from kitaru.client.resources.annotations import AnnotationsResource
 from kitaru.client.resources.api_keys import ApiKeysResource
@@ -187,6 +188,7 @@ class KitaruAPIClient:
         self.accounts = AccountsResource(self)
         self.agents = AgentsResource(self)
         self.agent_versions = AgentVersionsResource(self)
+        self.analyses = AnalysesResource(self)
         self.analyzers = AnalyzersResource(self)
         self.annotations = AnnotationsResource(self)
         self.api_keys = ApiKeysResource(self)
@@ -250,7 +252,7 @@ class KitaruAPIClient:
         Returns:
             Client view authenticating with the given auth flow.
         """
-        view = copy.copy(self)
+        view: KitaruAPIClient = copy.copy(self)
         view._auth = auth
         view._owns_transport = False
         view._owns_auth = True
@@ -273,7 +275,7 @@ class KitaruAPIClient:
         Returns:
             Client view with the options applied.
         """
-        view = copy.copy(self)
+        view: KitaruAPIClient = copy.copy(self)
         if consistency == "strong":
             view._request_headers = {
                 **self._request_headers,

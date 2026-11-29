@@ -106,13 +106,15 @@ The resolved importer connection is recorded on the import as `connection_id`. E
 
 A connection's values land in the task process environment alongside everything else the worker already merges, lowest precedence first:
 
-1. The worker's own environment.
+1. The worker's own environment, without the schema keys a resolved connection leaves out (see below).
 2. The connection's `env` values.
 3. The task's own `env` (set on the import request).
 4. The connection's secret values.
 5. `KITARU_*` contract variables (the API URL, the per-task token, and the like).
 
 Only step 2 is new. Creating or updating a connection rejects a `KITARU_*` key outright, and rejects a key set as both an `env` value and a secret, since the merge order can't express "this key wins" for a collision that shouldn't exist in the first place.
+
+A connection supplies all of a plugin's connection values or none of them. When a task resolves a connection, every property of the plugin's `connection_schema` that the connection sets neither as an `env` value nor as a secret is removed from the worker's environment before step 2. A credential the worker holds therefore never runs with a connection's other values, and a plugin whose connection lacks a required key fails instead of borrowing the worker's. Workers from Kitaru releases before this rule ignore it and keep their own value.
 
 ## Worker credentials
 
@@ -139,7 +141,7 @@ Ephemeral workers register under the same rule. Set `KITARU_SERVER_EPHEMERAL_WOR
 
 ## SDK and MCP
 
-`client.connections` exposes `create`, `get`, `list`, `iter`, `update`, and `delete`, mirroring the CLI. On the MCP server, `kitaru_connection_read` reads connections in `read-only` mode, without secret values, `kitaru_connections_manage` creates, updates, and sets defaults in `standard` mode, and `kitaru_delete` deletes a connection (`kind: "connection"`) in `destructive` mode.
+`client.connections` exposes `create`, `get`, `list`, `iter`, `update`, and `delete`, mirroring the CLI. On the MCP server, `kitaru_connection_read` reads connections in `read-only` mode, without secret values, `kitaru_connections_manage` creates, updates, and sets defaults in `standard` mode, and `kitaru_delete` deletes a connection (`kind: "connection"`) in `destructive` mode. `kitaru_connections_manage` refuses an `env` key whose name ends in a credential, such as `OPENAI_API_KEY`, `HF_TOKEN` or `PGPASSWORD`, and asks for it in `secrets` instead, because `env` values are stored unencrypted and anyone who can read the connection can read them. Names that only mention one, such as `MAX_TOKENS` or `AWS_WEB_IDENTITY_TOKEN_FILE`, are accepted. The same rule decides which `env` values `kitaru_connection_read` masks. On update, such a key is accepted only as `***`, and any `env` value sent exactly as `kitaru_connection_read` showed it, such as `***` or `Authorization=Bearer ***`, keeps the value the connection stores; leaving a key out of `env` deletes it. On update, `secrets` replaces every stored secret, and stored values cannot be read back, so an update that sets `secrets` must send every stored secret it keeps and name each one it deletes in `remove_secrets`; `kitaru_connections_manage` refuses an update that would drop a stored secret otherwise. `secrets: {}` with every stored name in `remove_secrets` deletes them all. An update of `env` or `secrets` also sends the connection's `updated` time from `kitaru_connection_read` as `expected_updated`, and is refused if `env` or `default` changed after that read. It does not detect a change to secrets alone: the server does not move `updated` for those, so a `secrets` update built on an older read can restore a secret deleted since, or put back a value rotated since. The check runs just before the write, so a change landing in between is still missed.
 
 ## Next
 

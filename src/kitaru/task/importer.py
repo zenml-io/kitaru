@@ -45,6 +45,7 @@ from kitaru.api_models.v1.session_node import (
     NodeLink,
     NodeStatus,
     NodeType,
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeCreateRequest,
 )
@@ -517,14 +518,15 @@ async def ingest_session(
     provider: str | None,
     origin: SessionOrigin = SessionOrigin.IMPORTED,
 ) -> SessionResponse | None:
-    """Create a session for one parsed import item and ingest its nodes.
+    """Create a session and all its initial nodes atomically.
 
     Args:
         client: API client.
         parsed: Imported session.
         agent_id: Agent the session is created under, None resolves it from
             the task.
-        provider: Source system named on the import.
+        provider: Source system named on the import. Required when initial
+            nodes accompany a terminal session whose origin is not IMPORTED.
         origin: Session origin.
 
     Raises:
@@ -532,18 +534,27 @@ async def ingest_session(
         SessionImportError: The imported node tree is invalid.
 
     Returns:
-        Created session, None when a session with the external id already
-        exists.
+        Created session, None only when the same agent already has a session
+        with the requested source provider and external id.
     """
-    request = session_request(parsed, agent_id, provider, origin)
+    request = SessionIngestRequest(
+        session=session_request(parsed, agent_id, provider, origin),
+        nodes=flatten_nodes(parsed.nodes),
+    )
     try:
-        session = await client.sessions.create(request)
+        return await client.sessions.ingest(request)
     except APIError as exc:
         if exc.status_code == httpx.codes.CONFLICT:
-            return None
+            legacy_detail = (
+                f"Session with imported_from '{request.session.imported_from}' "
+                f"and external_id '{request.session.external_id}' "
+                "is already registered"
+            )
+            if exc.code == "duplicate_session_external_id" or (
+                exc.code is None and exc.detail == legacy_detail
+            ):
+                return None
         raise
-    await _ingest_nodes(client, session.id, parsed.nodes)
-    return session
 
 
 async def _ingest_nodes(
