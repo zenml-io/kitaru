@@ -585,6 +585,71 @@ def test_cost_reports_unavailable_for_unpriced_sibling_root() -> None:
     assert result.value == "unavailable"
 
 
+def test_cost_reports_unavailable_when_any_node_cost_is_negative() -> None:
+    """Reject sessions containing malformed negative node costs."""
+    root_id = uuid.uuid4()
+    negative_tool = _view(cost=Decimal("0.05"))
+    negative_tool.nodes = [
+        SessionNodeResponse.model_construct(
+            id=root_id,
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="agent run",
+            cost=Decimal("0.05"),
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.LLM_CALL,
+            parent_external_id="root_id",
+            name="model request",
+            cost=Decimal("0.01"),
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.TOOL_CALL,
+            parent_external_id="root_id",
+            name="corrupt tool",
+            cost=Decimal("-1"),
+        ),
+    ]
+    negative_root = _view(cost=Decimal("0.01"))
+    negative_root.nodes = [
+        SessionNodeResponse.model_construct(
+            id=root_id,
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="corrupt root",
+            cost=Decimal("-1"),
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.LLM_CALL,
+            parent_external_id="root_id",
+            name="model request",
+            cost=Decimal("0.01"),
+        ),
+    ]
+
+    for view in (negative_tool, negative_root):
+        result = cost(view)
+        assert result.score is None
+        assert result.value == "unavailable"
+
+
+def test_cost_reports_zero_for_tool_only_session_with_zero_rollup() -> None:
+    """Report a zero session rollup when there are no unpriced LLM calls."""
+    view = _view(cost=Decimal("0"))
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.TOOL_CALL,
+            name="ordinary tool",
+            cost=None,
+        )
+    ]
+
+    result = cost(view)
+
+    assert result.score == 0.0
+    assert result.value is None
+
+
 def test_tool_call_patterns_counts_repeated_tools() -> None:
     """Label sessions that call the same tool more than once."""
     view = _view()

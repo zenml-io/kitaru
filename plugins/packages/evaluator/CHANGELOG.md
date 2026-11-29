@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix edge cases in `timing_profile`, `workflow_conformance`, `trajectory_signals`, and `basic.cost`: make zero-length interval overlap order-independent, keep decisive `workflow_conformance` failures when tool names are missing, exclude single-tool repetitions from `short_cycles`, reject negative or non-finite node costs in `cost`, and report zero cost rollups for sessions without unpriced LLM calls.
+
 ## 0.3.0 - 2026-11-02
 
 - Recognize the Google `gemini-3-flash-preview` / `models/gemini-3-flash-preview` identifier pair in LLM signals and requested-model policies. Preserve unresolved name differences as numeric findings with bounded evidence and an inconclusive policy verdict; exact model and provider allowlists remain unchanged.

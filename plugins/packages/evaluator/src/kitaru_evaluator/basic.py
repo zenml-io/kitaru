@@ -10,6 +10,15 @@ from kitaru_evaluator.deterministic import sum_decimals
 
 def cost(session: SessionView) -> EvaluationResult:
     """Report the total recorded cost of a session."""
+    if any(
+        node.cost is not None and (not node.cost.is_finite() or node.cost < 0)
+        for node in session.nodes
+    ):
+        return EvaluationResult(
+            name="cost",
+            value="unavailable",
+            explanation="The session has invalid node cost information.",
+        )
     root_nodes = [node for node in session.nodes if node.parent_external_id is None]
     direct_nodes = [
         node
@@ -50,7 +59,7 @@ def cost(session: SessionView) -> EvaluationResult:
             and session_cost is not None
             and session_cost.is_finite()
             and session_cost >= 0
-            and (not direct_nodes or session_cost > 0)
+            and (llm_costs_are_complete or session_cost > 0)
         ):
             recorded_cost = session_cost
         elif (
