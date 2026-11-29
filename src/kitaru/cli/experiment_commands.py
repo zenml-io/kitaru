@@ -551,11 +551,17 @@ async def experiment_run_list(
     ),
 )
 async def experiment_run_get(
-    run: uuid.UUID, /, *, aggregate: bool = False
+    run: uuid.UUID,
+    /,
+    *,
+    aggregate: bool = False,
+    group_by: str | None = None,
 ) -> CommandResult:
     """Get one experiment run without mapping terminal status to an error."""
     async with invocation_context.open_asset_client() as client:
-        return await experiment_runs.get_run(client, run, aggregate=aggregate)
+        return await experiment_runs.get_run(
+            client, run, aggregate=aggregate, group_by=group_by
+        )
 
 
 @register_command(

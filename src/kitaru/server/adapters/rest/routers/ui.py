@@ -21,7 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
-from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
+from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateParams,
+    EvaluationAggregateResponse,
+)
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
@@ -183,6 +186,7 @@ async def get_session_with_evaluations(
 @read_only
 async def list_experiment_run_evaluation_aggregates(
     experiment_run_id: uuid.UUID,
+    params: Annotated[EvaluationAggregateParams, Query()],
     service: Annotated[
         ExperimentRunEvaluationService, Depends(get_experiment_run_evaluation_service)
     ],
@@ -193,11 +197,16 @@ async def list_experiment_run_evaluation_aggregates(
     The input set is the evaluations linked to the run's replays, grouped by
     name, evaluator version, and data type. Baseline and result sessions are
     aggregated separately, and each aggregate carries the per-replay
-    evaluation values of the 50 most recent replays. Clients observe HTTP
-    200 on success and 404 when no experiment run has this id.
+    evaluation values of the 50 most recent replays. When ``group_by`` is set
+    to ``tag`` or ``metadata.<key>``, each aggregate also carries per-group
+    baseline and result statistics derived from the baseline sessions.
+    Clients observe HTTP 200 on success, 404 when no experiment run has this
+    id, and 422 when ``group_by`` is invalid or produces too many distinct
+    groups.
 
     Args:
         experiment_run_id: Id of the experiment run.
+        params: Optional grouping query parameters.
         service: Experiment run evaluation service.
         actor: Caller context.
 
@@ -206,7 +215,7 @@ async def list_experiment_run_evaluation_aggregates(
         type, sorted by name.
     """
     aggregates = await service.list_evaluation_aggregates(
-        experiment_run_id, actor=actor
+        experiment_run_id, actor=actor, group_by=params.group_by
     )
     return [evaluation_aggregate_to_response(aggregate) for aggregate in aggregates]
 

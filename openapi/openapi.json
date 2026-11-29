@@ -2651,6 +2651,37 @@
         "title": "ErrorBody",
         "type": "object"
       },
+      "EvaluationAggregateGroup": {
+        "description": "Baseline and result statistics for one baseline session group.",
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/EvaluationStats",
+            "description": "Stats over the baseline sessions in this group."
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Group value from baseline session metadata or tags, or null when the baseline session lacks that attribute.",
+            "title": "Key"
+          },
+          "result": {
+            "$ref": "#/components/schemas/EvaluationStats",
+            "description": "Stats over the result sessions in this group."
+          }
+        },
+        "required": [
+          "baseline",
+          "result"
+        ],
+        "title": "EvaluationAggregateGroup",
+        "type": "object"
+      },
       "EvaluationAggregateResponse": {
         "description": "Evaluation aggregate response.",
         "properties": {
@@ -2698,6 +2729,21 @@
             ],
             "description": "Evaluator version that produced the group.",
             "title": "Evaluator Version Id"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EvaluationAggregateGroup"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-group baseline and result statistics when group_by is set, sorted lexicographically by key with null last.",
+            "title": "Groups"
           },
           "name": {
             "description": "Evaluation name.",
@@ -19358,7 +19404,7 @@
     },
     "/api/v1/experiment-runs/{experiment_run_id}/evaluation-aggregates": {
       "get": {
-        "description": "Aggregate the evaluations linked to an experiment run's replays.\n\nGroups contain whole-run baseline and result statistics, plus evaluation\nvalues for the 50 most recent replays, oldest first. Only evaluations\npinned to the run's replays contribute. Clients observe HTTP 200 on\nsuccess and 404 when no experiment run has this id.\n\nArgs:\n    experiment_run_id: Id of the experiment run.\n    service: Experiment run evaluation service.\n    actor: Caller context.\n\nReturns:\n    One aggregate per evaluation name, evaluator version, and data type,\n    sorted by name, data type, and evaluator version id.",
+        "description": "Aggregate the evaluations linked to an experiment run's replays.\n\nGroups contain whole-run baseline and result statistics, plus evaluation\nvalues for the 50 most recent replays, oldest first. Only evaluations\npinned to the run's replays contribute. When ``group_by`` is set to\n``tag`` or ``metadata.<key>``, each aggregate also carries per-group\nbaseline and result statistics derived from the baseline sessions.\nClients observe HTTP 200 on success, 404 when no experiment run has\nthis id, and 422 when ``group_by`` is invalid or produces too many\ndistinct groups.\n\nArgs:\n    experiment_run_id: Id of the experiment run.\n    params: Optional grouping query parameters.\n    service: Experiment run evaluation service.\n    actor: Caller context.\n\nReturns:\n    One aggregate per evaluation name, evaluator version, and data type,\n    sorted by name, data type, and evaluator version id.",
         "operationId": "list_experiment_run_evaluation_aggregates_api_v1_experiment_runs__experiment_run_id__evaluation_aggregates_get",
         "parameters": [
           {
@@ -19369,6 +19415,24 @@
               "format": "uuid",
               "title": "Experiment Run Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'.",
+              "title": "Group By"
             }
           }
         ],
@@ -27285,7 +27349,7 @@
     },
     "/api/v1/ui/experiment-runs/{experiment_run_id}/evaluation-aggregates": {
       "get": {
-        "description": "Aggregate the evaluations linked to an experiment run's replays.\n\nThe input set is the evaluations linked to the run's replays, grouped by\nname, evaluator version, and data type. Baseline and result sessions are\naggregated separately, and each aggregate carries the per-replay\nevaluation values of the 50 most recent replays. Clients observe HTTP\n200 on success and 404 when no experiment run has this id.\n\nArgs:\n    experiment_run_id: Id of the experiment run.\n    service: Experiment run evaluation service.\n    actor: Caller context.\n\nReturns:\n    One aggregate per evaluation name, evaluator version, and data\n    type, sorted by name.",
+        "description": "Aggregate the evaluations linked to an experiment run's replays.\n\nThe input set is the evaluations linked to the run's replays, grouped by\nname, evaluator version, and data type. Baseline and result sessions are\naggregated separately, and each aggregate carries the per-replay\nevaluation values of the 50 most recent replays. When ``group_by`` is set\nto ``tag`` or ``metadata.<key>``, each aggregate also carries per-group\nbaseline and result statistics derived from the baseline sessions.\nClients observe HTTP 200 on success, 404 when no experiment run has this\nid, and 422 when ``group_by`` is invalid or produces too many distinct\ngroups.\n\nArgs:\n    experiment_run_id: Id of the experiment run.\n    params: Optional grouping query parameters.\n    service: Experiment run evaluation service.\n    actor: Caller context.\n\nReturns:\n    One aggregate per evaluation name, evaluator version, and data\n    type, sorted by name.",
         "operationId": "list_experiment_run_evaluation_aggregates_api_v1_ui_experiment_runs__experiment_run_id__evaluation_aggregates_get",
         "parameters": [
           {
@@ -27296,6 +27360,24 @@
               "format": "uuid",
               "title": "Experiment Run Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'.",
+              "title": "Group By"
             }
           }
         ],

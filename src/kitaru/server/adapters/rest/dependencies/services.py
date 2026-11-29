@@ -592,11 +592,13 @@ def get_evaluation_service(
 
 def get_experiment_run_evaluation_service(
     session: Annotated[AsyncSession, Depends(get_session)],
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
 ) -> ExperimentRunEvaluationService:
     """Return an experiment run evaluation service for the current request.
 
     Args:
         session: Request-scoped database session.
+        engine: Async database engine.
 
     Returns:
         Experiment run evaluation service bound to the SQL repositories.
@@ -605,6 +607,7 @@ def get_experiment_run_evaluation_service(
         repository=SQLExperimentRunRepository(session),
         replay_repository=SQLReplayRepository(session),
         evaluation_repository=SQLEvaluationRepository(session),
+        session_repository=SQLSessionRepository(session, engine),
     )
 
 

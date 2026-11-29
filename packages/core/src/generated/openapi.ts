@@ -1785,11 +1785,16 @@ export interface paths {
          *
          *     Groups contain whole-run baseline and result statistics, plus evaluation
          *     values for the 50 most recent replays, oldest first. Only evaluations
-         *     pinned to the run's replays contribute. Clients observe HTTP 200 on
-         *     success and 404 when no experiment run has this id.
+         *     pinned to the run's replays contribute. When ``group_by`` is set to
+         *     ``tag`` or ``metadata.<key>``, each aggregate also carries per-group
+         *     baseline and result statistics derived from the baseline sessions.
+         *     Clients observe HTTP 200 on success, 404 when no experiment run has
+         *     this id, and 422 when ``group_by`` is invalid or produces too many
+         *     distinct groups.
          *
          *     Args:
          *         experiment_run_id: Id of the experiment run.
+         *         params: Optional grouping query parameters.
          *         service: Experiment run evaluation service.
          *         actor: Caller context.
          *
@@ -3753,11 +3758,16 @@ export interface paths {
          *     The input set is the evaluations linked to the run's replays, grouped by
          *     name, evaluator version, and data type. Baseline and result sessions are
          *     aggregated separately, and each aggregate carries the per-replay
-         *     evaluation values of the 50 most recent replays. Clients observe HTTP
-         *     200 on success and 404 when no experiment run has this id.
+         *     evaluation values of the 50 most recent replays. When ``group_by`` is set
+         *     to ``tag`` or ``metadata.<key>``, each aggregate also carries per-group
+         *     baseline and result statistics derived from the baseline sessions.
+         *     Clients observe HTTP 200 on success, 404 when no experiment run has this
+         *     id, and 422 when ``group_by`` is invalid or produces too many distinct
+         *     groups.
          *
          *     Args:
          *         experiment_run_id: Id of the experiment run.
+         *         params: Optional grouping query parameters.
          *         service: Experiment run evaluation service.
          *         actor: Caller context.
          *
@@ -5778,6 +5788,21 @@ export interface components {
             detail: string;
         };
         /**
+         * EvaluationAggregateGroup
+         * @description Baseline and result statistics for one baseline session group.
+         */
+        EvaluationAggregateGroup: {
+            /** @description Stats over the baseline sessions in this group. */
+            baseline: components["schemas"]["EvaluationStats"];
+            /**
+             * Key
+             * @description Group value from baseline session metadata or tags, or null when the baseline session lacks that attribute.
+             */
+            key?: string | null;
+            /** @description Stats over the result sessions in this group. */
+            result: components["schemas"]["EvaluationStats"];
+        };
+        /**
          * EvaluationAggregateResponse
          * @description Evaluation aggregate response.
          */
@@ -5801,6 +5826,11 @@ export interface components {
              * @description Evaluator version that produced the group.
              */
             evaluator_version_id?: string | null;
+            /**
+             * Groups
+             * @description Per-group baseline and result statistics when group_by is set, sorted lexicographically by key with null last.
+             */
+            groups?: components["schemas"]["EvaluationAggregateGroup"][] | null;
             /**
              * Name
              * @description Evaluation name.
@@ -16005,7 +16035,10 @@ export interface operations {
     };
     list_experiment_run_evaluation_aggregates_api_v1_experiment_runs__experiment_run_id__evaluation_aggregates_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'. */
+                group_by?: string | null;
+            };
             header?: never;
             path: {
                 experiment_run_id: string;
@@ -21482,7 +21515,10 @@ export interface operations {
     };
     list_experiment_run_evaluation_aggregates_api_v1_ui_experiment_runs__experiment_run_id__evaluation_aggregates_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Group baseline and result statistics by baseline session 'tag' or 'metadata.<key>'. */
+                group_by?: string | null;
+            };
             header?: never;
             path: {
                 experiment_run_id: string;

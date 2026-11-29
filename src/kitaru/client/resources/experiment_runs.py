@@ -60,7 +60,10 @@ class ExperimentRunsResource:
         return ExperimentRunResponse.model_validate(response.json())
 
     async def get_evaluation_aggregates(
-        self, experiment_run_id: uuid.UUID
+        self,
+        experiment_run_id: uuid.UUID,
+        *,
+        group_by: str | None = None,
     ) -> list[EvaluationAggregateResponse]:
         """Get the evaluation aggregates of an experiment run.
 
@@ -69,17 +72,22 @@ class ExperimentRunsResource:
 
         Args:
             experiment_run_id: Id of the run.
+            group_by: Optional baseline session grouping selector, either
+                ``"tag"`` or ``"metadata.<key>"``.
 
         Raises:
-            APIError: The request failed, including 404 for a missing run.
+            APIError: The request failed, including 404 for a missing run
+                and 422 for an invalid ``group_by`` selector.
 
         Returns:
             Aggregates grouped by evaluation name, evaluator version, and
             data type, sorted by name.
         """
+        params = {"group_by": group_by} if group_by is not None else None
         response = await self._client.request(
             "GET",
             f"/api/v1/experiment-runs/{experiment_run_id}/evaluation-aggregates",
+            params=params,
         )
         return [
             EvaluationAggregateResponse.model_validate(item) for item in response.json()

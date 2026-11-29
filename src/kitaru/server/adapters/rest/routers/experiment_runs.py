@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateParams,
     EvaluationAggregateResponse,
     ExperimentRunJobsListParams,
     ExperimentRunListParams,
@@ -107,6 +108,7 @@ async def get_experiment_run(
 @read_only
 async def list_experiment_run_evaluation_aggregates(
     experiment_run_id: uuid.UUID,
+    params: Annotated[EvaluationAggregateParams, Query()],
     service: Annotated[
         ExperimentRunEvaluationService, Depends(get_experiment_run_evaluation_service)
     ],
@@ -116,11 +118,16 @@ async def list_experiment_run_evaluation_aggregates(
 
     Groups contain whole-run baseline and result statistics, plus evaluation
     values for the 50 most recent replays, oldest first. Only evaluations
-    pinned to the run's replays contribute. Clients observe HTTP 200 on
-    success and 404 when no experiment run has this id.
+    pinned to the run's replays contribute. When ``group_by`` is set to
+    ``tag`` or ``metadata.<key>``, each aggregate also carries per-group
+    baseline and result statistics derived from the baseline sessions.
+    Clients observe HTTP 200 on success, 404 when no experiment run has
+    this id, and 422 when ``group_by`` is invalid or produces too many
+    distinct groups.
 
     Args:
         experiment_run_id: Id of the experiment run.
+        params: Optional grouping query parameters.
         service: Experiment run evaluation service.
         actor: Caller context.
 
@@ -129,7 +136,7 @@ async def list_experiment_run_evaluation_aggregates(
         sorted by name, data type, and evaluator version id.
     """
     aggregates = await service.list_evaluation_aggregates(
-        experiment_run_id, actor=actor
+        experiment_run_id, actor=actor, group_by=params.group_by
     )
     return [evaluation_aggregate_to_response(aggregate) for aggregate in aggregates]
 
