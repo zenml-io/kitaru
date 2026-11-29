@@ -418,6 +418,9 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
             else None
         )
         outputs: dict[str, Any] = {"message": step["message"]}
+        reasoning = step.get("reasoning_content")
+        if reasoning is not None:
+            outputs["reasoning_content"] = reasoning
         if step.get("tool_calls") is not None:
             outputs["tool_calls"] = step["tool_calls"]
         observation = step.get("observation") or {}
@@ -450,7 +453,7 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
             ),
             outputs=outputs,
             output_text_selector=_get_text_selector(step["message"], "/message"),
-            reasoning=step.get("reasoning_content"),
+            reasoning_selectors=["/reasoning_content"] if reasoning is not None else [],
             model=(step.get("model_name") or agent.get("model_name"))
             if step["source"] == "agent" and count != 0
             else None,

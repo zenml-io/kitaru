@@ -84,9 +84,7 @@ experiment = await client.experiments.create(
         agent_id=uuid.UUID(os.environ["KITARU_AGENT_ID"]),
         name="cheaper-model",
         override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
-        tool_policy=ToolPolicy(
-            default=HistoryConfig(scope="cohort_version", on_miss="fail")
-        ),
+        tool_policy=ToolPolicy(default=HistoryConfig(scope="baseline", on_miss="fail")),
         evaluators=[
             EvaluatorConfig(evaluator="refund-check"),
             EvaluatorConfig(evaluator="tone-judge"),
@@ -99,7 +97,7 @@ Both evaluators must already be registered. In this example, `tone-judge` repres
 
 {% hint style="info" %} The OpenAI Agents adapter does not support a `history` default. Keep its default as `passthrough` and add a named `history` override for each direct function tool you want to replay. See the [OpenAI Agents adapter page](../adapters/openai-agents.md). {% endhint %}
 
-To test a code change, omit `override` and register the branch as a new agent version. The experiment run selects that version. The `history` policy with `scope="cohort_version"` can answer tool calls from any recording in the cohort. With `on_miss="fail"`, an unmatched call stops its replay instead of reaching the live tool.
+To test a code change, omit `override` and register the branch as a new agent version. The experiment run selects that version. The `history` policy with `scope="baseline"` answers each replay's tool calls only from its own baseline session, which is the safe default whenever tool answers depend on the conversation. With `on_miss="fail"`, an unmatched call stops its replay instead of reaching the live tool. Use `scope="cohort_version"` only when calls with the same arguments should return the same answer across conversations and you want cross-session fallback; otherwise `cohort_version` returns the newest matching recording from another session in the cohort. See [Tool policies](tool-policies.md).
 
 The CLI form takes the override and tool policy as JSON:
 
@@ -108,7 +106,7 @@ kitaru experiment create cheaper-model \
   --agent support-agent \
   --evaluator refund-check@latest --evaluator tone-judge@latest \
   --override '{"model": {"openai:gpt-5.4": "openai:gpt-5-nano"}}' \
-  --tool-policy '{"default": {"type": "history", "scope": "cohort_version", "on_miss": "fail"}}'
+  --tool-policy '{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}'
 ```
 
 ## 4. Run it and read it
@@ -119,7 +117,7 @@ If the candidate version does not exist yet, register it with `kitaru agent vers
 kitaru experiment run start cheaper-model \
   --cohort-version <cohort-version-id> \
   --agent support-agent@2 \
-  --evaluate-baselines \
+  --baseline-evaluation-mode if_missing \
   --wait --timeout 1800
 ```
 
@@ -127,18 +125,19 @@ Or from the client:
 
 ```python
 from kitaru.api_models.v1.experiment_run import ExperimentRunCreateRequest
+from kitaru.api_models.v1.replay import BaselineEvaluationMode
 
 run = await client.experiments.start_run(
     experiment.id,
     ExperimentRunCreateRequest(
         cohort_version_id=version.id,
         agent_version_id=AGENT_VERSION_ID,  # e.g. your PR's registered version
-        evaluate_baselines=True,
+        baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
     ),
 )
 ```
 
-Workers create one replay task per session, and `run.progress` reports how many have finished. When the run settles, each replay has a result session. If `evaluate_baselines=True`, the baseline and result sessions both have evaluations. The example below compares boolean pass results:
+Workers create one replay task per session, and `run.progress` reports how many have finished. When the run settles, each replay has a result session. `BaselineEvaluationMode.IF_MISSING` reuses the latest baseline evaluations for the same evaluator versions and parameters, and schedules any missing ones. Result sessions receive fresh evaluations. The example below compares boolean pass results:
 
 ```python
 from kitaru.api_models.v1.evaluation import EvaluationListParams
@@ -185,7 +184,7 @@ kitaru agent version register support-agent --command "python support.py"
 kitaru experiment run start cheaper-model \
   --cohort-version <cohort-version-id> \
   --agent support-agent@<new-version> \
-  --evaluate-baselines --wait --timeout 1800
+  --baseline-evaluation-mode if_missing --wait --timeout 1800
 ```
 
 `--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker with `kitaru worker start`.

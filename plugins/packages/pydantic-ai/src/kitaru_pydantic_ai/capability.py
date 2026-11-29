@@ -25,7 +25,6 @@ from decimal import Decimal
 from importlib.metadata import version
 from typing import Any, cast
 
-from genai_prices import Usage, calc_price
 from pydantic import TypeAdapter
 from pydantic_ai import UserPromptNode
 from pydantic_ai.capabilities import (
@@ -62,7 +61,11 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
 
-from kitaru.api_models.v1.replay import ReplayResponse, ToolLookupRequest
+from kitaru.api_models.v1.replay import (
+    ReplayResponse,
+    ToolLookupMatch,
+    ToolLookupRequest,
+)
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
     HistoryScope,
@@ -92,7 +95,12 @@ from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.client import KitaruAPIClient
 
-from .pricing import CostCalculator, PydanticAIUsageSummary, normalize_cost
+from .pricing import (
+    CostCalculator,
+    PydanticAIUsageSummary,
+    estimate_catalog_price,
+    normalize_cost,
+)
 
 ADAPTER_VERSION = version("kitaru-pydantic-ai")
 FRAMEWORK = "pydantic_ai"
@@ -387,6 +395,7 @@ def _token_usage(response: ModelResponse) -> TokenUsage:
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached_input_tokens=usage.cache_read_tokens,
+        cache_write_input_tokens=usage.cache_write_tokens,
         reasoning_tokens=reasoning if isinstance(reasoning, int) else None,
     )
 
@@ -406,6 +415,7 @@ def _calculate_cost(
         input_tokens=tokens.input_tokens or 0,
         output_tokens=tokens.output_tokens or 0,
         cached_input_tokens=tokens.cached_input_tokens or 0,
+        cache_write_input_tokens=tokens.cache_write_input_tokens or 0,
         reasoning_tokens=tokens.reasoning_tokens,
     )
     source = "user" if calculator is not None else "genai-prices"
@@ -415,19 +425,7 @@ def _calculate_cost(
         if calculator is not None:
             cost = normalize_cost(calculator(summary))
         else:
-            usage = Usage(
-                input_tokens=summary.input_tokens,
-                output_tokens=summary.output_tokens,
-                cache_read_tokens=summary.cached_input_tokens,
-            )
-            cost = normalize_cost(
-                calc_price(
-                    usage,
-                    summary.model,
-                    provider_id=summary.provider,
-                    genai_request_timestamp=started_at,
-                ).total_price
-            )
+            cost = normalize_cost(estimate_catalog_price(summary, started_at))
     except Exception as error:
         return None, {
             "cost": {
@@ -477,10 +475,29 @@ class _RunState:
     started_at: datetime | None = None
     latest_llm_external_id: str | None = None
     history_occurrences: dict[str, int] = field(default_factory=dict)
+    history_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     buffer: list[SessionNodeCreateRequest] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     finished: bool = False
     closed: bool = False
+
+
+async def _lookup_history_match(
+    state: _RunState, tool_name: str, cache_key: str, occurrence: int | None
+) -> ToolLookupMatch | None:
+    assert state.replay is not None
+    response = await state.client.replays.tool_lookup(
+        state.replay.id,
+        ToolLookupRequest(
+            tool_name=tool_name, cache_key=cache_key, occurrence=occurrence
+        ),
+    )
+    if "match" not in response.model_fields_set:
+        raise ToolPolicyError(
+            "Kitaru server tool lookup response does not include "
+            "'match'; upgrade the server before using history replay"
+        )
+    return response.match
 
 
 @dataclass
@@ -493,12 +510,13 @@ class _KitaruCapability(AbstractCapability[Any]):
     batch_size: int
     cost_calculator: CostCalculator | None
     estimate_costs: bool
+    use_task_inputs_as_prompt: bool
     _state: _RunState | None = field(default=None, repr=False)
 
     @classmethod
     def get_serialization_name(cls) -> None:
         """Exclude this runtime capability from PydanticAI agent specs."""
-        return None
+        return
 
     def get_ordering(self) -> CapabilityOrdering:
         """Record outside other capabilities so their final behavior is observed."""
@@ -523,7 +541,12 @@ class _KitaruCapability(AbstractCapability[Any]):
                 effective_input = spec.details.inputs
             else:
                 effective_input = ctx.prompt
-            prompt_input, message_history = _project_conversation_input(effective_input)
+            if self.use_task_inputs_as_prompt:
+                prompt_input, message_history = _project_conversation_input(
+                    effective_input
+                )
+            else:
+                prompt_input, message_history = ctx.prompt, []
             override = replay.override if replay is not None else None
             if override is not None and override.prompt is not None:
                 prompt_input = override.prompt
@@ -796,28 +819,23 @@ class _KitaruCapability(AbstractCapability[Any]):
                         policy.type, policy.on_miss, call.tool_name, args, handler
                     )
                 else:
-                    occurrence = (
-                        state.history_occurrences.get(cache_key, 0)
-                        if policy.scope is HistoryScope.BASELINE
-                        else None
-                    )
-                    response = await state.client.replays.tool_lookup(
-                        state.replay.id,
-                        ToolLookupRequest(
-                            tool_name=call.tool_name,
-                            cache_key=cache_key,
-                            occurrence=occurrence,
-                        ),
-                    )
-                    if "match" not in response.model_fields_set:
-                        raise ToolPolicyError(
-                            "Kitaru server tool lookup response does not include "
-                            "'match'; upgrade the server before using history replay"
+                    if policy.scope is HistoryScope.BASELINE:
+                        # Hold the lock across the lookup so identical parallel
+                        # calls claim successive occurrences; a claim is final
+                        # only once the server matches.
+                        lock = state.history_locks.setdefault(cache_key, asyncio.Lock())
+                        async with lock:
+                            occurrence = state.history_occurrences.get(cache_key, 0)
+                            match = await _lookup_history_match(
+                                state, call.tool_name, cache_key, occurrence
+                            )
+                            if match is not None:
+                                state.history_occurrences[cache_key] = occurrence + 1
+                    else:
+                        match = await _lookup_history_match(
+                            state, call.tool_name, cache_key, None
                         )
-                    match = response.match
                     if match is not None:
-                        if occurrence is not None:
-                            state.history_occurrences[cache_key] = occurrence + 1
                         mocked_policy = policy.type
                         if match.status is NodeStatus.COMPLETED:
                             result = match.result

@@ -6,7 +6,7 @@
 import uuid
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kitaru.api_models.v1.agent import AgentResponse
 from kitaru.api_models.v1.agent_version import AgentVersionResponse
@@ -28,6 +28,7 @@ from kitaru.api_models.v1.investigation import (
     InvestigationSessionResponse,
 )
 from kitaru.api_models.v1.job import JobResponse
+from kitaru.api_models.v1.plugin import AnalyzerConfig
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayResponse
 from kitaru.api_models.v1.session import SessionDetailResponse, SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeResponse
@@ -101,6 +102,17 @@ class ToolSuccessPayload(MCPModel):
     data: object
     warnings: list[str] = Field(default_factory=list)
     links: dict[str, str] = Field(default_factory=dict)
+    text: str | None = Field(
+        default=None,
+        description="Plain-language summary sent as the text result instead of "
+        "the JSON envelope; the structured result keeps the full data.",
+    )
+    redact: bool = Field(
+        default=True,
+        description="Mask credential-shaped strings in `data`. Off only for data "
+        "that comes from the user's own files rather than from Kitaru; warnings, "
+        "links, and text are masked either way.",
+    )
 
 
 RegistryItem = (
@@ -130,8 +142,11 @@ class RegistryReadResult(ToolResult):
 # field descriptions in the discovery schema. The literal mirrors JobKind while
 # avoiding a separate enum definition in this already budget-constrained union.
 class _MCPJob(JobResponse):
+    # Paginated SDK reads contain JobResponse instances, not dictionaries.
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
-    kind: Literal["session_run", "import", "evaluation", "replay"]
+    kind: Literal["session_run", "import", "evaluation", "replay"]  # ty: ignore[incompatible-attribute-override]
 
 
 ActivityItem = (
@@ -147,10 +162,18 @@ ActivityItem = (
 )
 
 
+class ActivityPageData(PageData[ActivityItem]):
+    """Bounded page of activity records."""
+
+    # Accept generic PageData instances as well as dictionaries.
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ActivityReadResult(ToolResult):
     """Typed activity read result."""
 
-    data: ActivityItem | PageData[ActivityItem] | None = None
+    data: ActivityItem | ActivityPageData | None = None
+    links: dict[Literal["inspect"], str] = Field(default_factory=dict)
 
 
 ReviewItem = (
@@ -165,6 +188,7 @@ class ReviewReadResult(ToolResult):
     """Typed investigation, annotation, and insight read result."""
 
     data: ReviewItem | PageData[ReviewItem] | None = None
+    links: dict[Literal["review"], str] = Field(default_factory=dict)
 
 
 class ReviewManageResult(ToolResult):
@@ -213,17 +237,24 @@ class AnalyzersManageResult(ToolResult):
 
 
 class SessionImportReceipt(MCPModel):
-    """Receipt for a blob-backed import workflow."""
+    """Receipt for a blob-backed or provider-API import workflow."""
 
     operation: Literal["session_import"]
     idempotency: Literal["domain-deduplicated-only"]
-    blob_id: uuid.UUID
+    blob_id: uuid.UUID | None = None
+    query: dict[str, JsonValue] | None = None
     importer_id: uuid.UUID
     importer_version_id: uuid.UUID
     agent_id: uuid.UUID
     agent_version_id: uuid.UUID
     import_id: uuid.UUID
     result: JobResponse
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> "SessionImportReceipt":
+        if (self.blob_id is None) == (self.query is None):
+            raise ValueError("exactly one of blob_id or query must be set")
+        return self
 
 
 class SessionImportResult(ToolResult):
@@ -249,6 +280,16 @@ class EvaluationStartReceipt(MCPModel):
     result: JobResponse
 
 
+class AnalysisStartReceipt(MCPModel):
+    """Immediate receipt for a queued analysis job."""
+
+    operation: Literal["analysis"]
+    agent_id: uuid.UUID
+    filter: dict[str, JsonValue] | None
+    analyzers: list[AnalyzerConfig]
+    result: JobResponse
+
+
 class ExperimentRunStartReceipt(MCPModel):
     """Immediate receipt for a started experiment run."""
 
@@ -263,7 +304,9 @@ class ExperimentRunStartReceipt(MCPModel):
 class WorkflowStartResult(ToolResult):
     """Workflow start result with an authoritative typed receipt."""
 
-    data: EvaluationStartReceipt | ExperimentRunStartReceipt | None = None
+    data: (
+        EvaluationStartReceipt | AnalysisStartReceipt | ExperimentRunStartReceipt | None
+    ) = None
 
 
 class WorkflowCancellationReceipt(MCPModel):

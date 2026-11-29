@@ -296,6 +296,22 @@ def test_groups_traces_by_json_pointer() -> None:
     assert session.metadata["braintrust.join_on"] == "/metadata/case~1id"
 
 
+def test_missing_dotted_join_path_reports_trace_and_path() -> None:
+    """Report the trace and explicit path instead of falling back to its trace ID."""
+    [failure] = list(
+        parse(
+            json.dumps([boundary_event("missing-case", metadata={})]).encode(),
+            {**params(), "join_on": "metadata.case_id"},
+        )
+    )
+
+    assert isinstance(failure, ImportFailure)
+    assert failure.external_id == "missing-case"
+    assert failure.error == (
+        "Trace 'missing-case' has no value at join_on path 'metadata.case_id'"
+    )
+
+
 def test_accepts_flat_ui_export_as_partial() -> None:
     """Accept Braintrust UI JSON with explicit project identity."""
     rows = [
@@ -573,11 +589,57 @@ def test_invalid_cost_is_isolated(value: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "field", ["prompt_tokens", "completion_tokens", "prompt_cached_tokens"]
+    "field",
+    [
+        "prompt_tokens",
+        "completion_tokens",
+        "prompt_cached_tokens",
+        "prompt_cache_creation_tokens",
+        "prompt_cache_creation_1h_tokens",
+    ],
 )
 @pytest.mark.parametrize("value", [-1, -0.25, float("inf")])
 def test_invalid_tokens_are_isolated(field: str, value: Any) -> None:
     assert_bad_trace_isolated(boundary_event(metrics={field: value}))
+
+
+@pytest.mark.parametrize(
+    ("metrics", "expected"),
+    [
+        ({"prompt_cache_creation_tokens": 300}, 300),
+        (
+            {
+                "prompt_cache_creation_5m_tokens": 200,
+                "prompt_cache_creation_1h_tokens": 100,
+            },
+            300,
+        ),
+        ({"prompt_cache_creation_1h_tokens": 0}, 0),
+        ({"prompt_cached_tokens": 800}, None),
+    ],
+)
+def test_maps_cache_write_metrics(
+    metrics: dict[str, int], expected: int | None
+) -> None:
+    """Read the aggregate creation metric, or sum Anthropic's TTL split."""
+    record = event(
+        event_id="event-llm",
+        span_id="llm",
+        root_span_id="llm",
+        name="model",
+        span_type="llm",
+        parents=[],
+        input_={"messages": ["hello"]},
+        output={"text": "hi"},
+        start=1_785_000_000.0,
+    )
+    record["metrics"].update({"prompt_tokens": 2300, **metrics})
+
+    [node] = flatten(sessions(json.dumps({"events": [record]}).encode())[0].nodes)
+
+    assert node.tokens is not None
+    assert node.tokens.input_tokens == 2300
+    assert node.tokens.cache_write_input_tokens == expected
 
 
 @pytest.mark.parametrize("value", [False, 0, 1, "", "parent", {}])

@@ -14,6 +14,7 @@
 """Tests for task use cases."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -21,32 +22,6 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from conftest import (
-    FakeImportRepository,
-    FakeJobRepository,
-    FakePluginRepository,
-    FakeTaskRepository,
-    JobAndTaskServices,
-    ReplayServices,
-    build_job_and_task_services,
-    build_replay_services,
-    build_task_actor,
-    build_worker_actor,
-    create_agent,
-    create_agent_task,
-    create_agent_version,
-    create_analysis_task,
-    create_blob,
-    create_evaluation_task,
-    create_import,
-    create_import_task,
-    create_job,
-    create_plugin,
-    create_replay,
-    create_secret,
-    create_session,
-    create_worker,
-)
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.job import JobKind, JobStatus
@@ -87,6 +62,32 @@ from kitaru.server.domain.task import (
     TaskUpdateRequiresStatus,
 )
 from kitaru.server.domain.worker import WorkerNotFound
+from kitaru_test_support import (
+    FakeImportRepository,
+    FakeJobRepository,
+    FakePluginRepository,
+    FakeTaskRepository,
+    JobAndTaskServices,
+    ReplayServices,
+    build_job_and_task_services,
+    build_replay_services,
+    build_task_actor,
+    build_worker_actor,
+    create_agent,
+    create_agent_task,
+    create_agent_version,
+    create_analysis_task,
+    create_blob,
+    create_evaluation_task,
+    create_import,
+    create_import_task,
+    create_job,
+    create_plugin,
+    create_replay,
+    create_secret,
+    create_session,
+    create_worker,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -593,6 +594,37 @@ async def test_heartbeat_stamps_owned_reported_tasks(
     assert cancel_ids == []
     stored = await services.tasks.get(task_id)
     assert stored.heartbeat_at is not None
+
+
+async def test_heartbeat_keeps_a_locked_owned_task_running(
+    services: JobAndTaskServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped heartbeat keeps a locked task running while missing tasks stop."""
+    job_id = await _pending_job(services)
+    await _claimable_agent_task(services, job_id)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    claimed = await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+    busy_id = claimed[0].task.id
+    missing_id = uuid.uuid4()
+
+    async def stamp_heartbeats(
+        task_ids: Sequence[uuid.UUID], worker_id: uuid.UUID, now: datetime
+    ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:
+        assert list(task_ids) == [busy_id, missing_id]
+        assert worker_id == worker.id
+        return {}, {busy_id}
+
+    monkeypatch.setattr(services.tasks, "stamp_heartbeats", stamp_heartbeats)
+
+    cancel_ids = await services.task_service.heartbeat_worker(
+        worker.id,
+        [busy_id, missing_id],
+        actor=build_worker_actor(ACTOR.account, worker.id),
+    )
+
+    assert cancel_ids == [missing_id]
 
 
 async def test_heartbeat_returns_cancel_requested_missing_and_reassigned(

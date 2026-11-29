@@ -424,7 +424,12 @@ class TestExtractedPublicApi:
 
     def test_root_module_is_kitaru(self, public_api: dict) -> None:
         assert public_api["name"] == "kitaru"
-        assert set(public_api["modules"]) == {"api_models", "client", "task"}
+        assert set(public_api["modules"]) == {
+            "api_models",
+            "client",
+            "json_pointer",
+            "task",
+        }
 
     def test_api_models_containers_publish_no_symbols(self, public_api: dict) -> None:
         api_models = public_api["modules"]["api_models"]
@@ -476,9 +481,21 @@ class TestExtractedPublicApi:
         client = public_api["modules"]["client"]
         assert "KitaruAPIClient" in client["classes"]
 
+        experiment_run = public_api["modules"]["api_models"]["modules"]["v1"][
+            "modules"
+        ]["experiment_run"]
+        for symbol in (
+            "EvaluationAggregateResponse",
+            "EvaluationStats",
+            "EvaluationValue",
+            "ReplayEvaluationValues",
+        ):
+            assert symbol in experiment_run["classes"]
+
         task = public_api["modules"]["task"]
         evaluator = task["modules"]["evaluator"]
         assert "EvaluationResult" in evaluator["classes"]
+        assert "EvaluationBaselineContext" in evaluator["classes"]
         assert "SessionView" in evaluator["classes"]
 
         importer = task["modules"]["importer"]

@@ -179,7 +179,7 @@ updates:
       default-days: 7
       semver-major-days: 14
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
     target-branch: develop
   # The plugins workspace (plugins/pyproject.toml, plugins/uv.lock) gets its own
   # block instead of joining the root block as `directories: ["/", "/plugins"]`.
@@ -277,6 +277,7 @@ updates:
           - langfuse
           - langsmith
           - logfire
+          - mlflow-tracing
         update-types:
           - minor
           - patch
@@ -312,6 +313,7 @@ updates:
           - langfuse
           - langsmith
           - logfire
+          - mlflow-tracing
         update-types:
           - minor
           - patch
@@ -325,7 +327,7 @@ updates:
       default-days: 7
       semver-major-days: 14
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
     target-branch: develop
   - package-ecosystem: npm
     directory: /docs
@@ -371,11 +373,17 @@ updates:
       # template).
       - dependency-name: "@takumi-rs/image-response"
         update-types: ["version-update:semver-major"]
+    # Keep the patch cooldown equal to the minor one for pnpm. Dependabot passes
+    # the minor cooldown to pnpm as `--config.minimum-release-age` when it
+    # applies a minor update, and pnpm then rejects every direct dependency
+    # younger than that, including a patch release this same run just applied
+    # under a shorter patch cooldown. The rejected update is dropped from the
+    # group PR and the job reports `unknown_error`.
     cooldown:
       default-days: 7
       semver-major-days: 14
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
     target-branch: develop
   # The root pnpm workspace: the TypeScript SDK and adapters published to npm
   # (packages/*) plus the three workspace examples. From `/`, Dependabot reads
@@ -417,7 +425,8 @@ updates:
       # users are told is unsupported. Treat that PR as the prompt for a
       # deliberate range extension like #1092, not something to merge as is.
       # Separate groups keep a Mastra range question from holding up an `ai`
-      # patch.
+      # patch. `@mastra/*` version updates are ignored below, so for Mastra
+      # that range extension always starts by hand.
       vercel-ai:
         patterns:
           - ai
@@ -426,8 +435,10 @@ updates:
           - minor
           - patch
 
-      # `zod` is declared only by the Mastra adapter and its example, where it
-      # defines the tool schemas Mastra validates.
+      # `zod` is declared only by the Mastra adapter, its test packages and its
+      # example, where it defines the tool schemas Mastra validates. The
+      # `@mastra/*` version updates this group would carry are ignored below;
+      # the pattern stays so they never land in the catch-all either.
       mastra:
         patterns:
           - "@mastra/*"
@@ -460,14 +471,46 @@ updates:
           - minor
           - patch
     ignore:
-      # Every package declares `engines.node` as `>=22.22.0 <23` and CI reads
-      # Node 22 from .node-version, so the Node type definitions must stay on
-      # 22.x. A newer major describes runtime APIs these packages cannot use.
+      # Every package supports Node 22, 24, and 26, but the release/build gate reads
+      # Node 22 from .node-version. Keep the Node type definitions on 22.x so
+      # package builds do not accidentally depend on APIs absent from Node 22.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # The Mastra memory replay factory accepts only the release sets in
+      # MEMORY_REPLAY_TESTED_VERSIONS (packages/mastra/src/memory-replay-versions.ts),
+      # and packages/mastra plus each packages/mastra-compat/<x.y> package pins
+      # one set so CI runs the full suite on it. Dependabot writes one version
+      # into every package.json that declares a dependency, and nothing here
+      # can scope an update to one workspace member: `ignore` takes only names
+      # and versions, `dependency-type` classifies a name across all members
+      # (the examples make `@mastra/core` a production dependency), and a
+      # second npm block inside this pnpm workspace fails as misconfigured. So
+      # any `@mastra/*` update would move every pin at once, as the cooldown-
+      # limited #1222 did when it moved `@mastra/core` from 1.71.0 down to 1.67.0.
+      #
+      # Each Mastra package is built against one core release (memory 1.31.0
+      # does not load on core 1.67.0), so all of `@mastra/*` moves by hand:
+      # validate a new release in a new compat package, add its row to the
+      # table, and bump the examples then. Listing every update type ignores
+      # version updates only; security updates still open, and CI fails them
+      # until their release set is tested.
+      - dependency-name: "@mastra/*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # TypeScript 7.0, the native Go compiler, ships without the JavaScript
+      # compiler API (`ts.factory`) that openapi-typescript uses to write
+      # packages/core/src/generated/openapi.ts, so `pnpm run generate` cannot
+      # run on it. Remove this entry once a 7.x release restores that API
+      # (planned for 7.1) and openapi-typescript supports it.
+      - dependency-name: typescript
+        versions: [">= 7"]
+    # The patch cooldown matches the minor one for the pnpm reason given on the
+    # /docs entry above.
     cooldown:
       default-days: 7
       semver-major-days: 14
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
     target-branch: develop

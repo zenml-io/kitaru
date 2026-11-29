@@ -2,11 +2,24 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-11-25
+
+- Import prompt-cache writes from `input_cache_write_tokens`, `cache_write_tokens`, or `cache_creation_input_tokens` usage details, or from the sum of `input_cache_creation`, `input_ephemeral_5m_input_tokens`, and `input_ephemeral_1h_input_tokens`, as `cache_write_input_tokens`.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
+## 0.5.0 - 2026-10-30
+
+- Use Langfuse Python SDK 5 and the observations API for direct imports and the importer-backed adapter. API access requires Langfuse Cloud or self-hosted Langfuse 4.59.0 or later; file-only parsing does not require the SDK.
+
+## 0.4.1 - 2026-10-08
+
+- Simplify internal event-type matching without changing import behavior.
+
+## 0.4.0 - 2026-09-21
+
 - Emit `reasoning_selectors` pointing at visible reasoning in node outputs instead of extracted `reasoning` text.
-
-### Release context
-
-- Requires the unreleased session node `reasoning_selectors` field in core from [PR #1078](https://github.com/zenml-io/kitaru/pull/1078). Replace `kitaru==0.26.0+dev` with the selected compatible published core version before releasing.
+- Stream API imports as complete session batches, stop fetching when `max_sessions` is reached, and fetch observations in ranges spanning multiple traces.
+- Identify imported nodes and their parents by external ID. Require Kitaru 0.27.0 or later for the new node contract and bounded streaming helper.
 
 ## 0.3.0 - 2026-09-10
 

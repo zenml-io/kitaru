@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
@@ -49,6 +50,7 @@ from kitaru.api_models.v1.tag import (
 )
 from kitaru.api_models.v1.task import TaskKind, TaskResponse, TaskStatus
 from kitaru.cli import receipts
+from kitaru.cli.filters import list_validation_error, parse_filter_option
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.references import (
     ParentKind,
@@ -65,21 +67,53 @@ from kitaru.cli.registration import (
     resolve_asset,
     resolve_evaluator_configs,
 )
-from kitaru.cli.session_selection import get_cohort_version
+from kitaru.cli.session_selection import get_cohort_version, parse_session_ids
 from kitaru.client.exceptions import APIError
+from kitaru.session_transcript import format_transcripts, read_transcripts
+
+_MIB_BYTES = 1024 * 1024
 
 
-def _read_payload(path: Path) -> bytes:
+def _read_payload(path: Path, *, max_size_bytes: int | None = None) -> bytes:
     """Read one regular local file without exposing its path in failures."""
-    if not path.is_file():
-        raise CLIError("invalid_arguments", "FILE must be an existing regular file.")
+    size = _check_payload_size(path, max_size_bytes)
     try:
-        return path.read_bytes()
+        if max_size_bytes is None:
+            return path.read_bytes()
+        with path.open("rb") as payload_file:
+            content = payload_file.read(size + 1)
     except OSError as error:
         reason = error.strerror or type(error).__name__
         raise CLIError(
             "invalid_arguments", f"FILE could not be read: {reason}."
         ) from None
+    if len(content) != size:
+        raise CLIError(
+            "invalid_arguments",
+            "FILE changed while being read. Retry with a stable file or split "
+            "the payload.",
+        )
+    return content
+
+
+def _check_payload_size(path: Path, max_size_bytes: int | None) -> int:
+    """Reject a local payload whose metadata exceeds an upload limit."""
+    if not path.is_file():
+        raise CLIError("invalid_arguments", "FILE must be an existing regular file.")
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        reason = error.strerror or type(error).__name__
+        raise CLIError(
+            "invalid_arguments", f"FILE could not be read: {reason}."
+        ) from None
+    if max_size_bytes is not None and size > max_size_bytes:
+        raise CLIError(
+            "invalid_arguments",
+            f"FILE exceeds the upload limit of {max_size_bytes} bytes. "
+            "Split the payload into smaller files and import each slice.",
+        )
+    return size
 
 
 _RELATIVE_DURATION = re.compile(r"(?P<amount>\d+)(?P<unit>[dhm])")
@@ -275,6 +309,9 @@ def _get_import_stats(
     return task, stats
 
 
+_MAX_ERROR_FAILURES = 5
+
+
 def _format_import_failure(failure: ImportFailure) -> str:
     """Render one import failure as a warning line."""
     item = f"line {failure.line}"
@@ -283,15 +320,64 @@ def _format_import_failure(failure: ImportFailure) -> str:
     return f"{item}: {failure.error}"
 
 
+def _build_import_failure_error(
+    job: JobResponse,
+    task: TaskResponse,
+    stats: ImportStats,
+    *,
+    receipt: dict[str, Any],
+    next_actions: list[str],
+    warnings: list[str],
+    all_failed: bool,
+) -> CLIError:
+    """Build a bounded remote failure error for rejected import record failures."""
+    if all_failed:
+        message = f"Import failed: all {stats.failed} item(s) failed to import."
+    else:
+        message = (
+            f"Import failed: {stats.failed} item(s) failed to import "
+            f"(created {stats.created}, skipped {stats.skipped})."
+        )
+    if stats.failures:
+        first_failure = receipts.truncate_diagnostic(
+            _format_import_failure(stats.failures[0])
+        )
+        if first_failure is not None:
+            message += f" First failure: {first_failure}"
+
+    bounded_failures = [
+        {
+            "line": failure.line,
+            "external_id": failure.external_id,
+            "error": receipts.truncate_diagnostic(failure.error) or "",
+        }
+        for failure in stats.failures[:_MAX_ERROR_FAILURES]
+    ]
+    details: dict[str, Any] = {
+        "job_id": str(job.id),
+        "task_id": str(task.id),
+        "stats": receipt["stats"],
+        "failures": bounded_failures,
+        "receipt": receipt,
+        "next_actions": next_actions,
+    }
+    if warnings:
+        details["warnings"] = warnings
+    return CLIError("remote_failed", message, details=details)
+
+
 def _terminal_import_result(
     job: JobResponse,
     tasks: list[TaskResponse],
     *,
     identity: dict[str, Any],
+    fail_on_failures: bool = False,
 ) -> CommandResult:
     """Validate an import task and map its settled outcome to a receipt."""
     task, stats = _get_import_stats(job, tasks)
+    follow_up = receipts.summarize_import_follow_up_tasks(tasks, identity=identity)
     task_action = receipts.get_task_filter_action("session", task.id)
+    next_actions = [task_action, *follow_up.next_actions]
     receipt: dict[str, Any] = {
         **identity,
         "operation": "session_import",
@@ -301,14 +387,22 @@ def _terminal_import_result(
     }
     if stats is not None:
         receipt["stats"] = stats.model_dump(mode="json")
+    if follow_up.analyzer_tasks:
+        receipt["analyzer_tasks"] = follow_up.analyzer_tasks
+    if follow_up.evaluator_summary is not None:
+        receipt["evaluator_summary"] = follow_up.evaluator_summary
+    if follow_up.evaluator_tasks:
+        receipt["evaluator_tasks"] = follow_up.evaluator_tasks
 
     if job.status in {JobStatus.FAILED, JobStatus.CANCELED}:
         error = receipts.terminal_job_error(job, receipt)
-        error.details["next_actions"] = [task_action]
+        error.details["next_actions"] = next_actions
+        if follow_up.warnings:
+            error.details["warnings"] = follow_up.warnings
         raise error
 
     assert stats is not None
-    warnings = []
+    warnings: list[str] = []
     if stats.failed:
         warnings.append(f"{stats.failed} item(s) failed to import.")
         warnings.extend(_format_import_failure(failure) for failure in stats.failures)
@@ -318,10 +412,25 @@ def _terminal_import_result(
         warnings.append(
             f"Import stopped after reaching the limit of {stats.created} session(s)."
         )
+    warnings.extend(follow_up.warnings)
+
+    all_failed = stats.created + stats.skipped == 0 and stats.failed > 0
+    if all_failed or (fail_on_failures and stats.failed > 0):
+        emit_event("terminal", receipt)
+        raise _build_import_failure_error(
+            job,
+            task,
+            stats,
+            receipt=receipt,
+            next_actions=next_actions,
+            warnings=follow_up.warnings,
+            all_failed=all_failed,
+        )
+
     return CommandResult(
         item=receipt,
         warnings=warnings,
-        next_actions=[task_action],
+        next_actions=next_actions,
         event="terminal",
     )
 
@@ -341,10 +450,12 @@ async def import_sessions(
     analyzer_params: Sequence[str] | None = None,
     analyzer_connections: Sequence[str] | None = None,
     media_type: str | None,
+    max_upload_mib: int | None = None,
     max_sessions: int | None = None,
     wait: bool,
     interval: float | None,
     timeout: float | None,
+    fail_on_failures: bool = False,
     join_on: str | None = None,
     since: str | None = None,
     until: str | None = None,
@@ -355,6 +466,11 @@ async def import_sessions(
 ) -> CommandResult:
     """Upload a local payload or an API selection, then create one import job."""
     tags = _normalize_import_tags(tags, wait=wait)
+    if fail_on_failures and not wait:
+        raise CLIError(
+            "invalid_arguments",
+            "--fail-on-failures requires --wait.",
+        )
     if evaluator_params and not evaluators:
         raise CLIError(
             "invalid_arguments",
@@ -422,12 +538,31 @@ async def import_sessions(
             "invalid_arguments",
             "--media-type requires FILE.",
         )
+    if path is None and max_upload_mib is not None:
+        raise CLIError("invalid_arguments", "--max-upload-mib requires FILE.")
     if path is None and api_query is None:
         raise CLIError(
             "invalid_arguments",
             "Provide FILE or one of --since, --until, --trace-id, --query.",
         )
-    content = _read_payload(path) if path is not None else None
+    if max_upload_mib is not None and max_upload_mib <= 0:
+        raise CLIError("invalid_arguments", "--max-upload-mib must be positive.")
+    max_upload_bytes = (
+        max_upload_mib * _MIB_BYTES if max_upload_mib is not None else None
+    )
+    if path is not None:
+        _check_payload_size(path, max_upload_bytes)
+        info = await client.info.get()
+        server_max_bytes = info.max_blob_size_bytes
+        if server_max_bytes is not None:
+            max_upload_bytes = (
+                min(max_upload_bytes, server_max_bytes)
+                if max_upload_bytes is not None
+                else server_max_bytes
+            )
+        content = _read_payload(path, max_size_bytes=max_upload_bytes)
+    else:
+        content = None
 
     importer_parent, importer_version = await get_plugin_version(
         client.importers, importer, "Importer"
@@ -469,11 +604,34 @@ async def import_sessions(
     blob_identity: dict[str, Any] | None = None
     if path is not None:
         assert content is not None
-        blob = await client.blobs.upload(
-            content,
-            media_type=media_type or "application/octet-stream",
-            filename=path.name,
-        )
+        try:
+            blob = await client.blobs.upload(
+                content,
+                media_type=media_type or "application/octet-stream",
+                filename=path.name,
+            )
+        except APIError as error:
+            if error.status_code != 413:
+                raise
+            raise CLIError(
+                "invalid_arguments",
+                error.detail
+                or "The server rejected the payload because it is too large.",
+                details={"status_code": error.status_code},
+                hint=(
+                    "Check the server upload limit and split the payload into "
+                    "smaller files."
+                ),
+            ) from error
+        except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError) as error:
+            raise CLIError(
+                "network_error",
+                "The upload connection closed unexpectedly; the payload may have "
+                "been rejected for size.",
+                retryable=True,
+                details={"error_type": type(error).__name__},
+                hint="Check the upload limit and split the payload into smaller files.",
+            ) from error
         blob_identity = _blob_metadata(blob)
         identity["blob"] = blob_identity
         source: ImportSource = BlobImportSource(blob_id=blob.id)
@@ -564,7 +722,12 @@ async def import_sessions(
         timeout=wait_settings[1],
         initial_job=job,
     )
-    result = _terminal_import_result(terminal_job, tasks, identity=identity)
+    result = _terminal_import_result(
+        terminal_job,
+        tasks,
+        identity=identity,
+        fail_on_failures=fail_on_failures,
+    )
     if tags:
         task, _ = _get_import_stats(terminal_job, tasks)
         try:
@@ -692,12 +855,53 @@ async def list_session_nodes(
     filter: str | None = None,
 ) -> CommandResult:
     """List one bounded server page of session nodes in index order."""
-    params = SessionNodeListParams.model_validate(
-        {
-            "size": size,
-            "cursor": cursor,
-            "include_payloads": include_payloads,
-            "filter": filter,
-        }
-    )
+    parsed_filter = parse_filter_option(filter) if filter is not None else None
+    try:
+        params = SessionNodeListParams.model_validate(
+            {
+                "size": size,
+                "cursor": cursor,
+                "include_payloads": include_payloads,
+                "filter": parsed_filter,
+            }
+        )
+    except ValidationError as error:
+        raise list_validation_error(error) from None
     return page_result(await client.sessions.list_nodes(session_id, params), size=size)
+
+
+async def read_sessions(
+    client: Any,
+    values: list[str],
+    *,
+    sessions_file: Path | None,
+    max_chars: int | None,
+    include_reasoning: bool,
+    node: int | None,
+) -> CommandResult:
+    """Render compact transcripts of explicitly selected sessions."""
+    if max_chars is not None and max_chars < 1:
+        raise CLIError("invalid_arguments", "--max-chars must be at least 1.")
+    try:
+        transcripts = await read_transcripts(
+            client.sessions,
+            parse_session_ids(values, sessions_file),
+            max_chars=max_chars,
+            include_reasoning=include_reasoning,
+            node_index=node,
+        )
+    except ValueError as error:
+        raise CLIError("invalid_arguments", str(error)) from None
+    next_actions = (
+        ["kitaru session read SESSION --node INDEX --full shows one node without cuts."]
+        if any(transcript.truncated for transcript in transcripts)
+        else []
+    )
+    return CommandResult(
+        items=[
+            transcript.model_dump(mode="json", exclude_none=True)
+            for transcript in transcripts
+        ],
+        next_actions=next_actions,
+        text=format_transcripts(transcripts),
+    )

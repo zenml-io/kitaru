@@ -19,14 +19,6 @@ from collections.abc import AsyncGenerator
 import httpx
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeApiKeyRepository,
-    FakeIdempotencyKeyRepository,
-    FakeTagRepository,
-    marked_idempotent_routes,
-)
 from kitaru.server.adapters.rest.dependencies import (
     _resolve_auth_context,
     get_agent_version_service,
@@ -51,14 +43,24 @@ from kitaru.server.domain.idempotency_key import (
     MAX_IDEMPOTENCY_KEY_LENGTH,
     MAX_IDEMPOTENCY_PATH_LENGTH,
 )
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeApiKeyRepository,
+    FakeIdempotencyKeyRepository,
+    FakeTagRepository,
+    marked_idempotent_routes,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 OTHER_ACCOUNT = Account(id=uuid.uuid4(), name="bob")
 
 EXPECTED_IDEMPOTENT_ROUTES = {
     ("POST", "/api/v1/sessions"),
+    ("POST", "/api/v1/sessions/ingest"),
     ("POST", "/api/v1/replays"),
     ("POST", "/api/v1/evaluations"),
+    ("POST", "/api/v1/analyses"),
     ("POST", "/api/v1/session-runs"),
     ("POST", "/api/v1/imports"),
     ("POST", "/api/v1/imports/{import_id}/analyze"),

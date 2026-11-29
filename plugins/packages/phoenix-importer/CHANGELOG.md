@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+## 0.5.0 - 2026-11-25
+
+- Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.
+- Import prompt-cache writes from `gen_ai.usage.details.cache_write_tokens` or `llm.token_count.prompt_details.cache_write` as `cache_write_input_tokens`.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
+## 0.4.0 - 2026-09-21
+
+- Stream API imports in ordered trace batches, fetch each batch with one Phoenix request, and stop fetching when `max_sessions` is reached.
+- Identify imported nodes and their parents by external ID. Require Kitaru 0.27.0 or later for the new node contract and bounded streaming helper.
+
 ## 0.3.0 - 2026-09-10
 
 - Require Kitaru 0.26.0 or later for the `api` and `adapter` extras. File-only parsing retains support for Kitaru 0.24.0 or later.

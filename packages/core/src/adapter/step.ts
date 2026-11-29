@@ -1,5 +1,6 @@
 import { toRecorderJson } from "../json.js";
 import type { JsonValue, SessionNodeCreateRequest } from "../types.js";
+import { isRecord } from "../validation.js";
 import { providerFamily } from "./provider.js";
 import type { AdapterRunState } from "./run-state.js";
 import { ROOT_NODE_EXTERNAL_ID } from "./run-state.js";
@@ -10,6 +11,7 @@ export interface NormalizedToolResult {
   error?: string;
   failed: boolean;
   output: JsonValue;
+  outputLossy?: boolean;
 }
 
 export interface NormalizedToolCall {
@@ -33,6 +35,7 @@ export interface NormalizedModelStep {
   model?: string;
   modelSettings?: Record<string, JsonValue>;
   outputs: JsonValue;
+  outputTextSelector?: string;
   provider?: string;
   reasoningSelectors?: string[];
   startedAt?: string;
@@ -53,10 +56,13 @@ export interface NormalizedModelStep {
 function toolCallAttributes(
   policyAttributes: Record<string, JsonValue>,
   inputsBounded: boolean,
+  outputsBounded: boolean,
 ): Record<string, JsonValue> {
-  return inputsBounded
-    ? { ...policyAttributes, inputs_bounded: true }
-    : policyAttributes;
+  return {
+    ...policyAttributes,
+    ...(inputsBounded ? { inputs_bounded: true } : {}),
+    ...(outputsBounded ? { outputs_bounded: true } : {}),
+  };
 }
 
 function policyAttributesFromLedger(
@@ -86,6 +92,9 @@ function toolNode(
     attributes: toolCallAttributes(
       policyAttributesFromLedger(ledgerEntry),
       call.inputsLossy === true || ledgerEntry?.inputsLossy === true,
+      call.result === undefined
+        ? ledgerEntry?.outputLossy === true
+        : call.result.outputLossy === true,
     ),
     ended_at: endedAt,
     error: failed
@@ -98,12 +107,29 @@ function toolNode(
     inputs: call.inputs,
     name: call.toolName,
     node_type: "tool_call",
-    outputs: call.result?.output ?? ledgerEntry?.output ?? null,
+    outputs:
+      call.result === undefined
+        ? (ledgerEntry?.output ?? null)
+        : call.result.output,
     parent_external_id: parentExternalId,
     started_at: call.startedAt ?? ledgerEntry?.startedAt,
     status: failed ? "failed" : "completed",
     tool_name: call.toolName,
   };
+}
+
+/**
+ * Point at the reply text of recorded model outputs that keep it under `text`.
+ *
+ * Size bounding can replace the whole outputs object, so the pointer is only
+ * returned when it resolves to a non-empty string in what is actually stored.
+ */
+export function replyTextSelector(outputs: JsonValue): string | undefined {
+  return isRecord(outputs) &&
+    typeof outputs.text === "string" &&
+    outputs.text.length > 0
+    ? "/text"
+    : undefined;
 }
 
 export async function recordNormalizedStep(
@@ -132,6 +158,7 @@ export async function recordNormalizedStep(
       name: "model_request",
       node_type: "llm_call",
       outputs: step.outputs,
+      output_text_selector: step.outputTextSelector ?? null,
       parent_external_id: ROOT_NODE_EXTERNAL_ID,
       model_provider:
         provider === undefined ? undefined : providerFamily(provider),
@@ -168,6 +195,7 @@ export async function flushFailedPolicyOutcomes(
         ? {}
         : { mocked: entry.mocked, policy: entry.policy },
       entry.inputsLossy === true,
+      entry.outputLossy === true,
     ),
     ended_at: endedAt,
     error: entry.error?.message ?? "Tool policy failed",

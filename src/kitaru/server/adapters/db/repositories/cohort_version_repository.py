@@ -149,7 +149,7 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
             .where(CohortVersionORM.id == cohort_version_id)
         )
         result = await self._session.execute(statement)
-        row = result.first()
+        row = result.one_or_none()
         if row is None:
             raise CohortVersionIdNotFound(cohort_version_id)
         return row[0]
@@ -175,6 +175,24 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
         if row is None:
             raise CohortVersionNotFound(cohort_id, version)
         return row.to_domain()
+
+    async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
+        """Find the highest-numbered surviving version of a cohort.
+
+        Args:
+            cohort_id: Id of the cohort.
+
+        Returns:
+            Highest-numbered stored version, or None when none remain.
+        """
+        statement = (
+            select(CohortVersionORM)
+            .where(CohortVersionORM.cohort_id == cohort_id)
+            .order_by(CohortVersionORM.version.desc())
+            .limit(1)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        return row.to_domain() if row is not None else None
 
     async def query(
         self, version_filter: CohortVersionFilter

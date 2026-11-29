@@ -5,6 +5,231 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.27.8] - 2026-11-25
+
+### Added
+
+- Added the `kitaru_session_view` MCP tool, which opens a session, or an investigation's sessions one by one, in an interactive trace viewer in hosts that support MCP Apps. Reviewers highlight text or click steps to save notes, answer the investigation's questions, and set verdicts; everything is saved as ordinary Kitaru annotations and verdicts. Besides the built-in `default` viewer, a custom viewer is one HTML file in `~/.config/kitaru/viewers` (or `--viewers-dir`, `KITARU_MCP_VIEWERS_DIR`), and the app-only `kitaru_viewer_read` and `kitaru_viewer_write` tools serve it. `python -m kitaru.mcp.viewer_preview` previews a viewer in a local stand-in for an MCP host, and the `kitaru-trace-viewer` skill builds a viewer from your own sessions.
+- Add `kitaru feedback`, which drafts a GitHub issue about a Kitaru bug and prints a prefilled link that you review and submit yourself. Nothing is sent automatically. When a command crashes or the server returns HTTP 500, the error hint now suggests it.
+- Add the `kitaru_feedback_draft` MCP tool. When a Kitaru tool fails or misleads an assistant, the assistant can write up the problem and a proposed fix, and the tool returns a prefilled GitHub issue link that you review and submit yourself. Nothing is sent automatically.
+- Added `last_user_activity` to `GET /api/v1/info`. It reports when a user last used the server, and the current time while a task is claimed or running. It is null when unknown or not recorded. Worker traffic (registration, token renewal, the startup lookup of a pre-registered worker, claim polling, and heartbeats) does not count.
+- Added `kitaru session analyze --agent AGENT --analyzer ANALYZER@VERSION`, which runs analyzers over any set of one agent's finished sessions selected by session IDs, `--tag`, `--cohort`, `--import-id`, `--started-after`, `--started-before`, or `--filter`. The server fixes the matching sessions when it creates the job, and caps one request at `KITARU_SERVER_ANALYSIS_SESSION_LIMIT` sessions (1,000 by default). The SDK and REST equivalents are `client.analyses.create(...)` and `POST /api/v1/analyses`.
+- Added an `analysis` operation to the `kitaru_workflow_start` MCP tool, so coding agents can run analyzers over existing sessions.
+
+### Changed
+
+- Bundle Kitaru UI `0.6.0`, including the Kaizen/Hashi redesign, MLflow trace provider, provider API key links, tinted evaluation verdict pills, raw node JSON inspector fill, and repository-or-traces onboarding.
+- The server now sends an analytics identify call when a user first finishes the onboarding survey, carrying their name, newsletter choice, framework, and trace provider. The email is included only when they opted in to the newsletter. Analytics stay off with `KITARU_SERVER_ANALYTICS_OPT_IN=false`.
+- Updated the default plugin catalog pins to `kitaru-post-import-insights==0.5.0`, `kitaru-braintrust-importer==0.5.0`, `kitaru-langfuse-importer==0.6.0`, `kitaru-logfire-importer==0.5.0`, `kitaru-langsmith-importer==0.5.0`, `kitaru-mlflow-importer==0.2.0`, and `kitaru-phoenix-importer==0.5.0`, delivering `cache_write_input_tokens` capture, resource insight cards, import-free session analysis, and Phoenix message rendering.
+- Coordinated companion plugin and TypeScript releases: `kitaru-claude-agent-sdk` `0.2.0`, `kitaru-elevenlabs-importer` `0.2.0`, `kitaru-langgraph` `0.4.0`, `kitaru-mastra-importer` `0.3.0`, `kitaru-openai-agents` `0.5.0`, `kitaru-pydantic-ai` `0.5.0`, and `@zenml-io/kitaru`, `@zenml-io/kitaru-mastra`, and `@zenml-io/kitaru-vercel-ai` `0.9.0`.
+
+### Fixed
+
+- Require `--allow-unchanged` when the CLI creates a cohort version without membership changes, while preserving intentional copies and existing Python client and REST behavior.
+- Resolve default cohort baselines and `@latest` to the highest surviving version after deletion without reusing version numbers.
+- Accept an agent registration spec's top-level `description` as shorthand for `parent.description`, with a clear error when both descriptions conflict.
+- Accept `tags` as an alias for the session filter's `tag` field and include linked tags in session responses; Python clients continue to accept responses from older servers without tags.
+- Accept `--limit` as an alias for `--size` on paginated list commands and clarify cursor pagination.
+- Made a replay result's baseline session ID and metadata available to Python and TypeScript evaluators through `SessionView.baseline`, keeping case labels separate from agent inputs and result metadata.
+- Fixed session ingestion reporting unrelated conflicts as duplicate sessions. Importer-backed adapters now preserve the server error, import jobs count refused sessions as failures, and duplicate detection remains compatible with older servers.
+- Fixed Phoenix-imported model calls showing raw message fields instead of readable prompts and replies, while preserving tool calls and visible reasoning.
+- Fixed `kitaru worker start` occasionally crashing with exit code 1 instead of draining when Ctrl-C or SIGTERM arrived while the worker was writing a lifecycle event.
+
+## [0.27.7] - 2026-11-10
+
+### Added
+
+- Added `cache_write_input_tokens` to session and session node token usage for input tokens written to the provider's prompt cache. Sessions sum it across nodes the same way as `cached_input_tokens`, and REST, the SDK, the CLI, and MCP return it.
+- Added `KITARU_SERVER_EPHEMERAL_WORKER__MODAL__REGION` to choose a region for Modal ephemeral workers, such as `eu` for Europe. Leaving it unset preserves Modal's default placement.
+- Added `kitaru session read` and the read-only `kitaru_session_read` MCP tool, which show whole sessions as compact transcripts (one line per step, each model call's new text only, errors kept whole, every cut marked with its size) so an agent can read many sessions without paging through raw node JSON.
+
+### Changed
+
+- Raised the default per-import timeout from 10 to 20 minutes, so large trace imports no longer fail partway through. Set `KITARU_SERVER_IMPORTER_TASK_TIMEOUT_SECONDS` to override it.
+- Store the blob registry rows for a node batch's offloaded payloads, and the tasks of an evaluation batch, with one database statement each instead of three per row. A 100-node batch with 200 payloads over the offload threshold drops from 609 statements to 12, and a 100-pair evaluation job from 309 to 12.
+
+### Fixed
+
+- Fixed installer workspace and custom environment detection, first-run shell PATH setup, `--no-modify-path` during uv bootstrap, and project upgrades on rerun. Failed skill replacements now preserve the previous entry in both `kitaru setup` and the legacy installer.
+- Fixed installer startup verification, missing option values, uv bootstrap paths, shell-profile failures, and interrupted legacy skill updates. Ordinary global upgrades now preserve Python and add-on packages, ambiguous projects receive package-manager guidance, and setup avoids adding a duplicate Codex skill copy.
+- Mark unfinished agent result sessions as failed when their running task fails, times out, is canceled, or is abandoned, preserving already finished sessions and recorded payloads.
+- Update replay and experiment examples to use `--baseline-evaluation-mode if_missing` and clarify the returns tutorial's evaluator and tool policies.
+- Explain pending imports, replays, and experiments when no compatible live worker claims their tasks, including analyzer tasks queued after import parsing. Show actionable worker-coverage warnings in CLI status and job waiting, and MCP job and experiment-run inspection.
+
+## [0.27.6] - 2026-11-04
+
+### Changed
+
+- Self-hosted installations must upgrade both the server and workers to receive the connection credential-isolation fix. Connections must contain all required credentials; partial connections no longer fall back to the worker's environment.
+
+### Security
+
+- A task that uses a connection no longer takes any of the plugin's connection keys from the worker's environment. Keys in the plugin's `connection_schema` that the connection does not set are removed from the task environment, so a credential the worker holds cannot run with a connection's values.
+
+## [0.27.5] - 2026-11-03
+
+### Added
+
+- Register the `kitaru/openai-session-findings` analyzer in the default plugin catalog. It reads imported sessions with OpenAI, verifies each problem it finds on every session with the Decisions API, and stores one insight per verified finding. It needs an OpenAI connection with Decisions API access and sends session content to OpenAI.
+
+### Changed
+
+- Document that LangGraph 1.2.19 and later no longer apply middleware trace policies to Kitaru's LangGraph callback, so middleware span nodes record the state each hook received.
+
+## [0.27.4] - 2026-11-02
+
+### Added
+
+- Added `kitaru insight create --insight-file PATH`, which reads one insight JSON object or an array of them from a UTF-8 file, so a whole batch can be created without passing each insight as a shell argument.
+- Add configured numeric rules to the built-in `tool-policy` evaluator for recorded tool inputs and outputs, including decimal comparisons, optional conditions on the same call, and inconclusive results when required evidence is unavailable.
+- `kitaru-claude-agent-sdk` now sets `output_text_selector` on model-call nodes whose turn has exactly one text block, so the dashboard and evaluators read Claude's reply text instead of the raw output JSON.
+- `kitaru-langgraph` now sets `output_text_selector` on model-call nodes that returned exactly one generation with text, pointing at LangChain's joined reply text.
+- `@zenml-io/kitaru-mastra` now sets `output_text_selector` on agent step and structured-output model-call nodes, and on processor classifier calls whose reply is a single text part.
+- `kitaru-openai-agents` now sets `output_text_selector` on model-call nodes whose response has exactly one output text or refusal part. Reply and reasoning selectors on strings that were shortened for recording now point at the kept text inside the truncation wrapper.
+- `@zenml-io/kitaru-vercel-ai` now sets `output_text_selector` on model-call nodes to the step's joined reply text. Adapter authors can set the same field through `NormalizedModelStep.outputTextSelector` and the new `replyTextSelector()` helper in `@zenml-io/kitaru/adapter`.
+
+### Changed
+
+- Bundle Kitaru UI `0.5.2`, including the companion frontend changes for insights without an import and unknown token totals.
+- Update the default post-import insights analyzers to `0.3.0` and built-in evaluators to `0.3.0`. Post-import analysis uses ordered bounded session fetching and faster payload profiling while preserving analysis order.
+
+### Fixed
+
+- Registration receipts refresh the parent after creating an agent or plugin version, and preserve a successful result with a warning if that refresh fails.
+- `kitaru status` resolves bundled dashboard URLs consistently with investigation review links.
+- Plain-text root help summarizes installed skills instead of dumping local discovery paths, and investigation create/update help explains the allowed name syntax.
+- Avoid uninformative post-import insight recommendations for uniform activity and single-model inventories, and keep unknown tool activity distinct from recorded zero counts.
+- Recognize an explicitly supported Google model-name alias pair in LLM signals and requested-model policies, preserve evidence for unresolved name differences, and leave their model-match verdict inconclusive instead of reporting a model failure.
+- A request whose rejected input holds an infinite or NaN number, such as `filter=Infinity` on a list endpoint or `1e999` in a JSON body, now gets HTTP 422 instead of HTTP 500.
+- Fixed failed session imports blocking later retries by committing each imported session and its initial nodes atomically.
+- The bundled sample sessions now select every thinking part of a model output as reasoning, instead of only the last one.
+- Preserve unknown or incomplete token usage in session totals instead of reporting zero, including historical sessions and replacements of recorded nodes.
+
+## [0.27.3] - 2026-10-30
+
+### Added
+
+- Added public experiment-run evaluation aggregates through the REST API, `client.experiment_runs.get_evaluation_aggregates(...)`, and `kitaru experiment run get RUN --aggregate`.
+- Added a PydanticAI adapter option to keep the caller's prompt and history while recording task inputs, with guidance for attaching benchmark grades after completion.
+
+### Changed
+
+- Update the Langfuse integration and quickstart trace generation to Python SDK 5 and the observations API. API access requires Langfuse Cloud or self-hosted Langfuse 4.59.0 or later; existing file exports remain supported.
+- Support `@mastra/core` 1.72 through 1.76 in the Mastra adapter, including recorded and replayed `Agent.stream()` calls, and accept the tested release sets core 1.72.0 with memory 1.33.0, core 1.73.0 with memory 1.34.0, core 1.74.0 with memory 1.35.0, core 1.75.0 with memory 1.36.0, and core 1.76.0 with memory 1.37.0 in the isolated memory replay factory.
+- Support `@mastra/core` 1.77 through 1.79 in the Mastra adapter, including recorded and replayed `Agent.stream()` calls, and accept the tested release sets core 1.77.0 with memory 1.37.1, core 1.78.0 with memory 1.38.0, and core 1.79.0 with memory 1.39.0 in the isolated memory replay factory.
+- Capture conflict-aware observational-memory writes and preserve generation retirement, write receipts, cursors, and database record semantics during isolated replay.
+- Close recordings promptly when an earlier turn left memory work running, while keeping the source Memory's background-work join available through its finalization deadline.
+- `kitaru-openai-agents` now supports the OpenAI Agents SDK 0.23 and 0.24 minor lines in addition to 0.19.3+.
+- `kitaru-pydantic-ai` now supports the PydanticAI 2.52 through 2.61 minor lines in addition to 2.14.1+.
+
+### Fixed
+
+- Corrected worker scope display and added live workers' scopes to `kitaru status`, with troubleshooting guidance for replays waiting on agent or evaluator workers.
+- `kitaru worker start --help` and the CLI schema now list `analyzer` as a valid `--claim` value.
+- Insights can now be filtered by `task_id`, so the `kitaru insight list --filter` command that `kitaru import analyze` suggests no longer fails with HTTP 422.
+- Corrected import documentation to describe deduplication per destination agent across agent versions, including the global-key behavior in Kitaru 0.23.0.
+- Mastra memory replay now matches a recorded observational-memory call even when the original turn crossed a minute or day boundary that the replay did not. Mastra only adds a date header or time label to the observer prompt when the day or minute changes, so these replays used to miss the recorded result and give the agent different memory than it had in the original run.
+- Mastra replays with buffered observational memory no longer diverge when the replay runs slower than production, for example under CI load. A recorded buffered observer or reflector result now stays held until the actor reaches the step where production received it, or until Mastra waits on the buffer round or the turn ends. Before, the result was released once production's call duration had passed.
+- The default post-import insights analyzers now count embedded tool requests when sessions have no separate tool nodes, distinguish literal correction markers from user corrections, and label model identifiers as recorded.
+- CLI JSON output and MCP tool results no longer mask averaged token counts (such as `input_tokens: 120.5` under a model-swap insight's `tokens_per_call`) as `"***"`. Credential fields are still masked.
+- Keep session cost unknown when any model call is unpriced, including across batches and node replacements, and repair previously stored incomplete totals during database upgrades.
+
+### Security
+
+- Updated locked OpenTelemetry API, SDK, and instrumentation packages to patch CVE-2026-114603.
+
+## [0.27.2] - 2026-10-08
+
+### Added
+
+- Add opt-in Mastra streamed replay with isolated native thread memory. `createMemoryReplayAgent()` from `@zenml-io/kitaru-mastra/memory` records starting working and observational memory, observation and reflection outputs including failed attempts, effective actor requests, controlled files, and memory changes. Replay reuses those recorded outputs, matched to calls by phase and input, without reading or writing production memory or, by default, calling the observer or reflector model; working-memory updates run live against the isolated replay store. Requires a tested Mastra core and memory pair, from core 1.67.0 with memory 1.30.0 through core 1.71.0 with memory 1.32.1 (the adapter docs list each pair and its `@mastra/pg` release), and a Kitaru server newer than 0.27.1; existing history-only recordings must be recorded again to use this path.
+- The Kitaru server tracks whether a recorded Mastra memory session can be replayed in its `mastra_replay_state` metadata (`pending`, `eligible`, or `ineligible` with a `mastra_replay_reason`). Replaying a pending, ineligible, or incomplete baseline returns HTTP 409 with a `mastra_replay_<reason>` code, and CLI and MCP error details include that reason and the baseline's `session_id`. An experiment run records each refused baseline as a failed replay and still runs the others. A pending session closed without a replay decision, such as a plain `failed` update after a recorder stopped mid-turn, is stored as `ineligible` with reason `abandoned` (failed) or `unfinalized` (completed).
+- Mastra memory replay coordinates every writer of a thread and resource through a `MastraExclusiveMemoryAccess` lease; deployments with more than one server writing to the same threads must supply a shared lease backend that expires leases of dead holders. Only overlapping turns become ineligible; a reply that starts while the previous turn's buffered observational-memory work is still running leaves that previous turn eligible when the backend supports the optional `markFinalizing()` lease method, and the reply is ineligible with `earlier_turn_finalizing`, as is each further reply that starts while the previous reply's memory work is still running. A `markUnsafeWrite()` marker lasts until the application calls `resetAfterQuiescence()`.
+- Mastra memory replay `files` can be a function that returns the attachment URLs for each call. URLs in file and image parts of the input and thread history need no declaration: with a `resolveFile`, Kitaru captures each one when a processor resolves it, so `files` is optional for a processor that resolves attachments through `resolveFile`, a turn that sends a new attachment URL stays eligible with `files: []`, and older attachments the processor never reads cost no downloads. A message attachment that Mastra does not send to the model, because the message also holds a file part, does not make a turn ineligible. A turn whose input or history URL reaches the model as a URL instead of bytes is ineligible with `file_url_sent_to_model`. A turn whose processor downloads an input or history URL with its own client instead of `resolveFile` is ineligible with `file_url_undeclared`. Recorded Mastra input, thread history, and evidence never keep URL credentials: an input attachment that Kitaru captured is recorded as a `kitaru-file://` reference, and every other URL keeps its text with its credentials (download tokens, signatures, API keys, userinfo) replaced by `REDACTED`.
+- A Mastra memory replay baseline turn does not wait on a slow or unresponsive Kitaru server. Evidence uploads run in the background in order; the turn waits at most `sessionSetupWaitMs` (default 2 seconds) for its session and `fileCaptureWaitMs` (default 10 seconds) for declared files, then answers natively and records why it is not replayable. A native fallback reuses the file downloads Kitaru already started instead of fetching the URLs again.
+- Mastra memory replay sends the model the same request production sent, even when the recorded input was stored in PostgreSQL `jsonb`, which re-sorts object keys, and even when the replay runs days after the baseline. Replay restores the recorded key order and evaluates observational-memory date labels and `activateAfterIdle` at the recorded turn time.
+- A Mastra memory replay baseline whose native answer succeeded but whose recording cannot be replayed is stored as a `completed` session with its answer, marked `ineligible` with a specific `mastra_replay_reason` such as `replay_input_too_large`, `credential_key_unsupported`, `om_config_unsupported`, `memory_lease_conflict`, `om_tape_incomplete`, or `server_rejected_finalization`. `onRecordingError` receives the same code as `reason`, including for turns that ran natively because recording could not be set up (`stage: "setup"`). Failed provider calls keep their HTTP status and its category, such as `HTTP 429: rate limited`, but not the provider's message, which can echo request content and credentials, and each failed call is recorded as one model node.
+- Mastra memory replay stores each captured file once as a content-addressed Kitaru blob after the native answer, instead of inlining base64 bytes in the replay input, so attachments no longer count against the 16 MiB replay input limit. One file may use the whole 16 MiB per-turn file limit. A process that already stored a file does not upload it again on later turns, replay tasks are granted read access to the blobs their replay input names, and the server checks that each named blob holds the recorded length and hash before marking a turn eligible. Inline attachment content in thread history that matches a captured file is replaced by its reference before Kitaru copies or size-checks the history, so it neither counts toward the 16 MiB replay input limit nor slows the start of the turn. A turn whose files cannot be stored is ineligible with `file_store_failed`, and a replay of a turn whose file blob was deleted is refused with `mastra_replay_file_missing`. Replay inputs recorded with inline file bytes still replay. When a processor writes a captured file's bytes into a message and Mastra saves them in thread history, later replay inputs, memory-change evidence and model-request evidence name the file by its reference instead of repeating the bytes, and replay writes the exact bytes back into the restored history.
+- A Mastra memory replay whose actor takes a step production never took, so that observational memory needs a blocking observation or reflection with no recorded output, fails as diverged by default. The failed replay records an `om_unanswered_call` span naming that call, and closes its session before its stream ends. Set `missingObservationalMemoryResults: "live"` on `createMemoryReplayAgent()` to call the observer or reflector model for those calls only; each live call is recorded as an `llm_call` node and the replay session reports `mastra_om_live_calls` in its metadata.
+- Mastra memory replay records application data as it is by default, whatever its keys are called: tool arguments and results, messages, working and observational memory, the captured request context, configuration, and model-request and memory-change evidence. This keeps a turn with a field such as an opaque `resultToken` handle replayable, but it also means a real `apiKey` or `client_secret` that an application puts in those places is stored in Kitaru. Kitaru always keeps `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `headers`, and `abortSignal` keys and Mastra's authentication token out of recordings and marks such a turn `credential_key_unsupported`, redacts credentials in URLs, and never stores a provider's error message. To mask other keys, pass `isSecretKey(key)` to `createMemoryReplayAgent()`: `isSecretKey: isCredentialKeyName`, exported from `@zenml-io/kitaru-mastra/memory`, treats names such as `token`, `password`, or `accessToken` as credentials, and `nonSecretKeys` lists keys that always record as they are. The history-only `KitaruAgent` and the other TypeScript adapters still redact credential-looking keys by name.
+- Added MCP documentation search and exact dashboard links for session, experiment-run, and investigation results.
+- Added the `kitaru_failure_matrix` MCP tool, which shows where a group of sessions first goes wrong as a transition failure matrix (last step that went right against first step that went wrong). Hosts that support MCP Apps render it as an interactive heatmap with per-cell session drill-down and before/after comparison; other hosts get a text summary.
+- Added the built-in `kitaru/mlflow` importer, which imports MLflow trace exports and fetches traces from an MLflow tracking server through an MLflow connection.
+- Added the separately packaged ElevenLabs conversation importer, with JSON export and API fetching support for transcripts, tool calls and results, interruptions, usage metadata, and authenticated recording references.
+- Added per-turn Mastra processor decision recording with classifier model evidence and opt-in pinned replay through `model_params.mastraProcessorDecisions`.
+
+### Changed
+
+- The Mastra memory replay factory (`createMemoryReplayAgent()`) accepts every Mastra release set its full test suite passes on, instead of only `@mastra/core` 1.67.0 with `@mastra/memory` 1.30.0: core 1.67.0 through 1.71.0, each with the `@mastra/memory` release built against it (1.30.0, 1.31.0, 1.31.0, 1.32.0, 1.32.1). Install core and memory from the same row of the table in the adapter docs, which also names the tested `@mastra/pg` release for each. Any other combination, including a supported core with another row's memory, still fails closed with `version_mismatch`, and the error now lists the supported pairs. The adapter's `@mastra/memory` peer range lists the same releases.
+- Support `@mastra/core` 1.68 through 1.71 in the Mastra adapter, including recorded and replayed `Agent.stream()` calls, and develop and test against `@mastra/core` 1.71.0.
+- Add Node 24 support to the TypeScript packages and examples.
+- `kitaru-pydantic-ai` now supports the PydanticAI 2.47 through 2.51 minor lines in addition to 2.14.1+, and the plugin workspace lockfile resolves `pydantic-ai-slim` 2.49.0.
+
+### Fixed
+
+- The history-only Mastra `KitaruAgent` and the Vercel AI adapter now treat compound credential key names such as `access_token`, `clientSecret`, `refresh_token`, or `x-api-key`, and such names followed by a format word such as `secret_value` or `privateKeyPem`, like `token` or `password`: recorded tool and model evidence redacts their values. A Mastra memory replay agent created with `isSecretKey: isCredentialKeyName` marks a turn that holds one anywhere in its recorded data ineligible with `credential_key_unsupported`. Plural counters such as `max_tokens` and pagination names such as `pageToken` stay unchanged.
+- Recorded provider metadata from the TypeScript adapters now hides values under `headers`, `abortSignal`, and the other transport keys, not only under credential-named keys.
+- The Mastra memory replay agent no longer stores a provider's error message: the `error` part Mastra saves on a failed turn's assistant message is recorded with its message replaced by `[redacted]`, in memory-change evidence and in later turns' replay input.
+- A Mastra memory replay (`createMemoryReplayAgent()`) no longer observes at a step where production did not. With a slow production observer, the instant replay used to start extra buffering rounds while the recorded round would still have been running. Each extra round split later steps into more stored messages and raised OM's pending token count, so a turn that ended just under `messageTokens` crossed it only in replay and the actor's last prompt differed. Baselines now record how many actor steps had started when each OM output arrived and how long the call took, and replay returns a matching buffered output at that step, or after that duration at the latest. Baselines recorded earlier replay as before.
+- A failed agent task or replay whose process exits without writing a result now reports its result session's status and error, instead of a generic "exited successfully without writing a result" message. A task token may now list the sessions its own task produced.
+- MCP `kitaru_activity_read` job pages, `kind: "job"` and `kind: "experiment_run_jobs"`, no longer fail to validate the job objects the SDK returns.
+- Record model, provider, token usage, and estimated cost on `kitaru-openai-agents` and `kitaru-langgraph` model-call nodes, so their sessions no longer report a zero cost. OpenAI reasoning items now appear as reasoning on their model-call node instead of as `unsupported_openai_item` spans.
+- `kitaru connections create` now prompts with a hidden input for optional secret fields (such as `SecretStr | None`) in a connection schema and stores their values as secrets instead of plain environment values.
+- The CLI no longer reports internal `ValueError`s as `invalid_arguments`; only parser and validation failures use that error kind, and an unexpected `ValueError` now surfaces as `internal_error` with exit code 1.
+- Preserve LangGraph middleware span names and document when upstream trace policies omit their recorded inputs.
+- `kitaru_session_import` now returns a valid receipt for provider-API import sources instead of `internal_error` after the import was created.
+- Check session payload sizes before reading and uploading them, and explain server rejections with guidance to check the upload limit or split the payload.
+- Allowed SQLAlchemy 2.1 for server installations while excluding the broken 2.1.0 source distribution.
+- Fixed worker tasks, including replays with the built-in evaluators, failing before the agent ran on uv 0.8.4 through 0.9.16. The worker now passes an absolute timestamp to `--exclude-newer-package` instead of the relative `0 days` duration, which uv only understands from 0.9.17.
+- `kitaru doctor` now reports the installed uv version and warns when it is older than 0.8.4, which is too old for worker tasks to install newly released Kitaru plugins in a project with an `exclude-newer` cutoff.
+- The Python SDK, the CLI, and the control plane login now honor the `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables.
+
+## [0.27.1] - 2026-09-23
+
+### Added
+
+- Added native Mastra stream replay with model and tool-policy overrides, plus configurable bounded tool recording for history replay.
+
+### Fixed
+
+- Reject explicitly incomplete recorded tool arguments and results during history replay instead of returning truncated data.
+- Fixed worker tasks failing to install newly released, version-pinned Kitaru plugins when the worker runs from a project with an `exclude-newer` cutoff.
+
+## [0.27.0] - 2026-09-21
+
+### Added
+
+- Evaluators accept an optional `provider` and `connection_schema`. Evaluation tasks receive the env and secret values of the provider's default connection when one exists.
+- Add explicit whole-transcript Mastra evaluation to the adaptive conversation example, with independent judge settings and a generated baseline/rerun validation command.
+- Jobs that no worker claims within `KITARU_SERVER_JOB_PENDING_TIMEOUT_SECONDS` (default 3600) are canceled by the background sweep with the error "Job was not claimed within N seconds".
+- Added a bounded adaptive Mastra conversation example with one transcript session per worker run, isolated conversation history, and Python evaluation.
+- Run TypeScript evaluation code and native Mastra scorers as versioned Kitaru evaluators through a Python wrapper and a SHA-256-pinned Node artifact, with explicit recorded-input mapping and validated evaluation results.
+- Added native-typed Mastra 1.67.x `Agent.stream()` recording with completed model and local-tool steps, final output persistence, bounded recording-error reporting, and fail-closed replay and unsupported-mode preflight.
+- Added Podman support for CLI-managed local deployments created with `kitaru login --local`.
+- Added typed Python SDK helpers for registering agents and agent versions.
+- Added the `kitaru-typesafe-evaluator` package: judge recorded sessions with TypeSafe's jev model using your own yes/no, choice, and score questions, stored as one evaluation result per question.
+
+### Changed
+
+- Changed API imports to create sessions while traces are still being fetched. Each session is ingested as soon as its traces arrive, and `--max-sessions` stops fetching instead of only stopping ingestion.
+- Session nodes are identified by `external_id` instead of a numeric position. Parents are referenced by `parent_external_id`, and any other relation by `links`, each naming a target `external_id` and a `kind`. `index`, `parent_index`, `secondary_parent_indexes`, `parent_id`, and `secondary_parent_ids` are gone from requests and responses. Build the node tree from `external_id` and `parent_external_id`. A custom importer sets `external_id` on every `ImportedNode` and names its parent by `parent_external_id`. The `index` fields remain only in the Kitaru JSONL file format. Nodes are listed by start time, then insertion, and a parent may arrive after its children.
+- An import whose source yields one session twice now adds the second batch of nodes to the session it created for the first, reported as `skipped`. A node is replaced when its external id already exists and added when it doesn't.
+- Analysis tasks that do not run because an import has fewer eligible sessions than the analyzer minimum now report the `skipped` task status instead of `completed`.
+- The TypeScript packages now support Node `>=22.22.0 <23 || >=26 <27`; the Mastra adapter is now developed and tested against `@mastra/core` 1.67.0, with its peer range widened from `>=1.51.0 <1.65.0` to `>=1.51.0 <1.68.0`.
+- `kitaru-pydantic-ai` now supports the PydanticAI 2.41 through 2.43 minor lines in addition to 2.14.1+, and the plugin workspace lockfile resolves `pydantic-ai-slim` 2.42.0.
+- `kitaru-pydantic-ai` now supports the PydanticAI 2.44 through 2.46 minor lines in addition to 2.14.1+, and the plugin workspace lockfile resolves `pydantic-ai-slim` 2.44.0.
+- Session nodes now carry `reasoning_selectors`, a list of RFC 6901 JSON Pointers into the node outputs, instead of the `reasoning` text field. Upgrading permanently deletes all previously recorded reasoning text: the database migration drops the `reasoning` column and its offloaded blobs without migrating the text into node outputs, and the downgrade path restores the column empty. Back up the database before upgrading if you need that text. Reasoning recorded or imported after the upgrade lives in node outputs and is addressed by the selectors.
+
+### Fixed
+
+- Fixed CLI error messages for mistyped hyphen-leading arguments such as `kitaru agent get -xo`, which blamed the global `-o` flag instead of naming the unknown option. The `cli` extra now requires `cyclopts>=4.25.1`.
+- Fixed the Helm chart icon and README image to use the live shared ZenML and Kitaru mark.
+- Fixed LangGraph capture so enum values consume their field byte budget once.
+
+### Security
+
+- The quickstart example's frozen lockfile now installs `httpx2` 2.12.0 and `httpcore2` 2.12.0, which fix unbounded memory use when decompressing streamed HTTP responses ([GHSA-8xx6-hgc6-gc2m](https://github.com/advisories/GHSA-8xx6-hgc6-gc2m)) and two moderate `httpx2` advisories.
+
 ## [0.26.0] - 2026-09-10
 
 ### Added

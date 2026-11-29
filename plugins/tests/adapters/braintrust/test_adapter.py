@@ -17,7 +17,9 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
+import braintrust
 import pytest
+from braintrust.test_helpers import init_test_logger
 
 from kitaru import importer_adapter
 from kitaru.api_models.v1.session import (
@@ -25,7 +27,7 @@ from kitaru.api_models.v1.session import (
     SessionOrigin,
     SessionStatus,
 )
-from kitaru.api_models.v1.session_node import NodeType, SessionNodeBatchRequest
+from kitaru.api_models.v1.session_node import NodeType, SessionIngestRequest
 from kitaru.task.importer import ImportedSession
 from kitaru_braintrust_importer.adapter import BraintrustAdapter
 from kitaru_braintrust_importer.importer import parse
@@ -39,17 +41,15 @@ class _FakeSessionsResource:
     def __init__(self) -> None:
         self.session_id = uuid.uuid4()
         self.created: list[SessionCreateRequest] = []
-        self.batches: list[SessionNodeBatchRequest] = []
+        self.ingested: list[SessionIngestRequest] = []
 
     async def create(self, request: SessionCreateRequest) -> Any:
         self.created.append(request)
         return SimpleNamespace(id=self.session_id)
 
-    async def ingest_nodes(
-        self, session_id: uuid.UUID, batch: SessionNodeBatchRequest
-    ) -> list[Any]:
-        self.batches.append(batch)
-        return []
+    async def ingest(self, request: SessionIngestRequest) -> Any:
+        self.ingested.append(request)
+        return SimpleNamespace(id=self.session_id)
 
 
 class _FakeClient:
@@ -98,15 +98,15 @@ def test_run_imports_the_braintrust_trace_around_the_function(
     ]
     root_span_id = fake_braintrust.spans[0].root_span_id
     assert fake_braintrust.requested == [root_span_id, root_span_id]
-    assert len(client.sessions.created) == 1
-    request = client.sessions.created[0]
+    assert client.sessions.created == []
+    assert len(client.sessions.ingested) == 1
+    request = client.sessions.ingested[0].session
     assert request.agent_id is None
     assert request.origin == SessionOrigin.RECORDED
     assert request.status == SessionStatus.COMPLETED
     assert request.external_id == f"project-1:{root_span_id}"
     assert request.imported_from == "braintrust"
-    assert len(client.sessions.batches) == 1
-    nodes = client.sessions.batches[0].nodes
+    nodes = client.sessions.ingested[0].nodes
     assert [node.name for node in nodes] == [root_span_id, "span-llm"]
     assert nodes[0].parent_external_id is None
     assert nodes[1].parent_external_id == nodes[0].external_id
@@ -125,6 +125,48 @@ def test_trace_requires_an_active_braintrust_logger(
 
     assert "func" not in fake_braintrust.events
     assert client.sessions.created == []
+    assert client.sessions.ingested == []
+
+
+@pytest.fixture
+def real_braintrust_sdk(
+    with_memory_logger: Any, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Keep the real SDK in the adapter, logging to memory offline."""
+    # init_test_logger overwrites this module global without restoring it.
+    monkeypatch.setattr(
+        braintrust.logger,
+        "_compute_logger_metadata",
+        braintrust.logger._compute_logger_metadata,
+    )
+    return with_memory_logger
+
+
+def test_real_sdk_reports_no_active_logger(real_braintrust_sdk: Any) -> None:
+    """Reject a trace when the real SDK returns its no-op span."""
+    with (
+        pytest.raises(RuntimeError, match="No active Braintrust logger"),
+        BraintrustAdapter().open_trace(),
+    ):
+        pass
+
+
+async def test_real_sdk_span_is_traced_flushed_and_polled(
+    real_braintrust_sdk: Any, fake_braintrust_api: FakeBraintrust
+) -> None:
+    """Open, flush, and resolve the project through the real SDK."""
+    init_test_logger(fake_braintrust_api.project_id)
+    adapter = BraintrustAdapter()
+    fake_braintrust_api.rows_builders = [build_complete_rows, build_complete_rows]
+
+    with adapter.open_trace() as root_span_id:
+        pass
+    await adapter.wait_until_complete(root_span_id)
+
+    logged = real_braintrust_sdk.pop()
+    assert [row["root_span_id"] for row in logged] == [root_span_id]
+    assert logged[0]["span_attributes"]["name"] == "kitaru-run"
+    assert fake_braintrust_api.requested == [root_span_id, root_span_id]
 
 
 async def test_wait_polls_until_the_root_span_has_ended(

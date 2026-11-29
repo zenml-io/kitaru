@@ -7,7 +7,7 @@ icon: file-import
 
 Kitaru importers convert exported trace data into session graphs. Provider importers decode source records, join related traces into sessions, order turns, reconstruct node relationships, and project common fields for the UI while preserving source inputs and outputs.
 
-Use a provider importer for Langfuse, LangSmith, Braintrust, Logfire, or Arize Phoenix data. For Mastra full trace exports, follow the registration and import workflow in the [Mastra guide](../adapters/mastra.md); that importer is not a server default. Use the `kitaru-jsonl` importer when your producer already emits the Kitaru session and node contract.
+Use a provider importer for Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, or MLflow data. For Mastra full trace exports, follow the registration and import workflow in the [Mastra guide](../adapters/mastra.md); that importer is not a server default. Use the `kitaru-jsonl` importer when your producer already emits the Kitaru session and node contract.
 
 ## The portable session contract
 
@@ -21,7 +21,7 @@ Each imported session contains session fields and a list of nodes. A session is 
 | `outputs` | any JSON value | Final session output. |
 | `error` | string or null | Failure message. |
 | `started_at`, `ended_at` | ISO 8601 timestamp or null | Session time range. |
-| `external_id` | string | Stable identity in the source system. Kitaru uses it with `imported_from` for deduplication. |
+| `external_id` | string | Stable identity in the source system. Kitaru uses it with `imported_from` for deduplication per destination logical agent. |
 | `metadata` | JSON object | Source identity, normalization warnings, and user metadata. |
 | `imported_from` | string or null | Source importer. Kitaru sets this from the selected importer rather than the JSONL record. |
 | `framework` | string or null | Agent framework when the trace identifies one, such as `pydantic-ai` or `langgraph`. |
@@ -46,7 +46,7 @@ Each node uses the fields below. Optional fields can be omitted or set to null.
 | `reasoning_selectors` | string array | RFC 6901 JSON Pointers selecting visible reasoning strings inside `outputs`. |
 | `inputs`, `outputs` | any JSON value | Complete source payloads. Importers preserve message history, tool arguments, multimodal parts, and provider-specific content here. |
 | `requested_model`, `model`, `model_provider` | string or null | Requested model, served model, and model provider. |
-| `tokens` | object or null | Input, output, cached input, and reasoning token counts when reported. |
+| `tokens` | object or null | Input, output, cached input, cache write input, and reasoning token counts when reported. |
 | `cost` | decimal or null | Recorded or estimated call cost. |
 | `model_params` | object or null | Model request parameters. |
 | `tool_name`, `subagent_id` | string or null | Tool or subagent identity for the matching node type. |
@@ -94,7 +94,7 @@ The formatted object below represents one JSONL record. Serialize it onto one li
       "outputs": [{"role": "assistant", "content": "Delft is rainy and 18 C."}, {"role": "reasoning", "content": "The weather tool reports rain and a temperature of 18 C."}],
       "model": "claude-haiku-4-5-20251001",
       "model_provider": "anthropic",
-      "tokens": {"input_tokens": 24, "output_tokens": 11, "cached_input_tokens": 0, "reasoning_tokens": 0},
+      "tokens": {"input_tokens": 24, "output_tokens": 11, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "reasoning_tokens": 0},
       "attributes": {},
       "metadata": {}
     }
@@ -133,7 +133,7 @@ kitaru session import sessions.jsonl \
   --wait
 ```
 
-The command prints the created import id and the job running it. One evaluator task runs per imported session and evaluator, and one analyzer task runs per analyzer over every session the import created, so a failed evaluator or analyzer marks the job failed while the import itself still records how many sessions it created.
+The command prints the created import id and the job running it. With `--wait`, the receipt also summarizes every follow-up analyzer and evaluator task on the job (including skip reasons, insight or evaluation counts, and warnings when an analyzer is skipped, fails, or produces zero insights). If every record fails to import (`created + skipped == 0` and `failed > 0`), `--wait` exits non-zero; pass `--fail-on-failures` with `--wait` to also exit non-zero when any individual record fails. One evaluator task runs per imported session and evaluator, and one analyzer task runs per analyzer over every session the import created, so a failed evaluator or analyzer marks the job failed while the import itself still records how many sessions it created.
 
 ## Join provider traces into sessions
 
@@ -170,7 +170,7 @@ The selected value must be a non-empty string, number, or boolean. A missing, co
 The CLI validates `--join-on` and adds it to the importer parameter object, resolves each `--evaluator` plus any matching `--evaluator-connection` into an entry of the `evaluators` list, and resolves each `--analyzer` plus any matching `--analyzer-connection` into an entry of the `analyzers` list. SDK callers pass the same `join_on` parameter, evaluator configs, and analyzer configs directly:
 
 ```python
-from kitaru.api_models.v1.imports import ImportCreateRequest
+from kitaru.api_models.v1.imports import BlobImportSource, ImportCreateRequest
 from kitaru.api_models.v1.plugin import AnalyzerConfig, EvaluatorConfig
 
 created_import = await client.imports.create(
@@ -179,7 +179,7 @@ created_import = await client.imports.create(
         version=1,
         agent_id=agent_id,
         agent_version_id=agent_version_id,
-        payload_blob_id=blob_id,
+        source=BlobImportSource(blob_id=blob_id),
         params={"join_on": "/metadata/customer/case_id"},
         evaluators=[
             EvaluatorConfig(
@@ -205,7 +205,10 @@ The REST request uses the same structure:
   "version": 1,
   "agent_id": "00000000-0000-0000-0000-000000000000",
   "agent_version_id": "00000000-0000-0000-0000-000000000001",
-  "payload_blob_id": "00000000-0000-0000-0000-000000000002",
+  "source": {
+    "type": "blob",
+    "blob_id": "00000000-0000-0000-0000-000000000002"
+  },
   "params": {"join_on": "/metadata/customer/case_id"},
   "evaluators": [{"evaluator": "accuracy", "params": {"threshold": 0.8}}],
   "analyzers": [
@@ -248,7 +251,41 @@ Framework detection only sets `framework` when trace metadata identifies one sup
 
 ## Inspect failures
 
-The import job result reports created, skipped, and failed counts plus a bounded failure sample. The same counts land in the `stats` field of the import once parsing completes, and a parse failure lands in its `error` field. `stats` records the parse outcome on its own, so an import whose evaluators or analyzers fail keeps its counts while the job reports the failed task. Every session created by an import carries the `import_id` it came from. Reimporting the same `(imported_from, external_id)` pair skips the duplicate.
+The import job result reports created, skipped, and failed counts plus a bounded failure sample. The same counts land in the `stats` field of the import once parsing completes, and a parse failure lands in its `error` field. `stats` records the parse outcome on its own, so an import whose evaluators or analyzers fail keeps its counts while the job reports the failed task. Every session created by an import carries the `import_id` it came from.
+
+### Identity and deduplication
+
+In Kitaru 0.24.0 and later, imported sessions are unique on `(imported_from, external_id, agent_id)`: the importer's registered provider, the source session ID, and the destination logical agent. With a stable nonempty provider and source ID:
+
+| Import destination | Result when reimporting an existing source identity |
+|---|---|
+| Same agent and version | Skip the existing session. |
+| Same agent, another version | Still skip; agent version is not part of the key. |
+| Different logical agent | Create a separate session with the same source identity. |
+
+A session skipped because it already existed before this import is not refreshed with changed content or new nodes. Changing the owner, importer version, or content does not create another copy under the same key. Imports without a provider are not reliably deduplicated because the stored key contains a null value.
+
+For direct SDK ingestion, `kitaru.task.importer.ingest_session` returns `None` only when that source identity already exists under the destination agent. Other conflicts, such as a session that no longer accepts nodes, raise `APIError` instead of reporting a duplicate skip. For native recording and importer-backed adapters, follow the [session-writing recipe](../adapters/custom.md).
+
+Kitaru 0.23.0 used the global `(imported_from, external_id)` key, so the same source identity could also collide across different agents. Check the destination server's version, rather than only the local SDK version. For other older versions or an unknown server version, verify the applicable contract before relying on duplicate skips or using a different agent to create a copy.
+
+### Replacing imported sessions
+
+Because re-importing skips sessions whose `(imported_from, external_id, agent_id)` identity is already stored, fixing an importer bug or correcting source identity requires deleting the earlier sessions before importing again. Every session created by an import records its `import_id`, so you can delete the batch by `import_id` and re-run the import:
+
+```bash
+kitaru session delete \
+  --filter '{"field":"import_id","op":"eq","value":"<import-id>"}' \
+  --force
+
+kitaru session import sessions.jsonl \
+  --importer kitaru/kitaru-jsonl@latest \
+  --agent customer-service@latest \
+  --media-type application/x-ndjson \
+  --wait
+```
+
+Deletion returns a 409 conflict naming the blocking resource when a session is still referenced by a cohort version, an investigation, or a replay. Remove that reference first, then delete the session and import again.
 
 ## No importer for your provider
 
@@ -281,7 +318,7 @@ def parse(
 
 Three things matter most because they are where custom importers usually go wrong:
 
-- **`external_id` is your identity, and it must be stable.** Kitaru deduplicates on `(imported_from, external_id)`, so a re-import is only safe if the id does not move between runs. Derive it from the source's own identifier, never from a row number or a timestamp.
+- **`external_id` is your identity, and it must be stable.** Kitaru deduplicates on `(imported_from, external_id, agent_id)`, so keep the provider and source ID stable when re-importing into the same logical agent. Derive the ID from the source's own identifier, never from a row number or a timestamp. See [Identity and deduplication](#identity-and-deduplication) for server-version differences.
 - **Decide session boundaries deliberately.** One `ImportedSession` should be one end-to-end run; see [what a session is](../concepts/agents-and-sessions.md). If your source splits a run across records, join them in the parser.
 - **Yield failures, don't raise them.** An exception ends the import; an `ImportFailure` costs you one record and keeps the rest.
 

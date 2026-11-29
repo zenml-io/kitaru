@@ -4,6 +4,7 @@ import type { MastraModelConfig } from "@mastra/core/llm";
 import { KitaruClient } from "@zenml-io/kitaru";
 import {
   boundedRecorderJson,
+  normalizeRecordingLimits,
   parseModelSettings,
   RunRecorder,
   resolveReplayContext,
@@ -23,6 +24,7 @@ import {
   stripLiveMemoryOptions,
 } from "./replay-guards.js";
 import { type RecordedStep, recordStep } from "./step-recorder.js";
+import { streamWithRecording } from "./stream-recording.js";
 import { prepareStructuredOutputModel } from "./structured-output-model.js";
 import { createToolHooks } from "./tool-policies.js";
 import type {
@@ -30,6 +32,8 @@ import type {
   GenerateMethod,
   KitaruAgentOptions,
   RuntimeGenerateOptions,
+  RuntimeStreamOptions,
+  StreamMethod,
 } from "./types.js";
 
 const packageMetadata: unknown = createRequire(import.meta.url)(
@@ -91,6 +95,7 @@ function tripwireReason(value: unknown): string | undefined {
 
 export class KitaruAgent<TAgent extends GenerateCapable> {
   readonly generate: GenerateMethod<TAgent>;
+  readonly stream: StreamMethod<TAgent>;
 
   readonly #agent: TAgent;
   readonly #client: KitaruClient;
@@ -99,7 +104,10 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
 
   constructor(agent: TAgent, options: KitaruAgentOptions) {
     this.#agent = agent;
-    this.#options = options;
+    this.#options = {
+      ...options,
+      recordingLimits: normalizeRecordingLimits(options.recordingLimits),
+    };
     this.#sessionName = options.sessionName ?? process.env.KITARU_SESSION_NAME;
     this.#client = new KitaruClient({
       apiKey: options.apiKey,
@@ -107,6 +115,34 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
       timeoutMs: options.timeoutMs,
     });
     this.generate = this.#generate.bind(this) as GenerateMethod<TAgent>;
+    this.stream = this.#stream.bind(this) as StreamMethod<TAgent>;
+  }
+
+  async #stream(
+    callerMessages: unknown,
+    callerOptions: RuntimeStreamOptions = {},
+  ): Promise<unknown> {
+    const requestedModelId =
+      readableModelId(callerOptions.model) ?? this.#options.requestedModelId;
+    const replay = await resolveReplayContext({
+      allowedReplayModels: this.#options.allowedReplayModels,
+      callerInput: callerMessages,
+      client: this.#client,
+      requestedModelId,
+    });
+    return streamWithRecording({
+      adapterVersion: ADAPTER_VERSION,
+      agent: this.#agent,
+      callerMessages: replay.effectiveRuntimeInput,
+      callerOptions,
+      client: this.#client,
+      options: this.#options,
+      replayInput: replay.effectiveInput,
+      replay,
+      requestedModelId,
+      sessionName: this.#sessionName,
+      startedAt: new Date().toISOString(),
+    });
   }
 
   async #generate(
@@ -349,6 +385,7 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
           state,
           recordedStep as RecordedStep,
           this.#options.costCalculator,
+          this.#options.recordingLimits,
         );
         if (step.finishReason === "error") {
           modelError = undefined;
@@ -367,6 +404,7 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
           callerHooks: callerOptions.hooks,
           configuredAfterToolCall: this.#options.configuredAfterToolCall,
           configuredBeforeToolCall: this.#options.configuredBeforeToolCall,
+          limits: this.#options.recordingLimits,
           state: (await initializeRecorder()).state,
         });
       effectiveOptions.hooks = {

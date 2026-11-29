@@ -20,13 +20,6 @@ from collections.abc import AsyncGenerator
 import httpx
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeInsightRepository,
-    FakePluginRepository,
-    create_agent,
-    override_idempotency,
-)
 from kitaru.api_models.v1.insight import MAX_INSIGHT_BATCH_SIZE, TextInsightData
 from kitaru.server.adapters.rest.dependencies import authorize, get_insight_service
 from kitaru.server.api.app import create_app
@@ -36,6 +29,13 @@ from kitaru.server.application.services.insight_service import InsightService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.insight import Insight
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeInsightRepository,
+    FakePluginRepository,
+    create_agent,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -321,7 +321,13 @@ async def test_list_insights_filters_by_agent_id(
     assert body["items"][0]["agent_id"] == agent_id
 
 
-@pytest.mark.parametrize("value, status", [(str(uuid.uuid4()), 200), ("bad-id", 422)])
+@pytest.mark.parametrize(
+    "value, status",
+    [
+        pytest.param(str(uuid.uuid4()), 200, id="valid-import-id"),
+        pytest.param("bad-id", 422, id="invalid-import-id"),
+    ],
+)
 async def test_list_insights_validates_import_filter(
     client: httpx.AsyncClient, value: str, status: int
 ) -> None:

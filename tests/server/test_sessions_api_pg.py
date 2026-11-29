@@ -16,6 +16,8 @@
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
@@ -151,6 +153,87 @@ async def test_update_persists_across_requests(
     assert body["updated"] > created["updated"]
 
 
+async def test_mastra_replay_input_finalization_persists_across_requests(
+    client: httpx.AsyncClient,
+    agent_id: str,
+    complete_mastra_memory_replay_inputs: dict[str, Any],
+) -> None:
+    """Commit final inputs, eligibility, and status in the same database row."""
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(
+                agent_id,
+                framework="mastra",
+                inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
+                metadata={"mastra_replay_state": "pending"},
+            ),
+        )
+    ).json()
+    final_inputs = complete_mastra_memory_replay_inputs
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={
+            "status": "completed",
+            "inputs": final_inputs,
+            "metadata": {"mastra_replay_state": "eligible"},
+        },
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["status"] == "completed"
+    assert fetched["metadata"]["mastra_replay_state"] == "eligible"
+    assert fetched["inputs"] == final_inputs
+
+
+async def test_large_mastra_finalization_uses_payload_offload(
+    complete_mastra_memory_replay_inputs: dict[str, Any],
+) -> None:
+    """Carry a final replay input above the old 1 MiB adapter gate as one update."""
+    settings = db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64)
+    async with lifespan_client(settings) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+        created = (
+            await client.post(
+                "/api/v1/sessions",
+                json=_session_body(
+                    agent["id"],
+                    framework="mastra",
+                    inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
+                    metadata={"mastra_replay_state": "pending"},
+                ),
+            )
+        ).json()
+        final_inputs = complete_mastra_memory_replay_inputs
+        final_inputs["mastra_memory_replay"]["rawInput"] = {"history": "x" * 1_200_000}
+        response = await client.patch(
+            f"/api/v1/sessions/{created['id']}",
+            json={
+                "status": "completed",
+                "inputs": final_inputs,
+                "metadata": {"mastra_replay_state": "eligible"},
+            },
+        )
+        assert response.status_code == 200
+        fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+        assert fetched["inputs"] == final_inputs
+
+        engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+        try:
+            async with engine.connect() as connection:
+                inline, blob_id = (
+                    await connection.execute(
+                        select(SessionORM.inputs, SessionORM.inputs_blob_id).where(
+                            SessionORM.id == uuid.UUID(created["id"])
+                        )
+                    )
+                ).one()
+                assert inline is None
+                assert blob_id is not None
+        finally:
+            await engine.dispose()
+
+
 async def test_delete_persists_across_requests(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
@@ -226,6 +309,98 @@ async def test_ingest_and_list_nodes_persist_across_requests(
     assert response.status_code == 200
     items = response.json()["items"]
     assert items[0]["inputs"] == {"q": "hi"}
+
+
+async def test_cost_completeness_persists_across_node_upserts(
+    client: httpx.AsyncClient, agent_id: str
+) -> None:
+    """Recover the full stored cost only when every LLM call is priced."""
+    response = await client.post("/api/v1/sessions", json=_session_body(agent_id))
+    assert response.status_code == 201
+    session_url = f"/api/v1/sessions/{response.json()['id']}"
+    steps = [
+        ("known", "1.25", Decimal("1.25"), 1),
+        ("unknown", None, None, 2),
+        ("another-known", "2.50", None, 3),
+        ("unknown", "0.75", Decimal("4.50"), 3),
+        ("unknown", "0.75", Decimal("4.50"), 3),
+        ("known", None, None, 3),
+        ("known", None, None, 3),
+    ]
+    for external_id, cost, expected_cost, expected_calls in steps:
+        response = await client.post(
+            f"{session_url}/nodes",
+            json={
+                "nodes": [
+                    {
+                        "external_id": external_id,
+                        "node_type": "llm_call",
+                        "name": "call",
+                        "status": "completed",
+                        "cost": cost,
+                        "tokens": {"input_tokens": 10, "output_tokens": 5},
+                        "inputs": None,
+                        "outputs": None,
+                        "attributes": None,
+                    }
+                ]
+            },
+        )
+        assert response.status_code == 200
+        response = await client.get(session_url)
+        assert response.status_code == 200
+        session = response.json()
+        actual_cost = Decimal(session["cost"]) if session["cost"] is not None else None
+        assert actual_cost == expected_cost
+        assert session["llm_call_count"] == expected_calls
+        assert session["tokens"]["input_tokens"] == 10 * expected_calls
+        assert session["tokens"]["output_tokens"] == 5 * expected_calls
+
+
+async def test_cache_write_tokens_persist_and_roll_up(
+    client: httpx.AsyncClient, agent_id: str
+) -> None:
+    """Store cache-write counts per node and sum them once every call reports them."""
+    response = await client.post("/api/v1/sessions", json=_session_body(agent_id))
+    session_url = f"/api/v1/sessions/{response.json()['id']}"
+
+    def llm_node(external_id: str, tokens: dict[str, int]) -> dict[str, object]:
+        return {
+            "external_id": external_id,
+            "node_type": "llm_call",
+            "name": "call",
+            "status": "completed",
+            "tokens": tokens,
+            "inputs": None,
+            "outputs": None,
+            "attributes": None,
+        }
+
+    first = {
+        "input_tokens": 1500,
+        "cached_input_tokens": 800,
+        "cache_write_input_tokens": 300,
+    }
+    nodes = [llm_node("n0", first), llm_node("n1", {"cache_write_input_tokens": 50})]
+    response = await client.post(f"{session_url}/nodes", json={"nodes": nodes})
+    assert response.status_code == 200
+    replaced = {**first, "cache_write_input_tokens": 200}
+    response = await client.post(
+        f"{session_url}/nodes", json={"nodes": [llm_node("n0", replaced)]}
+    )
+    assert response.status_code == 200
+
+    session = (await client.get(session_url)).json()
+    assert session["tokens"] == {
+        "input_tokens": None,
+        "output_tokens": None,
+        "cached_input_tokens": None,
+        "cache_write_input_tokens": 250,
+        "reasoning_tokens": None,
+    }
+    items = (await client.get(f"{session_url}/nodes")).json()["items"]
+    assert [item["tokens"]["cache_write_input_tokens"] for item in items] == [200, 50]
+    assert items[1]["tokens"]["cached_input_tokens"] is None
 
 
 async def test_ingest_into_terminal_recorded_session_rejected(

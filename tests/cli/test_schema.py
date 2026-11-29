@@ -14,10 +14,14 @@
 """Offline command discovery metadata."""
 
 import inspect
+import json
 import re
+
+import pytest
 
 from kitaru.cli import app as _registered_app
 from kitaru.cli import app as app_module
+from kitaru.cli import command_registry, invocation_context
 from kitaru.cli.schema import ParameterSpec, describe_schema
 
 
@@ -32,8 +36,8 @@ def _normalize_parameter_name(parameter: ParameterSpec) -> str:
 
 def test_handler_parameters_match_command_schema() -> None:
     """Every command-local handler parameter has exactly one schema entry."""
-    for function, spec in app_module._FUNCTION_SPECS.items():
-        local_parameters = spec.parameters[len(app_module._GLOBAL_PARAMETERS) :]
+    for function, spec in command_registry.FUNCTION_SPECS.items():
+        local_parameters = spec.parameters[len(command_registry.GLOBAL_PARAMETERS) :]
         schema_names = [_normalize_parameter_name(item) for item in local_parameters]
         handler_names = list(inspect.signature(function).parameters)
         if "all_sessions" in handler_names:
@@ -65,6 +69,7 @@ def test_top_level_schema_includes_completed_stage_one_slices() -> None:
         "evaluation",
         "evaluator",
         "experiment",
+        "feedback",
         "import",
         "importer",
         "info",
@@ -81,6 +86,7 @@ def test_top_level_schema_includes_completed_stage_one_slices() -> None:
         "status",
         "version",
         "worker",
+        "workspace",
     }
     descriptions = {item["name"]: item["description"] for item in describe_schema()}
     assert descriptions["agent"] == "Register and inspect agents."
@@ -137,6 +143,20 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
     names = {parameter["name"] for parameter in agent_register["parameters"]}
     assert "--command" in names
     assert "--entrypoint" not in names
+    spec_param = next(
+        parameter
+        for parameter in agent_register["parameters"]
+        if parameter["name"] == "--spec"
+    )
+    assert "cannot combine" in spec_param["description"].lower()
+
+    [agent_version_update] = describe_schema(("agent", "version", "update"))
+    assert agent_version_update["read_only"] is False
+    assert agent_version_update["side_effects"]["mutates_remote_state"] is True
+    assert "replays" in agent_version_update["description"]
+
+    [agent_delete] = describe_schema(("agent", "delete"))
+    assert "retaining" in agent_delete["description"]
 
     [importer_scaffold] = describe_schema(("importer", "scaffold"))
     assert importer_scaffold["side_effects"]["writes_local_file"] is True
@@ -166,6 +186,7 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
     }
     assert "--analyzer-connection" in session_import_names
     assert "--evaluator-connection" in session_import_names
+    assert "--max-upload-mib" in session_import_names
 
     [version] = describe_schema(("version",))
     assert version["offline"] is True
@@ -210,17 +231,30 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
 
     session_commands = {item["command"]: item for item in describe_schema(("session",))}
     assert set(session_commands) == {
+        "session.analyze",
+        "session.delete",
         "session.evaluate",
         "session.get",
         "session.import",
         "session.list",
         "session.nodes",
+        "session.read",
     }
     assert all(
         command["read_only"]
         for name, command in session_commands.items()
-        if name not in {"session.evaluate", "session.import"}
+        if name
+        not in {
+            "session.analyze",
+            "session.delete",
+            "session.evaluate",
+            "session.import",
+        }
     )
+    session_delete = session_commands["session.delete"]
+    assert session_delete["read_only"] is False
+    assert session_delete["side_effects"]["deletes_remote_state"] is True
+    assert session_delete["side_effects"]["mutates_remote_state"] is True
     session_import = session_commands["session.import"]
     assert session_import["read_only"] is False
     assert session_import["streams"] is True
@@ -244,6 +278,7 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
         "--wait",
         "--interval",
         "--timeout",
+        "--fail-on-failures",
     } <= set(import_parameters)
     import_errors = {error["kind"] for error in session_import["errors"]}
     assert {
@@ -273,7 +308,12 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
         "--timeout",
     } <= set(evaluate_parameters)
     evaluate_errors = {error["kind"] for error in session_evaluate["errors"]}
-    assert {"timeout", "remote_failed", "remote_canceled"} <= evaluate_errors
+    assert {
+        "partial_failure",
+        "timeout",
+        "remote_failed",
+        "remote_canceled",
+    } <= evaluate_errors
 
     node_parameters = {
         parameter["name"]
@@ -329,6 +369,10 @@ def test_cohort_schema_describes_exact_and_destructive_commands() -> None:
     }
     assert parameters["--baseline"]["type"] == "UUID"
     assert parameters["--baseline"]["required"] is False
+    assert parameters["--add-sessions-file"]["type"] == "path"
+    assert parameters["--remove-sessions-file"]["type"] == "path"
+    assert "repeat" in parameters["--add-session"]["description"].lower()
+    assert "repeat" in parameters["--remove-session"]["description"].lower()
     assert commands["cohort.update"]["idempotency"] == "idempotent replacement"
     assert commands["cohort.version.update"]["idempotency"] == (
         "idempotent replacement"
@@ -350,7 +394,7 @@ def test_cohort_schema_describes_exact_and_destructive_commands() -> None:
         parameter["name"] for parameter in commands["cohort.version.list"]["parameters"]
     }
     assert "--filter" not in version_list_parameters
-    assert {"--size", "--cursor", "--sort"} <= version_list_parameters
+    assert {"--size/--limit", "--cursor", "--sort"} <= version_list_parameters
     version_reference = {
         parameter["name"]: parameter
         for parameter in commands["cohort.version.get"]["parameters"]
@@ -451,6 +495,14 @@ def test_experiment_schema_describes_crud_and_run_lifecycle() -> None:
     assert watch["streams"] is True
     assert watch["output_modes"] == ["auto", "text", "json", "jsonl"]
 
+    run_get = commands["experiment.run.get"]
+    assert run_get["read_only"] is True
+    get_parameters = {
+        parameter["name"]: parameter for parameter in run_get["parameters"]
+    }
+    assert get_parameters["--aggregate"]["type"] == "boolean"
+    assert get_parameters["--aggregate"]["required"] is False
+
     cancel = commands["experiment.run.cancel"]
     assert cancel["idempotency"] == "server_rejects_settled_runs"
     assert cancel["side_effects"]["mutates_remote_state"] is True
@@ -485,14 +537,76 @@ def test_help_exposes_only_the_schema_command_surface(capsys) -> None:
     assert "JSONL is streaming-only" in help_text
 
     assert app_module.main(["session", "list", "--help"]) == 0
-    help_text = capsys.readouterr().out
+    help_text = _normalize_help_text(capsys.readouterr().out)
     assert "Items per page" in help_text
-    assert "Cursor from the previous page" in help_text
-    assert "created:asc or created:desc" in help_text
+    assert "Cursor from the previous page (page.next_cursor in CLI JSON output)." in (
+        help_text
+    )
+    assert "created, started_at, or number" in help_text
+    assert ":asc or :desc" in help_text
     assert "JSON filter expression" in help_text
+
+    assert app_module.main(["agent", "list", "--help"]) == 0
+    agent_help_text = _normalize_help_text(capsys.readouterr().out)
+    assert "created:asc or created:desc" in agent_help_text
+
+    assert app_module.main(["session", "nodes", "--help"]) == 0
+    nodes_help = _normalize_help_text(capsys.readouterr().out)
+    assert "page.next_cursor in CLI JSON output" in nodes_help
+
+    assert app_module.main(["experiment", "update", "--help"]) == 0
+    exp_help = _normalize_help_text(capsys.readouterr().out)
+    assert (
+        "Fixed once the experiment has runs; create a new experiment with the new "
+        "settings."
+    ) in exp_help
+
+    assert app_module.main(["worker", "start", "--help"]) == 0
+    worker_help = _normalize_help_text(capsys.readouterr().out)
+    assert (
+        "Any --claim replaces the default claims (agent, evaluator, importer, "
+        "analyzer). agent=ID serves only that version."
+    ) in worker_help
 
     [job_get] = describe_schema(("job", "get"))
     assert job_get["side_effects"]["reads_local_file"] is True
+
+
+def _normalize_help_text(output: str) -> str:
+    """Strip Rich table borders and collapse line wraps in rendered CLI help."""
+    return " ".join(output.replace("│", " ").split())
+
+
+def test_run_aggregate_help_and_schema_skip_configuration(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Aggregate discovery is available without configuration or API clients."""
+
+    def fail_bootstrap(*args, **kwargs):
+        raise AssertionError("offline discovery attempted bootstrap")
+
+    monkeypatch.setattr(app_module, "read_config", fail_bootstrap)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fail_bootstrap)
+
+    assert app_module.main(["experiment", "run", "get", "--help"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "--aggregate" in captured.out
+    assert "pinned baseline and result" in captured.out
+
+    assert (
+        app_module.main(["schema", "experiment", "run", "get", "--output", "json"]) == 0
+    )
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    [command] = json.loads(captured.out)["items"]
+    assert command["command"] == "experiment.run.get"
+    parameters = {item["name"]: item for item in command["parameters"]}
+    assert parameters["--aggregate"]["type"] == "boolean"
+    assert parameters["--aggregate"]["required"] is False
+    assert parameters["--aggregate"]["description"] == (
+        "Include pinned baseline and result evaluation aggregates."
+    )
 
 
 def test_idempotency_key_option_covers_only_single_create_commands() -> None:

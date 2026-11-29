@@ -199,6 +199,34 @@ describe("Mastra scorer evaluators", () => {
     },
   );
 
+  it("omits not-scorable native scorers and keeps the scored results", async () => {
+    const evaluator = createMastraEvaluator({
+      scorers: () => ({
+        // A run without a score is Mastra's not-scorable outcome; building it
+        // directly keeps the test independent of the core version's helpers.
+        skipped: { run: async () => ({ reason: "no tool calls to inspect" }) },
+        scored: createScorer<ConversationInput, string>({
+          id: "scored",
+          description: "Scores",
+        }).generateScore(() => 0.5),
+      }),
+      mapInput,
+    });
+    await expect(evaluator(view, {})).resolves.toEqual([
+      { name: "scored", score: 0.5, explanation: undefined },
+    ]);
+  });
+
+  it("fails when every native scorer is not scorable", async () => {
+    const evaluator = createMastraEvaluator({
+      scorers: () => ({
+        skipped: { run: async () => ({}) },
+      }),
+      mapInput,
+    });
+    await expect(evaluator(view, {})).rejects.toThrow("not scorable");
+  });
+
   it("rejects invalid names before calling a judge", async () => {
     const run = vi.fn(async () => ({ score: 1 }));
     const evaluator = createMastraEvaluator({

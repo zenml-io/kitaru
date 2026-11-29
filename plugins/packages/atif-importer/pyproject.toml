@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 keywords = ["ai-agents", "atif", "harbor", "kitaru", "traces"]
-dependencies = ["kitaru>=0.24.0"]
+dependencies = ["kitaru>=0.27.0"]
 
 [project.urls]
 Homepage = "https://kitaru.ai"

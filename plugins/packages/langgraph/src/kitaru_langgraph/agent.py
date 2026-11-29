@@ -111,7 +111,9 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
 
         Args:
             graph: Existing compiled LangGraph or compatible public runnable.
-            agent_id: Optional Kitaru agent identifier.
+            agent_id: Optional Kitaru agent identifier. Required outside a
+                Kitaru worker task unless ``agent_version_id`` is supplied;
+                task-bound runs infer this from the task's agent version.
             agent_version_id: Optional Kitaru agent-version identifier.
             session_name: Recorded name, falling back to KITARU_SESSION_NAME.
             batch_size: Number of completed child nodes per ingest batch.
@@ -147,7 +149,11 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
         batch_size: int = 20,
         capture_policy: CapturePolicy | None = None,
     ) -> "KitaruGraphRunner[InputT, OutputT]":
-        """Construct a supported agent with Kitaru middleware outermost."""
+        """Construct a supported agent with Kitaru first in custom middleware.
+
+        Deep Agents places custom middleware after its built-in middleware.
+        Built-in tool rejections therefore precede Kitaru replay policies.
+        """
         create_agent, create_deep_agent = _import_supported_factories()
 
         if factory is not create_agent and factory is not create_deep_agent:
@@ -319,6 +325,15 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
             return
         view = self.capabilities
         if override is not None:
+            operations = (
+                (override.model, CapabilityOperation.OVERRIDE_MODEL),
+                (override.prompt, CapabilityOperation.OVERRIDE_PROMPT),
+                (override.system_prompt, CapabilityOperation.OVERRIDE_SYSTEM_PROMPT),
+                (override.model_params, CapabilityOperation.OVERRIDE_MODEL_PARAMS),
+            )
+            for value, operation in operations:
+                if value is not None:
+                    _require_operation(view, operation)
             if isinstance(override.model, dict):
                 from .langchain import KitaruLangGraphMiddleware
 
@@ -329,15 +344,6 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
                     raise UnsupportedCapabilityError(
                         "Mapped model override requires a string model at construction"
                     )
-            operations = (
-                (override.model, CapabilityOperation.OVERRIDE_MODEL),
-                (override.prompt, CapabilityOperation.OVERRIDE_PROMPT),
-                (override.system_prompt, CapabilityOperation.OVERRIDE_SYSTEM_PROMPT),
-                (override.model_params, CapabilityOperation.OVERRIDE_MODEL_PARAMS),
-            )
-            for value, operation in operations:
-                if value is not None:
-                    _require_operation(view, operation)
         if recorder.replay is None:
             return
         policies = [

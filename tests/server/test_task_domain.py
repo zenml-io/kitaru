@@ -68,7 +68,7 @@ TERMINAL_STATUSES = [
 
 # Every status reached by some legal transition, used to probe that a
 # terminal task rejects every one of them.
-TRANSITION_TARGETS = {target for (_, target) in TRANSITIONS}
+TRANSITION_TARGETS = sorted({target for (_, target) in TRANSITIONS})
 
 ILLEGAL_TRANSITIONS = [
     (TaskStatus.PENDING, TaskStatus.RUNNING),
@@ -125,6 +125,28 @@ def test_kinds() -> None:
     assert evaluator.kind is TaskKind.EVALUATOR
     assert analyzer.kind is TaskKind.ANALYZER
     assert _task().kind is TaskKind.IMPORTER
+
+
+def test_analysis_task_requires_exactly_one_of_import_and_session_group() -> None:
+    """Reject an analysis task naming neither or both of an import and a group."""
+    for import_id, session_group_id in ((None, None), (uuid.uuid4(), uuid.uuid4())):
+        with pytest.raises(
+            ValueError, match="needs either an import or a session group"
+        ):
+            AnalysisTask(
+                job_id=uuid.uuid4(),
+                plugin_version_id=uuid.uuid4(),
+                agent_id=uuid.uuid4(),
+                import_id=import_id,
+                session_group_id=session_group_id,
+            )
+    task = AnalysisTask(
+        job_id=uuid.uuid4(),
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        session_group_id=uuid.uuid4(),
+    )
+    assert task.import_id is None
 
 
 @pytest.mark.parametrize(("origin", "target"), list(TRANSITIONS))

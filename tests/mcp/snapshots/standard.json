@@ -2651,7 +2651,7 @@
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Read Kitaru sessions, runs, jobs, and bounded child pages.",
+    "description": "Read Kitaru sessions, runs, jobs, and bounded child pages.\n\nTo read whole sessions as text rather than node pages, use\n`kitaru_session_read`.",
     "inputSchema": {
       "$defs": {
         "ActivityGetRequest": {
@@ -3099,6 +3099,56 @@
     "name": "kitaru_activity_read",
     "outputSchema": {
       "$defs": {
+        "ActivityPageData": {
+          "additionalProperties": false,
+          "description": "Bounded page of activity records.",
+          "properties": {
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SessionDetailResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/SessionResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/ReplayResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/ImportResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/EvaluationResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/ExperimentRunResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/SessionNodeResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/TaskResponse"
+                  },
+                  {
+                    "$ref": "#/$defs/_MCPJob"
+                  }
+                ]
+              },
+              "title": "Items",
+              "type": "array"
+            },
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            }
+          },
+          "required": [
+            "items",
+            "page"
+          ],
+          "title": "ActivityPageData",
+          "type": "object"
+        },
         "AnalyzerConfig": {
           "additionalProperties": false,
           "description": "Analyzer config.",
@@ -4138,55 +4188,6 @@
           "title": "NodeType",
           "type": "string"
         },
-        "PageData_Union_SessionDetailResponse__SessionResponse__ReplayResponse__ImportResponse__EvaluationResponse__ExperimentRunResponse__SessionNodeResponse__TaskResponse___MCPJob__": {
-          "additionalProperties": false,
-          "properties": {
-            "items": {
-              "items": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/SessionDetailResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/SessionResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/ReplayResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/ImportResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/EvaluationResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/ExperimentRunResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/SessionNodeResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/TaskResponse"
-                  },
-                  {
-                    "$ref": "#/$defs/_MCPJob"
-                  }
-                ]
-              },
-              "title": "Items",
-              "type": "array"
-            },
-            "page": {
-              "$ref": "#/$defs/PageMetadata"
-            }
-          },
-          "required": [
-            "items",
-            "page"
-          ],
-          "title": "PageData[Union[SessionDetailResponse, SessionResponse, ReplayResponse, ImportResponse, EvaluationResponse, ExperimentRunResponse, SessionNodeResponse, TaskResponse, _MCPJob]]",
-          "type": "object"
-        },
         "PageMetadata": {
           "additionalProperties": false,
           "description": "Opaque one-page cursor metadata.",
@@ -4488,7 +4489,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                   "type": "string"
                 },
                 {
@@ -4681,6 +4681,14 @@
             "status": {
               "$ref": "#/$defs/SessionStatus"
             },
+            "tags": {
+              "description": "Linked tags.",
+              "items": {
+                "$ref": "#/$defs/TagResponse"
+              },
+              "title": "Tags",
+              "type": "array"
+            },
             "task_id": {
               "anyOf": [
                 {
@@ -4764,7 +4772,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                   "type": "string"
                 },
                 {
@@ -5100,7 +5107,6 @@
                   "type": "number"
                 },
                 {
-                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                   "type": "string"
                 },
                 {
@@ -5259,6 +5265,14 @@
             "status": {
               "$ref": "#/$defs/SessionStatus"
             },
+            "tags": {
+              "description": "Linked tags.",
+              "items": {
+                "$ref": "#/$defs/TagResponse"
+              },
+              "title": "Tags",
+              "type": "array"
+            },
             "task_id": {
               "anyOf": [
                 {
@@ -5392,6 +5406,49 @@
           ],
           "title": "StaticMatchMode",
           "type": "string"
+        },
+        "TagResponse": {
+          "description": "Tag response.",
+          "properties": {
+            "created": {
+              "description": "Creation time.",
+              "format": "date-time",
+              "title": "Created",
+              "type": "string"
+            },
+            "id": {
+              "description": "Tag id.",
+              "format": "uuid",
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "description": "Tag name.",
+              "title": "Name",
+              "type": "string"
+            },
+            "owner_id": {
+              "description": "Id of the owning account.",
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            },
+            "updated": {
+              "description": "Last modification time.",
+              "format": "date-time",
+              "title": "Updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "created",
+            "updated",
+            "owner_id",
+            "id",
+            "name"
+          ],
+          "title": "TagResponse",
+          "type": "object"
         },
         "TaskKind": {
           "description": "Kind of work a task runs.",
@@ -5672,6 +5729,19 @@
           "additionalProperties": false,
           "description": "Token usage.",
           "properties": {
+            "cache_write_input_tokens": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Input tokens written to the provider's prompt cache, as the source reports them. Whether `input_tokens` also counts them follows the source.",
+              "title": "Cache Write Input Tokens"
+            },
             "cached_input_tokens": {
               "anyOf": [
                 {
@@ -5995,7 +6065,7 @@
               "$ref": "#/$defs/_MCPJob"
             },
             {
-              "$ref": "#/$defs/PageData_Union_SessionDetailResponse__SessionResponse__ReplayResponse__ImportResponse__EvaluationResponse__ExperimentRunResponse__SessionNodeResponse__TaskResponse___MCPJob__"
+              "$ref": "#/$defs/ActivityPageData"
             },
             {
               "type": "null"
@@ -6003,6 +6073,549 @@
           ],
           "default": null,
           "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "links": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "const": "inspect"
+          },
+          "title": "Links",
+          "type": "object"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ActivityReadResult",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Read whole sessions as compact transcripts, one node per line.\n\nPrefer this over paging `kitaru_activity_read` session nodes with payloads.\n\nEach model call shows only its new text, tool calls show short arguments and\nresults, errors are never cut, and every cut ends in `[+N chars]`. Step\nnumbers are node positions; pass `node` with `full` to read one node whole.",
+    "inputSchema": {
+      "$defs": {
+        "SessionReadRequest": {
+          "additionalProperties": false,
+          "description": "Read up to ten sessions as compact transcripts.",
+          "properties": {
+            "full": {
+              "default": false,
+              "description": "Keep every field uncut.",
+              "title": "Full",
+              "type": "boolean"
+            },
+            "max_chars": {
+              "default": 300,
+              "description": "Longest text kept per field before it is cut.",
+              "minimum": 1,
+              "title": "Max Chars",
+              "type": "integer"
+            },
+            "node": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Show only the node at this zero-based position; needs one session.",
+              "title": "Node"
+            },
+            "reasoning": {
+              "default": false,
+              "description": "Include the visible reasoning of model calls.",
+              "title": "Reasoning",
+              "type": "boolean"
+            },
+            "session_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 10,
+              "minItems": 1,
+              "title": "Session Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "session_ids"
+          ],
+          "title": "SessionReadRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/SessionReadRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "session_read_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_session_read",
+    "outputSchema": {
+      "$defs": {
+        "NodeStatus": {
+          "description": "Session node status.",
+          "enum": [
+            "in_progress",
+            "completed",
+            "failed"
+          ],
+          "title": "NodeStatus",
+          "type": "string"
+        },
+        "NodeType": {
+          "description": "Kind of work a session node records.",
+          "enum": [
+            "llm_call",
+            "tool_call",
+            "subagent_call",
+            "span"
+          ],
+          "title": "NodeType",
+          "type": "string"
+        },
+        "SessionOrigin": {
+          "description": "How a session came to exist.",
+          "enum": [
+            "imported",
+            "recorded",
+            "replay"
+          ],
+          "title": "SessionOrigin",
+          "type": "string"
+        },
+        "SessionReadData": {
+          "additionalProperties": false,
+          "description": "Transcripts in request order.",
+          "properties": {
+            "transcripts": {
+              "items": {
+                "$ref": "#/$defs/SessionTranscript"
+              },
+              "title": "Transcripts",
+              "type": "array"
+            }
+          },
+          "required": [
+            "transcripts"
+          ],
+          "title": "SessionReadData",
+          "type": "object"
+        },
+        "SessionStatus": {
+          "description": "Session status.",
+          "enum": [
+            "in_progress",
+            "completed",
+            "failed"
+          ],
+          "title": "SessionStatus",
+          "type": "string"
+        },
+        "SessionTranscript": {
+          "additionalProperties": false,
+          "description": "Session header, shown steps, and whether any text was cut short.",
+          "properties": {
+            "cost": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cost"
+            },
+            "duration_seconds": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duration Seconds"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            },
+            "final_output": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Final Output"
+            },
+            "framework": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Framework"
+            },
+            "imported_from": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Imported From"
+            },
+            "llm_call_count": {
+              "title": "Llm Call Count",
+              "type": "integer"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            },
+            "node_count": {
+              "title": "Node Count",
+              "type": "integer"
+            },
+            "origin": {
+              "$ref": "#/$defs/SessionOrigin"
+            },
+            "request": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Request"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "started_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started At"
+            },
+            "status": {
+              "$ref": "#/$defs/SessionStatus"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/TranscriptStep"
+              },
+              "title": "Steps",
+              "type": "array"
+            },
+            "system_prompt": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "System Prompt"
+            },
+            "tool_call_count": {
+              "title": "Tool Call Count",
+              "type": "integer"
+            },
+            "truncated": {
+              "title": "Truncated",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "session_id",
+            "name",
+            "status",
+            "origin",
+            "imported_from",
+            "framework",
+            "started_at",
+            "duration_seconds",
+            "cost",
+            "llm_call_count",
+            "tool_call_count",
+            "node_count",
+            "error",
+            "system_prompt",
+            "request",
+            "final_output",
+            "steps",
+            "truncated"
+          ],
+          "title": "SessionTranscript",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        },
+        "TranscriptStep": {
+          "additionalProperties": false,
+          "description": "One shown node of a session transcript.",
+          "properties": {
+            "duration_seconds": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Duration Seconds"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "index": {
+              "title": "Index",
+              "type": "integer"
+            },
+            "input": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Input"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Model"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "node_id": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            },
+            "node_type": {
+              "$ref": "#/$defs/NodeType"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Output"
+            },
+            "reasoning": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reasoning"
+            },
+            "status": {
+              "$ref": "#/$defs/NodeStatus"
+            },
+            "system_prompt": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "System Prompt"
+            }
+          },
+          "required": [
+            "index",
+            "node_id",
+            "node_type",
+            "name",
+            "status"
+          ],
+          "title": "TranscriptStep",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Typed session transcript result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionReadData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "error": {
           "anyOf": [
@@ -6036,7 +6649,7 @@
       "required": [
         "ok"
       ],
-      "title": "ActivityReadResult",
+      "title": "SessionReadResult",
       "type": "object"
     }
   },
@@ -7247,6 +7860,16 @@
           ],
           "default": null
         },
+        "links": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "const": "review"
+          },
+          "title": "Links",
+          "type": "object"
+        },
         "ok": {
           "title": "Ok",
           "type": "boolean"
@@ -7622,6 +8245,2466 @@
         "ok"
       ],
       "title": "ConnectionReadResult",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Search bundled Kitaru guides; return short excerpts and published source URLs.",
+    "inputSchema": {
+      "$defs": {
+        "DocsSearchRequest": {
+          "additionalProperties": false,
+          "description": "Search the hand-written Kitaru documentation bundled with this release.",
+          "properties": {
+            "limit": {
+              "default": 5,
+              "maximum": 8,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "query": {
+              "maxLength": 240,
+              "minLength": 2,
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "title": "DocsSearchRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/DocsSearchRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "docs_search_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_docs_search",
+    "outputSchema": {
+      "$defs": {
+        "DocsSearchData": {
+          "additionalProperties": false,
+          "description": "Ranked search results and the bundled source revision.",
+          "properties": {
+            "matches": {
+              "items": {
+                "$ref": "#/$defs/DocsSearchMatch"
+              },
+              "title": "Matches",
+              "type": "array"
+            },
+            "source_revision": {
+              "title": "Source Revision",
+              "type": "string"
+            }
+          },
+          "required": [
+            "matches",
+            "source_revision"
+          ],
+          "title": "DocsSearchData",
+          "type": "object"
+        },
+        "DocsSearchMatch": {
+          "additionalProperties": false,
+          "description": "One source-attributed documentation section.",
+          "properties": {
+            "excerpt": {
+              "title": "Excerpt",
+              "type": "string"
+            },
+            "heading": {
+              "title": "Heading",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "url": {
+              "title": "Url",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "heading",
+            "excerpt",
+            "url"
+          ],
+          "title": "DocsSearchMatch",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Typed documentation search result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocsSearchData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "DocsSearchResult",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Draft a GitHub issue about a Kitaru bug or confusing tool; send nothing.\n\nUse this when a Kitaru tool fails, returns something surprising, or its\ndescription misled you. Nothing is sent: show the user `issue_url` so they\ncan review the prefilled issue and submit it themselves. Describe the tool,\narguments, and result; leave out session content the user has not agreed\nto share.",
+    "inputSchema": {
+      "$defs": {
+        "FeedbackDraftRequest": {
+          "additionalProperties": false,
+          "description": "Describe a problem with Kitaru or its MCP tools for a GitHub issue draft.",
+          "properties": {
+            "expected": {
+              "anyOf": [
+                {
+                  "maxLength": 3000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Expected"
+            },
+            "problem": {
+              "description": "What went wrong: the tool, the arguments, and what it returned.",
+              "maxLength": 6000,
+              "minLength": 20,
+              "title": "Problem",
+              "type": "string"
+            },
+            "proposed_fix": {
+              "anyOf": [
+                {
+                  "maxLength": 6000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The change to Kitaru that would fix it, if you have one.",
+              "title": "Proposed Fix"
+            },
+            "title": {
+              "maxLength": 120,
+              "minLength": 8,
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "problem"
+          ],
+          "title": "FeedbackDraftRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/FeedbackDraftRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "feedback_draft_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_feedback_draft",
+    "outputSchema": {
+      "$defs": {
+        "FeedbackDraftData": {
+          "additionalProperties": false,
+          "description": "A prefilled GitHub issue link and the text it carries.",
+          "properties": {
+            "body": {
+              "title": "Body",
+              "type": "string"
+            },
+            "issue_url": {
+              "title": "Issue Url",
+              "type": "string"
+            },
+            "truncated": {
+              "title": "Truncated",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "issue_url",
+            "body",
+            "truncated"
+          ],
+          "title": "FeedbackDraftData",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Typed feedback draft result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FeedbackDraftData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "FeedbackDraftResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/failure-matrix.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Show where sessions first go wrong as an interactive transition matrix.\n\nRows are the last step that went right and columns the first step that went\nwrong, counted over the sessions `filter` selects (for example an agent_id or\ncohort_version_id). Pass `compare_filter`, such as a replay's\nexperiment_run_id, to compare two groups. A reviewer places a failure that\nraised no error by annotating the failing node with the value\n`{\"first_failure\": true, \"note\": \"...\"}`.\n\nThe result's snapshot_id lets a cell drill into exactly these sessions; it\nis null on a server that keeps no matrix in memory.",
+    "inputSchema": {
+      "$defs": {
+        "AndFilter": {
+          "additionalProperties": false,
+          "description": "And filter.",
+          "properties": {
+            "and": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "And",
+              "type": "array"
+            }
+          },
+          "required": [
+            "and"
+          ],
+          "title": "AndFilter",
+          "type": "object"
+        },
+        "FailureMatrixRequest": {
+          "additionalProperties": false,
+          "description": "Build a transition failure matrix over a group of sessions.\n\nA failed session contributes one count to the cell (last step that went right,\nfirst step that went wrong). A failed session is one whose status is failed,\nthat failed an evaluation, or that carries a first-failure annotation. The\nfailing step is the node a reviewer marked with a manual annotation whose\nvalue is `{\"first_failure\": true, \"note\": \"...\"}` and whose selector names\nthe node, otherwise the deepest failed node.",
+          "properties": {
+            "compare_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Second session group to compare against, e.g. a replay's experiment_run_id.",
+              "title": "Compare Filter"
+            },
+            "compare_label": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Display name for the second group.",
+              "title": "Compare Label"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session filter selecting the group, e.g. agent_id, cohort_version_id, experiment_run_id, or a started_at range.",
+              "title": "Filter"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Display name for the group.",
+              "title": "Label"
+            },
+            "max_sessions": {
+              "default": 200,
+              "description": "Most recent sessions per group.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Max Sessions",
+              "type": "integer"
+            },
+            "sources": {
+              "description": "Failure kinds to count.",
+              "items": {
+                "enum": [
+                  "error",
+                  "annotation"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Sources",
+              "type": "array"
+            },
+            "state_by": {
+              "default": "tool",
+              "description": "Which nodes count as states: tool and subagent calls, non-root spans, or both plus LLM calls.",
+              "enum": [
+                "tool",
+                "span",
+                "node"
+              ],
+              "title": "State By",
+              "type": "string"
+            },
+            "state_map": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "maxLength": 80,
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  "maxProperties": 50,
+                  "propertyNames": {
+                    "maxLength": 200
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Merge states: glob pattern of a state name -> group name, e.g. {'sql_*': 'SQL'}. The first matching pattern wins.",
+              "title": "State Map"
+            }
+          },
+          "title": "FailureMatrixRequest",
+          "type": "object"
+        },
+        "FilterCondition": {
+          "additionalProperties": false,
+          "description": "Filter condition.",
+          "properties": {
+            "field": {
+              "description": "Field to filter on.",
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "title": "Field",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/FilterOp",
+              "description": "Comparison operator."
+            },
+            "value": {
+              "default": null,
+              "description": "Comparison value.",
+              "title": "Value"
+            }
+          },
+          "required": [
+            "field",
+            "op"
+          ],
+          "title": "FilterCondition",
+          "type": "object"
+        },
+        "FilterOp": {
+          "description": "Filter condition operator.",
+          "enum": [
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "in",
+            "is_null",
+            "startswith",
+            "endswith",
+            "contains"
+          ],
+          "title": "FilterOp",
+          "type": "string"
+        },
+        "NotFilter": {
+          "additionalProperties": false,
+          "description": "Not filter.",
+          "properties": {
+            "not": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                }
+              ],
+              "description": "Operand.",
+              "title": "Not"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "title": "NotFilter",
+          "type": "object"
+        },
+        "OrFilter": {
+          "additionalProperties": false,
+          "description": "Or filter.",
+          "properties": {
+            "or": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Or",
+              "type": "array"
+            }
+          },
+          "required": [
+            "or"
+          ],
+          "title": "OrFilter",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/FailureMatrixRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "failure_matrix_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_failure_matrix",
+    "outputSchema": {
+      "$defs": {
+        "EvaluationCount": {
+          "additionalProperties": false,
+          "description": "A failed evaluation and how many sessions failed it.",
+          "properties": {
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "count"
+          ],
+          "title": "EvaluationCount",
+          "type": "object"
+        },
+        "FailureMatrixData": {
+          "additionalProperties": false,
+          "description": "Transition failure matrix over one group, optionally compared to a second.",
+          "properties": {
+            "base": {
+              "$ref": "#/$defs/GroupSummary"
+            },
+            "cells": {
+              "items": {
+                "$ref": "#/$defs/MatrixCell"
+              },
+              "title": "Cells",
+              "type": "array"
+            },
+            "cols": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Cols",
+              "type": "array"
+            },
+            "compare": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GroupSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "rows": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Rows",
+              "type": "array"
+            },
+            "snapshot_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifies the records behind this matrix. Null on a server that keeps no matrix in memory; a cell then reads the sessions again.",
+              "title": "Snapshot Id"
+            },
+            "state_by": {
+              "enum": [
+                "tool",
+                "span",
+                "node"
+              ],
+              "title": "State By",
+              "type": "string"
+            }
+          },
+          "required": [
+            "snapshot_id",
+            "state_by",
+            "rows",
+            "cols",
+            "cells",
+            "base"
+          ],
+          "title": "FailureMatrixData",
+          "type": "object"
+        },
+        "GroupSummary": {
+          "additionalProperties": false,
+          "description": "Headline numbers for one session group.",
+          "properties": {
+            "failed_count": {
+              "title": "Failed Count",
+              "type": "integer"
+            },
+            "label": {
+              "title": "Label",
+              "type": "string"
+            },
+            "located_count": {
+              "title": "Located Count",
+              "type": "integer"
+            },
+            "records_capped": {
+              "description": "A per-session read limit on nodes, annotations, or evaluations was reached, so some sessions were analyzed partially.",
+              "title": "Records Capped",
+              "type": "boolean"
+            },
+            "session_count": {
+              "title": "Session Count",
+              "type": "integer"
+            },
+            "shown_count": {
+              "description": "Located failures matching the sources.",
+              "title": "Shown Count",
+              "type": "integer"
+            },
+            "truncated": {
+              "description": "More sessions matched than max_sessions.",
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "unlocated_count": {
+              "title": "Unlocated Count",
+              "type": "integer"
+            },
+            "unlocated_evaluations": {
+              "description": "Most common failed evaluations among unlocated sessions.",
+              "items": {
+                "$ref": "#/$defs/EvaluationCount"
+              },
+              "title": "Unlocated Evaluations",
+              "type": "array"
+            }
+          },
+          "required": [
+            "label",
+            "session_count",
+            "failed_count",
+            "located_count",
+            "shown_count",
+            "unlocated_count",
+            "unlocated_evaluations",
+            "truncated",
+            "records_capped"
+          ],
+          "title": "GroupSummary",
+          "type": "object"
+        },
+        "MatrixCell": {
+          "additionalProperties": false,
+          "description": "Failures and attempts for one transition.",
+          "properties": {
+            "annotation_count": {
+              "title": "Annotation Count",
+              "type": "integer"
+            },
+            "attempts": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Times the transition happened; null when the failing step is not itself a state (for example an LLM call).",
+              "title": "Attempts"
+            },
+            "compare_attempts": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Compare Attempts"
+            },
+            "compare_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Compare Count"
+            },
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "error_count": {
+              "title": "Error Count",
+              "type": "integer"
+            },
+            "from_state": {
+              "title": "From State",
+              "type": "string"
+            },
+            "to_state": {
+              "title": "To State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_state",
+            "to_state",
+            "count",
+            "attempts",
+            "error_count",
+            "annotation_count"
+          ],
+          "title": "MatrixCell",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Transition failure matrix envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureMatrixData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "FailureMatrixResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/failure-matrix.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "List the sessions and repeated notes behind one transition matrix cell.\n\nOn a server that keeps no matrix in memory, the matrix has no snapshot_id\nand the cell reads the sessions again.",
+    "inputSchema": {
+      "$defs": {
+        "AndFilter": {
+          "additionalProperties": false,
+          "description": "And filter.",
+          "properties": {
+            "and": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "And",
+              "type": "array"
+            }
+          },
+          "required": [
+            "and"
+          ],
+          "title": "AndFilter",
+          "type": "object"
+        },
+        "FailureCellRequest": {
+          "additionalProperties": false,
+          "description": "List the sessions behind one transition failure matrix cell.",
+          "properties": {
+            "compare_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Second session group to compare against, e.g. a replay's experiment_run_id.",
+              "title": "Compare Filter"
+            },
+            "compare_label": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Display name for the second group.",
+              "title": "Compare Label"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session filter selecting the group, e.g. agent_id, cohort_version_id, experiment_run_id, or a started_at range.",
+              "title": "Filter"
+            },
+            "from_state": {
+              "description": "Last step that went right.",
+              "minLength": 1,
+              "title": "From State",
+              "type": "string"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Display name for the group.",
+              "title": "Label"
+            },
+            "limit": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "max_sessions": {
+              "default": 200,
+              "description": "Most recent sessions per group.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Max Sessions",
+              "type": "integer"
+            },
+            "side": {
+              "default": "base",
+              "description": "Which session group.",
+              "enum": [
+                "base",
+                "compare"
+              ],
+              "title": "Side",
+              "type": "string"
+            },
+            "snapshot_id": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "snapshot_id of the matrix being drilled into. Without it, or on a server that keeps no matrix in memory, the sessions are read again and the counts can differ from the matrix if sessions changed since.",
+              "title": "Snapshot Id"
+            },
+            "sources": {
+              "description": "Failure kinds to count.",
+              "items": {
+                "enum": [
+                  "error",
+                  "annotation"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Sources",
+              "type": "array"
+            },
+            "state_by": {
+              "default": "tool",
+              "description": "Which nodes count as states: tool and subagent calls, non-root spans, or both plus LLM calls.",
+              "enum": [
+                "tool",
+                "span",
+                "node"
+              ],
+              "title": "State By",
+              "type": "string"
+            },
+            "state_map": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "maxLength": 80,
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  "maxProperties": 50,
+                  "propertyNames": {
+                    "maxLength": 200
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Merge states: glob pattern of a state name -> group name, e.g. {'sql_*': 'SQL'}. The first matching pattern wins.",
+              "title": "State Map"
+            },
+            "to_state": {
+              "description": "First step that went wrong.",
+              "minLength": 1,
+              "title": "To State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_state",
+            "to_state"
+          ],
+          "title": "FailureCellRequest",
+          "type": "object"
+        },
+        "FilterCondition": {
+          "additionalProperties": false,
+          "description": "Filter condition.",
+          "properties": {
+            "field": {
+              "description": "Field to filter on.",
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "title": "Field",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/FilterOp",
+              "description": "Comparison operator."
+            },
+            "value": {
+              "default": null,
+              "description": "Comparison value.",
+              "title": "Value"
+            }
+          },
+          "required": [
+            "field",
+            "op"
+          ],
+          "title": "FilterCondition",
+          "type": "object"
+        },
+        "FilterOp": {
+          "description": "Filter condition operator.",
+          "enum": [
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "in",
+            "is_null",
+            "startswith",
+            "endswith",
+            "contains"
+          ],
+          "title": "FilterOp",
+          "type": "string"
+        },
+        "NotFilter": {
+          "additionalProperties": false,
+          "description": "Not filter.",
+          "properties": {
+            "not": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                }
+              ],
+              "description": "Operand.",
+              "title": "Not"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "title": "NotFilter",
+          "type": "object"
+        },
+        "OrFilter": {
+          "additionalProperties": false,
+          "description": "Or filter.",
+          "properties": {
+            "or": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Or",
+              "type": "array"
+            }
+          },
+          "required": [
+            "or"
+          ],
+          "title": "OrFilter",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/FailureCellRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "failure_matrix_cell_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_failure_matrix_cell",
+    "outputSchema": {
+      "$defs": {
+        "CellPattern": {
+          "additionalProperties": false,
+          "description": "A repeated failure note and how often it appears.",
+          "properties": {
+            "count": {
+              "title": "Count",
+              "type": "integer"
+            },
+            "note": {
+              "title": "Note",
+              "type": "string"
+            }
+          },
+          "required": [
+            "note",
+            "count"
+          ],
+          "title": "CellPattern",
+          "type": "object"
+        },
+        "CellSession": {
+          "additionalProperties": false,
+          "description": "One session that failed at the requested transition.",
+          "properties": {
+            "failing_node": {
+              "title": "Failing Node",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Note"
+            },
+            "number": {
+              "title": "Number",
+              "type": "integer"
+            },
+            "path": {
+              "description": "States up to and including the failure.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Path",
+              "type": "array"
+            },
+            "path_truncated": {
+              "title": "Path Truncated",
+              "type": "boolean"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "error",
+                "annotation"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "number",
+            "name",
+            "source",
+            "failing_node",
+            "note",
+            "path",
+            "path_truncated"
+          ],
+          "title": "CellSession",
+          "type": "object"
+        },
+        "FailureCellData": {
+          "additionalProperties": false,
+          "description": "Sessions and repeated notes behind one matrix cell.",
+          "properties": {
+            "attempts": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attempts"
+            },
+            "patterns": {
+              "items": {
+                "$ref": "#/$defs/CellPattern"
+              },
+              "title": "Patterns",
+              "type": "array"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/CellSession"
+              },
+              "title": "Sessions",
+              "type": "array"
+            },
+            "total": {
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total",
+            "attempts",
+            "patterns",
+            "sessions"
+          ],
+          "title": "FailureCellData",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Matrix cell drill-down envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureCellData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "FailureCellResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/session-viewer.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Open one session in an interactive trace viewer where a reviewer annotates it.\n\nPass `session_id`, or `investigation_id` with `position` to review an\ninvestigation's sessions with its questions and verdicts. `viewer` picks the\npage: `default`, or a named custom viewer if this server enables custom\nviewers. The result names the session; the viewer page reads its payloads\nitself. Notes, answers, and verdicts the reviewer saves in the viewer go to\nKitaru; read them back with `kitaru_review_read`.",
+    "inputSchema": {
+      "$defs": {
+        "SessionViewRequest": {
+          "additionalProperties": false,
+          "description": "Open one session, or one session of an investigation, in a trace viewer.",
+          "properties": {
+            "investigation_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Investigation to review; the viewer shows its questions and saves answers to it.",
+              "title": "Investigation Id"
+            },
+            "position": {
+              "default": 0,
+              "description": "Zero-based position of the investigation session to open.",
+              "minimum": 0,
+              "title": "Position",
+              "type": "integer"
+            },
+            "session_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session to open.",
+              "title": "Session Id"
+            },
+            "viewer": {
+              "default": "default",
+              "description": "Viewer to open: `default`, or the name of a custom viewer if this server enables custom viewers.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "title": "SessionViewRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/SessionViewRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "session_view_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_session_view",
+    "outputSchema": {
+      "$defs": {
+        "SessionViewOpened": {
+          "additionalProperties": false,
+          "description": "The session a viewer opened, without its payloads.",
+          "properties": {
+            "can_write": {
+              "title": "Can Write",
+              "type": "boolean"
+            },
+            "investigation_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Investigation Id"
+            },
+            "investigation_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Investigation Name"
+            },
+            "llm_call_count": {
+              "title": "Llm Call Count",
+              "type": "integer"
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Position"
+            },
+            "questions": {
+              "items": {
+                "$ref": "#/$defs/ViewerQuestion"
+              },
+              "title": "Questions",
+              "type": "array"
+            },
+            "session_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions in the investigation, when one is open.",
+              "title": "Session Count"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "session_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Name"
+            },
+            "tool_call_count": {
+              "title": "Tool Call Count",
+              "type": "integer"
+            },
+            "viewer": {
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "viewer",
+            "session_id",
+            "session_name",
+            "llm_call_count",
+            "tool_call_count",
+            "investigation_id",
+            "investigation_name",
+            "position",
+            "session_count",
+            "questions",
+            "can_write"
+          ],
+          "title": "SessionViewOpened",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        },
+        "ViewerQuestion": {
+          "additionalProperties": false,
+          "description": "One question the reviewer answers about the open session.",
+          "properties": {
+            "key": {
+              "title": "Key",
+              "type": "string"
+            },
+            "question": {
+              "title": "Question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "question"
+          ],
+          "title": "ViewerQuestion",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Session view result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionViewOpened"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "SessionViewResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/session-viewer.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Read a session for a viewer page, a viewer's HTML, or more of its nodes.",
+    "inputSchema": {
+      "$defs": {
+        "ViewerNodesRead": {
+          "additionalProperties": false,
+          "description": "Read the next page of a session's nodes with their payloads.",
+          "properties": {
+            "cursor": {
+              "minLength": 1,
+              "title": "Cursor",
+              "type": "string"
+            },
+            "operation": {
+              "const": "nodes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "size": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "session_id",
+            "cursor"
+          ],
+          "title": "ViewerNodesRead",
+          "type": "object"
+        },
+        "ViewerSourceRead": {
+          "additionalProperties": false,
+          "description": "Read the HTML of one viewer.",
+          "properties": {
+            "operation": {
+              "const": "viewer_source",
+              "title": "Operation",
+              "type": "string"
+            },
+            "viewer": {
+              "description": "Viewer to open: `default`, or the name of a custom viewer if this server enables custom viewers.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "viewer"
+          ],
+          "title": "ViewerSourceRead",
+          "type": "object"
+        },
+        "ViewerViewRead": {
+          "additionalProperties": false,
+          "description": "Read one session with its nodes, notes, and investigation for a viewer.",
+          "properties": {
+            "investigation_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Investigation to review; the viewer shows its questions and saves answers to it.",
+              "title": "Investigation Id"
+            },
+            "operation": {
+              "const": "view",
+              "title": "Operation",
+              "type": "string"
+            },
+            "position": {
+              "default": 0,
+              "description": "Zero-based position of the investigation session to open.",
+              "minimum": 0,
+              "title": "Position",
+              "type": "integer"
+            },
+            "session_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session to open.",
+              "title": "Session Id"
+            },
+            "viewer": {
+              "default": "default",
+              "description": "Viewer to open: `default`, or the name of a custom viewer if this server enables custom viewers.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "title": "ViewerViewRead",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "nodes": "#/$defs/ViewerNodesRead",
+              "view": "#/$defs/ViewerViewRead",
+              "viewer_source": "#/$defs/ViewerSourceRead"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ViewerViewRead"
+            },
+            {
+              "$ref": "#/$defs/ViewerSourceRead"
+            },
+            {
+              "$ref": "#/$defs/ViewerNodesRead"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "viewer_read_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_viewer_read",
+    "outputSchema": {
+      "$defs": {
+        "InvestigationPosition": {
+          "additionalProperties": false,
+          "description": "One session's place in an investigation, for navigation.",
+          "properties": {
+            "position": {
+              "title": "Position",
+              "type": "integer"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "verdict": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InvestigationSessionVerdict"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "position",
+            "session_id",
+            "verdict"
+          ],
+          "title": "InvestigationPosition",
+          "type": "object"
+        },
+        "InvestigationSessionVerdict": {
+          "description": "Investigation session verdict.",
+          "enum": [
+            "acceptable",
+            "problematic",
+            "uncertain"
+          ],
+          "title": "InvestigationSessionVerdict",
+          "type": "string"
+        },
+        "SessionViewData": {
+          "additionalProperties": false,
+          "description": "One session with its nodes and annotations, ready for a viewer page.",
+          "properties": {
+            "annotations": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Annotations",
+              "type": "array"
+            },
+            "annotations_truncated": {
+              "title": "Annotations Truncated",
+              "type": "boolean"
+            },
+            "capabilities": {
+              "$ref": "#/$defs/ViewerCapabilities"
+            },
+            "investigation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewerInvestigation"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "links": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "title": "Links",
+              "type": "object"
+            },
+            "nodes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Nodes",
+              "type": "array"
+            },
+            "nodes_cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nodes Cursor"
+            },
+            "session": {
+              "additionalProperties": true,
+              "title": "Session",
+              "type": "object"
+            },
+            "viewer": {
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "viewer",
+            "session",
+            "nodes",
+            "nodes_cursor",
+            "annotations",
+            "annotations_truncated",
+            "investigation",
+            "capabilities",
+            "links"
+          ],
+          "title": "SessionViewData",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        },
+        "ViewerCapabilities": {
+          "additionalProperties": false,
+          "description": "What the viewer may do under the server's capability mode.",
+          "properties": {
+            "can_write": {
+              "title": "Can Write",
+              "type": "boolean"
+            },
+            "mode": {
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "can_write"
+          ],
+          "title": "ViewerCapabilities",
+          "type": "object"
+        },
+        "ViewerInvestigation": {
+          "additionalProperties": false,
+          "description": "The investigation being reviewed and the session open in it.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Description"
+            },
+            "id": {
+              "format": "uuid",
+              "title": "Id",
+              "type": "string"
+            },
+            "investigation_session": {
+              "additionalProperties": true,
+              "title": "Investigation Session",
+              "type": "object"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "position": {
+              "title": "Position",
+              "type": "integer"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/InvestigationPosition"
+              },
+              "title": "Sessions",
+              "type": "array"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "status",
+            "position",
+            "investigation_session",
+            "sessions"
+          ],
+          "title": "ViewerInvestigation",
+          "type": "object"
+        },
+        "ViewerNodesPage": {
+          "additionalProperties": false,
+          "description": "One page of a session's nodes with their payloads.",
+          "properties": {
+            "nodes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Nodes",
+              "type": "array"
+            },
+            "nodes_cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nodes Cursor"
+            }
+          },
+          "required": [
+            "nodes",
+            "nodes_cursor"
+          ],
+          "title": "ViewerNodesPage",
+          "type": "object"
+        },
+        "ViewerSource": {
+          "additionalProperties": false,
+          "description": "The HTML of one viewer.",
+          "properties": {
+            "html": {
+              "title": "Html",
+              "type": "string"
+            },
+            "viewer": {
+              "title": "Viewer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "viewer",
+            "html"
+          ],
+          "title": "ViewerSource",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Viewer read result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionViewData"
+            },
+            {
+              "$ref": "#/$defs/ViewerSource"
+            },
+            {
+              "$ref": "#/$defs/ViewerNodesPage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ViewerReadResult",
       "type": "object"
     }
   },
@@ -9724,7 +12807,7 @@
         },
         "SessionImportReceipt": {
           "additionalProperties": false,
-          "description": "Receipt for a blob-backed import workflow.",
+          "description": "Receipt for a blob-backed or provider-API import workflow.",
           "properties": {
             "agent_id": {
               "format": "uuid",
@@ -9737,9 +12820,17 @@
               "type": "string"
             },
             "blob_id": {
-              "format": "uuid",
-              "title": "Blob Id",
-              "type": "string"
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Blob Id"
             },
             "idempotency": {
               "const": "domain-deduplicated-only",
@@ -9766,6 +12857,19 @@
               "title": "Operation",
               "type": "string"
             },
+            "query": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Query"
+            },
             "result": {
               "$ref": "#/$defs/JobResponse"
             }
@@ -9773,7 +12877,6 @@
           "required": [
             "operation",
             "idempotency",
-            "blob_id",
             "importer_id",
             "importer_version_id",
             "agent_id",
@@ -11827,9 +14930,172 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Start an evaluation batch or experiment run and return immediately.",
+    "description": "Start an evaluation batch, an analysis, or an experiment run; return at once.",
     "inputSchema": {
       "$defs": {
+        "AnalysisStart": {
+          "additionalProperties": false,
+          "description": "Run analyzers once over one agent's finished sessions matching a filter.\n\nWithout a filter, every finished session of the agent is analyzed. The\nserver fixes the matching sessions when it creates the job.",
+          "properties": {
+            "agent_id": {
+              "format": "uuid",
+              "title": "Agent Id",
+              "type": "string"
+            },
+            "analyzers": {
+              "items": {
+                "$ref": "#/$defs/AnalyzerConfig"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "title": "Analyzers",
+              "type": "array"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session filter selecting the sessions, e.g. id in a list, tag, cohort_version_id, import_id, or a started_at range.",
+              "title": "Filter"
+            },
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pass a fresh unique string per logical request. Reuse it only when retrying this exact call after a lost or failed response, so the retry returns the original result instead of acting twice.",
+              "title": "Idempotency Key"
+            },
+            "operation": {
+              "const": "analysis",
+              "title": "Operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "agent_id",
+            "analyzers"
+          ],
+          "title": "AnalysisStart",
+          "type": "object"
+        },
+        "AnalyzerConfig": {
+          "additionalProperties": false,
+          "description": "Analyzer config.",
+          "properties": {
+            "analyzer": {
+              "description": "Analyzer name.",
+              "title": "Analyzer",
+              "type": "string"
+            },
+            "connection_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Credential connection; defaults to the provider's default.",
+              "title": "Connection Id"
+            },
+            "min_sessions": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session minimum (built-in insights: 5; others: 1).",
+              "title": "Min Sessions"
+            },
+            "params": {
+              "additionalProperties": true,
+              "description": "Plugin arguments.",
+              "title": "Params",
+              "type": "object"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Analyzer version; defaults to latest.",
+              "title": "Version"
+            }
+          },
+          "required": [
+            "analyzer"
+          ],
+          "title": "AnalyzerConfig",
+          "type": "object"
+        },
+        "AndFilter": {
+          "additionalProperties": false,
+          "description": "And filter.",
+          "properties": {
+            "and": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "And",
+              "type": "array"
+            }
+          },
+          "required": [
+            "and"
+          ],
+          "title": "AndFilter",
+          "type": "object"
+        },
         "BaselineEvaluationMode": {
           "description": "Baseline evaluation mode.",
           "enum": [
@@ -11967,12 +15233,120 @@
           ],
           "title": "ExperimentRunStart",
           "type": "object"
+        },
+        "FilterCondition": {
+          "additionalProperties": false,
+          "description": "Filter condition.",
+          "properties": {
+            "field": {
+              "description": "Field to filter on.",
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "title": "Field",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/FilterOp",
+              "description": "Comparison operator."
+            },
+            "value": {
+              "default": null,
+              "description": "Comparison value.",
+              "title": "Value"
+            }
+          },
+          "required": [
+            "field",
+            "op"
+          ],
+          "title": "FilterCondition",
+          "type": "object"
+        },
+        "FilterOp": {
+          "description": "Filter condition operator.",
+          "enum": [
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "in",
+            "is_null",
+            "startswith",
+            "endswith",
+            "contains"
+          ],
+          "title": "FilterOp",
+          "type": "string"
+        },
+        "NotFilter": {
+          "additionalProperties": false,
+          "description": "Not filter.",
+          "properties": {
+            "not": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterCondition"
+                },
+                {
+                  "$ref": "#/$defs/AndFilter"
+                },
+                {
+                  "$ref": "#/$defs/OrFilter"
+                },
+                {
+                  "$ref": "#/$defs/NotFilter"
+                }
+              ],
+              "description": "Operand.",
+              "title": "Not"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "title": "NotFilter",
+          "type": "object"
+        },
+        "OrFilter": {
+          "additionalProperties": false,
+          "description": "Or filter.",
+          "properties": {
+            "or": {
+              "description": "Operands.",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterCondition"
+                  },
+                  {
+                    "$ref": "#/$defs/AndFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/OrFilter"
+                  },
+                  {
+                    "$ref": "#/$defs/NotFilter"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Or",
+              "type": "array"
+            }
+          },
+          "required": [
+            "or"
+          ],
+          "title": "OrFilter",
+          "type": "object"
         }
       },
       "properties": {
         "request": {
           "discriminator": {
             "mapping": {
+              "analysis": "#/$defs/AnalysisStart",
               "evaluation": "#/$defs/EvaluationStart",
               "experiment_run": "#/$defs/ExperimentRunStart"
             },
@@ -11981,6 +15355,9 @@
           "oneOf": [
             {
               "$ref": "#/$defs/EvaluationStart"
+            },
+            {
+              "$ref": "#/$defs/AnalysisStart"
             },
             {
               "$ref": "#/$defs/ExperimentRunStart"
@@ -11998,6 +15375,116 @@
     "name": "kitaru_workflow_start",
     "outputSchema": {
       "$defs": {
+        "AnalysisStartReceipt": {
+          "additionalProperties": false,
+          "description": "Immediate receipt for a queued analysis job.",
+          "properties": {
+            "agent_id": {
+              "format": "uuid",
+              "title": "Agent Id",
+              "type": "string"
+            },
+            "analyzers": {
+              "items": {
+                "$ref": "#/$defs/AnalyzerConfig"
+              },
+              "title": "Analyzers",
+              "type": "array"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Filter"
+            },
+            "operation": {
+              "const": "analysis",
+              "title": "Operation",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/JobResponse"
+            }
+          },
+          "required": [
+            "operation",
+            "agent_id",
+            "filter",
+            "analyzers",
+            "result"
+          ],
+          "title": "AnalysisStartReceipt",
+          "type": "object"
+        },
+        "AnalyzerConfig": {
+          "additionalProperties": false,
+          "description": "Analyzer config.",
+          "properties": {
+            "analyzer": {
+              "description": "Analyzer name.",
+              "title": "Analyzer",
+              "type": "string"
+            },
+            "connection_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Credential connection; defaults to the provider's default.",
+              "title": "Connection Id"
+            },
+            "min_sessions": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Session minimum (built-in insights: 5; others: 1).",
+              "title": "Min Sessions"
+            },
+            "params": {
+              "additionalProperties": true,
+              "description": "Plugin arguments.",
+              "title": "Params",
+              "type": "object"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Analyzer version; defaults to latest.",
+              "title": "Version"
+            }
+          },
+          "required": [
+            "analyzer"
+          ],
+          "title": "AnalyzerConfig",
+          "type": "object"
+        },
         "BaselineEvaluationMode": {
           "description": "Baseline evaluation mode.",
           "enum": [
@@ -12481,6 +15968,9 @@
           "anyOf": [
             {
               "$ref": "#/$defs/EvaluationStartReceipt"
+            },
+            {
+              "$ref": "#/$defs/AnalysisStartReceipt"
             },
             {
               "$ref": "#/$defs/ExperimentRunStartReceipt"
@@ -13999,6 +17489,7 @@
               "additionalProperties": {
                 "type": "string"
               },
+              "description": "Plain settings, stored unencrypted and readable by anyone who can read the connection. Keys that name credentials are refused: put those in `secrets`.",
               "title": "Env",
               "type": "object"
             },
@@ -14104,12 +17595,43 @@
                 }
               ],
               "default": null,
+              "description": "Replaces every plain setting. A value sent exactly as `kitaru_connection_read` shows it, such as `***` or `Bearer ***`, keeps the value the connection stores; leaving a key out deletes it. A key that names a credential is accepted only as `***`: put new credentials in `secrets`.",
               "title": "Env"
+            },
+            "expected_updated": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The connection's `updated` time as `kitaru_connection_read` shows it; required with `env` or `secrets`, and checked on any update that sends it. The server reads the connection just before writing and refuses the update if its `updated` differs, as a change to `env` or `default` makes it. Not detected: a change committed after that read, and a change to secrets alone, which leaves `updated` as it was.",
+              "title": "Expected Updated"
             },
             "operation": {
               "const": "update",
               "title": "Operation",
               "type": "string"
+            },
+            "remove_secrets": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Names of stored secrets this update deletes on purpose; goes with `secrets`. `secrets: {}` with every stored name here deletes them all. A name the connection no longer stores is ignored.",
+              "title": "Remove Secrets"
             },
             "secrets": {
               "anyOf": [
@@ -14126,6 +17648,7 @@
                 }
               ],
               "default": null,
+              "description": "Replaces every stored secret. Stored values cannot be read back, so send every secret the connection should keep, not only new ones, and name each stored secret to delete in `remove_secrets`; an update that would drop a stored secret otherwise is refused.",
               "title": "Secrets"
             }
           },
@@ -14348,6 +17871,460 @@
         "ok"
       ],
       "title": "ConnectionsManageResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/session-viewer.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Save a reviewer's note, investigation answer, edit, or session verdict.",
+    "inputSchema": {
+      "$defs": {
+        "AnnotationSelector": {
+          "additionalProperties": false,
+          "description": "Annotation selector.",
+          "properties": {
+            "node_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Targeted node.",
+              "title": "Node Id"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "RFC 6901 JSON Pointer into the targeted node or the session response.",
+              "title": "Path"
+            },
+            "span": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnnotationSpan"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Character range within the resolved string."
+            }
+          },
+          "title": "AnnotationSelector",
+          "type": "object"
+        },
+        "AnnotationSpan": {
+          "additionalProperties": false,
+          "description": "Annotation span.",
+          "properties": {
+            "end": {
+              "description": "End offset of the character range.",
+              "minimum": 0,
+              "title": "End",
+              "type": "integer"
+            },
+            "start": {
+              "description": "Start offset of the character range.",
+              "minimum": 0,
+              "title": "Start",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "title": "AnnotationSpan",
+          "type": "object"
+        },
+        "InvestigationSessionVerdict": {
+          "description": "Investigation session verdict.",
+          "enum": [
+            "acceptable",
+            "problematic",
+            "uncertain"
+          ],
+          "title": "InvestigationSessionVerdict",
+          "type": "string"
+        },
+        "ViewerAnswer": {
+          "additionalProperties": false,
+          "description": "Answer one investigation question with a plain-text note.",
+          "properties": {
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pass a fresh unique string per logical request. Reuse it only when retrying this exact call after a lost or failed response, so the retry returns the original result instead of acting twice.",
+              "title": "Idempotency Key"
+            },
+            "investigation_id": {
+              "format": "uuid",
+              "title": "Investigation Id",
+              "type": "string"
+            },
+            "investigation_session_id": {
+              "format": "uuid",
+              "title": "Investigation Session Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "answer",
+              "title": "Operation",
+              "type": "string"
+            },
+            "question_key": {
+              "minLength": 1,
+              "title": "Question Key",
+              "type": "string"
+            },
+            "quote": {
+              "anyOf": [
+                {
+                  "maxLength": 20000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Text the reviewer selected. The server compares it with the stored text at the selector's path and corrects or drops the span when they differ.",
+              "title": "Quote"
+            },
+            "selector": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnnotationSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "text": {
+              "maxLength": 20000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "investigation_id",
+            "investigation_session_id",
+            "question_key",
+            "text"
+          ],
+          "title": "ViewerAnswer",
+          "type": "object"
+        },
+        "ViewerEdit": {
+          "additionalProperties": false,
+          "description": "Replace the text of one annotation; its selector stays as it was.",
+          "properties": {
+            "annotation_id": {
+              "format": "uuid",
+              "title": "Annotation Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "edit",
+              "title": "Operation",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 20000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "annotation_id",
+            "text"
+          ],
+          "title": "ViewerEdit",
+          "type": "object"
+        },
+        "ViewerNote": {
+          "additionalProperties": false,
+          "description": "Write a plain-text note on a session, a node, a field, or a text span.",
+          "properties": {
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pass a fresh unique string per logical request. Reuse it only when retrying this exact call after a lost or failed response, so the retry returns the original result instead of acting twice.",
+              "title": "Idempotency Key"
+            },
+            "operation": {
+              "const": "note",
+              "title": "Operation",
+              "type": "string"
+            },
+            "quote": {
+              "anyOf": [
+                {
+                  "maxLength": 20000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Text the reviewer selected. The server compares it with the stored text at the selector's path and corrects or drops the span when they differ.",
+              "title": "Quote"
+            },
+            "selector": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnnotationSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 20000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "session_id",
+            "text"
+          ],
+          "title": "ViewerNote",
+          "type": "object"
+        },
+        "ViewerVerdict": {
+          "additionalProperties": false,
+          "description": "Set or clear the verdict of one investigation session.",
+          "properties": {
+            "investigation_id": {
+              "format": "uuid",
+              "title": "Investigation Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "verdict",
+              "title": "Operation",
+              "type": "string"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "verdict": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InvestigationSessionVerdict"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "operation",
+            "investigation_id",
+            "session_id",
+            "verdict"
+          ],
+          "title": "ViewerVerdict",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "answer": "#/$defs/ViewerAnswer",
+              "edit": "#/$defs/ViewerEdit",
+              "note": "#/$defs/ViewerNote",
+              "verdict": "#/$defs/ViewerVerdict"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ViewerAnswer"
+            },
+            {
+              "$ref": "#/$defs/ViewerNote"
+            },
+            {
+              "$ref": "#/$defs/ViewerEdit"
+            },
+            {
+              "$ref": "#/$defs/ViewerVerdict"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "viewer_write_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_viewer_write",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Viewer write result: the stored annotation or investigation session.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ViewerWriteResult",
       "type": "object"
     }
   }

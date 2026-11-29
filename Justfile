@@ -10,18 +10,37 @@ UI_TAG := "latest"
 default:
     @just --list
 
-# Run all checks (format, lint, OpenAPI, typecheck, typos, yaml, actions, links)
+# Run root and plugin static checks, contracts, and repository checks
 check:
+    @printf '─── Lock Files ─────────────────────────────────\n'
+    @just lock-check
+    @just python-check-env
     @printf '─── Format Check ───────────────────────────────\n'
     @just format-check
     @printf '\n─── Lint ───────────────────────────────────────\n'
     @just lint
+    @printf '\n─── Import Architecture ────────────────────────\n'
+    @just import-check
+    @printf '\n─── Python Standards ───────────────────────────\n'
+    @just python-standards-check
+    @printf '\n─── File Sizes ─────────────────────────────────\n'
+    @just file-size-check
+    @printf '\n─── Release Units ──────────────────────────────\n'
+    @just release-units-check
+    @printf '\n─── Markdown ───────────────────────────────────\n'
+    @just markdown-check
+    @printf '\n─── MCP Schema ─────────────────────────────────\n'
+    @just mcp-schema-check
+    @printf '\n─── Example Coverage ───────────────────────────\n'
+    @just example-coverage-audit
     @printf '\n─── OpenAPI ────────────────────────────────────\n'
     @just openapi-check
     @printf '\n─── Changelog ──────────────────────────────────\n'
     @just changelog-check
     @printf '\n─── Type Check ─────────────────────────────────\n'
     @just typecheck
+    @printf '\n─── Plugin Static Checks ───────────────────────\n'
+    @just plugin-check
     @printf '\n─── Typos ──────────────────────────────────────\n'
     @just typos
     @printf '\n─── YAML Check ─────────────────────────────────\n'
@@ -30,8 +49,15 @@ check:
     @just actions-lint
     @printf '\n─── Links ──────────────────────────────────────\n'
     @just links
+    @printf '\n─── MCP Docs Index ─────────────────────────────\n'
+    @just mcp-docs-index-check
     @printf '\n─────────────────────────────────────────────────\n'
     @printf 'All checks passed!\n'
+
+# Verify both lock files match their pyproject.toml, because the --frozen syncs below install a stale lock without complaint
+lock-check:
+    uv lock --check
+    uv lock --project plugins --check
 
 # Check code formatting without modifying files
 format-check:
@@ -41,6 +67,33 @@ format-check:
 lint:
     uv run ruff check .
 
+# Verify the Python import architecture contracts
+import-check:
+    uv run lint-imports
+
+# Verify package syntax standards (KIT codes)
+python-standards-check:
+    uv run python scripts/check_python_standards.py
+
+# Keep code files under 1000 lines; files in scripts/file_size_baseline.json may shrink but not grow
+file-size-check:
+    uv run python scripts/check_file_sizes.py
+
+# Validate the release-unit inventory against package manifests and default plugins, as CI does
+release-units-check:
+    uv run --no-project --with packaging==26.2 python scripts/release_units.py validate
+
+# Check Markdown wrapping and GitBook page rules (KMD codes)
+markdown-check:
+    uv run python scripts/check_markdown.py
+
+# Check plugin formatting, lint, and types in the frozen plugin workspace
+plugin-check:
+    uv sync --project plugins --frozen --all-packages
+    uv run --project plugins --no-sync ruff format --config plugins/pyproject.toml --check plugins
+    uv run --project plugins --no-sync ruff check --config plugins/pyproject.toml plugins
+    uv run --project plugins --no-sync ty check --project plugins
+
 # Verify the committed OpenAPI specification matches the application schema
 openapi-check:
     uv run bash scripts/check_openapi.sh
@@ -49,9 +102,13 @@ openapi-check:
 changelog-check:
     uv run python scripts/changelog_fragments.py check
 
+# Prepare the frozen root environment used by Python static checks
+python-check-env:
+    uv sync --frozen --extra server --extra otel --extra mcp --extra cli --extra worker --extra s3 --extra modal --group fuzz
+
 # Run type checker
-typecheck:
-    uv run ty check
+typecheck: python-check-env
+    uv run --no-sync ty check
 
 # Check for typos in source code
 typos:
@@ -91,10 +148,18 @@ fix:
     uv run ruff format .
     uv run ruff check . --fix
     find .github -type f \( -name '*.yml' -o -name '*.yaml' \) ! -name dependabot.yml -print0 | xargs -0 uv run yamlfix
+    uv run python scripts/check_markdown.py --fix
 
 # Run tests (e.g., `just test`, `just test -x`, `just test tests/test_foo.py`)
 test *ARGS:
     uv run pytest {{ ARGS }}
+
+# Run tests with coverage and print the least-covered files (e.g., `just coverage tests/cli`)
+coverage *ARGS:
+    uv run coverage erase
+    uv run coverage run -m pytest {{ ARGS }}
+    uv run coverage combine -q
+    uv run coverage report --skip-covered --sort=cover
 
 # Run all property tests with the heavy nightly profile
 fuzz: fuzz-importers fuzz-evaluators fuzz-api-models fuzz-mcp fuzz-adapters fuzz-filters fuzz-api
@@ -113,7 +178,15 @@ fuzz-api-models:
 
 # Heavy property-test run for the core tree (MCP tool boundary, credential redaction)
 fuzz-mcp:
-    HYPOTHESIS_PROFILE=nightly uv run --extra server --extra cli --extra mcp pytest tests/mcp/test_fuzz_tools.py tests/cli/test_redaction_properties.py --hypothesis-show-statistics
+    HYPOTHESIS_PROFILE=nightly PYTHONUNBUFFERED=1 uv run --extra server --extra cli --extra mcp pytest tests/mcp/test_fuzz_tools.py tests/cli/test_redaction_properties.py -vv -s --durations=20 --hypothesis-show-statistics
+
+# Heavy property-test run for MCP request and response boundaries
+fuzz-mcp-boundary:
+    HYPOTHESIS_PROFILE=nightly PYTHONUNBUFFERED=1 uv run --extra server --extra cli --extra mcp pytest tests/mcp/test_fuzz_tools.py -k 'not test_schema_valid_request_with_marker_never_leaks' -vv -s --durations=20 --hypothesis-show-statistics
+
+# Heavy property-test run for MCP and CLI credential redaction
+fuzz-mcp-redaction:
+    HYPOTHESIS_PROFILE=nightly PYTHONUNBUFFERED=1 uv run --extra server --extra cli --extra mcp pytest tests/mcp/test_fuzz_tools.py::test_schema_valid_request_with_marker_never_leaks tests/cli/test_redaction_properties.py -vv -s --durations=20 --hypothesis-show-statistics
 
 # Heavy property-test run for adapter capture, codec, and record/replay contracts
 fuzz-adapters:
@@ -158,6 +231,10 @@ plugin-artifact-smoke:
 # Verify the measured MCP schemas and committed snapshots
 mcp-schema-check:
     uv run --extra mcp python scripts/report_mcp_schema.py --check
+
+# Verify that the bundled MCP docs search index matches the GitBook sources.
+mcp-docs-index-check:
+    uv run --no-sync python scripts/build_mcp_docs_index.py --check
 
 # Verify clean base and MCP installations from the single wheel under dist/
 mcp-wheel-smoke:

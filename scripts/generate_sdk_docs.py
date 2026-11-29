@@ -114,6 +114,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "EvaluatorsResource",
                 "AnalyzersResource",
                 "EvaluationsResource",
+                "AnalysesResource",
                 "CohortsResource",
                 "CohortVersionsResource",
                 "ExperimentsResource",
@@ -161,6 +162,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             {
                 "SessionNodeCreateRequest",
                 "SessionNodeBatchRequest",
+                "SessionIngestRequest",
                 "SessionNodeListParams",
                 "SessionNodeResponse",
                 "SessionWithNodesResponse",
@@ -330,6 +332,10 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "ExperimentRunResponse",
                 "ExperimentRunProgress",
                 "ExperimentRunStatus",
+                "EvaluationAggregateResponse",
+                "EvaluationStats",
+                "EvaluationValue",
+                "ReplayEvaluationValues",
             }
         ),
     ),
@@ -402,7 +408,10 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "call_evaluator",
             }
         ),
-        reexports={"EvaluationResult": "kitaru.api_models.v1.evaluation"},
+        reexports={
+            "EvaluationResult": "kitaru.api_models.v1.evaluation",
+            "EvaluationBaselineContext": "kitaru.api_models.v1.task",
+        },
     ),
     "kitaru.task.analyzer": ModuleSpec(
         symbols=frozenset(
@@ -741,8 +750,7 @@ def extract_api(module_name: str) -> dict:
 
     # Round-trip through JSON to get plain dicts (CustomEncoder handles
     # griffe Expr objects, Path objects, etc.)
-    raw = json.loads(json.dumps(parsed, cls=CustomEncoder))
-    return raw
+    return json.loads(json.dumps(parsed, cls=CustomEncoder))
 
 
 def count_symbols(module: dict) -> tuple[int, int, int]:

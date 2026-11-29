@@ -106,7 +106,7 @@ def test_maps_messages_tools_results_and_reasoning() -> None:
     source = _trajectory()
     session = _parse_session(source)
     nodes = flatten_nodes(session.nodes)
-    model = next(node for node in nodes if node.reasoning is not None)
+    model = next(node for node in nodes if node.node_type is NodeType.LLM_CALL)
     tool = next(node for node in nodes if node.node_type is NodeType.TOOL_CALL)
 
     assert session.status is SessionStatus.COMPLETED
@@ -117,10 +117,11 @@ def test_maps_messages_tools_results_and_reasoning() -> None:
     assert session.outputs["message"] == "Hello."
     assert model.node_type is NodeType.LLM_CALL
     assert model.model == "step-model"
-    assert model.reasoning == "The sample contains the answer."
+    assert model.reasoning_selectors == ["/reasoning_content"]
+    assert model.outputs["reasoning_content"] == "The sample contains the answer."
     assert model.outputs["message"] == source["steps"][2]["message"]
     assert model.outputs["tool_calls"] == source["steps"][2]["tool_calls"]
-    assert tool.parent_index == model.index
+    assert tool.parent_external_id == model.external_id
     assert tool.tool_name == "read_file"
     assert tool.inputs == {"path": "sample.txt"}
     assert tool.outputs["results"] == source["steps"][2]["observation"]["results"]
@@ -235,7 +236,11 @@ def test_step_timestamp_does_not_imply_model_or_tool_duration() -> None:
     source = _trajectory()
     source["steps"][2]["timestamp"] = "2026-09-10T10:00:00Z"
     session = _parse_session(source)
-    model = next(node for node in flatten_nodes(session.nodes) if node.reasoning)
+    model = next(
+        node
+        for node in flatten_nodes(session.nodes)
+        if node.node_type is NodeType.LLM_CALL
+    )
 
     assert model.metadata["atif"]["timestamp"] == "2026-09-10T10:00:00Z"
     assert model.ended_at is None
@@ -247,7 +252,9 @@ def test_aggregate_agent_steps_are_not_counted_as_one_model_call(count: int) -> 
     source = _trajectory()
     source["steps"][2]["llm_call_count"] = count
     session = _parse_session(source)
-    step = next(node for node in flatten_nodes(session.nodes) if node.reasoning)
+    step = next(
+        node for node in flatten_nodes(session.nodes) if node.name == "agent step 3"
+    )
 
     assert step.node_type is NodeType.SPAN
     assert step.metadata["atif"]["llm_call_count"] == count
@@ -262,12 +269,13 @@ def test_zero_call_agent_step_has_no_invented_model_usage() -> None:
     session = _parse_session(source)
     nodes = flatten_nodes(session.nodes)
     tool = next(node for node in nodes if node.node_type is NodeType.TOOL_CALL)
-    step = next(node for node in nodes if node.index == tool.parent_index)
+    step = next(node for node in nodes if node.external_id == tool.parent_external_id)
 
     assert step.node_type is NodeType.SPAN
     assert step.model is None
     assert step.tokens is None
     assert step.cost is None
+    assert step.reasoning_selectors == []
 
 
 def test_absent_call_count_records_model_step_convention() -> None:
@@ -275,7 +283,11 @@ def test_absent_call_count_records_model_step_convention() -> None:
     source = _trajectory()
     source["steps"][2].pop("llm_call_count")
     session = _parse_session(source)
-    model = next(node for node in flatten_nodes(session.nodes) if node.reasoning)
+    model = next(
+        node
+        for node in flatten_nodes(session.nodes)
+        if node.node_type is NodeType.LLM_CALL
+    )
 
     assert model.node_type is NodeType.LLM_CALL
     assert "llm_call_count" in model.metadata["normalization"]
@@ -435,8 +447,10 @@ def test_embedded_subagent_is_attached_to_its_explicit_reference() -> None:
     session = _parse_session(source)
     nodes = flatten_nodes(session.nodes)
     call = next(node for node in nodes if node.node_type is NodeType.SUBAGENT_CALL)
-    parent = next(node for node in nodes if node.index == call.parent_index)
-    child_root = next(node for node in nodes if node.parent_index == call.index)
+    parent = next(node for node in nodes if node.external_id == call.parent_external_id)
+    child_root = next(
+        node for node in nodes if node.parent_external_id == call.external_id
+    )
 
     assert call.subagent_id == "child"
     assert parent.node_type is NodeType.TOOL_CALL
@@ -557,7 +571,7 @@ def test_external_reference_does_not_attach_same_id_from_another_document() -> N
     subagent = next(node for node in nodes if node.node_type is NodeType.SUBAGENT_CALL)
 
     assert subagent.metadata["resolution"] == "external_or_unresolved"
-    assert not any(node.parent_index == subagent.index for node in nodes)
+    assert not any(node.parent_external_id == subagent.external_id for node in nodes)
     assert sum(node.tokens.input_tokens or 0 for node in nodes if node.tokens) == 20
 
 
@@ -593,7 +607,7 @@ def test_harbor_agent_execution_times_define_session_duration() -> None:
     assert all(
         node.ended_at is None
         for node in flatten_nodes(session.nodes)
-        if node.parent_index is not None
+        if node.parent_external_id is not None
     )
 
 
@@ -609,8 +623,10 @@ def test_copied_context_preserves_evidence_without_counting_execution_again() ->
     result = source["steps"][2]["observation"]["results"][0]
     result["subagent_trajectory_ref"] = [{"trajectory_id": "child"}]
     nodes = flatten_nodes(_parse_session(source).nodes)
-    copied_step = next(node for node in nodes if node.reasoning)
-    copied_children = [node for node in nodes if node.parent_index == copied_step.index]
+    copied_step = next(node for node in nodes if node.name == "agent step 3")
+    copied_children = [
+        node for node in nodes if node.parent_external_id == copied_step.external_id
+    ]
 
     assert copied_step.node_type is NodeType.SPAN
     assert copied_step.tokens is None
@@ -625,7 +641,7 @@ def test_copied_context_preserves_evidence_without_counting_execution_again() ->
     reference = next(
         node for node in nodes if node.metadata.get("resolution") == "copied_context"
     )
-    assert not any(node.parent_index == reference.index for node in nodes)
+    assert not any(node.parent_external_id == reference.external_id for node in nodes)
 
 
 def test_tool_argument_text_selector_escapes_json_pointer_characters() -> None:
@@ -649,7 +665,6 @@ def test_large_trajectory_flattens_beyond_one_ingest_batch() -> None:
     nodes = flatten_nodes(session.nodes)
 
     assert len(nodes) > 500
-    assert len({node.index for node in nodes}) == len(nodes)
     assert len({node.external_id for node in nodes}) == len(nodes)
     session.model_dump_json()
 

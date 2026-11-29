@@ -14,7 +14,7 @@ First decide whether the request needs a reusable package. A one-off conversion 
 Implement `parse(payload: bytes, params: dict[str, Any])` as an iterator of `ImportedSession` or `ImportFailure`.
 
 - Choose and document the source-to-session boundary.
-- Derive a stable source `external_id`; Kitaru deduplicates using the importer provider and this ID.
+- Derive a stable source `external_id` and use a nonempty importer provider. Kitaru 0.24.0 and later deduplicates on `(imported_from, external_id, agent_id)`, across all versions of the destination logical agent. Kitaru 0.23.0 used a global provider/external-ID key; verify the destination server's contract when supporting older or unknown versions.
 - Preserve source inputs and outputs. Populate selectors, models, tokens, costs, reasoning selectors, framework, attributes, and metadata only when the export supports them without guessing.
 - Yield `ImportFailure` for an isolated bad record. An exception raised while starting or advancing the parser ends the import task.
 - Preserve valid node ordering and graph relationships. Use either nested nodes or the flat indexed form accepted by `flatten_nodes`; follow that function's validation rules.
@@ -36,6 +36,8 @@ An importer package for a provider with a live read API can also ship an importe
 For feature PRs, follow the version and dependency ownership rules in `plugins/AGENTS.md`. Leave existing package versions and default pins unchanged. Record unreleased core requirements with the exact development dependency described in `plugins/DEVELOPMENT.md`; release prep selects and replaces release versions.
 
 An importer distribution lives under `plugins/packages/<slug>-importer/`, with its source, `pyproject.toml`, changelog, and focused tests under `plugins/tests/importers/`. Export `parse` through the package `__all__`. Add the package to `plugins/README.md`, `release/release-units.toml`, the exact inventory in `tests/scripts/test_release_units.py`, and `plugins/uv.lock`. A non-default package also declares `tool.kitaru.artifact.import-module` so artifact smoke can import it without a default-catalog entry.
+
+For a new distribution, complete the new-distribution integration review in the `kitaru-dev` skill. In particular, include the worker's first-party package list even when this importer will not be in the default server catalog.
 
 Use `kitaru importer scaffold` and `kitaru importer test` for bounded local scripts. Register an in-progress self-contained implementation with `kitaru importer register ... --script ... --entrypoint ...`. Use an exact package requirement when validation must cover wheel installation. Registration creates remote state, is not idempotent, and needs an explicit server plus a worker that can resolve the source. Do not run it without authorization. The package's PyPI version and Kitaru's server-assigned importer version are separate: use `kitaru importer version register` for each new immutable registered implementation, and never mutate the behavior behind an existing version.
 

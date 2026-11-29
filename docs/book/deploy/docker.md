@@ -15,7 +15,7 @@ For one local deployment per user, let the CLI own the lifecycle:
 kitaru login --local
 ```
 
-Requires [Docker](https://docs.docker.com/get-started/get-docker/) with the [Compose v2 plugin](https://docs.docker.com/compose/install/). The CLI runs the version-matched `zenmldocker/kitaru-server` image with PostgreSQL kept private to the Compose network, stores generated runtime secrets in the Kitaru configuration directory, and opens the selected local URL once healthy (`http://localhost:8000` by default). Use `kitaru login --local --port 9000` or set `KITARU_LOCAL_PORT=9000` to expose it on another loopback port; the flag takes precedence and the selected port is persisted with the deployment. Existing images are reused without an automatic pull; `kitaru login --local --upgrade` is the explicit upgrade path, and `KITARU_LOCAL_IMAGE` points source builds at a locally built image. `kitaru local logs` inspects it; `kitaru logout` stops it (add `--volumes` to delete the database).
+Requires [Docker](https://docs.docker.com/get-started/get-docker/) with the [Compose v2 plugin](https://docs.docker.com/compose/install/), or [Podman](https://podman.io/docs/installation) with Compose support. The CLI runs the version-matched `zenmldocker/kitaru-server` image with PostgreSQL kept private to the Compose network, stores generated runtime secrets in the Kitaru configuration directory, and opens the selected local URL once healthy (`http://localhost:8000` by default). Use `kitaru login --local --port 9000` or set `KITARU_LOCAL_PORT=9000` to expose it on another loopback port; the flag takes precedence and the selected port is persisted with the deployment. Existing images are reused without an automatic pull; `kitaru login --local --upgrade` is the explicit upgrade path, and `KITARU_LOCAL_IMAGE` points source builds at a locally built image. `kitaru local logs` inspects it; `kitaru logout` stops it (add `--volumes` to delete the database).
 
 The rest of this page covers manually managed deployments, which are separate from the CLI-owned one.
 
@@ -55,8 +55,9 @@ Operational knobs with sensible defaults; raise or lower them deliberately:
 | `KITARU_SERVER_TASK_RETRY_LIMIT` | 3 | Attempts before a stale task is abandoned |
 | `KITARU_SERVER_JOB_PENDING_TIMEOUT_SECONDS` | 3600 | How long a job waits unclaimed before it's canceled |
 | `KITARU_SERVER_EVALUATOR_TASK_TIMEOUT_SECONDS` | 300 | Per-evaluator process timeout |
-| `KITARU_SERVER_IMPORTER_TASK_TIMEOUT_SECONDS` | 600 | Per-import process timeout |
+| `KITARU_SERVER_IMPORTER_TASK_TIMEOUT_SECONDS` | 1200 | Per-import process timeout |
 | `KITARU_SERVER_EVALUATION_PAIR_LIMIT` | 100 | Max (session × evaluator) pairs per batch request |
+| `KITARU_SERVER_ANALYSIS_SESSION_LIMIT` | 1000 | Max sessions one `kitaru session analyze` request may select, and max session IDs it may list |
 | `KITARU_SERVER_IDEMPOTENCY_KEY_RETENTION_SECONDS` | 900 | How long a stored response stays replayable for a retried request |
 | `KITARU_SERVER_LOG_LEVEL` | `INFO` | Server logging |
 

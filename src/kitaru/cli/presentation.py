@@ -17,6 +17,37 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from kitaru.cli.presentation_formatters import (
+    format_analyzer_tasks as _format_analyzer_tasks,
+)
+from kitaru.cli.presentation_formatters import (
+    format_count as _format_count,
+)
+from kitaru.cli.presentation_formatters import (
+    format_evaluation_aggregates as _format_evaluation_aggregates,
+)
+from kitaru.cli.presentation_formatters import (
+    format_evaluator_summary as _format_evaluator_summary,
+)
+from kitaru.cli.presentation_formatters import (
+    format_evaluator_tasks as _format_evaluator_tasks,
+)
+from kitaru.cli.presentation_formatters import (
+    format_progress as _format_progress,
+)
+from kitaru.cli.presentation_formatters import (
+    format_runtime as _format_runtime,
+)
+from kitaru.cli.presentation_formatters import (
+    format_scope as _format_scope,
+)
+from kitaru.cli.presentation_formatters import (
+    format_verdict as _format_verdict,
+)
+from kitaru.cli.presentation_formatters import (
+    format_workers as _format_workers,
+)
+
 HumanFormatter = Callable[[Any], str]
 
 
@@ -48,55 +79,6 @@ class HumanView:
     sections: tuple[HumanSection, ...] = ()
     empty_message: str = "No results found."
     renderer: Literal["default", "doctor", "root", "setup"] = "default"
-
-
-def _format_count(value: Any) -> str:
-    """Format a collection as its item count."""
-    if value is None:
-        return "0"
-    try:
-        return str(len(value))
-    except TypeError:
-        return str(value)
-
-
-def _format_progress(value: Any) -> str:
-    """Format experiment-run progress as completed over total."""
-    if not isinstance(value, dict):
-        return str(value)
-    completed = value.get("completed", 0)
-    failed = value.get("failed", 0)
-    canceled = value.get("canceled", 0)
-    total = value.get("total", 0)
-    settled = completed + failed + canceled
-    return f"{settled}/{total}"
-
-
-def _format_runtime(value: Any) -> str:
-    """Format a worker runtime as a short platform summary."""
-    if not isinstance(value, dict):
-        return str(value)
-    parts = [value.get("platform"), value.get("python_version")]
-    return " / ".join(str(part) for part in parts if part) or "-"
-
-
-def _format_scope(value: Any) -> str:
-    """Format worker task kinds from its scope."""
-    if not isinstance(value, dict):
-        return str(value)
-    kinds = value.get("kinds")
-    if not kinds:
-        return "all"
-    return ", ".join(str(kind) for kind in kinds)
-
-
-def _format_verdict(value: Any) -> str:
-    """Format a nullable evaluation verdict."""
-    if value is True:
-        return "pass"
-    if value is False:
-        return "fail"
-    return "-"
 
 
 _ID = HumanField("id", "ID", no_wrap=True)
@@ -188,6 +170,8 @@ _JOB_SECTIONS = (
             HumanField("terminal", "Terminal"),
             HumanField("job.status|run.status|status", "Status"),
             HumanField("job.id|run.id|id", "ID", no_wrap=True),
+            HumanField("batch_count", "Batches"),
+            HumanField("job_ids", "Job IDs"),
         ),
     ),
     HumanSection(
@@ -195,6 +179,26 @@ _JOB_SECTIONS = (
         (
             HumanField("run.progress|summary|stats", "Progress"),
             HumanField("job.error|run.error|error", "Error"),
+        ),
+    ),
+    HumanSection(
+        "Follow-up tasks",
+        (
+            HumanField(
+                "analyzer_tasks",
+                "Analyzers",
+                formatter=_format_analyzer_tasks,
+            ),
+            HumanField(
+                "evaluator_summary",
+                "Evaluators",
+                formatter=_format_evaluator_summary,
+            ),
+            HumanField(
+                "evaluator_tasks",
+                "Evaluator tasks",
+                formatter=_format_evaluator_tasks,
+            ),
         ),
     ),
     HumanSection(
@@ -206,6 +210,7 @@ _JOB_SECTIONS = (
             HumanField("importer", "Importer"),
             HumanField("session_ids", "Sessions"),
             HumanField("evaluators", "Evaluators"),
+            HumanField("analyzers", "Analyzers"),
         ),
     ),
 )
@@ -266,8 +271,14 @@ _VIEWS: dict[str, HumanView] = {
                 (
                     HumanField("authentication", "Authentication"),
                     HumanField("compatibility", "Compatibility"),
-                    HumanField("live_worker_count", "Live workers"),
                     HumanField("dashboard_url", "Dashboard"),
+                ),
+            ),
+            HumanSection(
+                "Workers (recent heartbeats)",
+                (
+                    HumanField("live_worker_count", "Live workers"),
+                    HumanField("live_workers", "Scopes", formatter=_format_workers),
                 ),
             ),
             HumanSection(
@@ -317,6 +328,28 @@ _VIEWS: dict[str, HumanView] = {
     "agent.list": _build_view("Agents", _ASSET_FIELDS, _ASSET_SECTIONS),
     "agent.get": _build_view("Agent", _ASSET_FIELDS, _ASSET_SECTIONS),
     "agent.register": _build_view("Agent", (), _REGISTRATION_SECTIONS),
+    "agent.delete": _build_view(
+        "Deleted agent",
+        (),
+        (
+            HumanSection(
+                "Summary",
+                (
+                    _NAME,
+                    _ID,
+                    HumanField("deleted", "Deleted"),
+                    HumanField("soft_deleted", "Soft deleted"),
+                ),
+            ),
+            HumanSection(
+                "Retained resources",
+                (
+                    HumanField("retained_sessions", "Sessions"),
+                    HumanField("retained_cohorts", "Cohorts"),
+                ),
+            ),
+        ),
+    ),
     "agent.version.list": _build_view(
         "Agent versions", _VERSION_FIELDS, _VERSION_SECTIONS
     ),
@@ -324,6 +357,30 @@ _VIEWS: dict[str, HumanView] = {
         "Agent version", _VERSION_FIELDS, _VERSION_SECTIONS
     ),
     "agent.version.register": _build_view("Agent version", (), _REGISTRATION_SECTIONS),
+    "agent.version.update": _build_view(
+        "Agent version",
+        _VERSION_FIELDS,
+        (
+            HumanSection(
+                "Summary",
+                (
+                    HumanField("version", "Version"),
+                    HumanField("display_version", "Display version"),
+                    _DESCRIPTION,
+                    _ID,
+                ),
+            ),
+            HumanSection("Timing", (_CREATED, _UPDATED)),
+            HumanSection(
+                "Run spec",
+                (
+                    HumanField("previous_run_spec", "Previous run spec"),
+                    HumanField("run_spec", "Updated run spec"),
+                ),
+            ),
+            HumanSection("Capabilities", (HumanField("capabilities", "Capabilities"),)),
+        ),
+    ),
     "importer.list": _build_view(
         "Importers",
         (
@@ -559,6 +616,16 @@ _VIEWS: dict[str, HumanView] = {
                     HumanField("baseline_evaluation_mode", "Baseline evaluation mode"),
                 ),
             ),
+            HumanSection(
+                "Evaluation aggregates",
+                (
+                    HumanField(
+                        "evaluation_aggregates",
+                        "Summary",
+                        formatter=_format_evaluation_aggregates,
+                    ),
+                ),
+            ),
             HumanSection("Error", (HumanField("error", "Error"),)),
         ),
     ),
@@ -702,7 +769,7 @@ _VIEWS: dict[str, HumanView] = {
             _NAME,
             _ID,
             HumanField("last_seen_at", "Last seen", 105),
-            HumanField("scope", "Kinds", 130, _format_scope),
+            HumanField("scope", "Scope", formatter=_format_scope),
             HumanField("runtime", "Runtime", 160, _format_runtime),
         ),
     ),
@@ -720,10 +787,22 @@ _VIEWS: dict[str, HumanView] = {
                 ),
             ),
             HumanSection(
-                "Scope", (HumanField("scope", "Task kinds", formatter=_format_scope),)
+                "Scope", (HumanField("scope", "Claims", formatter=_format_scope),)
             ),
             HumanSection("Runtime", (HumanField("runtime", "Runtime"),)),
             HumanSection("Metadata", (_METADATA,)),
+        ),
+    ),
+    "job.list": _build_view(
+        "Jobs",
+        (
+            _STATUS,
+            HumanField("kind", "Kind"),
+            _ID,
+            HumanField("started_at", "Started", 110),
+            HumanField("ended_at", "Ended", 150),
+            HumanField("error", "Error", 190),
+            _CREATED,
         ),
     ),
     "job.get": _build_view(
@@ -754,6 +833,19 @@ _VIEWS: dict[str, HumanView] = {
     "job.watch": _build_view("Job", (_STATUS, _ID), _JOB_SECTIONS),
     "job.cancel": _build_view("Job", (_STATUS, _ID), _JOB_SECTIONS),
     "session.import": _build_view("Import", (), _JOB_SECTIONS),
+    "session.delete": _build_view(
+        "Deleted sessions",
+        (),
+        (
+            HumanSection(
+                "Summary",
+                (
+                    HumanField("deleted_count", "Deleted"),
+                    HumanField("deleted_ids", "Session IDs"),
+                ),
+            ),
+        ),
+    ),
     "session.evaluate": _build_view("Evaluation job", (), _JOB_SECTIONS),
     "experiment.run.start": _build_view("Experiment run", (), _JOB_SECTIONS),
     "experiment.run.watch": _build_view("Experiment run", (), _JOB_SECTIONS),

@@ -25,14 +25,14 @@ kitaru session import langfuse-export.jsonl \
 `--tag` labels the created sessions once the import completes (so it requires `--wait`); downstream commands select on it. On the Python client the same import is explicit:
 
 ```python
-from kitaru.api_models.v1.imports import ImportCreateRequest
+from kitaru.api_models.v1.imports import BlobImportSource, ImportCreateRequest
 
 job = await client.imports.create(
     ImportCreateRequest(
-        importer="langfuse",  # importer name in the registry
+        importer="kitaru/langfuse",  # importer name in the registry
         agent_id=AGENT_ID,  # sessions land under this agent
         agent_version_id=None,  # optional: stamp a version on them
-        payload_blob_id=blob.id,
+        source=BlobImportSource(blob_id=blob.id),
         params={"source_instance": "my-langfuse-project"},
     )
 )
@@ -57,6 +57,8 @@ For UI and events exports without project IDs, pass `--params '{"source_instance
 Identity values are trimmed strings. Conflicting embedded project IDs fail the affected session even with an explicit override. See [Import your traces](../getting-started/import-your-traces.md) for the shared identity rules and guidance for existing imports.
 
 ## Fetch traces from the Langfuse API
+
+API imports and the importer-backed adapter use Langfuse Python SDK 5 and require Langfuse Cloud or self-hosted Langfuse 4.59.0 or later. File-only imports do not require the SDK or a running Langfuse server.
 
 Skip the export and upload, and let the import task fetch traces from Langfuse directly:
 

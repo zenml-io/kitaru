@@ -14,7 +14,8 @@ common = [
     "test (py311-base)",
     "test (py312-base)",
     "test (py313-base)",
-    "test (py314-base)",
+    "test (py314-base-1)",
+    "test (py314-base-2)",
 ]
 
 [[units]]
@@ -95,6 +96,21 @@ release-label = "requires:plugin:claude-agent-sdk"
 impact-paths = ["plugins/packages/claude-agent-sdk/**"]
 tag-prefix = "python/kitaru-claude-agent-sdk/v"
 maintenance-branch-prefix = "release/claude-agent-sdk/"
+checks = []
+
+[[units]]
+slug = "elevenlabs-importer"
+path = "plugins/packages/elevenlabs-importer"
+distribution = "kitaru-elevenlabs-importer"
+registry = "pypi"
+version-source = "plugins/packages/elevenlabs-importer/pyproject.toml"
+changelog = "plugins/packages/elevenlabs-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:elevenlabs"
+impact-paths = ["plugins/packages/elevenlabs-importer/**"]
+tag-prefix = "python/kitaru-elevenlabs-importer/v"
+maintenance-branch-prefix = "release/elevenlabs/"
 checks = []
 
 [[units]]
@@ -203,6 +219,21 @@ maintenance-branch-prefix = "release/mastra/"
 checks = []
 
 [[units]]
+slug = "mlflow-importer"
+path = "plugins/packages/mlflow-importer"
+distribution = "kitaru-mlflow-importer"
+registry = "pypi"
+version-source = "plugins/packages/mlflow-importer/pyproject.toml"
+changelog = "plugins/packages/mlflow-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:mlflow"
+impact-paths = ["plugins/packages/mlflow-importer/**"]
+tag-prefix = "python/kitaru-mlflow-importer/v"
+maintenance-branch-prefix = "release/mlflow/"
+checks = []
+
+[[units]]
 slug = "openai-agents"
 path = "plugins/packages/openai-agents"
 distribution = "kitaru-openai-agents"
@@ -260,4 +291,19 @@ release-label = "requires:plugin:pydantic-ai"
 impact-paths = ["plugins/packages/pydantic-ai/**"]
 tag-prefix = "python/kitaru-pydantic-ai/v"
 maintenance-branch-prefix = "release/pydantic-ai/"
+checks = []
+
+[[units]]
+slug = "typesafe-evaluator"
+path = "plugins/packages/typesafe-evaluator"
+distribution = "kitaru-typesafe-evaluator"
+registry = "pypi"
+version-source = "plugins/packages/typesafe-evaluator/pyproject.toml"
+changelog = "plugins/packages/typesafe-evaluator/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:typesafe-evaluator"
+impact-paths = ["plugins/packages/typesafe-evaluator/**"]
+tag-prefix = "python/kitaru-typesafe-evaluator/v"
+maintenance-branch-prefix = "release/typesafe-evaluator/"
 checks = []

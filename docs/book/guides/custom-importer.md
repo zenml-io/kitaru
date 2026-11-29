@@ -5,7 +5,7 @@ icon: puzzle-piece
 
 # No importer for your format
 
-The built-in importers cover [Langfuse](import-langfuse-traces.md), [LangSmith](import-langsmith-traces.md), [Braintrust](import-braintrust-traces.md), [Logfire](import-logfire-traces.md), [Arize Phoenix](import-phoenix-traces.md), and the [Kitaru JSONL contract](importing-sessions.md). Any other trace store, or a homegrown logging format, comes in through a custom importer. An importer is small by design: one callable that parses your export bytes into sessions, usually about a page of Python.
+The built-in importers cover [Langfuse](import-langfuse-traces.md), [LangSmith](import-langsmith-traces.md), [Braintrust](import-braintrust-traces.md), [Logfire](import-logfire-traces.md), [Arize Phoenix](import-phoenix-traces.md), [MLflow](import-mlflow-traces.md), and the [Kitaru JSONL contract](importing-sessions.md). Any other trace store, or a homegrown logging format, comes in through a custom importer. An importer is small by design: one callable that parses your export bytes into sessions, usually about a page of Python.
 
 There are two ways to get one, and the fast way is to not write it yourself: the `kitaru-importer-builder` [agent skill](../agent-native/setup.md) turns a representative export into a locally validated importer. It keeps the mapping from source evidence to normalized sessions explicit, so you can see what is preserved, approximated, or unavailable, and it finishes on your machine until you approve registration.
 
@@ -15,19 +15,19 @@ There are two ways to get one, and the fast way is to not write it yourself: the
 from collections.abc import Iterator
 from typing import Any
 
-from kitaru.task.importer import ImportFailure, ParsedNode, ParsedSession
+from kitaru.task.importer import ImportFailure, ImportedNode, ImportedSession
 
 
 def parse(
     payload: bytes, params: dict[str, Any]
-) -> Iterator[ParsedSession | ImportFailure]:
+) -> Iterator[ImportedSession | ImportFailure]:
     for line_number, line in enumerate(payload.splitlines(), start=1):
         try:
             record = decode_my_format(line)
         except ValueError as error:
             yield ImportFailure(line=line_number, error=str(error))
             continue
-        yield ParsedSession(
+        yield ImportedSession(
             status="completed",
             name=record.title,
             inputs=record.question,
@@ -38,20 +38,26 @@ def parse(
             external_id=record.trace_id,
             metadata={},
             nodes=[
-                ParsedNode(
+                ImportedNode(
+                    external_id=f"{record.trace_id}:model",
                     node_type="llm_call",
                     name="model",
                     status="completed",
                     inputs=record.prompt,
                     outputs=record.completion,
+                    attributes={},
                 ),
             ],
         )
 ```
 
-Yield lazily; the import consumes one item at a time, so payload size is bounded by disk, not memory. Yield an `ImportFailure` for a bad record and the import counts it and moves on. Only a crash of the parser itself fails the task, with partial stats preserved. The full field reference for `ParsedSession` and `ParsedNode` is the [portable session contract](importing-sessions.md). `parse` may be a regular or an async generator.
+Yield lazily; the import consumes one item at a time, so payload size is bounded by disk, not memory. Yield an `ImportFailure` for a bad record and the import counts it and moves on. Only a crash of the parser itself fails the task, with partial stats preserved. The full field reference for `ImportedSession` and `ImportedNode` is the [portable session contract](importing-sessions.md). `parse` may be a regular or an async generator.
 
-Set a stable `external_id` from your source system: together with the importer's provider name it is the dedup key, so re-importing an overlapping export skips what is already stored instead of duplicating it.
+Set a stable `external_id` from your source system and register a nonempty provider name. In Kitaru 0.24.0 and later, the provider and `external_id` identify an imported session per destination logical agent. Re-importing the same identity under that agent skips the existing session, even if you select another agent version; importing it under a different agent creates a separate session. A session skipped because it was stored by an earlier import is not refreshed with new content.
+
+Registered importer jobs pass the configured provider to `kitaru.task.importer.ingest_session`, which stores it as `imported_from`. If you call the helper directly from an importer-backed adapter, pass the real source provider yourself. This is required when the call includes nodes for a terminal `RECORDED` or `REPLAY` session. Native recording and replay write nodes while the session is `IN_PROGRESS`, then finish it; see [Build a project-local adapter](../adapters/custom.md).
+
+Kitaru 0.23.0 used a global `(imported_from, external_id)` key across agents. Check the destination server's version before relying on either scope. See [Kitaru JSONL](importing-sessions.md) for the full identity and deduplication rules.
 
 ## Fetch traces from your own API instead of a file
 
@@ -65,7 +71,7 @@ from typing import Any
 class MyImporter:
     def parse(
         self, payload: bytes, params: dict[str, Any]
-    ) -> Iterator[ParsedSession]: ...
+    ) -> Iterator[ImportedSession]: ...
 
     async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
         for trace_id in select_traces(query):

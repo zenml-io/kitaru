@@ -8,4 +8,4 @@
 
 ### Release context
 
-- New independently released distribution; not included in the default server catalog. Uses the existing Kitaru 0.24.0 importer contract.
+- This distribution is released independently and registered manually. It requires Kitaru 0.27.0 or later for reasoning selectors and external node IDs.

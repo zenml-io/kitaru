@@ -16,6 +16,7 @@
 import builtins
 import io
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,14 @@ import pytest
 
 import kitaru.cli
 from kitaru.cli import app as app_module
+from kitaru.cli import auth as auth_commands
+from kitaru.cli import (
+    command_registry,
+    diagnostics,
+    invocation_context,
+    local_runtime,
+    root_commands,
+)
 from kitaru.cli.output import (
     CLIError,
     CommandResult,
@@ -49,7 +58,7 @@ def test_main_emits_deep_error_as_structured_stderr(monkeypatch, capsys) -> None
     def fail_version() -> str:
         raise CLIError("invalid_arguments", "Invalid input", details=details)
 
-    monkeypatch.setattr(app_module.diagnostics, "package_version", fail_version)
+    monkeypatch.setattr(diagnostics, "package_version", fail_version)
     assert app_module.main(["version", "--output", "json"]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -428,10 +437,10 @@ async def test_active_interrupt_uses_resolved_output_context(
         raise KeyboardInterrupt
 
     spec = replace(
-        app_module._FUNCTION_SPECS[app_module.version],
+        command_registry.FUNCTION_SPECS[root_commands.version],
         streams=output == "jsonl",
     )
-    monkeypatch.setitem(app_module._FUNCTION_SPECS, interrupt, spec)
+    monkeypatch.setitem(command_registry.FUNCTION_SPECS, interrupt, spec)
     monkeypatch.setattr(
         type(app_module.app),
         "parse_args",
@@ -463,7 +472,7 @@ async def test_active_interrupt_uses_resolved_output_context(
         }
     with pytest.raises(RuntimeError, match="No CLI output context"):
         get_output_context()
-    assert app_module._INVOCATION.get() is None
+    assert invocation_context.INVOCATION.get() is None
 
 
 @pytest.mark.parametrize("output", ["text", "json", "jsonl"])
@@ -526,8 +535,8 @@ async def test_event_broken_pipe_exits_zero(monkeypatch, capsys) -> None:
         emit_event("starting")
         return CommandResult(item={"status": "stopped"})
 
-    spec = replace(app_module._FUNCTION_SPECS[app_module.version], streams=True)
-    monkeypatch.setitem(app_module._FUNCTION_SPECS, stream, spec)
+    spec = replace(command_registry.FUNCTION_SPECS[root_commands.version], streams=True)
+    monkeypatch.setitem(command_registry.FUNCTION_SPECS, stream, spec)
     monkeypatch.setattr(
         type(app_module.app),
         "parse_args",
@@ -546,7 +555,10 @@ async def test_event_broken_pipe_exits_zero(monkeypatch, capsys) -> None:
 
 def test_commands_advertise_interrupted_error() -> None:
     """Executable leaves include the shared invocation-level interrupt outcome."""
-    assert "interrupted" in app_module._FUNCTION_SPECS[app_module.version].error_kinds
+    assert (
+        "interrupted"
+        in command_registry.FUNCTION_SPECS[root_commands.version].error_kinds
+    )
 
 
 def test_http_413_maps_to_invalid_arguments_with_server_detail() -> None:
@@ -642,7 +654,7 @@ def test_bare_login_dispatches_without_a_server(
         captured.update(options)
         return CommandResult(item={"server_url": "https://managed.example.com"})
 
-    monkeypatch.setattr(app_module.auth_commands, "login", fake_login)
+    monkeypatch.setattr(auth_commands, "login", fake_login)
 
     assert app_module.main(["login", "--output", "json"]) == 0
 
@@ -663,7 +675,7 @@ def test_login_network_error_preserves_selected_server_path(
         request = httpx.Request("GET", f"{options['server']}/api/v1/info")
         raise httpx.ConnectError("connection refused", request=request)
 
-    monkeypatch.setattr(app_module.auth_commands, "login", fail_login)
+    monkeypatch.setattr(auth_commands, "login", fail_login)
 
     assert app_module.main(["login", server, "--output", "json"]) == 6
 
@@ -685,7 +697,7 @@ def test_login_timeout_identifies_selected_server(
         request = httpx.Request("GET", f"{options['server']}/api/v1/info")
         raise httpx.ReadTimeout("read timed out", request=request)
 
-    monkeypatch.setattr(app_module.auth_commands, "login", fail_login)
+    monkeypatch.setattr(auth_commands, "login", fail_login)
 
     assert app_module.main(["login", server, "--output", "json"]) == 6
 
@@ -709,3 +721,247 @@ def test_lazy_entry_point_reports_missing_cli_extra(monkeypatch, capsys) -> None
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "kitaru[cli]" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["logout", "--all", "https://api.example.com"], "cannot be used with --all"),
+        (["logout", "--all", "--volumes"], "--all and --volumes cannot be combined"),
+        (
+            [
+                "logout",
+                "https://one.example.com",
+                "--server",
+                "https://two.example.com",
+            ],
+            "identify different servers",
+        ),
+    ],
+)
+def test_logout_rejects_conflicting_targets(
+    argv: list[str], message: str, monkeypatch, capsys
+) -> None:
+    """Ambiguous logout targets fail before any credential is removed."""
+
+    async def fail_logout(**options: Any) -> CommandResult:
+        raise AssertionError("logout ran with conflicting targets")
+
+    monkeypatch.setattr(auth_commands, "logout", fail_logout)
+
+    assert app_module.main([*argv, "--output", "json"]) == 2
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert message in error["message"]
+
+
+def test_followed_local_logs_reject_single_document_json(monkeypatch, capsys) -> None:
+    """An endless log stream cannot be returned as one JSON document."""
+
+    async def fail_logs(**options: Any) -> list[str]:
+        raise AssertionError("logs were read")
+
+    monkeypatch.setattr(local_runtime, "get_local_logs", fail_logs)
+
+    assert app_module.main(["local", "logs", "--follow", "--output", "json"]) == 2
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "--output jsonl" in error["hint"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["agent", "register", "demo", "--spec", "agent.yaml", "--command", "run"],
+        ["agent", "version", "register", "demo", "--spec", "v.yaml", "--tool", "x"],
+    ],
+)
+def test_agent_spec_conflicts_with_direct_options(argv: list[str], capsys) -> None:
+    """A spec file is the whole definition, so direct options cannot mix in."""
+    assert app_module.main([*argv, "--output", "json"]) == 2
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert error["message"] == "--spec conflicts with direct agent options."
+
+
+@pytest.mark.parametrize(
+    ("exception", "kind", "retryable"),
+    [
+        (APIError(401, "expired token"), "authentication_failed", False),
+        (APIError(403, "read-only plugin"), "forbidden", False),
+        (APIError(409, "name already exists"), "conflict", False),
+        (APIError(503, "upstream unavailable"), "network_error", True),
+        (APIError(418, "teapot"), "internal_error", False),
+        (ValueError("size must be positive"), "internal_error", False),
+        (RuntimeError(), "internal_error", False),
+    ],
+)
+def test_convert_error_maps_failures_to_stable_kinds(
+    exception: BaseException, kind: str, retryable: bool
+) -> None:
+    """Scripts can branch on the error kind and retry only transient failures."""
+    error = app_module._convert_error(exception)
+
+    assert error.kind == kind
+    assert error.retryable is retryable
+    assert error.message
+
+
+def test_bare_value_error_in_a_command_is_an_internal_error(
+    monkeypatch, capsys
+) -> None:
+    """A CLI bug that raises ValueError is not blamed on the caller's arguments."""
+
+    class BrokenClient:
+        @property
+        def cohorts(self) -> Any:
+            raise ValueError("boom")
+
+    @asynccontextmanager
+    async def fake_open_client():
+        yield BrokenClient()
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+
+    assert app_module.main(["cohort", "get", "x", "--output", "json"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["kind"] == "internal_error"
+    assert error["retryable"] is False
+    assert error["message"] == "boom"
+
+
+def test_option_type_conversion_failure_is_invalid_arguments(capsys) -> None:
+    """A value the parser cannot convert is still the caller's mistake."""
+    argv = ["cohort", "list", "--size", "not-a-number", "--output", "json"]
+    assert app_module.main(argv) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "--size" in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "option", "first", "second"),
+    [
+        (
+            [
+                "cohort",
+                "version",
+                "create",
+                "regression",
+                "--add-session",
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+            ],
+            "--add-session",
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            [
+                "cohort",
+                "version",
+                "create",
+                "regression",
+                "--add-session=00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+            ],
+            "--add-session",
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            [
+                "cohort",
+                "create",
+                "nightly",
+                "--agent",
+                "assistant",
+                "--session",
+                "s1",
+                "s2",
+            ],
+            "--session",
+            "s1",
+            "s2",
+        ),
+    ],
+)
+def test_unused_tokens_after_repeatable_option_suggest_repeating_flag(
+    capsys, argv: list[str], option: str, first: str, second: str
+) -> None:
+    """Passing multiple values after a repeatable option gives a concrete fix."""
+    assert app_module.main([*argv, "--output", "json"]) == 2
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert option in error["message"]
+    assert "must be repeated" in error["message"]
+    assert f"{option} {first} {option} {second}" in error["hint"]
+
+
+def test_unused_tokens_without_repeatable_option_keep_standard_message(capsys) -> None:
+    """Extra positional arguments on non-repeatable commands keep standard output."""
+    assert (
+        app_module.main(["cohort", "get", "regression", "extra", "--output", "json"])
+        == 2
+    )
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "Unused Tokens" in error["message"]
+    assert "hint" not in error
+
+
+@pytest.mark.parametrize(
+    ("argv", "option", "leaked_values"),
+    [
+        (
+            [
+                "connection",
+                "create",
+                "demo",
+                "--set-secret",
+                "PASSWORD=hunter2",
+                "OTHER=supersecret",
+            ],
+            "--set-secret",
+            ("hunter2", "supersecret"),
+        ),
+        (
+            [
+                "agent",
+                "register",
+                "assistant",
+                "--command",
+                "python agent.py",
+                "--env",
+                "API_KEY=raw-secret-1",
+                "EXTRA=raw-secret-2",
+            ],
+            "--env",
+            ("raw-secret-1", "raw-secret-2"),
+        ),
+    ],
+)
+def test_unused_tokens_after_sensitive_repeatable_option_do_not_echo_values(
+    capsys, argv: list[str], option: str, leaked_values: tuple[str, ...]
+) -> None:
+    """Sensitive repeatable option hints use placeholders instead of echoing secrets."""
+    assert app_module.main([*argv, "--output", "json"]) == 2
+
+    raw_err = capsys.readouterr().err
+    for secret in leaked_values:
+        assert secret not in raw_err
+    error = json.loads(raw_err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert option in error["message"]
+    assert f"{option} <value1> {option} <value2>" in error["hint"]

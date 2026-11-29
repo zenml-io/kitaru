@@ -15,29 +15,36 @@
 
 import copy
 import json
-from pathlib import Path
+from importlib import import_module
 from types import ModuleType
 from typing import Any
 
 from hypothesis import strategies as st
 from hypothesis.strategies import SearchStrategy
 
+import kitaru_atif_importer.importer as atif
 import kitaru_braintrust_importer.importer as braintrust
 import kitaru_jsonl_importer.importer as kitaru_jsonl
 import kitaru_langfuse_importer.importer as langfuse
 import kitaru_langsmith_importer.importer as langsmith
 import kitaru_logfire_importer.importer as logfire
 import kitaru_mastra_importer.importer as mastra
+import kitaru_mlflow_importer.importer as mlflow
 import kitaru_phoenix_importer.importer as phoenix
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 
+elevenlabs = import_module("kitaru_elevenlabs_importer.importer")
+
 IMPORTERS: dict[str, ModuleType] = {
+    "atif": atif,
+    "elevenlabs": elevenlabs,
     "langfuse": langfuse,
     "braintrust": braintrust,
     "langsmith": langsmith,
     "logfire": logfire,
     "mastra": mastra,
+    "mlflow": mlflow,
     "phoenix": phoenix,
     "jsonl": kitaru_jsonl,
 }
@@ -347,6 +354,120 @@ def _phoenix_records() -> SearchStrategy[list[dict[str, Any]]]:
     return st.lists(span, min_size=1, max_size=20)
 
 
+_MLFLOW_SPAN_IDS = st.sampled_from([f"{index:016x}" for index in range(1, 9)])
+_MLFLOW_TRACE_IDS = st.sampled_from([f"tr-{index:032x}" for index in range(1, 4)])
+_MLFLOW_ATTRIBUTE_KEYS = st.sampled_from(
+    [
+        "mlflow.spanType",
+        "mlflow.spanInputs",
+        "mlflow.spanOutputs",
+        "mlflow.chat.tokenUsage",
+        "mlflow.llm.cost",
+        "mlflow.llm.model",
+        "mlflow.llm.provider",
+        "mlflow.message.format",
+        "mlflow.spanFunctionName",
+        "invocation_params",
+    ]
+)
+
+
+def _mlflow_attribute(key: str) -> SearchStrategy[Any]:
+    """Draw a JSON-encoded MLflow attribute value, occasionally a raw one."""
+    if key == "mlflow.spanType":
+        valid = st.sampled_from(["LLM", "CHAT_MODEL", "TOOL", "AGENT", "bogus"])
+    elif key == "mlflow.chat.tokenUsage":
+        valid = st.fixed_dictionaries(
+            {},
+            optional={
+                "input_tokens": _mostly(st.integers(0, 100), _WEIRD_TEXT),
+                "output_tokens": _mostly(st.integers(0, 100), st.integers(-1, -1)),
+                "cache_read_input_tokens": _mostly(st.integers(0, 10), st.floats()),
+            },
+        )
+    elif key == "mlflow.llm.cost":
+        valid = st.fixed_dictionaries(
+            {"total_cost": _mostly(st.floats(0, 1), _DECIMAL_STRINGS | st.floats())}
+        )
+    else:
+        valid = adversarial_json_value(2)
+    return _mostly(valid.map(json.dumps), adversarial_json_value(1))
+
+
+@st.composite
+def _mlflow_span(draw: st.DrawFn, trace_id: str) -> dict[str, Any]:
+    keys = draw(st.lists(_MLFLOW_ATTRIBUTE_KEYS, unique=True, max_size=6))
+    span: dict[str, Any] = {
+        "trace_id": trace_id,
+        "span_id": draw(_mostly(_MLFLOW_SPAN_IDS, _WEIRD_TEXT)),
+        "name": draw(_mostly(st.sampled_from(["agent", "llm", "tool"]), _WEIRD_TEXT)),
+        "start_time_unix_nano": draw(
+            _mostly(st.integers(0, 2**62), adversarial_json_value(1))
+        ),
+        "end_time_unix_nano": draw(
+            _mostly(st.integers(0, 2**62), st.none() | adversarial_json_value(1))
+        ),
+        "status": {
+            "code": draw(
+                st.sampled_from(["STATUS_CODE_OK", "STATUS_CODE_ERROR", "OK", ""])
+            ),
+            "message": draw(_WEIRD_TEXT),
+        },
+        "attributes": {key: draw(_mlflow_attribute(key)) for key in keys},
+        "events": draw(st.lists(adversarial_json_value(1), max_size=2)),
+    }
+    if draw(st.booleans()):
+        span["parent_span_id"] = draw(_MLFLOW_SPAN_IDS | st.just(""))
+    return span
+
+
+@st.composite
+def _mlflow_traces(draw: st.DrawFn) -> list[dict[str, Any]]:
+    traces: list[dict[str, Any]] = []
+    for _ in range(draw(st.integers(1, 5))):
+        trace_id = draw(_mostly(_MLFLOW_TRACE_IDS, _WEIRD_TEXT))
+        metadata = draw(
+            st.fixed_dictionaries(
+                {},
+                optional={
+                    "mlflow.trace.session": _mostly(
+                        st.sampled_from(["session-a", "session-b"]), _WEIRD_TEXT
+                    ),
+                    "mlflow.trace.user": _WEIRD_TEXT,
+                    "mlflow.traceInputs": adversarial_json_value(1).map(json.dumps),
+                },
+            )
+        )
+        traces.append(
+            {
+                "info": {
+                    "trace_id": trace_id,
+                    "trace_location": {
+                        "type": "MLFLOW_EXPERIMENT",
+                        "mlflow_experiment": {
+                            "experiment_id": draw(_mostly(_PROJECT_IDS, _WEIRD_TEXT))
+                        },
+                    },
+                    "request_time": draw(_ISO_TIMES | _WEIRD_TEXT),
+                    "state": draw(st.sampled_from(["OK", "ERROR", "IN_PROGRESS"])),
+                    "trace_metadata": metadata,
+                    "tags": draw(
+                        st.dictionaries(st.text(max_size=8), _WEIRD_TEXT, max_size=2)
+                    ),
+                    "assessments": draw(
+                        st.lists(adversarial_json_value(2), max_size=2)
+                    ),
+                },
+                "data": {
+                    "spans": draw(
+                        st.lists(_mlflow_span(trace_id), min_size=1, max_size=8)
+                    )
+                },
+            }
+        )
+    return traces
+
+
 _MASTRA_JSON = st.recursive(
     st.none()
     | st.booleans()
@@ -644,12 +765,92 @@ def _records_with_keys(
     return st.lists(record(), min_size=1, max_size=30)
 
 
+@st.composite
+def _elevenlabs_records(draw: st.DrawFn) -> list[dict[str, Any]]:
+    """Exercise real transcript and tool shapes with occasional hostile fields."""
+    records = []
+    for index in range(draw(st.integers(min_value=2, max_value=4))):
+        request_id = f"request-{index}"
+        message = _mostly(st.text(max_size=20), _WEIRD_TEXT)
+        tokens = _mostly(
+            st.integers(min_value=0, max_value=1_000), adversarial_json_value(1)
+        )
+        record = {
+            "conversation_id": f"conversation-{index}",
+            "agent_id": "fixture-agent",
+            "status": "done",
+            "metadata": {
+                "start_time_unix_secs": 1_790_899_200,
+                "call_duration_secs": 5,
+            },
+            "transcript": [
+                {"role": "user", "message": draw(message), "time_in_call_secs": 0},
+                {
+                    "role": "agent",
+                    "message": None,
+                    "time_in_call_secs": 1,
+                    "tool_calls": [
+                        {
+                            "request_id": request_id,
+                            "tool_name": "lookup",
+                            "params_as_json": json.dumps(draw(_MASTRA_JSON)),
+                        }
+                    ],
+                    "llm_usage": {
+                        "model_usage": {
+                            "fixture-model": {
+                                "input": {"tokens": draw(tokens), "price": 0},
+                                "output_total": {"tokens": draw(tokens), "price": 0},
+                            }
+                        }
+                    },
+                },
+                {
+                    "role": "agent",
+                    "message": None,
+                    "time_in_call_secs": 2,
+                    "tool_results": [
+                        {
+                            "request_id": request_id,
+                            "tool_name": "lookup",
+                            "result_value": draw(_JSON_IN_STRING),
+                            "is_error": draw(st.booleans()),
+                            "tool_latency_secs": 0.1,
+                        }
+                    ],
+                },
+                {"role": "agent", "message": draw(message), "time_in_call_secs": 3},
+            ],
+        }
+        records.append(record)
+    return records
+
+
+@st.composite
+def _atif_records(draw: st.DrawFn) -> list[dict[str, Any]]:
+    messages = draw(
+        st.lists(_mostly(st.text(max_size=40), _WEIRD_TEXT), min_size=1, max_size=6)
+    )
+    return [
+        {
+            "schema_version": "ATIF-v1.8",
+            "trajectory_id": f"trajectory-{index}",
+            "agent": {"name": "fixture-agent", "version": "1"},
+            "steps": [{"step_id": 1, "source": "agent", "message": message}],
+        }
+        for index, message in enumerate(messages)
+    ]
+
+
 _RECORD_STRATEGIES = {
+    "atif": _atif_records,
+    "elevenlabs": _elevenlabs_records,
     "langfuse": _langfuse_records,
     "braintrust": _braintrust_records,
     "langsmith": _langsmith_records,
     "logfire": _logfire_records,
     "mastra": _build_mastra_records,
+    "mlflow": _mlflow_traces,
     "phoenix": _phoenix_records,
     "jsonl": _kitaru_jsonl_records,
 }
@@ -664,7 +865,9 @@ def encode_records(name: str, records: list[dict[str, Any]]) -> bytes:
     """Serialize records in the container shape each importer accepts."""
     if name in {"langfuse", "logfire", "jsonl"}:
         return b"\n".join(json.dumps(r).encode() for r in records)
-    # braintrust, langsmith, mastra, and phoenix accept a JSON array.
+    if name == "atif":
+        return json.dumps({"trajectories": records}).encode()
+    # The remaining importers accept a JSON array.
     return json.dumps(records).encode()
 
 
@@ -680,6 +883,10 @@ def importer_params(name: str) -> SearchStrategy[dict[str, Any]]:
     record-normalizing code these properties are about. `invalid_params()`
     covers the rejection paths separately.
     """
+    if name == "atif":
+        return st.fixed_dictionaries({}, optional={"namespace": _PROJECT_IDS})
+    if name == "elevenlabs":
+        return st.just({})
     if name == "mastra":
         return st.fixed_dictionaries(
             {},
@@ -720,6 +927,8 @@ def importer_params(name: str) -> SearchStrategy[dict[str, Any]]:
 
 def invalid_params(name: str) -> SearchStrategy[dict[str, Any]]:
     """Generate parameter dictionaries each importer should reject."""
+    if name in {"atif", "elevenlabs"}:
+        return st.fixed_dictionaries({"unknown": adversarial_json_value(1)})
     if name == "mastra":
         return st.one_of(
             st.fixed_dictionaries({"unknown": adversarial_json_value(1)}),
@@ -781,41 +990,3 @@ def garbage_bytes() -> SearchStrategy[bytes]:
             ]
         ),
     )
-
-
-_SEED_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "examples/python/pydantic_ai_ticket_resolver/traces/langfuse-traces.jsonl"
-)
-
-
-_SEED_LINES = [line for line in _SEED_PATH.read_bytes().splitlines() if line.strip()]
-
-
-@st.composite
-def mutated_seed_lines(draw: st.DrawFn) -> bytes:
-    """Take a slice of the real Langfuse export and apply one mutation."""
-    start = draw(st.integers(0, max(0, len(_SEED_LINES) - 1)))
-    lines = list(_SEED_LINES[start : start + draw(st.integers(1, 40))])
-    index = draw(st.integers(0, len(lines) - 1))
-    mutation = draw(
-        st.sampled_from(
-            ["drop_key", "replace_value", "duplicate", "truncate", "shuffle"]
-        )
-    )
-    if mutation == "truncate":
-        lines[index] = lines[index][: draw(st.integers(0, len(lines[index])))]
-    elif mutation == "duplicate":
-        lines.insert(index, lines[index])
-    elif mutation == "shuffle":
-        lines = draw(st.permutations(lines))
-    else:
-        record = json.loads(lines[index])
-        if record:
-            key = draw(st.sampled_from(sorted(record)))
-            if mutation == "drop_key":
-                del record[key]
-            else:
-                record[key] = draw(adversarial_json_value(3))
-        lines[index] = json.dumps(record).encode()
-    return b"\n".join(lines)

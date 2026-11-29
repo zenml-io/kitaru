@@ -14,11 +14,11 @@
 
 - [Overview](concepts/README.md)
 - [Agents & Sessions](concepts/agents-and-sessions.md)
-- [Investigations & Annotations](concepts/investigations.md)
-- [Replay](concepts/replay.md)
-- [Evaluators & Evaluations](concepts/evaluators.md)
 - [Analyzers & Insights](concepts/analyzers.md)
+- [Investigations & Annotations](concepts/investigations.md)
+- [Evaluators & Evaluations](concepts/evaluators.md)
 - [Cohorts](concepts/cohorts.md)
+- [Replay](concepts/replay.md)
 - [Experiments](concepts/experiments.md)
 - [Workers](concepts/workers.md)
 - [Under the Hood](concepts/under-the-hood.md)
@@ -36,7 +36,10 @@
 - [Write an evaluator](guides/write-an-evaluator.md)
 - [TypeScript and Mastra evaluators](guides/typescript-evaluators.md)
 - [Write an analyzer](guides/write-an-analyzer.md)
+- [Review sessions in a custom trace viewer](guides/custom-trace-viewers.md)
+  - [Trace viewer reference](guides/trace-viewer-reference.md)
 - [Deterministic evaluations](guides/deterministic-evaluations.md)
+- [Judge evaluations](guides/judge-evaluations.md)
 - [Tool policies](guides/tool-policies.md)
 - [Track cost and model usage](guides/llm-calls.md)
 
@@ -49,6 +52,7 @@
 - [Braintrust](guides/import-braintrust-traces.md)
 - [Logfire](guides/import-logfire-traces.md)
 - [Arize Phoenix](guides/import-phoenix-traces.md)
+- [MLflow](guides/import-mlflow-traces.md)
 - [Kitaru JSONL](guides/importing-sessions.md)
 - [No importer for your format](guides/custom-importer.md)
 - [Provider connections](guides/provider-connections.md)
@@ -71,6 +75,7 @@
 - [Workers in production](deploy/workers.md)
 - [Authentication & API keys](deploy/authentication.md)
 - [Secrets](deploy/secrets.md)
+- [Move a workspace to another server](guides/push-workspace.md)
 
 ## Get Help
 

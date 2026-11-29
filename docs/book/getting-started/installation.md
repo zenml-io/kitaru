@@ -19,7 +19,7 @@ That one command:
 4. Prints the two ways to get a server, and stops:
 
 ```
-uv run kitaru login --local    local, in Docker. Free, open source.
+uv run kitaru login --local    local, with Docker or Podman. Free, open source.
 uv run kitaru login            managed cloud. 14-day trial, no credit card required.
 ```
 
@@ -48,7 +48,7 @@ Works on macOS, Linux, WSL, and Git Bash on Windows. Running it again upgrades. 
 uv add "kitaru[cli,mcp,worker]" kitaru-pydantic-ai    # into this project; pick your adapter
 uv run kitaru setup                                   # skills + MCP server for every coding agent found
 uv run kitaru login                                   # managed cloud; 14-day trial, no credit card required
-uv run kitaru login --local                           # local server in Docker
+uv run kitaru login --local                           # local server in Docker or Podman
 # or: uv run kitaru login <team-url>                  # an existing managed or self-hosted workspace
 ```
 
@@ -66,13 +66,13 @@ Set up Kitaru in this repository by following https://kitaru.ai/install.md. Use 
 kitaru doctor        # or: uvx kitaru doctor, before you open a new terminal
 ```
 
-It checks the CLI, the server connection, authentication, and whether the skills are installed (`kitaru setup` installs them if not). Server connection and authentication fail until you have run `kitaru login --local` (needs [Docker](https://docs.docker.com/get-started/get-docker/)) or `kitaru login` for the managed cloud; the sections below cover both.
+It checks the CLI, the server connection, authentication, and whether the skills are installed (`kitaru setup` installs them if not). Server connection and authentication fail until you have run `kitaru login --local` (see [The local server](#the-local-server)) or `kitaru login` for the managed cloud; the sections below cover both.
 
 Then read the [Quickstart](quickstart.md). It is written as prompts for your coding agent, and everything it needs is now in place.
 
 ## The local server
 
-The server is FastAPI + Postgres, and the CLI can run both for you. All it needs is [Docker](https://docs.docker.com/get-started/get-docker/) with the [Compose v2 plugin](https://docs.docker.com/compose/install/):
+The server is FastAPI + Postgres, and the CLI can run both for you. Install [Docker](https://docs.docker.com/get-started/get-docker/) with the [Compose v2 plugin](https://docs.docker.com/compose/install/), or [Podman](https://podman.io/docs/installation) with Compose support:
 
 ```bash
 kitaru login --local
@@ -86,7 +86,7 @@ kitaru logout                # stop the containers; the database persists
 kitaru logout --volumes      # stop and delete the database (a clean reset)
 ```
 
-After upgrading the `kitaru` package, upgrade the local server to match with `kitaru login --local --upgrade`; a plain login deliberately never replaces the server image. Prefer to manage Docker yourself, or need a shared deployment with your own Postgres, real auth, and TLS? See [Docker](../deploy/docker.md) and [Deploy Kitaru](../deploy/README.md).
+After upgrading the `kitaru` package, upgrade the local server to match with `kitaru login --local --upgrade`; a plain login deliberately never replaces the server image. Prefer to manage the containers yourself, or need a shared deployment with your own Postgres, real auth, and TLS? See [Docker](../deploy/docker.md) and [Deploy Kitaru](../deploy/README.md).
 
 ## Connect to managed cloud or a team server
 
@@ -109,7 +109,7 @@ Node applications can also reuse a developer's selected CLI login without export
 
 The installer run inside your agent's repository already installs into that project. The paths below are for adding the SDK by hand, Node projects, CI, or a machine where you only want the skills.
 
-Kitaru is three pieces: the **SDK + CLI**, a **server** your team shares (self-hosted, one per team), and **workers** that execute replays and evaluations in your environment. The CLI, server, and workers require **Python 3.11 or newer**; TypeScript agents use Node **22.22 or newer in the Node 22 release line** and connect to the same server. The server stores everything in **PostgreSQL**, provisioned for you locally by `kitaru login --local`; a [self-hosted deployment](../deploy/README.md) brings its own. Workers are plain processes (`kitaru worker start`) that run wherever your agent's environment lives; for containerized fleets, the published `zenmldocker/kitaru-worker` image works out of the box (see [Workers in production](../deploy/workers.md)).
+Kitaru is three pieces: the **SDK + CLI**, a **server** your team shares (self-hosted, one per team), and **workers** that execute replays and evaluations in your environment. The CLI, server, and workers require **Python 3.11 or newer**; TypeScript agents use Node `>=22.22.0 <23 || >=26 <27` and connect to the same server. The server stores everything in **PostgreSQL**, provisioned for you locally by `kitaru login --local`; a [self-hosted deployment](../deploy/README.md) brings its own. Workers are plain processes (`kitaru worker start`) that run wherever your agent's environment lives; for containerized fleets, the published `zenmldocker/kitaru-worker` image works out of the box (see [Workers in production](../deploy/workers.md)).
 
 ### Add the Python SDK to a project
 
@@ -153,7 +153,7 @@ Adapters are **not** extras. Each ships as its own distribution, so you install 
 `@zenml-io/kitaru` is the framework-neutral TypeScript SDK: it creates and inspects Kitaru resources, records sessions, submits evaluations and experiments, and waits for exact jobs. The Python `kitaru` command remains the CLI for login and worker operations; there is no separate TypeScript CLI.
 
 {% hint style="info" %}
-The TypeScript packages require Node `>=22.22.0 <23` and are versioned and released together.
+The TypeScript packages require Node `>=22.22.0 <23 || >=26 <27` and are versioned and released together.
 {% endhint %}
 
 Install the adapter in the Node project that runs your agent:
@@ -161,7 +161,7 @@ Install the adapter in the Node project that runs your agent:
 {% tabs %}
 {% tab title="Mastra" %}
 ```bash
-pnpm add @zenml-io/kitaru-mastra @mastra/core@1.51.0
+pnpm add @zenml-io/kitaru-mastra @mastra/core@1.79.0
 ```
 
 See the [Mastra adapter](../adapters/mastra.md) for the wrapper, replay behavior, and supported boundary.

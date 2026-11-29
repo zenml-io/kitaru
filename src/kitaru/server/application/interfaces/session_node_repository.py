@@ -18,11 +18,25 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.session_node import SessionNodeFilter
+from kitaru.server.domain.session import SessionUsage
 from kitaru.server.domain.session_node import SessionNode
 
 
 class SessionNodeRepository(Protocol):
     """Session node persistence operations."""
+
+    async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
+        """Sum recorded usage, preserving incomplete LLM measurements.
+
+        Args:
+            session_id: Id of the owning session.
+
+        Returns:
+            Cost and per-field token totals. A total is unknown when any LLM
+            call lacks that measurement or no node reports it. Missing tool
+            and span measurements do not make LLM totals incomplete.
+        """
+        ...
 
     async def get_by_external_ids(
         self,
@@ -110,7 +124,7 @@ class SessionNodeRepository(Protocol):
     ) -> SessionNode | None:
         """Find the newest completed node with a cache key within one session.
 
-        Only the outputs payload of the match is read.
+        Only the outputs and attributes payloads of the match are read.
 
         Args:
             session_id: Id of the session to search.
@@ -128,7 +142,7 @@ class SessionNodeRepository(Protocol):
 
         Only completed and failed tool calls are candidates, so the
         occurrence offset counts finished calls only. Only the outputs
-        payload of the match is read.
+        and attributes payloads of the match are read.
 
         Args:
             session_id: Id of the session to search.
@@ -147,7 +161,7 @@ class SessionNodeRepository(Protocol):
 
         Only sessions with a recorded or imported origin are searched, so a
         replay's own result session is never a match. Only the outputs
-        payload of the match is read.
+        and attributes payloads of the match are read.
 
         Args:
             agent_id: Id of the agent to search.
@@ -163,7 +177,7 @@ class SessionNodeRepository(Protocol):
     ) -> SessionNode | None:
         """Find the newest completed node with a cache key in a cohort version.
 
-        Only the outputs payload of the match is read.
+        Only the outputs and attributes payloads of the match are read.
 
         Args:
             cohort_version_id: Id of the cohort version to search.

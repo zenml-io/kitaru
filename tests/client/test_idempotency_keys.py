@@ -22,11 +22,8 @@ from typing import cast
 import pytest
 
 from conftest import (
-    FakeTagRepository,
     RequestRecordingTransport,
     local_settings,
-    marked_idempotent_routes,
-    override_idempotency,
     recording_asgi_api_client,
 )
 from kitaru.api_models.v1.tag import TagCreateRequest
@@ -37,6 +34,11 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.domain.account import Account
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
+from kitaru_test_support import (
+    FakeTagRepository,
+    marked_idempotent_routes,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -44,8 +46,10 @@ ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 # that issues it, so drift in either direction fails a test below.
 MAPPING = {
     ("POST", "/api/v1/sessions"): ("sessions", "create"),
+    ("POST", "/api/v1/sessions/ingest"): ("sessions", "ingest"),
     ("POST", "/api/v1/replays"): ("replays", "create"),
     ("POST", "/api/v1/evaluations"): ("evaluations", "create"),
+    ("POST", "/api/v1/analyses"): ("analyses", "create"),
     ("POST", "/api/v1/session-runs"): ("session_runs", "create"),
     ("POST", "/api/v1/imports"): ("imports", "create"),
     ("POST", "/api/v1/imports/{import_id}/analyze"): ("imports", "analyze"),

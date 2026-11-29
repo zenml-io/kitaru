@@ -2,11 +2,23 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-25
+
+- Record Claude's `cache_creation_input_tokens` as `cache_write_input_tokens` on model nodes and on the terminal remainder. `input_tokens` still counts cache writes, as before.
+- Require Kitaru 0.27.7 or later for `TokenUsage.cache_write_input_tokens`.
+
+## 0.1.2 - 2026-11-02
+
+- Set `output_text_selector` on model-call nodes to the turn's text block when the turn has exactly one, so the dashboard shows Claude's reply instead of the raw output JSON.
+
+## 0.1.1 - 2026-10-08
+
+- Simplify internal return syntax without changing recording behavior.
+
+## 0.1.0 - 2026-09-21
+
 - Emit `reasoning_selectors` pointing at Claude's thinking blocks in node outputs instead of extracted `reasoning` text.
-
-### Release context
-
-- Requires the unreleased session node `reasoning_selectors` field in core from [PR #1078](https://github.com/zenml-io/kitaru/pull/1078). Replace `kitaru==0.26.0+dev` with the selected compatible published core version before releasing.
+- Identify recorded nodes and their parents by external ID. Require Kitaru 0.27.0 or later for the new node contract.
 
 ## 0.1.0rc0 - 2026-09-10
 

@@ -18,17 +18,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeExperimentRunRepository,
-    FakeSecretRepository,
-    FakeSessionRepository,
-    FakeTagRepository,
-    pg_session,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session, pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.api_models.v1.tag import TagResourceType
@@ -95,6 +85,14 @@ from kitaru.server.domain.secret import Secret
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.tag import Tag, TagLink
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeExperimentRunRepository,
+    FakeSecretRepository,
+    FakeSessionRepository,
+    FakeTagRepository,
+)
 
 Setup = tuple[
     AgentVersionRepository,
@@ -273,6 +271,25 @@ async def test_create_numbers_versions_sequentially(setup: Setup) -> None:
     second = await repository.create(AgentVersion(owner_id=owner_id, agent_id=agent_id))
     third = await repository.create(AgentVersion(owner_id=owner_id, agent_id=agent_id))
     assert [first.version, second.version, third.version] == [1, 2, 3]
+
+
+async def test_get_agent_id(setup: Setup) -> None:
+    """Resolve the exact version id to its agent, not another version's agent."""
+    repository, owner_id, agent_id, make_agent_id, _, _, _, _ = setup
+    version = await repository.create(
+        AgentVersion(owner_id=owner_id, agent_id=agent_id)
+    )
+    other_agent_id = await make_agent_id()
+    await repository.create(AgentVersion(owner_id=owner_id, agent_id=other_agent_id))
+    assert await repository.get_agent_id(version.id) == agent_id
+
+
+async def test_get_agent_id_not_found(setup: Setup) -> None:
+    """Raise the version-specific error for a missing primary key."""
+    repository, *_ = setup
+    missing_id = uuid.uuid4()
+    with pytest.raises(AgentVersionNotFound):
+        await repository.get_agent_id(missing_id)
 
 
 async def test_create_missing_agent(setup: Setup) -> None:

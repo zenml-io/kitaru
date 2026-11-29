@@ -16,7 +16,6 @@
 import pytest
 from pydantic import BaseModel, SecretStr
 
-from conftest import FakeBlobRepository, FakePluginRepository
 from kitaru.server.api import bootstrap
 from kitaru.server.api.bootstrap import (
     DEFAULT_PLUGIN_DEFINITIONS,
@@ -25,6 +24,7 @@ from kitaru.server.api.bootstrap import (
 )
 from kitaru.server.domain.names import RESERVED_NAMESPACE
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru_test_support import FakeBlobRepository, FakePluginRepository
 
 
 class SampleConnection(BaseModel):
@@ -76,8 +76,8 @@ def test_post_import_analyzer_is_registered_from_plugin_package() -> None:
         definition.entrypoint
         == "kitaru_post_import_insights.analyzer:analyze_post_import_sessions"
     )
-    assert definition.requirement == "kitaru-post-import-insights==0.1.0"
-    assert definition.display_version == "0.1.0"
+    assert definition.requirement == "kitaru-post-import-insights==0.5.0"
+    assert definition.display_version == "0.5.0"
     assert definition.provider is None
     assert definition.connection_schema is None
 
@@ -93,13 +93,29 @@ def test_openai_post_import_analyzer_has_separate_entrypoint_and_credentials() -
     assert definition.entrypoint == (
         "kitaru_post_import_insights.analyzer:analyze_openai_post_import_sessions"
     )
-    assert definition.requirement == "kitaru-post-import-insights[openai]==0.1.0"
-    assert definition.display_version == "0.1.0"
+    assert definition.requirement == "kitaru-post-import-insights[openai]==0.5.0"
+    assert definition.display_version == "0.5.0"
     assert definition.provider == "openai"
     assert definition.connection_schema is not None
     schema = definition.connection_schema.model_json_schema()
     assert schema["required"] == ["OPENAI_API_KEY"]
     assert schema["properties"]["OPENAI_API_KEY"]["writeOnly"] is True
+
+
+def test_session_findings_analyzer_shares_the_openai_distribution() -> None:
+    """Expose session findings from the same distribution and OpenAI credentials."""
+    definition = next(
+        item
+        for item in DEFAULT_PLUGIN_DEFINITIONS
+        if item.kind is PluginKind.ANALYZER
+        and item.name == "kitaru/openai-session-findings"
+    )
+    assert definition.entrypoint == (
+        "kitaru_post_import_insights.session_findings:analyze_session_findings"
+    )
+    assert definition.requirement == "kitaru-post-import-insights[openai]==0.5.0"
+    assert definition.provider == "openai"
+    assert definition.connection_schema is not None
 
 
 async def test_register_keeps_both_post_import_analyzers_independent(
@@ -262,3 +278,14 @@ def test_default_importer_schemas_mark_secrets_write_only() -> None:
         assert secrets
         for name in secrets:
             assert schema["properties"][name]["format"] == "password"
+
+
+def test_mlflow_optional_secrets_are_write_only_on_the_property() -> None:
+    """Mark optional secrets at property level, where clients read secrecy."""
+    schema = bootstrap.MlflowConnection.model_json_schema()
+
+    assert schema["required"] == ["MLFLOW_TRACKING_URI"]
+    for name in ("MLFLOW_TRACKING_TOKEN", "MLFLOW_TRACKING_PASSWORD"):
+        assert schema["properties"][name]["writeOnly"] is True
+        assert schema["properties"][name]["format"] == "password"
+    assert "writeOnly" not in schema["properties"]["MLFLOW_TRACKING_USERNAME"]
