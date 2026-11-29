@@ -331,6 +331,8 @@ class TestAllowlistConfiguration:
         assert non_api_models == {
             "kitaru.client",
             "kitaru.client.resources",
+            "kitaru.exports",
+            "kitaru.exports.render_support",
             "kitaru.json_pointer",
             "kitaru.task",
             "kitaru.task.analyzer",
@@ -394,6 +396,8 @@ class TestAllowlistConfiguration:
         # A symbol newly added to a published module's __all__ must show up
         # here too, or it silently never reaches the reference site.
         import kitaru.client
+        import kitaru.exports
+        import kitaru.exports.render_support
         import kitaru.task.analyzer
         import kitaru.task.evaluator
         import kitaru.task.importer
@@ -403,6 +407,8 @@ class TestAllowlistConfiguration:
         worker_entrypoints = {"run"}
         for module_path, module in [
             ("kitaru.client", kitaru.client),
+            ("kitaru.exports", kitaru.exports),
+            ("kitaru.exports.render_support", kitaru.exports.render_support),
             ("kitaru.task.analyzer", kitaru.task.analyzer),
             ("kitaru.task.evaluator", kitaru.task.evaluator),
             ("kitaru.task.importer", kitaru.task.importer),
@@ -427,6 +433,7 @@ class TestExtractedPublicApi:
         assert set(public_api["modules"]) == {
             "api_models",
             "client",
+            "exports",
             "json_pointer",
             "task",
         }

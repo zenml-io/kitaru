@@ -4,7 +4,7 @@ This guide explains how to test and publish the plugin distributions in `plugins
 
 ## Understand the package model
 
-Each directory under `plugins/packages/` is an independent Python distribution. All built-in evaluators share the `kitaru-evaluator` distribution. The deterministic and OpenAI post-import analyzers share `kitaru-post-import-insights`, with separate catalog names and entrypoints. Adapter distributions are installed directly in agent environments and are not registered in the server's default plugin catalog.
+Each directory under `plugins/packages/` is an independent Python distribution. All built-in evaluators share the `kitaru-evaluator` distribution. The deterministic and OpenAI post-import analyzers share `kitaru-post-import-insights`, with separate catalog names and entrypoints. Adapter distributions are installed directly in agent environments. Exporters are installed in the CLI or MCP environment that runs the export. Both are outside the server's default plugin catalog.
 
 The default catalog lives in `src/kitaru/server/api/bootstrap.py`. Server startup stores one package source for each definition. The source contains an exact requirement and a `module:callable` entrypoint. The server does not install or import the plugin package.
 
@@ -273,6 +273,7 @@ Use the package directory and distribution name from this table:
 | `claude-agent-sdk` | `kitaru-claude-agent-sdk` | `python/kitaru-claude-agent-sdk/vX.Y.Z` |
 | `elevenlabs-importer` | `kitaru-elevenlabs-importer` | `python/kitaru-elevenlabs-importer/vX.Y.Z` |
 | `evaluator` | `kitaru-evaluator` | `python/kitaru-evaluator/vX.Y.Z` |
+| `harbor-exporter` | `kitaru-harbor-exporter` | `python/kitaru-harbor-exporter/vX.Y.Z` |
 | `jsonl-importer` | `kitaru-jsonl-importer` | `python/kitaru-jsonl-importer/vX.Y.Z` |
 | `langfuse-importer` | `kitaru-langfuse-importer` | `python/kitaru-langfuse-importer/vX.Y.Z` |
 | `langgraph` | `kitaru-langgraph` | `python/kitaru-langgraph/vX.Y.Z` |
@@ -285,6 +286,7 @@ Use the package directory and distribution name from this table:
 | `openai-agents` | `kitaru-openai-agents` | `python/kitaru-openai-agents/vX.Y.Z` |
 | `pydantic-ai` | `kitaru-pydantic-ai` | `python/kitaru-pydantic-ai/vX.Y.Z` |
 | `typesafe-evaluator` | `kitaru-typesafe-evaluator` | `python/kitaru-typesafe-evaluator/vX.Y.Z` |
+| `verifiers-exporter` | `kitaru-verifiers-exporter` | `python/kitaru-verifiers-exporter/vX.Y.Z` |
 
 Release only the distribution that contains the change. A change to any built-in evaluator releases the shared `kitaru-evaluator` distribution.
 

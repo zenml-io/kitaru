@@ -378,6 +378,32 @@ jobs:
           KITARU_TEST_WHEEL=dist uv run
           --extra server --extra otel --extra mcp
           pytest tests/mcp/test_installed_contract.py
+  export-artifact-contract:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the canonical Kitaru template
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: zenml-io/kitaru-template
+          ref: 2e5606198d560a9d412e89de8f4629952d439602
+          path: kitaru-template
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: '3.12'
+      - name: Start Docker
+        run: |
+          sudo systemctl start docker
+          docker info
+      - name: Build and install candidate exporter wheels, then test exact targets
+        run: >-
+          uv run --no-project --python 3.12 python scripts/smoke_export_artifacts.py
+          --template-source kitaru-template
   test:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest

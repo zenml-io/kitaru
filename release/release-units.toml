@@ -43,6 +43,7 @@ tag-prefix = "python/kitaru/v"
 maintenance-branch-prefix = "release/kitaru/"
 checks = [
     "artifact-contracts",
+    "export-artifact-contract",
     "test (py311-cli)",
     "test (py312-cli)",
     "test (py313-cli)",
@@ -112,6 +113,21 @@ impact-paths = ["plugins/packages/evaluator/**"]
 tag-prefix = "python/kitaru-evaluator/v"
 maintenance-branch-prefix = "release/evaluator/"
 checks = []
+
+[[units]]
+slug = "harbor-exporter"
+path = "plugins/packages/harbor-exporter"
+distribution = "kitaru-harbor-exporter"
+registry = "pypi"
+version-source = "plugins/packages/harbor-exporter/pyproject.toml"
+changelog = "plugins/packages/harbor-exporter/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:harbor-exporter"
+impact-paths = ["plugins/packages/harbor-exporter/**"]
+tag-prefix = "python/kitaru-harbor-exporter/v"
+maintenance-branch-prefix = "release/harbor-exporter/"
+checks = ["export-artifact-contract"]
 
 [[units]]
 slug = "jsonl-importer"
@@ -292,3 +308,18 @@ impact-paths = ["plugins/packages/typesafe-evaluator/**"]
 tag-prefix = "python/kitaru-typesafe-evaluator/v"
 maintenance-branch-prefix = "release/typesafe-evaluator/"
 checks = []
+
+[[units]]
+slug = "verifiers-exporter"
+path = "plugins/packages/verifiers-exporter"
+distribution = "kitaru-verifiers-exporter"
+registry = "pypi"
+version-source = "plugins/packages/verifiers-exporter/pyproject.toml"
+changelog = "plugins/packages/verifiers-exporter/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:verifiers-exporter"
+impact-paths = ["plugins/packages/verifiers-exporter/**"]
+tag-prefix = "python/kitaru-verifiers-exporter/v"
+maintenance-branch-prefix = "release/verifiers-exporter/"
+checks = ["export-artifact-contract"]

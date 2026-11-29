@@ -6,6 +6,8 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 kitaru = { path = "..", editable = true }
+kitaru-harbor-exporter = { workspace = true }
+kitaru-verifiers-exporter = { workspace = true }
 kitaru-claude-agent-sdk = { workspace = true }
 kitaru-braintrust-importer = { workspace = true }
 kitaru-elevenlabs-importer = { workspace = true }
@@ -24,6 +26,8 @@ kitaru-typesafe-evaluator = { workspace = true }
 [dependency-groups]
 dev = [
     "kitaru[server]",
+    "kitaru-harbor-exporter",
+    "kitaru-verifiers-exporter",
     "kitaru-claude-agent-sdk",
     "kitaru-braintrust-importer[adapter]",
     "kitaru-elevenlabs-importer",
@@ -87,6 +91,8 @@ known-first-party = [
     "kitaru",
     "kitaru_claude_agent_sdk",
     "kitaru_evaluator",
+    "kitaru_harbor_exporter",
+    "kitaru_verifiers_exporter",
     "kitaru_elevenlabs_importer",
     "kitaru_braintrust_importer",
     "kitaru_jsonl_importer",

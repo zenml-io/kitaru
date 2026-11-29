@@ -51,6 +51,11 @@ from kitaru.mcp.models.connections import (
 )
 from kitaru.mcp.models.docs import DocsSearchRequest, DocsSearchResult
 from kitaru.mcp.models.evaluators import EvaluatorsManageRequest
+from kitaru.mcp.models.exports import (
+    ExperimentExportReceipt,
+    ExperimentExportRequest,
+    ExperimentExportResult,
+)
 from kitaru.mcp.models.failure_matrix import (
     FailureCellRequest,
     FailureCellResult,
@@ -89,6 +94,7 @@ from kitaru.mcp.tools.destructive import handle_delete, handle_workflow_cancel
 from kitaru.mcp.tools.docs import handle_docs_search
 from kitaru.mcp.tools.evaluators import handle_evaluators_manage
 from kitaru.mcp.tools.experiments import handle_experiments_manage
+from kitaru.mcp.tools.exports import handle_experiment_export
 from kitaru.mcp.tools.failure_matrix import handle_failure_cell, handle_failure_matrix
 from kitaru.mcp.tools.feedback import handle_feedback_draft
 from kitaru.mcp.tools.registry import handle_registry_read
@@ -127,6 +133,7 @@ class ToolSpec:
         meta: MCP `_meta` for the tool, if any.
         needs_server: Whether `run` uses the state's Kitaru client. A tool
             that does not runs without a server connection or sign-in.
+        manages_execution: Whether the handler applies its own execution limits.
     """
 
     name: str
@@ -138,6 +145,7 @@ class ToolSpec:
     run: ToolHandler
     meta: dict[str, Any] | None = None
     needs_server: bool = True
+    manages_execution: bool = False
 
     def validate_request(self, request: object) -> Any:
         """Validate a raw `request` argument into `request_type`.
@@ -183,8 +191,8 @@ async def invoke_tool(
 ) -> CallToolResult:
     """Run one tool and render its result as the Kitaru MCP server does.
 
-    `spec.run` runs through `state.execute`, so the state's settings bound its
-    time and concurrency. Its data is redacted, unless it returns a
+    The state's settings bound how long each tool runs and how many run at once.
+    Its data is redacted, unless it returns a
     `ToolSuccessPayload` with `redact=False`, and wrapped in the tool's result
     envelope; warnings, links, and text are redacted either way. A failure
     becomes an error envelope, and its message is never logged, since a
@@ -205,7 +213,10 @@ async def invoke_tool(
     text: str | None = None
     redacting = True
     try:
-        data = await state.execute(lambda: spec.run(state, request))
+        if spec.manages_execution:
+            data = await spec.run(state, request)
+        else:
+            data = await state.execute(lambda: spec.run(state, request))
         if isinstance(data, ToolSuccessPayload):
             redacting = data.redact
             envelope = success_result(
@@ -233,6 +244,14 @@ async def invoke_tool(
         logger.debug("Tool handler raised %s", type(error).__name__)
         envelope = error_result(spec.result_type, error)
     return protocol_result(envelope, text, mask_credentials=redacting)
+
+
+async def _run_experiment_export(
+    state: MCPServerState, request: ExperimentExportRequest
+) -> ExperimentExportReceipt:
+    return await state.execute_export(
+        lambda operation: handle_experiment_export(state, request, operation=operation)
+    )
 
 
 def _describe(text: str) -> str:
@@ -519,6 +538,18 @@ TOOL_SPECS = (
         request_type=EvaluatorsManageRequest,
         result_type=EvaluatorsManageResult,
         run=handle_evaluators_manage,
+    ),
+    ToolSpec(
+        name="kitaru_experiment_export",
+        minimum_mode=CapabilityMode.STANDARD,
+        description=(
+            "Export an experiment using the installed Harbor or Verifiers package."
+        ),
+        annotations=_annotations(read_only=False, destructive=False, idempotent=False),
+        request_type=ExperimentExportRequest,
+        result_type=ExperimentExportResult,
+        run=_run_experiment_export,
+        manages_execution=True,
     ),
     ToolSpec(
         name="kitaru_analyzers_manage",

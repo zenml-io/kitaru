@@ -32,6 +32,7 @@ EXPECTED_UNITS = {
     "claude-agent-sdk": "kitaru-claude-agent-sdk",
     "elevenlabs-importer": "kitaru-elevenlabs-importer",
     "evaluator": "kitaru-evaluator",
+    "harbor-exporter": "kitaru-harbor-exporter",
     "jsonl-importer": "kitaru-jsonl-importer",
     "langfuse-importer": "kitaru-langfuse-importer",
     "langgraph": "kitaru-langgraph",
@@ -43,6 +44,7 @@ EXPECTED_UNITS = {
     "phoenix-importer": "kitaru-phoenix-importer",
     "post-import-insights": "kitaru-post-import-insights",
     "pydantic-ai": "kitaru-pydantic-ai",
+    "verifiers-exporter": "kitaru-verifiers-exporter",
     "typesafe-evaluator": "kitaru-typesafe-evaluator",
 }
 
@@ -630,7 +632,7 @@ def test_plugin_matrix_is_generated_from_the_plugin_units_in_three_shards() -> N
 
     shards = matrix["include"]
     assert [shard["shard"] for shard in shards] == ["1/3", "2/3", "3/3"]
-    assert [len(shard["package_paths"].splitlines()) for shard in shards] == [6, 5, 5]
+    assert [len(shard["package_paths"].splitlines()) for shard in shards] == [6, 6, 6]
     assert [
         package_path
         for shard in shards
@@ -836,7 +838,7 @@ def test_ci_quickstart_example_job_enforces_the_walkthrough() -> None:
     ].split("\n\n", maxsplit=1)[0]
     assert "scripts/audit-example-coverage.py" in example_audit_recipe
     assert "name: Quickstart example end to end" in example_job
-    assert "repository: zenml-io/kitaru-template" not in workflow
+    assert "repository: zenml-io/kitaru-template" not in example_job
     assert (
         "working-directory: examples/python/pydantic_ai_ticket_resolver" in example_job
     )
@@ -896,7 +898,7 @@ def _run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
     [
         (["list"], "SLUG\tDISTRIBUTION\tVERSION\tDEFAULT\tTAG"),
         (["resolve", "--unit", "kitaru"], "python/kitaru/v"),
-        (["validate"], "Validated 17 release units."),
+        (["validate"], "Validated 19 release units."),
         (
             [
                 "propose-core-version",

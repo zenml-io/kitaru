@@ -3,7 +3,9 @@
 
 import json
 import logging
+import os
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -106,6 +108,17 @@ def test_settings_default_and_explicit_over_environment_precedence() -> None:
         ).server_url
         == "https://mcp.example"
     )
+
+
+def test_workspace_roots_load_from_path_separated_environment(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    settings = MCPSettings.from_environment(
+        {"KITARU_MCP_WORKSPACE_ROOTS": f"{first}{os.pathsep}{second}"}
+    )
+    assert settings.workspace_roots == (first.resolve(), second.resolve())
 
 
 def test_hosting_settings_come_from_the_environment() -> None:

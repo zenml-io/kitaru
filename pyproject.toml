@@ -42,6 +42,7 @@ keywords = [
 dependencies = [
     "pydantic>=2,<3",
     "httpx>=0.27,<1",
+    "packaging>=24.0",
 ]
 
 [project.optional-dependencies]
@@ -265,6 +266,14 @@ missing-type-argument = "ignore"
 # not PyPI, so it is absent from most environments that run ty.
 [[tool.ty.overrides]]
 include = ["scripts/generate_sdk_docs.py"]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"
+
+# Exact exporter target packages are installed only inside isolated smoke
+# environments, not in Kitaru's core development environment.
+[[tool.ty.overrides]]
+include = ["scripts/smoke_export_artifacts.py", "scripts/_smoke_export_verifiers.py"]
 
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
