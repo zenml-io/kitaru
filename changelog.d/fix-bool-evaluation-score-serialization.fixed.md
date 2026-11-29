@@ -1,0 +1,1 @@
+- Fixed boolean evaluation scores (`EvaluationResult.score`, `EvaluationResponse.score`, and `EvaluationValue.score`) serializing as JSON floats (`1.0`/`0.0`) on Pydantic 2.7–2.8, and updated the minimum `pydantic` requirement to `>=2.7,<3`. Workers and SDK clients must be upgraded to emit boolean scores; evaluations already recorded as `float` are not rewritten.
