@@ -910,3 +910,74 @@ async def test_builtin_analyzer_minimum_sessions(
         assert (await services.jobs.get(import_task.job_id)).status is JobStatus.RUNNING
         (claimed,) = await _claim_and_start(services, worker, 1)
         assert claimed.id == task.id
+
+
+async def test_canceled_import_job_completion_records_stats_without_fan_out(
+    services: ReplayServices,
+) -> None:
+    """Completing an import task after job cancellation skips fan-out."""
+    evaluator = await _evaluator(services, "accuracy")
+    analyzer = await _analyzer(services, "trends")
+    import_, import_task = await _import_with_task(services, [evaluator], [analyzer])
+    await _imported_session(services, import_)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+
+    (running,) = await _claim_and_start(services, worker, 1)
+    canceled_job = await services.job_service.cancel_job(
+        import_task.job_id, actor=ACTOR
+    )
+    assert canceled_job.cancel_requested_at is not None
+    assert (await services.tasks.get(import_task.id)).cancel_requested_at is not None
+
+    await _finish(
+        services,
+        worker,
+        running,
+        TaskUpdate(status=TaskStatus.COMPLETED, result=STATS),
+    )
+
+    stored_import = await services.imports.get(import_.id)
+    assert stored_import.stats is not None
+    assert stored_import.stats.created == 3
+    assert stored_import.error is None
+    assert await _evaluator_tasks(services, import_task.job_id) == []
+    assert await _analysis_tasks(services, import_task.job_id) == []
+    assert await services.task_service.list_unpropagated_cancel_job_ids() == []
+    await _claim_and_start(services, worker, 0)
+    job = await services.jobs.get(import_task.job_id)
+    assert job.status is JobStatus.COMPLETED
+    assert job.cancel_requested_at is not None
+
+
+async def test_canceled_claimed_import_task_completion_skips_fan_out(
+    services: ReplayServices,
+) -> None:
+    """Cancellation stamped while claimed still suppresses fan-out on completion."""
+    evaluator = await _evaluator(services, "accuracy")
+    analyzer = await _analyzer(services, "trends")
+    import_, import_task = await _import_with_task(services, [evaluator], [analyzer])
+    await _imported_session(services, import_)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+
+    (claimed_item,) = await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+    await services.job_service.cancel_job(import_task.job_id, actor=ACTOR)
+
+    await services.task_service.update_task(
+        claimed_item.task.id,
+        TaskUpdate(status=TaskStatus.RUNNING),
+        actor=build_task_actor(
+            ACTOR.account, claimed_item.task.id, claimed_item.task.attempt, worker.id
+        ),
+    )
+    await _finish(
+        services,
+        worker,
+        claimed_item.task,
+        TaskUpdate(status=TaskStatus.COMPLETED, result=STATS),
+    )
+
+    assert await _evaluator_tasks(services, import_task.job_id) == []
+    assert await _analysis_tasks(services, import_task.job_id) == []
+    await _claim_and_start(services, worker, 0)

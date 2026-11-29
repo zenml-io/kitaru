@@ -44,9 +44,9 @@ async def record_import_outcome(
     A no-op when the terminal task is not an import task or its import row
     is gone. A completed task stamps the import's stats from its result, any
     other terminal status stamps the task's error. Evaluator and analysis
-    tasks are appended only for a completed import that names evaluators or
-    analyzers, skipping sessions still in progress: one evaluator task per
-    imported session and evaluator, and
+    tasks are appended only for a completed import that was not requested to
+    cancel and that names evaluators or analyzers, skipping sessions still in
+    progress: one evaluator task per imported session and evaluator, and
     one analysis task per analyzer scoped to the import. Analyzers below
     their minimum session count are recorded as skipped without execution.
     Inserts them without locking the job row. The completing task's own
@@ -74,7 +74,11 @@ async def record_import_outcome(
     else:
         import_.record_error(task.error)
     await import_repository.update(import_)
-    if stats is None or (not import_.evaluators and not import_.analyzers):
+    if (
+        stats is None
+        or task.cancel_requested_at is not None
+        or (not import_.evaluators and not import_.analyzers)
+    ):
         return
     # A retry can report zero new sessions after an earlier attempt stored them.
     sessions = await query_evaluatable_sessions(import_.id, session_repository)
