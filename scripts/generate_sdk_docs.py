@@ -332,6 +332,8 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "ExperimentRunResponse",
                 "ExperimentRunProgress",
                 "ExperimentRunStatus",
+                "EvaluationAggregateGroup",
+                "EvaluationAggregateParams",
                 "EvaluationAggregateResponse",
                 "EvaluationStats",
                 "EvaluationValue",

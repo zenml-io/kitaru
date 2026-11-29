@@ -315,6 +315,47 @@ describe("foundation resources", () => {
     ]);
   });
 
+  it("iterates session detail payloads across cursor pages when includePayloads is true", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [
+            { ...session, id: ID, inputs: { prompt: "first" }, outputs: null },
+          ],
+          next_cursor: "p2",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [
+            {
+              ...session,
+              id: "018f0000-0000-7000-8000-000000000003",
+              inputs: { prompt: "second" },
+              outputs: null,
+            },
+          ],
+          next_cursor: null,
+        }),
+      );
+    const client = new KitaruClient({ apiUrl: "https://api.example", fetch });
+
+    const prompts: unknown[] = [];
+    for await (const item of client.sessions.iter({
+      includePayloads: true,
+      size: 1,
+    })) {
+      prompts.push(item.inputs);
+    }
+
+    expect(prompts).toEqual([{ prompt: "first" }, { prompt: "second" }]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "https://api.example/api/v1/sessions?size=1&include_payloads=true",
+      "https://api.example/api/v1/sessions?cursor=p2&size=1&include_payloads=true",
+    ]);
+  });
+
   it.each([false, true])(
     "rejects a session page with an unknown status when includePayloads is %s",
     async (includePayloads) => {

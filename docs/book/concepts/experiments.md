@@ -94,6 +94,19 @@ for aggregate in aggregates:
 
 From the CLI, use `kitaru experiment run get <run-id> --aggregate`. The output includes the run and its `evaluation_aggregates`; without the flag, it returns the run alone. The REST endpoint is `GET /api/v1/experiment-runs/{id}/evaluation-aggregates`.
 
+When a cohort mixes distinct subsets of traffic (for example, random traffic alongside hard cases marked in session metadata or tags), pass `group_by="metadata.<key>"` or `group_by="tag"` to break down baseline and result statistics per group alongside the overall summary:
+
+```python
+aggregates = await client.experiment_runs.get_evaluation_aggregates(
+    run.id, group_by="metadata.stratum"
+)
+for aggregate in aggregates:
+    for group in aggregate.groups or []:
+        print(group.key, group.baseline.pass_rate, group.result.pass_rate)
+```
+
+From the CLI, pass `--group-by` alongside `--aggregate` (`kitaru experiment run get <run-id> --aggregate --group-by metadata.stratum` or `--group-by tag`). Groups are read from each replay's baseline session because replay result sessions do not inherit baseline metadata or tags. Group keys normalize to strings and sort lexicographically, with missing, `null`, or untagged baseline sessions collected under `key: null` at the end. With `group_by="tag"`, a baseline session with multiple tags contributes to each matching tag group, so group counts can sum to more than the overall count. Requests that produce more than 100 distinct groups return HTTP 422.
+
 Statistics cover every evaluation linked to the run's replays. Numeric `mean` averages the recorded scores; boolean `mean` gives the share of true scores. `pass_rate` uses only evaluations with an explicit `passed` flag, independently of the score. Categorical results include value counts. Each group also includes baseline and result values for the 50 most recent replays, oldest first. Later evaluations of the same sessions do not change the run's pinned results.
 
 Cost and token totals ([tracked per model call](../guides/llm-calls.md)) remain on each result session. The end-to-end workflow, including gating CI on a frozen cohort version, is in [Build a regression suite from production](../guides/regression-suite.md).

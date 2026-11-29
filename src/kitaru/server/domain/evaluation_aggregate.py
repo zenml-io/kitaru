@@ -108,6 +108,14 @@ class ReplayEvaluations(DomainModel):
     result: Evaluation | None = None
 
 
+class EvaluationAggregateGroup(DomainModel):
+    """Baseline and result statistics for one baseline session group."""
+
+    key: str | None = None
+    baseline: EvaluationStats
+    result: EvaluationStats
+
+
 class EvaluationAggregate(DomainModel):
     """Baseline and result statistics with recent replay evaluations."""
 
@@ -119,3 +127,4 @@ class EvaluationAggregate(DomainModel):
     baseline: EvaluationStats
     result: EvaluationStats
     replays: list[ReplayEvaluations]
+    groups: list[EvaluationAggregateGroup] | None = None
