@@ -28,6 +28,7 @@ from kitaru.api_models.v1.base import (
 )
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.filter import FilterableListParams
+from kitaru.api_models.v1.tag import TagResponse
 
 
 class SessionOrigin(StrEnum):
@@ -53,6 +54,12 @@ class TokenUsage(RequestModel):
     output_tokens: int | None = Field(default=None, description="Output tokens.")
     cached_input_tokens: int | None = Field(
         default=None, description="Cached input tokens."
+    )
+    cache_write_input_tokens: int | None = Field(
+        default=None,
+        description="Input tokens written to the provider's prompt cache, as the "
+        "source reports them. Whether `input_tokens` also counts them follows "
+        "the source.",
     )
     reasoning_tokens: int | None = Field(default=None, description="Reasoning tokens.")
 
@@ -189,6 +196,7 @@ class SessionResponse(OwnedResponseModel):
     tokens: TokenUsage | None = Field(default=None, description="Total token usage.")
     llm_call_count: int = Field(description="Number of LLM call nodes.")
     tool_call_count: int = Field(description="Number of tool call nodes.")
+    tags: list[TagResponse] = Field(default_factory=list, description="Linked tags.")
 
 
 class SessionDetailResponse(SessionResponse):

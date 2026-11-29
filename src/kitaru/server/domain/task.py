@@ -48,6 +48,7 @@ __all__ = [
     "ApiImportSourceSpec",
     "BlobImportSourceSpec",
     "DuplicateEvaluationTask",
+    "EvaluationBaselineContext",
     "EvaluationTask",
     "EvaluationTaskDetails",
     "ImportSourceSpec",
@@ -674,14 +675,35 @@ class ImportTask(Task):
             raise InvalidTaskResult(f"Task {self.id} requires a result")
 
 
+class _AnalysisSkippedDiagnostic(FrozenModel):
+    """Diagnostic recorded when an analysis task is skipped before execution."""
+
+    reason: Literal["insufficient_sessions"] = "insufficient_sessions"
+    eligible_sessions: int = Field(ge=0)
+    min_sessions: int = Field(ge=1)
+
+
 class AnalysisTask(Task):
-    """Analysis task."""
+    """Analysis task.
+
+    The task reads either every session of `import_id` or the sessions of
+    `session_group_id`, and names exactly one of the two.
+    """
 
     plugin_version_id: uuid.UUID
     agent_id: uuid.UUID
-    import_id: uuid.UUID
+    import_id: uuid.UUID | None = None
+    session_group_id: uuid.UUID | None = None
     connection_id: uuid.UUID | None = None
     params: dict[str, Any] = Field(default_factory=dict)
+
+    @pydantic.model_validator(mode="after")
+    def _require_scope(self) -> Self:
+        if (self.import_id is None) == (self.session_group_id is None):
+            raise ValueError(
+                "An analysis task needs either an import or a session group"
+            )
+        return self
 
     def skip_if_insufficient_sessions(
         self, eligible_sessions: int, min_sessions: int, now: datetime
@@ -689,7 +711,7 @@ class AnalysisTask(Task):
         """Skip a pending analysis when below its session minimum.
 
         Args:
-            eligible_sessions: Number of eligible sessions in the import.
+            eligible_sessions: Number of eligible sessions in scope.
             min_sessions: Minimum required to run the analyzer.
             now: Current time.
         """
@@ -697,6 +719,10 @@ class AnalysisTask(Task):
             return
         self._require_status({TaskStatus.PENDING}, TaskStatus.SKIPPED)
         self.status = TaskStatus.SKIPPED
+        self.result = _AnalysisSkippedDiagnostic(
+            eligible_sessions=eligible_sessions,
+            min_sessions=min_sessions,
+        ).model_dump(mode="json")
         self.ended_at = now
 
     @property
@@ -796,6 +822,13 @@ class AgentTaskDetails(FrozenModel):
     replay_id: uuid.UUID | None = None
 
 
+class EvaluationBaselineContext(FrozenModel):
+    """Baseline identity and case metadata for evaluating a replay result."""
+
+    session_id: uuid.UUID
+    metadata: dict[str, Any]
+
+
 class EvaluationTaskDetails(FrozenModel):
     """Evaluation task details."""
 
@@ -804,6 +837,7 @@ class EvaluationTaskDetails(FrozenModel):
     params: dict[str, Any] = Field(default_factory=dict)
     plugin: PluginSpec
     input_session_id: uuid.UUID
+    baseline: EvaluationBaselineContext | None = None
 
 
 class ImportTaskDetails(FrozenModel):
@@ -826,7 +860,8 @@ class AnalysisTaskDetails(FrozenModel):
     params: dict[str, Any] = Field(default_factory=dict)
     plugin: PluginSpec
     agent_id: uuid.UUID
-    import_id: uuid.UUID
+    import_id: uuid.UUID | None = None
+    session_group_id: uuid.UUID | None = None
 
 
 TaskDetails = Annotated[
@@ -844,5 +879,6 @@ class TaskSpec(FrozenModel):
     run_spec: TaskRunSpec | None = None
     env: dict[str, str] = Field(default_factory=dict)
     secret_env: dict[str, str] = Field(default_factory=dict)
+    unset_env: list[str] = Field(default_factory=list)
     hooks: list[TaskHook] = Field(default_factory=list)
     details: TaskDetails

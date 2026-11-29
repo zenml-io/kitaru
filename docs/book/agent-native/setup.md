@@ -58,24 +58,31 @@ Tools are gated by a **capability mode**, either `read-only` (the default), `sta
 | --- | --- | --- |
 | `kitaru_registry_read` | read-only | Read agents, cohorts, experiments, importers, evaluators, and their versions; list and filter tags; list workers or get one by exact UUID |
 | `kitaru_activity_read` | read-only | Read sessions, replays, evaluations, runs, jobs, and their children |
+| `kitaru_session_read` | read-only | Read up to ten whole sessions as compact transcripts, one line per node, with every shortened field marked |
 | `kitaru_review_read` | read-only | Read [investigations and annotations](../concepts/investigations.md) |
 | `kitaru_connection_read` | read-only | Read [provider connections](../guides/provider-connections.md) without their secret values |
 | `kitaru_docs_search` | read-only | Search bundled Kitaru guides and return short excerpts with links to the published pages |
+| `kitaru_feedback_draft` | read-only | Draft a GitHub issue about a Kitaru bug or a confusing tool and return a prefilled link; nothing is sent |
 | `kitaru_failure_matrix` | read-only | Show where a group of sessions first goes wrong, as an interactive [transition failure matrix](#transition-failure-matrix) |
 | `kitaru_failure_matrix_cell` | read-only | List the sessions behind one matrix cell; the matrix view calls it, and hosts that support MCP Apps hide it from the assistant |
+| `kitaru_session_view` | read-only | Open a session, or an investigation's sessions, in an interactive [trace viewer](#trace-viewers): the built-in one or one you wrote |
+| `kitaru_viewer_read` | read-only | Read a session, a viewer page, and further nodes for an open viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_cohorts_manage` | standard | Create or update cohorts and cohort versions |
 | `kitaru_experiments_manage` | standard | Create or update experiments |
 | `kitaru_session_import` | standard | Import sessions from an already-uploaded blob |
 | `kitaru_review_manage` | standard | Manage investigations and annotations; create or rename tags and link them to resources |
-| `kitaru_workflow_start` | standard | Start a session evaluation or experiment run, return immediately |
+| `kitaru_workflow_start` | standard | Start a session evaluation, a session analysis, or an experiment run, return immediately |
 | `kitaru_evaluators_manage` | standard | Create or update evaluators from an existing blob or pinned package |
 | `kitaru_connections_manage` | standard | Create or update [provider connections](../guides/provider-connections.md) and select provider defaults |
+| `kitaru_viewer_write` | standard | Save the notes, investigation answers, and verdicts a reviewer writes in a viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_workflow_cancel` | destructive | Cancel a job or experiment run |
 | `kitaru_delete` | destructive | Delete a cohort, experiment, investigation, annotation, evaluator, version, connection, run, or tag; unlink an exact tag-resource tuple |
 
 Start assistants in `read-only`, move to `standard` when you want them building cohorts and starting runs, and reserve `destructive` for sessions where you are watching closely.
 
 Use `kitaru_docs_search` when the assistant needs to check how a Kitaru feature works. It searches the guides bundled with the installed Kitaru version and returns matching sections with published documentation URLs. Open the linked page when current behavior matters, since the live docs may have changed since the package was released. Exact session and experiment-run reads also return an `inspect` dashboard link, and exact investigation reads return a `review` link when the selected server reports a dashboard. These links point to the same record the tool returned and still require normal dashboard access.
+
+When a Kitaru tool fails, returns something surprising, or has a misleading description, the assistant can call `kitaru_feedback_draft` to write up what happened, what it expected, and a proposed fix. The tool sends nothing. It masks recognizable credentials and returns a link to a new issue on the Kitaru GitHub repository with the title and description filled in. You open the link, edit or delete anything you do not want to share, and submit the issue yourself. Very long reports are shortened to fit in the link, and the description ends with your Kitaru, Python, and OS versions and the MCP mode.
 
 ### Transition failure matrix
 
@@ -92,6 +99,12 @@ Tag operations follow the same split. In `read-only`, `kitaru_registry_read` can
 Worker inspection is read-only by design. Use `kitaru_registry_read` with `kind: "worker"` to list workers, or `operation: "get_worker"` with an exact worker UUID. The returned `live` and `last_seen_at` fields report recent heartbeat observations; they do not guarantee that a worker will claim a particular task. Worker registration, task assignment, credentials, and lifecycle control remain outside MCP.
 
 `kitaru_review_manage` accepts `pending`, `in_progress`, or `completed` when updating an investigation. This does not bypass server transition rules: for example, the server can still reject moving a completed investigation back to pending. A linked session's verdict remains a separate field and does not accept `pending`.
+
+### Trace viewers
+
+Ask your assistant to "open investigation `<id>` in the viewer" and it calls `kitaru_session_view`. In chat hosts that support MCP Apps and pass the viewer's tool calls on to the server, such as the ChatGPT desktop app, the session appears inside the conversation. The reviewer selects text or clicks an item to add a note, answers the investigation's questions, sets each session's verdict, and moves between sessions. Everything they save goes to Kitaru as ordinary annotations and verdicts, so the assistant reads them back with `kitaru_review_read`. Claude Code shows only the tool's text summary, or a frame that cannot load the session, so review from a chat host.
+
+The `viewer` argument picks the page: `default` shows any session as a list of steps, and a custom viewer is one HTML file in `~/.config/kitaru/viewers` (or the folder `--viewers-dir` or `KITARU_MCP_VIEWERS_DIR` names), drawn for one agent's domain. The `kitaru-trace-viewer` skill builds one from your sessions. Saving notes needs `standard` mode. See [Review sessions in a custom trace viewer](../guides/custom-trace-viewers.md).
 
 ## Install the agent skills
 
@@ -146,6 +159,7 @@ Before creating remote state or using worker or model compute, the skill explain
 | [`kitaru-replay-experiment`](../guides/replay-and-overrides.md) | Testing one candidate change against an accepted cohort with pinned evaluators, and reading whether the evidence improved, regressed, traded off, or stayed inconclusive |
 | [`kitaru-adapter-builder`](../adapters/README.md) | Building a Python or TypeScript [adapter](../adapters/README.md) for a framework that Kitaru does not support yet, with explicit recording and replay capabilities |
 | [`kitaru-importer-builder`](../guides/importing-sessions.md) | Building and locally validating an importer for an unsupported provider export; registration requires separate approval |
+| [`kitaru-trace-viewer`](../guides/custom-trace-viewers.md) | Building a custom trace viewer that shows your agent's sessions the way a domain expert reads them, checking it in a local preview, and opening sessions or an investigation in it for review |
 
 The replay skill stops short of the deployment decision: it reports what the evidence supports and leaves the call to you. The two builder skills default to finishing on your machine, and register or upload only when you ask for each step.
 
@@ -168,7 +182,7 @@ export KITARU_API_URL="http://localhost:8000"
 export KITARU_API_KEY="KITKEY_..."
 ```
 
-- **CLI:** the full journey has commands: `kitaru session import`, `kitaru replay create`, `kitaru session evaluate`, `kitaru cohort create`, `kitaru experiment run start`, plus registration, workers, and jobs. Commands take `--output json`, so assistant-driven invocations parse cleanly.
+- **CLI:** the full journey has commands: `kitaru session import`, `kitaru replay create`, `kitaru session evaluate`, `kitaru cohort create`, `kitaru experiment run start`, plus registration, workers, and jobs. Commands take `--output json`, so assistant-driven invocations parse cleanly: successful runs write one JSON document (`ok: true`) to stdout, while failures write one JSON error object (`ok: false`, with `error.kind`, `error.message`, `error.retryable`, and optional `details` or `hint`) to **stderr**, write nothing to stdout, and exit nonzero. Check the exit code and read stderr on failure rather than parsing stdout. See [How to use the SDK](../deploy/sdks.md) for the `--filter` JSON grammar and cursor pagination across the CLI, SDKs, and REST API.
 - **Python client:** `KitaruAPIClient()` reaches everything, including single-session replays. Your assistant writes the same snippets these docs show.
 - **REST:** the server's OpenAPI schema at `/docs` on your server, when the assistant wants the raw contract.
 
@@ -195,7 +209,7 @@ Replay session <id> unchanged with the refund-check evaluator and a baseline his
 ```
 
 ```
-Here are five things our support lead says a good refund reply does: <criteria>. Write a Kitaru evaluator that checks them, test it offline with kitaru evaluator test, and register it as refund-quality.
+Here are five things our support lead says a good refund reply does: <criteria>. Write a Kitaru evaluator that checks them, verify that it loads with kitaru evaluator test, register it as refund-quality, and run kitaru session evaluate on one expected-fail session and one expected-pass session to confirm the verdicts.
 ```
 
 ```

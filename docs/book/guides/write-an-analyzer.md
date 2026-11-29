@@ -56,7 +56,7 @@ kitaru analyzer register model-judge \
 
 ## Add a section to the HTML report
 
-`kitaru insight report --import-id IMPORT_ID --out report.html` renders an import's insights as one self-contained HTML file, drawing each insight as a card from its data. An analyzer whose results need more than cards can store its own rendered section in one insight's metadata:
+`kitaru insight report --import-id IMPORT_ID --out report.html` renders an import's insights as one self-contained HTML file (`--task-id TASK_ID` renders one analysis task's insights instead, for analyses started with `kitaru session analyze`), drawing each insight as a card from its data. An analyzer whose results need more than cards can store its own rendered section in one insight's metadata:
 
 ```python
 InsightInput(
@@ -98,7 +98,7 @@ kitaru session import sessions.jsonl \
 The analyzer runs once the import finishes, as one task over every session the import created, in parallel with any evaluator tasks the same import names. From the client, list `analyzers` on the import request the same way you list `evaluators`:
 
 ```python
-from kitaru.api_models.v1.imports import ImportCreateRequest
+from kitaru.api_models.v1.imports import BlobImportSource, ImportCreateRequest
 from kitaru.api_models.v1.plugin import AnalyzerConfig
 
 created_import = await client.imports.create(
@@ -107,7 +107,7 @@ created_import = await client.imports.create(
         version=1,
         agent_id=agent_id,
         agent_version_id=agent_version_id,
-        payload_blob_id=blob_id,
+        source=BlobImportSource(blob_id=blob_id),
         analyzers=[AnalyzerConfig(analyzer="session-outcomes")],
     )
 )

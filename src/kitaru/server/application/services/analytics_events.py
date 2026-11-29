@@ -104,6 +104,52 @@ def build_user_enriched_properties(account: Account) -> dict[str, Any]:
     return properties
 
 
+def _get_non_empty_str(value: Any) -> str | None:
+    """Strip a string value, treating non-strings and blank strings as unset.
+
+    Args:
+        value: Value read from free-form account data.
+
+    Returns:
+        The stripped string, or None when nothing is left.
+    """
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def build_survey_traits(account: Account) -> dict[str, Any]:
+    """Build the traits of an account from its onboarding survey answers.
+
+    Args:
+        account: Account that finished the survey.
+
+    Returns:
+        User traits.
+    """
+    metadata = account.metadata
+    traits: dict[str, Any] = {}
+    # Account metadata accepts arbitrary JSON, so only a real boolean counts as
+    # a newsletter answer.
+    newsletter = metadata.get("newsletter")
+    if isinstance(newsletter, bool):
+        traits["newsletter"] = newsletter
+    for key in ("framework", "trace_provider"):
+        if (answer := _get_non_empty_str(metadata.get(key))) is not None:
+            traits[key] = answer
+    traits["name"] = _get_non_empty_str(metadata.get("name")) or account.name
+    # An address only goes on the profile with consent to be contacted. The
+    # one typed into the survey is the newer answer, so it wins over the email
+    # the account was created with.
+    if newsletter is True:
+        email = _get_non_empty_str(metadata.get("work_email")) or _get_non_empty_str(
+            account.email
+        )
+        if email is not None:
+            traits["email"] = email
+    return traits
+
+
 def build_session_completed_properties(session: Session) -> dict[str, Any]:
     """Build the properties of a session's transition to a terminal status.
 
@@ -125,14 +171,7 @@ def build_session_completed_properties(session: Session) -> dict[str, Any]:
     if session.adapter_version is not None:
         properties["adapter_version"] = session.adapter_version
     if session.tokens is not None:
-        if session.tokens.input_tokens is not None:
-            properties["input_tokens"] = session.tokens.input_tokens
-        if session.tokens.output_tokens is not None:
-            properties["output_tokens"] = session.tokens.output_tokens
-        if session.tokens.cached_input_tokens is not None:
-            properties["cached_input_tokens"] = session.tokens.cached_input_tokens
-        if session.tokens.reasoning_tokens is not None:
-            properties["reasoning_tokens"] = session.tokens.reasoning_tokens
+        properties.update(session.tokens.model_dump(exclude_none=True))
     return properties
 
 
@@ -208,7 +247,7 @@ def build_analysis_completed_properties(
     Args:
         task: Analysis task that transitioned to a terminal status.
         plugin: Analyzer plugin the task ran.
-        import_: Import the task analyzed.
+        import_: Import the task analyzed, if any.
 
     Returns:
         Event properties.
@@ -218,8 +257,14 @@ def build_analysis_completed_properties(
         **_plugin_properties(plugin),
         **_duration_properties(task.started_at, task.ended_at),
     }
-    if import_ is not None and import_.stats is not None:
-        properties["session_count"] = import_.stats.created
+    # A task with a session group came from a session analysis request; one
+    # without reads a whole import, whether queued by the import or later.
+    if task.session_group_id is not None:
+        properties["selection"] = "sessions"
+    else:
+        properties["selection"] = "import"
+        if import_ is not None and import_.stats is not None:
+            properties["session_count"] = import_.stats.created
     if isinstance(task.result, list):
         properties["insight_count"] = len(task.result)
     return properties

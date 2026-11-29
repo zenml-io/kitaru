@@ -107,16 +107,23 @@ class FakeStreamAgent extends FakeAgent {
 }
 
 describe("KitaruAgent.stream", () => {
-  it("accepts only stable Mastra 1.67 through 1.71 patch releases", () => {
+  it("accepts only stable Mastra 1.67 through 1.79 patch releases", () => {
     expect(isSupportedMastraStreamVersion("1.67.0")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.67.12")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.68.0")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.71.0")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.71.3")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.74.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.76.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.77.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.78.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.79.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.79.12")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.66.9")).toBe(false);
-    expect(isSupportedMastraStreamVersion("1.72.0")).toBe(false);
+    expect(isSupportedMastraStreamVersion("1.80.0")).toBe(false);
     expect(isSupportedMastraStreamVersion("1.67.0-beta.1")).toBe(false);
-    expect(isSupportedMastraStreamVersion("1.71.0-beta.1")).toBe(false);
+    expect(isSupportedMastraStreamVersion("1.76.0-beta.1")).toBe(false);
+    expect(isSupportedMastraStreamVersion("1.79.0-beta.1")).toBe(false);
     expect(isSupportedMastraStreamVersion("not-a-version")).toBe(false);
   });
 
@@ -144,12 +151,15 @@ describe("KitaruAgent.stream", () => {
       outputs: { finish_reason: "stop", step_count: 1, text: "hello world" },
       status: "completed",
     });
-    expect(
-      api
-        .nodeBatches()
-        .flat()
-        .filter((node) => node.node_type === "llm_call"),
-    ).toHaveLength(1);
+    const modelNodes = api
+      .nodeBatches()
+      .flat()
+      .filter((node) => node.node_type === "llm_call");
+    expect(modelNodes).toHaveLength(1);
+    expect(modelNodes[0]).toMatchObject({
+      output_text_selector: "/text",
+      outputs: { text: "hello world" },
+    });
   });
 
   it("delivers the first native chunk while generation and terminal recording are blocked", async () => {

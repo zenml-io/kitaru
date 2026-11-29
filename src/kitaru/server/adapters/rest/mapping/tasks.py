@@ -20,6 +20,7 @@ from kitaru.api_models.v1.task import (
     AnalysisTaskDetails,
     ApiImportSourceSpec,
     BlobImportSourceSpec,
+    EvaluationBaselineContext,
     EvaluationTaskDetails,
     ImportSourceSpec,
     ImportTaskDetails,
@@ -28,6 +29,8 @@ from kitaru.api_models.v1.task import (
     ScriptPluginSpec,
     TaskClaimResponse,
     TaskDetails,
+    TaskDiagnosticResponse,
+    TaskDiagnosticsResponse,
     TaskListParams,
     TaskResponse,
     TaskRunSpec,
@@ -73,6 +76,7 @@ from kitaru.server.domain.task import (
 from kitaru.server.domain.task import (
     TaskRunSpec as DomainTaskRunSpec,
 )
+from kitaru.server.domain.task_diagnostics import TaskDiagnostics
 
 
 def task_to_response(task: Task) -> TaskResponse:
@@ -98,7 +102,9 @@ def task_to_response(task: Task) -> TaskResponse:
             task.agent_version_id if isinstance(task, AgentTask) else None
         ),
         plugin_version_id=(
-            task.plugin_version_id if isinstance(task, EvaluationTask) else None
+            task.plugin_version_id
+            if isinstance(task, (EvaluationTask, AnalysisTask))
+            else None
         ),
         input_session_id=(
             task.input_session_id if isinstance(task, EvaluationTask) else None
@@ -189,6 +195,12 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
             params=details.params,
             plugin=_plugin_spec_to_response(details.plugin),
             input_session_id=details.input_session_id,
+            baseline=EvaluationBaselineContext(
+                session_id=details.baseline.session_id,
+                metadata=details.baseline.metadata,
+            )
+            if details.baseline is not None
+            else None,
         )
     if isinstance(details, DomainImportTaskDetails):
         return ImportTaskDetails(
@@ -206,6 +218,7 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
             plugin=_plugin_spec_to_response(details.plugin),
             agent_id=details.agent_id,
             import_id=details.import_id,
+            session_group_id=details.session_group_id,
         )
     raise ValueError(f"Task {spec.task_id} details have no response mapping")
 
@@ -228,6 +241,7 @@ def spec_to_response(spec: TaskSpec) -> TaskSpecResponse:
         ),
         env=spec.env,
         secret_env=spec.secret_env,
+        unset_env=spec.unset_env,
         hooks=[hook_to_response(hook) for hook in spec.hooks],
         details=_details_to_response(spec),
     )
@@ -286,3 +300,31 @@ def task_update_to_command(body: TaskUpdateRequest) -> TaskUpdate:
         Task update command carrying only the request's set fields.
     """
     return TaskUpdate(**body.model_dump(exclude_unset=True))
+
+
+def diagnostics_to_response(diagnostics: TaskDiagnostics) -> TaskDiagnosticsResponse:
+    """Convert pending-task coverage to its response DTO.
+
+    Args:
+        diagnostics: Current coverage snapshot.
+
+    Returns:
+        Task diagnostics response.
+    """
+    return TaskDiagnosticsResponse(
+        live_worker_count=diagnostics.live_worker_count,
+        pending_task_count=diagnostics.pending_task_count,
+        truncated=diagnostics.truncated,
+        groups=[
+            TaskDiagnosticResponse(
+                kind=group.kind,
+                agent_version_id=group.agent_version_id,
+                labels=group.labels,
+                reasons=group.reasons,
+                task_count=group.task_count,
+                task_ids=group.task_ids,
+                job_ids=group.job_ids,
+            )
+            for group in diagnostics.groups
+        ],
+    )

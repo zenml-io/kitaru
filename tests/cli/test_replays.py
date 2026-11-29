@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
 from kitaru.api_models.v1.replay import (
     BaselineEvaluationMode,
@@ -23,7 +24,7 @@ from kitaru.api_models.v1.replay import (
 )
 from kitaru.api_models.v1.session import SessionDetailResponse, SessionOrigin
 from kitaru.cli import app as app_module
-from kitaru.cli import replays
+from kitaru.cli import invocation_context, replays
 from kitaru.cli import sessions as cli_sessions
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
@@ -71,6 +72,7 @@ class StubReplayClient:
         self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[ReplayListParams] = []
         self.get_calls: list[uuid.UUID] = []
+        self.tasks = EmptyTaskDiagnostics()
         self.agents = self._Agents(self)
         self.evaluators = self._Evaluators(self)
         self.replays = self._Replays(self)
@@ -422,7 +424,7 @@ def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubReplayClient:
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 
@@ -508,3 +510,85 @@ def test_public_invalid_create_is_structured_and_does_not_mutate(
     assert error["command"] == "replay.create"
     assert error["error"]["kind"] == "invalid_arguments"
     assert client.create_calls == []
+
+
+async def test_replay_creation_succeeds_when_diagnostics_are_unavailable() -> None:
+    """A failed advisory read must not repeat or invalidate replay submission."""
+    import httpx
+
+    class UnavailableDiagnostics(EmptyTaskDiagnostics):
+        async def diagnostics(self, **kwargs):
+            raise httpx.ConnectError("offline")
+
+    client = StubReplayClient()
+    client.tasks = UnavailableDiagnostics()
+    result = await replays.create_replay(
+        client,
+        client.baseline_id,
+        evaluators=["quality@3"],
+        evaluator_params=None,
+        agent=None,
+        override=None,
+        tool_policy=None,
+        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
+    )
+    assert result.event == "created"
+    assert len(client.create_calls) == 1
+    assert "unavailable" in result.warnings[0]
+
+
+def test_public_create_hints_agent_flag_when_baseline_has_no_agent_version(
+    argv_client: StubReplayClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Replaying a session without an agent version suggests --agent NAME@VERSION."""
+    client = argv_client
+    client.create_error = APIError(
+        422,
+        f"Session {client.baseline_id} carries no agent version, "
+        "agent_version_id must be given",
+    )
+
+    assert (
+        app_module.main(
+            [
+                "replay",
+                "create",
+                str(client.baseline_id),
+                "--evaluator",
+                "quality@3",
+                "--output",
+                "json",
+            ]
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert error["details"] == {"status_code": 422}
+    assert "--agent NAME@VERSION" in error["hint"]
+
+
+def test_public_create_keeps_unrelated_validation_error_without_agent_hint(
+    argv_client: StubReplayClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Other 422 errors do not receive the missing-agent-version hint."""
+    client = argv_client
+    client.create_error = APIError(422, "Agent version has no run spec")
+
+    assert (
+        app_module.main(
+            [
+                "replay",
+                "create",
+                str(client.baseline_id),
+                "--evaluator",
+                "quality@3",
+                "--output",
+                "json",
+            ]
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "hint" not in error
