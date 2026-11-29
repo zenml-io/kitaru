@@ -101,10 +101,12 @@ async def api_client(
         import_repository=FakeImportRepository(),
         payload_store=build_payload_store().store,
     )
-    evaluation_service = EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
-    )
     tasks = FakeTaskRepository(sessions=session_repository)
+    evaluation_service = EvaluationService(
+        repository=evaluation_repository,
+        session_repository=session_repository,
+        task_repository=tasks,
+    )
     jobs = FakeJobRepository(tasks=tasks)
     transitions = TaskTransitions(
         task_repository=tasks, job_repository=jobs, dispatcher=EventDispatcher()

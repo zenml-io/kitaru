@@ -20,6 +20,7 @@ import pytest
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionStatus
+from kitaru.api_models.v1.task import TaskStatus
 from kitaru.server.application.models.auth import (
     AuthContext,
     GrantKind,
@@ -40,10 +41,18 @@ from kitaru.server.domain.session import (
     SessionNotEvaluatable,
     SessionNotFound,
 )
+from kitaru.server.domain.task import (
+    AgentTask,
+    AnalysisTask,
+    EvaluationTask,
+    TaskAttemptMismatch,
+    TaskNotRunning,
+)
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
     FakeEvaluationRepository,
     FakeSessionRepository,
+    FakeTaskRepository,
     create_session,
 )
 
@@ -63,13 +72,22 @@ def session_repository() -> FakeSessionRepository:
 
 
 @pytest.fixture
+def task_repository() -> FakeTaskRepository:
+    """Provide a fake task repository."""
+    return FakeTaskRepository()
+
+
+@pytest.fixture
 def service(
     evaluation_repository: FakeEvaluationRepository,
     session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> EvaluationService:
     """Provide an evaluation service backed by the fake repositories."""
     return EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
+        repository=evaluation_repository,
+        session_repository=session_repository,
+        task_repository=task_repository,
     )
 
 
@@ -314,17 +332,26 @@ async def test_create_evaluations_rejects_an_in_progress_session(
 
 
 def _task_principal(
-    task_id: uuid.UUID, granted_session_id: uuid.UUID | None = None
+    task_id: uuid.UUID,
+    granted_session_id: uuid.UUID | None = None,
+    *,
+    granted_import_id: uuid.UUID | None = None,
+    granted_group_id: uuid.UUID | None = None,
+    attempt: int = 1,
 ) -> AuthContext:
     """Build an auth context for a task principal owning the given task."""
     grants: dict[GrantKind, frozenset[uuid.UUID]] = {}
     if granted_session_id is not None:
         grants[GrantKind.SESSION] = frozenset({granted_session_id})
+    if granted_import_id is not None:
+        grants[GrantKind.IMPORT] = frozenset({granted_import_id})
+    if granted_group_id is not None:
+        grants[GrantKind.SESSION_GROUP] = frozenset({granted_group_id})
     return AuthContext(
         account=Account(id=uuid.uuid4(), name="job-owner"),
         principal=TaskPrincipal(
             task_id=task_id,
-            attempt=1,
+            attempt=attempt,
             worker_id=uuid.uuid4(),
             job_id=uuid.uuid4(),
             grants=grants,
@@ -333,18 +360,27 @@ def _task_principal(
 
 
 async def test_create_evaluations_allows_a_task_principal_for_its_own_session(
-    service: EvaluationService, session_repository: FakeSessionRepository
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> None:
-    """Allow a task principal to create evaluations on the session it owns."""
-    task_id = uuid.uuid4()
+    """Allow a running task principal to create evaluations on the session it owns."""
+    task = await task_repository.create(
+        AgentTask(
+            job_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
     session = await create_session(
         session_repository,
         uuid.uuid4(),
         agent_id=uuid.uuid4(),
-        task_id=task_id,
+        task_id=task.id,
         status=SessionStatus.COMPLETED,
     )
-    actor = _task_principal(task_id)
+    actor = _task_principal(task.id)
     stored = await service.create_evaluations(
         session.id,
         [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
@@ -354,9 +390,11 @@ async def test_create_evaluations_allows_a_task_principal_for_its_own_session(
 
 
 async def test_create_evaluations_allows_a_task_principal_for_its_input_session(
-    service: EvaluationService, session_repository: FakeSessionRepository
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> None:
-    """Allow an evaluator task to create results on the session it scored."""
+    """Allow a running evaluator task to create results on the session it scored."""
     session = await create_session(
         session_repository,
         uuid.uuid4(),
@@ -364,7 +402,16 @@ async def test_create_evaluations_allows_a_task_principal_for_its_input_session(
         task_id=uuid.uuid4(),
         status=SessionStatus.COMPLETED,
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    task = await task_repository.create(
+        EvaluationTask(
+            job_id=uuid.uuid4(),
+            plugin_version_id=uuid.uuid4(),
+            input_session_id=session.id,
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
+    actor = _task_principal(task.id, granted_session_id=session.id)
     stored = await service.create_evaluations(
         session.id,
         [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
@@ -374,16 +421,131 @@ async def test_create_evaluations_allows_a_task_principal_for_its_input_session(
 
 
 async def test_create_evaluations_denies_a_task_principal_for_an_unrelated_session(
-    service: EvaluationService, session_repository: FakeSessionRepository
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> None:
     """Reject a task principal merging evaluations into an unrelated session."""
-    session = await create_session(
-        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
+    caller_task = await task_repository.create(
+        AgentTask(
+            job_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
     )
-    actor = _task_principal(uuid.uuid4())
+    session = await create_session(
+        session_repository,
+        uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        task_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    actor = _task_principal(caller_task.id)
     with pytest.raises(SessionAccessDenied):
         await service.create_evaluations(
             session.id,
             [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
             actor=actor,
+        )
+
+
+@pytest.mark.parametrize("grant_kind", ["import", "session_group"])
+async def test_create_evaluations_denies_read_only_import_and_group_grants(
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    grant_kind: str,
+) -> None:
+    """Reject analysis tasks whose grants only authorize reading sessions."""
+    import_id = uuid.uuid4()
+    session = await create_session(
+        session_repository,
+        uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        import_id=import_id,
+        status=SessionStatus.COMPLETED,
+    )
+    group_id = await session_repository.create_group(uuid.uuid4(), [session.id])
+    task = await task_repository.create(
+        AnalysisTask(
+            job_id=uuid.uuid4(),
+            plugin_version_id=uuid.uuid4(),
+            agent_id=session.agent_id,
+            import_id=import_id if grant_kind == "import" else None,
+            session_group_id=group_id if grant_kind == "session_group" else None,
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
+    actor = _task_principal(
+        task.id,
+        granted_import_id=import_id if grant_kind == "import" else None,
+        granted_group_id=group_id if grant_kind == "session_group" else None,
+    )
+    with pytest.raises(SessionAccessDenied):
+        await service.create_evaluations(
+            session.id,
+            [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
+            actor=actor,
+        )
+
+
+@pytest.mark.parametrize("task_status", ["pending", "completed", "failed", "canceled"])
+async def test_create_evaluations_rejects_non_running_task_principal(
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    task_status: str,
+) -> None:
+    """Reject manual evaluations once the task is no longer running."""
+    session = await create_session(
+        session_repository,
+        uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    task = await task_repository.create(
+        EvaluationTask(
+            job_id=uuid.uuid4(),
+            plugin_version_id=uuid.uuid4(),
+            input_session_id=session.id,
+            status=TaskStatus(task_status),
+            attempt=1,
+        )
+    )
+    with pytest.raises(TaskNotRunning):
+        await service.create_evaluations(
+            session.id,
+            [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
+            actor=_task_principal(task.id, granted_session_id=session.id),
+        )
+
+
+async def test_create_evaluations_rejects_stale_attempt_task_principal(
+    service: EvaluationService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+) -> None:
+    """Reject manual evaluations from a superseded task attempt."""
+    session = await create_session(
+        session_repository,
+        uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    task = await task_repository.create(
+        EvaluationTask(
+            job_id=uuid.uuid4(),
+            plugin_version_id=uuid.uuid4(),
+            input_session_id=session.id,
+            status=TaskStatus.RUNNING,
+            attempt=2,
+        )
+    )
+    with pytest.raises(TaskAttemptMismatch):
+        await service.create_evaluations(
+            session.id,
+            [EvaluationCreate(name="a", data_type=EvaluationDataType.FLOAT, score=1.0)],
+            actor=_task_principal(task.id, granted_session_id=session.id, attempt=1),
         )

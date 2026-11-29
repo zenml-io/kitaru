@@ -86,11 +86,13 @@ async def client(
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
         )
     )
-    evaluation_service = EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
-    )
     agents = FakeAgentRepository()
     tasks = FakeTaskRepository(sessions=session_repository)
+    evaluation_service = EvaluationService(
+        repository=evaluation_repository,
+        session_repository=session_repository,
+        task_repository=tasks,
+    )
     jobs = FakeJobRepository(tasks=tasks)
     transitions = TaskTransitions(
         task_repository=tasks, job_repository=jobs, dispatcher=EventDispatcher()
