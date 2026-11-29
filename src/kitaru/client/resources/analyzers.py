@@ -27,6 +27,11 @@ from kitaru.api_models.v1.analyzer import (
     AnalyzerVersionUpdateRequest,
 )
 from kitaru.api_models.v1.base import ListParams, Page
+from kitaru.client.references import (
+    parse_version_reference,
+    resolve_named_resource,
+    resolve_plugin_version,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -83,6 +88,28 @@ class AnalyzersResource:
         """
         response = await self._client.request("GET", f"/api/v1/analyzers/{analyzer_id}")
         return AnalyzerResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> AnalyzerResponse:
+        """Resolve an analyzer by id or exact name.
+
+        Args:
+            reference: Analyzer UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No analyzer matches the UUID or exact name.
+            AmbiguousReferenceError: More than one analyzer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored analyzer.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Analyzer",
+            params_type=AnalyzerListParams,
+        )
 
     async def list(
         self, params: AnalyzerListParams | None = None
@@ -251,6 +278,28 @@ class AnalyzersResource:
             "GET", f"/api/v1/analyzers/{analyzer_id}/versions/{version}"
         )
         return AnalyzerVersionResponse.model_validate(response.json())
+
+    async def resolve_version(self, reference: str) -> AnalyzerVersionResponse:
+        """Resolve an analyzer version by ``PARENT@VERSION`` or ``PARENT@latest``.
+
+        Args:
+            reference: Version reference where ``PARENT`` is an analyzer UUID
+                or exact name.
+
+        Raises:
+            ValueError: The reference is malformed.
+            NotFoundError: The analyzer or version was not found.
+            AmbiguousReferenceError: More than one analyzer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored analyzer version.
+        """
+        parent_reference, requested = parse_version_reference(reference, "Analyzer")
+        parent = await self.resolve(parent_reference)
+        return await resolve_plugin_version(
+            parent, requested, self.get_version, label="Analyzer"
+        )
 
     async def update_version(
         self,
