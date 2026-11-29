@@ -16,13 +16,13 @@
 import copy
 import json
 from importlib import import_module
-from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from hypothesis import strategies as st
 from hypothesis.strategies import SearchStrategy
 
+import kitaru_atif_importer.importer as atif
 import kitaru_braintrust_importer.importer as braintrust
 import kitaru_jsonl_importer.importer as kitaru_jsonl
 import kitaru_langfuse_importer.importer as langfuse
@@ -37,6 +37,7 @@ from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 elevenlabs = import_module("kitaru_elevenlabs_importer.importer")
 
 IMPORTERS: dict[str, ModuleType] = {
+    "atif": atif,
     "elevenlabs": elevenlabs,
     "langfuse": langfuse,
     "braintrust": braintrust,
@@ -825,7 +826,24 @@ def _elevenlabs_records(draw: st.DrawFn) -> list[dict[str, Any]]:
     return records
 
 
+@st.composite
+def _atif_records(draw: st.DrawFn) -> list[dict[str, Any]]:
+    messages = draw(
+        st.lists(_mostly(st.text(max_size=40), _WEIRD_TEXT), min_size=1, max_size=6)
+    )
+    return [
+        {
+            "schema_version": "ATIF-v1.8",
+            "trajectory_id": f"trajectory-{index}",
+            "agent": {"name": "fixture-agent", "version": "1"},
+            "steps": [{"step_id": 1, "source": "agent", "message": message}],
+        }
+        for index, message in enumerate(messages)
+    ]
+
+
 _RECORD_STRATEGIES = {
+    "atif": _atif_records,
     "elevenlabs": _elevenlabs_records,
     "langfuse": _langfuse_records,
     "braintrust": _braintrust_records,
@@ -847,6 +865,8 @@ def encode_records(name: str, records: list[dict[str, Any]]) -> bytes:
     """Serialize records in the container shape each importer accepts."""
     if name in {"langfuse", "logfire", "jsonl"}:
         return b"\n".join(json.dumps(r).encode() for r in records)
+    if name == "atif":
+        return json.dumps({"trajectories": records}).encode()
     # The remaining importers accept a JSON array.
     return json.dumps(records).encode()
 
@@ -863,6 +883,8 @@ def importer_params(name: str) -> SearchStrategy[dict[str, Any]]:
     record-normalizing code these properties are about. `invalid_params()`
     covers the rejection paths separately.
     """
+    if name == "atif":
+        return st.fixed_dictionaries({}, optional={"namespace": _PROJECT_IDS})
     if name == "elevenlabs":
         return st.just({})
     if name == "mastra":
@@ -905,7 +927,7 @@ def importer_params(name: str) -> SearchStrategy[dict[str, Any]]:
 
 def invalid_params(name: str) -> SearchStrategy[dict[str, Any]]:
     """Generate parameter dictionaries each importer should reject."""
-    if name == "elevenlabs":
+    if name in {"atif", "elevenlabs"}:
         return st.fixed_dictionaries({"unknown": adversarial_json_value(1)})
     if name == "mastra":
         return st.one_of(
@@ -968,41 +990,3 @@ def garbage_bytes() -> SearchStrategy[bytes]:
             ]
         ),
     )
-
-
-_SEED_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "examples/python/pydantic_ai_ticket_resolver/traces/langfuse-traces.jsonl"
-)
-
-
-_SEED_LINES = [line for line in _SEED_PATH.read_bytes().splitlines() if line.strip()]
-
-
-@st.composite
-def mutated_seed_lines(draw: st.DrawFn) -> bytes:
-    """Take a slice of the real Langfuse export and apply one mutation."""
-    start = draw(st.integers(0, max(0, len(_SEED_LINES) - 1)))
-    lines = list(_SEED_LINES[start : start + draw(st.integers(1, 40))])
-    index = draw(st.integers(0, len(lines) - 1))
-    mutation = draw(
-        st.sampled_from(
-            ["drop_key", "replace_value", "duplicate", "truncate", "shuffle"]
-        )
-    )
-    if mutation == "truncate":
-        lines[index] = lines[index][: draw(st.integers(0, len(lines[index])))]
-    elif mutation == "duplicate":
-        lines.insert(index, lines[index])
-    elif mutation == "shuffle":
-        lines = draw(st.permutations(lines))
-    else:
-        record = json.loads(lines[index])
-        if record:
-            key = draw(st.sampled_from(sorted(record)))
-            if mutation == "drop_key":
-                del record[key]
-            else:
-                record[key] = draw(adversarial_json_value(3))
-        lines[index] = json.dumps(record).encode()
-    return b"\n".join(lines)

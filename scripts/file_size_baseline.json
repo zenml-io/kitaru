@@ -25,7 +25,6 @@
   "plugins/tests/analyzers/post_import_insights/test_generation.py": 1875,
   "plugins/tests/analyzers/post_import_insights/test_pipeline.py": 1306,
   "plugins/tests/analyzers/post_import_insights/test_profiling.py": 2310,
-  "plugins/tests/importers/fuzz_strategies.py": 1008,
   "plugins/tests/importers/test_langfuse.py": 1473,
   "src/kitaru/cli/local_runtime.py": 1057,
   "tests/cli/test_auth.py": 1189,
