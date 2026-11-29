@@ -66,6 +66,10 @@ result = runner.invoke({"request": "  Reset   my password  "})
 
 Kitaru creates the session and its root node before the graph starts. The session records bounded copies of the effective input and final output or error, plus public chain, graph, model, and tool callbacks that LangGraph exposes during the call. Ordinary Python calls and provider SDK calls that emit no public callback do not get invented child nodes.
 
+Each model-call node records the requested model from LangChain's `ls_model_name` callback metadata, the served model and provider from the chat model's response metadata, and token usage from the response message. When usage is present, Kitaru estimates the call's cost from the bundled [`genai-prices`](https://github.com/pydantic/genai-prices) catalog. Chat models that report no usage metadata are recorded without tokens or cost.
+
+Before LangGraph 1.2.19, LangGraph applied a middleware's trace policy before passing inputs to every callback. Deep Agents 0.7.9 and later omit inputs for some built-in middleware hooks, so on those LangGraph versions their Kitaru span nodes can contain `inputs: {}` even when the hook received state, and the callback cannot distinguish an omitted payload from a genuinely empty one; `payload_coverage` can count these empty span inputs as present. LangGraph 1.2.19 and later apply trace policies only to LangChain tracers such as LangSmith, so Kitaru's callback records the state each middleware hook received, including state that a trace policy on your own middleware omits from LangSmith. Session inputs, model and tool call inputs, and replay data are recorded on every supported version.
+
 The wrapper returns the exact graph value or raises the exact graph exception. Caller config, callbacks, tags, metadata, configurable values, thread ID, store, and checkpointer behavior remain with LangGraph. If a Kitaru task supplies task inputs, those replace the whole graph input; a caller `Command`, including `Command(resume=...)`, always takes precedence.
 
 Run the complete provider-free example from the repository root:
@@ -75,7 +79,7 @@ uv sync --project plugins --all-packages
 uv run --project plugins python -m examples.python.langgraph_v2
 ```
 
-The local command needs an existing `KITARU_AGENT_ID` or `KITARU_AGENT_VERSION_ID` and a configured Kitaru v2 connection. It does not need a model-provider key or replay setup. See the example [README](https://github.com/zenml-io/kitaru/tree/develop/examples/python/langgraph_v2) for the full setup.
+The local command needs an existing `KITARU_AGENT_ID` or `KITARU_AGENT_VERSION_ID` and a configured Kitaru v2 connection. It does not need a model-provider key or replay setup. See the example [README](https://github.com/zenml-io/kitaru/tree/main/examples/python/langgraph_v2) for the full setup.
 
 ## Apply live model-request overrides
 
@@ -104,13 +108,19 @@ The factory path inserts Kitaru middleware before the agent is compiled. During 
 
 Factory construction also installs public tool middleware. During a Kitaru replay, a matching static result or valid recorded-history result becomes a framework-valid `ToolMessage` or `Command` with the current tool-call identity. That hit is the only adapter path that skips a live dependency: the live tool is called zero times.
 
+Deep Agents places its built-in middleware before custom middleware, including Kitaru's. Built-in tool rejections therefore take precedence over Kitaru's static or history policy. For example, Deep Agents 0.7.17 rejects later parallel write, edit, or delete calls targeting the same file before Kitaru can substitute their results. Replaying recordings made with a different Deep Agents version can change these outcomes; keep framework versions consistent when comparing replay behavior.
+
 Misses follow the replay policy without silent fallback:
 
 - `fail` raises before a live tool call.
 - `error_result` returns a tool error result without a live tool call.
 - `passthrough` calls the live tool exactly once.
 
-Malformed, unsupported, or lossy recorded results count as misses. The adapter rejects the `llm` tool policy. It does not substitute stored model responses.
+Malformed, unsupported, or lossy recorded results fail closed with `ToolPolicyError`; they do not become misses or permit passthrough. A matched recorded failure also raises `ToolPolicyError` with the stored error text and aborts the graph unless application middleware catches it. Kitaru does not recreate the original exception class or LangGraph recovery behavior. The adapter rejects the `llm` tool policy. It does not substitute stored model responses.
+
+Newly recorded supported tool results preserve nested tuples and lists as distinct types, including tuple pairs in `Command.update` and the default empty tuple in `Command.goto`. Stored `ToolMessage` values must have an explicit `success` or `error` status; a missing or invalid status is rejected rather than treated as success.
+
+The tool-result envelope remains `kitaru.langgraph.tool_result.v1`. Valid older envelopes remain readable, and their stored lists remain lists. Older adapter versions reject the new nested tuple tag, so use an updated adapter to replay newly recorded tuple-bearing results. These changes cannot recover keys or tuple types already lost in historical records.
 
 ## Interrupts and unsupported invocation modes
 
@@ -138,6 +148,8 @@ The default per-invocation bounds are:
 
 Limit hits or serialization failures mark the recording as lossy, truncate or drop only the stored copy, and preserve the graph outcome. Lossy tool arguments or results are not eligible for history substitution.
 
+Converting a non-string mapping key to a JSON string also marks the recording as lossy. This includes collisions such as the distinct keys `1` and `"1"`; the stored copy is best effort, and Kitaru will not use it for history substitution.
+
 ## Recording failures
 
 Session and root-node setup must succeed before the graph starts. After graph delegation begins, adapter-owned recording failures are contained in that invocation. The direct runner preserves the graph result or exception and attempts one private, structured local warning with the failed stage and exception class, without recorded payloads or exception text. A worker task can still fail if its linked result session cannot be completed.
@@ -162,6 +174,6 @@ If your integration depends on v1 streaming, checkpoint strategies, synthetic ch
 
 ## Next steps
 
-- Run the [provider-free recording example](https://github.com/zenml-io/kitaru/tree/develop/examples/python/langgraph_v2).
+- Run the [provider-free recording example](https://github.com/zenml-io/kitaru/tree/main/examples/python/langgraph_v2).
 - Compare other integration boundaries in the [adapters overview](README.md).
 - Read the [LangGraph overview](https://docs.langchain.com/oss/python/langgraph/overview) and [interrupt documentation](https://docs.langchain.com/oss/python/langgraph/interrupts).

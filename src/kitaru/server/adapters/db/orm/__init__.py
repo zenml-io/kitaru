@@ -20,16 +20,20 @@ from kitaru.server.adapters.db.orm.agent_version_secret import AgentVersionSecre
 from kitaru.server.adapters.db.orm.annotation import AnnotationORM
 from kitaru.server.adapters.db.orm.api_key import ApiKeyORM
 from kitaru.server.adapters.db.orm.blob import BlobORM
+from kitaru.server.adapters.db.orm.blob_content import BlobContentORM
 from kitaru.server.adapters.db.orm.cohort import CohortORM
 from kitaru.server.adapters.db.orm.cohort_version import CohortVersionORM
 from kitaru.server.adapters.db.orm.cohort_version_session import (
     CohortVersionSessionORM,
 )
+from kitaru.server.adapters.db.orm.connection import ConnectionORM
 from kitaru.server.adapters.db.orm.device import DeviceORM
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
 from kitaru.server.adapters.db.orm.experiment import ExperimentORM, ReplayConfigORM
 from kitaru.server.adapters.db.orm.experiment_run import ExperimentRunORM
 from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
+from kitaru.server.adapters.db.orm.imports import ImportORM
+from kitaru.server.adapters.db.orm.insight import InsightORM
 from kitaru.server.adapters.db.orm.investigation import InvestigationORM
 from kitaru.server.adapters.db.orm.investigation_session import (
     InvestigationSessionORM,
@@ -37,9 +41,14 @@ from kitaru.server.adapters.db.orm.investigation_session import (
 from kitaru.server.adapters.db.orm.job import JobORM
 from kitaru.server.adapters.db.orm.plugin import PluginORM, PluginVersionORM
 from kitaru.server.adapters.db.orm.replay import ReplayORM
+from kitaru.server.adapters.db.orm.replay_evaluation import ReplayEvaluationORM
 from kitaru.server.adapters.db.orm.secret import SecretORM
 from kitaru.server.adapters.db.orm.server_settings import ServerSettingsORM
 from kitaru.server.adapters.db.orm.session import SessionORM
+from kitaru.server.adapters.db.orm.session_group import (
+    SessionGroupORM,
+    SessionGroupSessionORM,
+)
 from kitaru.server.adapters.db.orm.session_node import SessionNodeORM
 from kitaru.server.adapters.db.orm.tag import TagLinkORM, TagORM
 from kitaru.server.adapters.db.orm.task import TaskORM
@@ -52,24 +61,31 @@ __all__ = [
     "AgentVersionSecretORM",
     "AnnotationORM",
     "ApiKeyORM",
+    "BlobContentORM",
     "BlobORM",
     "CohortORM",
     "CohortVersionORM",
     "CohortVersionSessionORM",
+    "ConnectionORM",
     "DeviceORM",
     "EvaluationORM",
     "ExperimentORM",
     "ExperimentRunORM",
     "IdempotencyKeyORM",
+    "ImportORM",
+    "InsightORM",
     "InvestigationORM",
     "InvestigationSessionORM",
     "JobORM",
     "PluginORM",
     "PluginVersionORM",
     "ReplayConfigORM",
+    "ReplayEvaluationORM",
     "ReplayORM",
     "SecretORM",
     "ServerSettingsORM",
+    "SessionGroupORM",
+    "SessionGroupSessionORM",
     "SessionNodeORM",
     "SessionORM",
     "TagLinkORM",

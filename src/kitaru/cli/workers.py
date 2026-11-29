@@ -15,17 +15,17 @@
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
-from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import (
     LabelSelector,
@@ -109,21 +109,30 @@ def build_worker_config(
 ) -> Any:
     """Merge explicit CLI values over ``KITARU_WORKER_*`` settings.
 
-    The optional job id refines the configured scope. It does not discard
-    configured claims or selectors.
+    The optional job id refines the configured scope without discarding
+    configured claims or selectors. A pre-registered worker id read from the
+    environment rejects all three scope flags.
     """
     _, config_type = load_worker_runtime()
     base = config_type()
-    scope = WorkerScope(
-        claims=_parse_claims(claims) if claims is not None else base.scope.claims,
-        selectors=(
-            _parse_selectors(selectors)
-            if selectors is not None
-            else base.scope.selectors
-        ),
-        job_id=job_id if job_id is not None else base.scope.job_id,
-    )
-    updates: dict[str, Any] = {"scope": scope}
+    if base.id is not None and (
+        claims is not None or selectors is not None or job_id is not None
+    ):
+        raise CLIError(
+            "invalid_arguments",
+            "--claim, --selector, and --job-id cannot be set with KITARU_WORKER_ID.",
+        )
+    updates: dict[str, Any] = {}
+    if base.id is None:
+        updates["scope"] = WorkerScope(
+            claims=_parse_claims(claims) if claims is not None else base.scope.claims,
+            selectors=(
+                _parse_selectors(selectors)
+                if selectors is not None
+                else base.scope.selectors
+            ),
+            job_id=job_id if job_id is not None else base.scope.job_id,
+        )
     explicit = {
         "name": name,
         "concurrency": concurrency,
@@ -138,11 +147,11 @@ def build_worker_config(
     updates.update({key: value for key, value in explicit.items() if value is not None})
     if metadata is not None:
         updates["metadata"] = {**base.metadata, **_parse_metadata(metadata)}
-    return config_type.model_validate({**base.model_dump(), **updates})
+    return config_type.model_validate({**base.model_dump(exclude={"scope"}), **updates})
 
 
 def _parse_selectors(values: list[str]) -> list[LabelSelector]:
-    """Parse JSON selector objects or compact ``KEY=VALUE[,VALUE]`` forms."""
+    """Parse JSON selector objects or compact ``KEY=[VALUE[,VALUE]]`` forms."""
     selectors: list[LabelSelector] = []
     for value in values:
         try:
@@ -153,8 +162,8 @@ def _parse_selectors(values: list[str]) -> list[LabelSelector]:
                 selected = [
                     item.strip() for item in raw_values.split(",") if item.strip()
                 ]
-                if not separator or not key.strip() or not selected:
-                    raise ValueError("expected KEY=VALUE[,VALUE] or a JSON object")
+                if not separator or not key.strip():
+                    raise ValueError("expected KEY=[VALUE[,VALUE]] or a JSON object")
                 selector = LabelSelector(key=key.strip(), values=selected)
         except (json.JSONDecodeError, ValidationError, ValueError) as error:
             raise CLIError(
@@ -200,7 +209,7 @@ def _parse_metadata(values: list[str]) -> dict[str, str]:
 @contextmanager
 def worker_contract_environment(
     target: ResolvedTarget,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Set the unchanged worker environment contract and restore it afterward."""
     original = {
         name: os.environ.get(name, _ENV_MISSING) for name in _WORKER_CONTRACT_ENV
@@ -274,17 +283,28 @@ class ForegroundWorkerProcess:
     def _request_stop(self, reason: _TerminationReason) -> None:
         """Record the first signal and request a best-effort graceful drain."""
         self._stop_reason = reason
-        self.stop.set()
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self.stop.set)
-        self._emit_signal_event("draining", reason)
+        self._apply_signal(self.stop.set, "draining", reason)
 
     def _request_cancel(self, reason: _TerminationReason) -> None:
         """Record the second signal and cancel every task the worker holds."""
         self._cancel_requested = True
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._worker.cancel_inflight)
-        self._emit_signal_event("canceling", reason)
+        self._apply_signal(self._worker.cancel_inflight, "canceling", reason)
+
+    def _apply_signal(
+        self, action: Callable[[], None], event: str, reason: _TerminationReason
+    ) -> None:
+        """Run a signal's action, then emit its lifecycle event, on the event loop."""
+
+        def apply() -> None:
+            action()
+            self._emit_signal_event(event, reason)
+
+        # Defer to the loop because CPython can run this handler inside a stdout
+        # flush, and writing the event there raises "reentrant call".
+        if self._loop is None:
+            apply()
+        else:
+            self._loop.call_soon_threadsafe(apply)
 
     def _emit_signal_event(self, event: str, reason: _TerminationReason) -> None:
         """Emit a signal lifecycle event, tolerating a closed output stream."""
@@ -302,7 +322,7 @@ class ForegroundWorkerProcess:
                 reset_output_context(token)
 
     @contextmanager
-    def _installed_signal_handlers(self) -> Iterator[None]:
+    def _installed_signal_handlers(self) -> Generator[None]:
         """Install available process signals and restore the prior handlers."""
         from kitaru.worker.platforms import current_platform
 
@@ -324,11 +344,24 @@ class ForegroundWorkerProcess:
             self._signal_handlers.clear()
 
 
+def _configure_worker_logging(log_level: str) -> None:
+    """Install a root logging handler at the requested level."""
+    level = logging.getLevelNamesMapping().get(log_level.upper())
+    if level is None:
+        raise CLIError("invalid_arguments", f"Unknown log level: {log_level}")
+    logging.basicConfig(
+        level=level, format="%(asctime)s %(name)s %(levelname)s %(message)s"
+    )
+
+
 async def start_worker(
     target: ResolvedTarget,
+    log_level: str | None = None,
     **options: Any,
 ) -> CommandResult:
     """Build and run the generic worker without creating durable CLI state."""
+    if log_level is not None:
+        _configure_worker_logging(log_level)
     with worker_contract_environment(target):
         worker_type, _ = load_worker_runtime()
         config = build_worker_config(**options)
@@ -339,18 +372,20 @@ async def start_worker(
 
 def _worker_summary(config: Any) -> dict[str, Any]:
     """Return a non-secret lifecycle projection of worker configuration."""
-    return {
-        "name": config.name,
-        "claims": [_claim_syntax(claim) for claim in config.scope.claims],
-        "selectors": (
+    summary: dict[str, Any] = {"name": config.name}
+    if config.id is not None:
+        summary["id"] = str(config.id)
+    else:
+        summary["claims"] = [_claim_syntax(claim) for claim in config.scope.claims]
+        summary["selectors"] = (
             [selector.model_dump(mode="json") for selector in config.scope.selectors]
             if config.scope.selectors is not None
             else None
-        ),
-        "job_id": str(config.scope.job_id) if config.scope.job_id else None,
-        "concurrency": config.concurrency,
-        "claim_batch_size": config.claim_batch_size,
-    }
+        )
+        summary["job_id"] = str(config.scope.job_id) if config.scope.job_id else None
+    summary["concurrency"] = config.concurrency
+    summary["claim_batch_size"] = config.claim_batch_size
+    return summary
 
 
 def _claim_syntax(claim: WorkerClaim) -> str:
@@ -367,6 +402,7 @@ async def list_workers(
     cursor: str | None,
     sort: str,
     filter: str | None,
+    include_stale: bool = False,
 ) -> CommandResult:
     """List one server page of workers with explicit live/stale wording."""
     params = build_list_params(
@@ -376,6 +412,10 @@ async def list_workers(
         sort=sort,
         filter=filter,
     )
+    # Leave include_stale unset unless it was asked for, so the default
+    # listing stays a request a server without the parameter still accepts.
+    if include_stale:
+        params = params.model_copy(update={"include_stale": True})
     page = await client.workers.list(params)
     return CommandResult(
         items=[_worker_item(item) for item in page.items],
@@ -387,34 +427,10 @@ async def list_workers(
     )
 
 
-async def get_worker(client: Any, reference: str) -> CommandResult:
-    """Get a worker by exact UUID or one bounded exact-name lookup."""
-    normalized = reference.strip()
-    if not normalized:
-        raise CLIError("invalid_arguments", "Worker reference cannot be blank.")
-    try:
-        worker_id = uuid.UUID(normalized)
-    except ValueError:
-        worker_id = None
-    if worker_id is not None:
-        item = await client.workers.get(worker_id)
-        return CommandResult(item=_worker_item(item))
-
-    params = WorkerListParams(
-        size=2,
-        filter=FilterCondition(field="name", op=FilterOp.EQ, value=normalized),
-    )
-    page = await client.workers.list(params)
-    matches = [worker for worker in page.items if worker.name == normalized]
-    if not matches:
-        raise CLIError("not_found", f"Worker {normalized!r} was not found.")
-    if len(matches) > 1:
-        raise CLIError(
-            "conflict",
-            f"More than one worker has the exact name {normalized!r}.",
-            details={"ids": [str(worker.id) for worker in matches[:2]]},
-        )
-    return CommandResult(item=_worker_item(matches[0]))
+async def get_worker(client: Any, worker_id: uuid.UUID) -> CommandResult:
+    """Get one worker by id."""
+    item = await client.workers.get(worker_id)
+    return CommandResult(item=_worker_item(item))
 
 
 def _worker_item(worker: Any) -> dict[str, Any]:

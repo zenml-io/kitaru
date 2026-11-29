@@ -15,8 +15,11 @@
 
 import subprocess
 import sys
+from collections.abc import Sequence
+from importlib.metadata import version
 
 from kitaru import mcp_entrypoint
+from kitaru.mcp import server as mcp_server
 
 
 def test_base_imports_do_not_load_mcp() -> None:
@@ -54,6 +57,26 @@ def test_help_and_version_do_not_load_optional_dependency(capsys, monkeypatch) -
     assert imported == []
 
 
+def test_version_reports_the_installed_distribution(capsys) -> None:
+    assert mcp_entrypoint.main(["--version"]) == 0
+    assert capsys.readouterr().out == f"{version('kitaru')}\n"
+
+
+def test_startup_forwards_arguments_and_exit_code_to_runtime(monkeypatch) -> None:
+    """The launcher hands every argument to the MCP runtime and returns its code."""
+    received: list[list[str]] = []
+
+    def fake_main(argv: Sequence[str] | None = None) -> int:
+        received.append(list(argv or ()))
+        return 7
+
+    monkeypatch.setattr(mcp_server, "main", fake_main)
+
+    arguments = ["--mode", "standard", "--server", "https://example.test"]
+    assert mcp_entrypoint.main(arguments) == 7
+    assert received == [arguments]
+
+
 def test_missing_extra_has_actionable_error_without_traceback(
     capsys, monkeypatch
 ) -> None:
@@ -72,3 +95,22 @@ def test_missing_extra_has_actionable_error_without_traceback(
         "Install the Kitaru MCP server with pip install 'kitaru[mcp]'\n"
     )
     assert "Traceback" not in captured.err
+
+
+def test_shared_redaction_does_not_load_cli_or_server_dependencies() -> None:
+    script = """
+import sys
+import kitaru.redaction
+import kitaru.mcp.redaction
+for prefix in ("cyclopts", "rich", "kitaru.cli", "kitaru.server"):
+    assert not any(
+        name == prefix or name.startswith(prefix + ".") for name in sys.modules
+    ), prefix
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

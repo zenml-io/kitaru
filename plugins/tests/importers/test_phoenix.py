@@ -23,7 +23,12 @@ from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
-from kitaru_phoenix_importer.importer import InvalidImport, PhoenixTraceImporter
+from kitaru_phoenix_importer.importer import (
+    InvalidImport,
+    PhoenixTraceImporter,
+    importer,
+)
+from kitaru_phoenix_importer.importer import parse as unified_parse
 
 
 def span(
@@ -62,12 +67,20 @@ def jsonl(*records: dict[str, Any]) -> bytes:
 
 def parse(content: bytes) -> list[ImportedSession | ImportFailure]:
     """Parse one test payload."""
-    return list(PhoenixTraceImporter().parse(content, {}))
+    return list(PhoenixTraceImporter().parse(content, {"project": "test-project"}))
 
 
 def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
     """Flatten imported nodes depth-first."""
     return [node for root in nodes for node in (root, *flatten(root.children))]
+
+
+def test_importer_instance_parse_matches_module_parse() -> None:
+    """Yield the same sessions from the module-level instance as from parse."""
+    content = jsonl(span("root", span_kind="AGENT"))
+
+    params = {"project": "test-project"}
+    assert list(importer.parse(content, params)) == list(unified_parse(content, params))
 
 
 def test_parses_ui_jsonl_and_reconstructs_out_of_order_graph() -> None:
@@ -117,7 +130,7 @@ def test_parses_ui_jsonl_and_reconstructs_out_of_order_graph() -> None:
     [session] = parse(content)
 
     assert isinstance(session, ImportedSession)
-    assert session.external_id == "trace-1"
+    assert session.external_id == "test-project:trace-1"
     assert session.status is SessionStatus.COMPLETED
     assert session.inputs == "Weather in Paris?"
     assert session.outputs == "It is 21 C."
@@ -165,6 +178,7 @@ def test_maps_native_openinference_llm_attributes() -> None:
                 "llm.token_count.prompt": 12,
                 "llm.token_count.completion": 5,
                 "llm.token_count.prompt_details.cache_read": 4,
+                "llm.token_count.prompt_details.cache_write": 3,
                 "llm.token_count.completion_details.reasoning": 2,
                 "llm.cost.total": 0.0003,
             },
@@ -178,12 +192,15 @@ def test_maps_native_openinference_llm_attributes() -> None:
     assert node.requested_model == "gemini-flash"
     assert node.model == "gemini-3.5-flash-lite"
     assert node.model_provider == "google"
-    assert node.inputs == [{"message.role": "user", "message.content": "Hello"}]
-    assert node.outputs == [{"message.role": "assistant", "message.content": "Hi"}]
+    assert node.inputs == [{"role": "user", "content": "Hello"}]
+    assert node.outputs == [{"role": "assistant", "content": "Hi"}]
+    assert node.input_text_selector == "/0/content"
+    assert node.output_text_selector == "/0/content"
     assert node.tokens is not None
     assert node.tokens.input_tokens == 12
     assert node.tokens.output_tokens == 5
     assert node.tokens.cached_input_tokens == 4
+    assert node.tokens.cache_write_input_tokens == 3
     assert node.tokens.reasoning_tokens == 2
     assert node.cost == Decimal("0.0003")
     assert node.model_params == {"temperature": 0.2}
@@ -209,14 +226,28 @@ def test_parses_cli_trace_envelopes_and_preserves_annotations() -> None:
     assert [
         item.external_id for item in sessions if isinstance(item, ImportedSession)
     ] == [
-        "trace-1",
-        "trace-2",
+        "test-project:trace-1",
+        "test-project:trace-2",
     ]
     first = sessions[0]
     assert isinstance(first, ImportedSession)
     assert first.metadata["phoenix.annotations"] == [{"name": "quality", "score": 0.9}]
     assert first.metadata["phoenix.notes"] == ["reviewed"]
     assert len(first.nodes) == 1
+
+
+def test_emits_sessions_in_first_appearance_order() -> None:
+    """Follow payload order, not trace id order, when emitting sessions."""
+    content = jsonl(
+        span("root-b", trace_id="trace-b"),
+        span("root-a", trace_id="trace-a"),
+    )
+
+    sessions = parse(content)
+
+    assert [
+        item.external_id for item in sessions if isinstance(item, ImportedSession)
+    ] == ["test-project:trace-b", "test-project:trace-a"]
 
 
 def test_merges_metadata_when_a_trace_spans_cli_envelopes() -> None:
@@ -338,7 +369,7 @@ def test_isolates_invalid_trace_graphs() -> None:
     parsed = parse(payload)
 
     assert any(
-        isinstance(item, ImportedSession) and item.external_id == "valid"
+        isinstance(item, ImportedSession) and item.external_id == "test-project:valid"
         for item in parsed
     )
     [failure] = [item for item in parsed if isinstance(item, ImportFailure)]
@@ -358,7 +389,7 @@ def test_isolates_duplicate_span_ids() -> None:
     )
 
     assert any(
-        isinstance(item, ImportedSession) and item.external_id == "valid"
+        isinstance(item, ImportedSession) and item.external_id == "test-project:valid"
         for item in parsed
     )
     [failure] = [item for item in parsed if isinstance(item, ImportFailure)]
@@ -380,7 +411,7 @@ def test_isolates_a_malformed_jsonl_line() -> None:
 
     assert {
         item.external_id for item in parsed if isinstance(item, ImportedSession)
-    } == {"first", "second"}
+    } == {"test-project:first", "test-project:second"}
     [failure] = [item for item in parsed if isinstance(item, ImportFailure)]
     assert failure.line == 2
     assert failure.error == "Line 2 is not valid JSON"
@@ -485,7 +516,7 @@ def test_isolates_malformed_cli_envelopes(
     parsed = parse(payload)
 
     assert any(
-        isinstance(item, ImportedSession) and item.external_id == "valid"
+        isinstance(item, ImportedSession) and item.external_id == "test-project:valid"
         for item in parsed
     )
     [failure] = [item for item in parsed if isinstance(item, ImportFailure)]
@@ -504,3 +535,250 @@ def test_rejects_invalid_files(payload: bytes, message: str) -> None:
     """Reject invalid payloads with actionable errors."""
     with pytest.raises(InvalidImport, match=message):
         parse(payload)
+
+
+@pytest.mark.parametrize("value", ["NaN", "-NaN", "sNaN", "Infinity", "-Infinity", -1])
+def test_invalid_cost_isolates_session(value: Any) -> None:
+    """Reject invalid costs without losing neighboring sessions."""
+    records = []
+    for trace_id in ("good-before", "bad", "good-after"):
+        attributes = {"operation.cost": value if trace_id == "bad" else "0.25"}
+        records.append(span("root", trace_id=trace_id, attributes=attributes))
+    results = parse(jsonl(*records))
+    sessions = [item for item in results if isinstance(item, ImportedSession)]
+    failures = [item for item in results if isinstance(item, ImportFailure)]
+    assert len(sessions) == 2
+    assert len(failures) == 1
+    assert "cost" in failures[0].error.lower()
+    assert all(session.nodes[0].cost == Decimal("0.25") for session in sessions)
+    for item in results:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.details.cache_read_tokens",
+        "gen_ai.usage.details.cache_write_tokens",
+        "gen_ai.usage.details.reasoning_tokens",
+    ],
+)
+@pytest.mark.parametrize("value", [-1, -0.25, float("inf"), float("nan")])
+def test_invalid_tokens_isolate_session(field: str, value: Any) -> None:
+    """Reject negative or non-finite token counts at the session boundary."""
+    records = []
+    for trace_id in ("good-before", "bad", "good-after"):
+        attributes = {field: value if trace_id == "bad" else 3}
+        records.append(span("root", trace_id=trace_id, attributes=attributes))
+    results = parse(jsonl(*records))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 2
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65, 1200])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parent_depth_boundary_preserves_other_sessions(
+    depth: int, reverse: bool
+) -> None:
+    """Accept 64 levels with intact parent links and contain deeper traces."""
+    records = [
+        span(str(index), parent_id=(str(index - 1) if index else None))
+        for index in range(depth)
+    ]
+    if reverse:
+        records.reverse()
+    attributes = {"gen_ai.conversation.id": "healthy"}
+    records.append(span("healthy", trace_id="healthy", attributes=attributes))
+    results = parse(jsonl(*records))
+    assert len(results) == 2
+    if depth <= 64:
+        sessions = [item for item in results if isinstance(item, ImportedSession)]
+        assert len(sessions) == 2
+        chain = next(item for item in sessions if len(flatten(item.nodes)) == depth)
+        current = chain.nodes[0]
+        for index in range(depth):
+            assert current.external_id == f"trace-1:{index}"
+            if index + 1 < depth:
+                [current] = current.children
+        chain.model_dump_json()
+    else:
+        [failure] = [item for item in results if isinstance(item, ImportFailure)]
+        assert "64" in failure.error
+        assert sum(isinstance(item, ImportedSession) for item in results) == 1
+
+
+@pytest.mark.parametrize("location", ["trace_id", "name", "input", "attribute"])
+@pytest.mark.parametrize("text", ["\ud800", "\udfff"])
+def test_surrogate_failure_is_serializable(location: str, text: str) -> None:
+    """Contain malformed Unicode while preserving valid Unicode neighbors."""
+    attributes = {"gen_ai.conversation.id": "bad"}
+    bad = span("bad", trace_id="bad", attributes=attributes)
+    if location == "trace_id":
+        bad["context"]["trace_id"] = text
+    elif location == "name":
+        bad["name"] = text
+    elif location == "input":
+        bad["attributes"]["input.value"] = {"nested": text}
+    else:
+        bad["attributes"][text] = text
+    healthy = span(
+        "healthy",
+        trace_id="healthy",
+        attributes={"gen_ai.conversation.id": "healthy", "input.value": "café 😀"},
+    )
+    results = parse(jsonl(bad, healthy))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 1
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+    for item in results:
+        item.model_dump_json()
+
+
+def test_nested_attribute_json_decode_is_contained() -> None:
+    """Contain decoder recursion inside a trace and retain a valid neighbor."""
+    nested = "[" * 2000 + "0" + "]" * 2000
+    bad = span(
+        "bad",
+        trace_id="bad",
+        attributes={"gen_ai.conversation.id": "bad", "input.value": nested},
+    )
+    healthy = span(
+        "healthy", trace_id="healthy", attributes={"gen_ai.conversation.id": "healthy"}
+    )
+    results = parse(jsonl(bad, healthy))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 1
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+
+
+@pytest.mark.parametrize(
+    "index", ["²", "\u0661", "9" * 5000], ids=["superscript", "arabic", "long"]
+)
+def test_malformed_message_index_preserves_valid_messages(index: str) -> None:
+    """Ignore non-ASCII and invalid indexes without losing real messages."""
+    [session] = parse(
+        jsonl(
+            span(
+                "llm",
+                span_kind="LLM",
+                attributes={
+                    f"llm.input_messages.{index}.message.content": "bad",
+                    "llm.input_messages.0.message.content": "hello",
+                },
+            )
+        )
+    )
+    assert isinstance(session, ImportedSession)
+    assert session.nodes[0].inputs == [{"content": "hello"}]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"name": "no identifiers"},
+        {"trace_id": "\ud800"},
+        {"traceId": "\udfff", "spans": None},
+    ],
+)
+def test_malformed_identity_failures_are_serializable(record: dict[str, Any]) -> None:
+    """Safely report absent or malformed identifiers before trace grouping."""
+    results = parse(jsonl(record, span("healthy")))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 1
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+    for item in results:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize("value", [None, "", 0, "0", 2, "2"])
+def test_valid_numeric_attributes_are_preserved(value: Any) -> None:
+    """Keep missing values, zero, and ordinary numeric strings valid."""
+    [session] = parse(
+        jsonl(
+            span(
+                "root",
+                attributes={
+                    "operation.cost": value,
+                    "gen_ai.usage.input_tokens": value,
+                },
+            )
+        )
+    )
+    assert isinstance(session, ImportedSession)
+    node = session.nodes[0]
+    if value in (None, ""):
+        assert node.cost is None
+        assert node.tokens is None
+    else:
+        assert node.cost == Decimal(str(value))
+        assert node.tokens is not None
+        assert node.tokens.input_tokens == int(value)
+    session.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("params", "embedded", "expected"),
+    [
+        (
+            {"source_instance": " explicit ", "project": " alias "},
+            "embedded",
+            "explicit",
+        ),
+        ({"source_instance": " \t", "project": " alias "}, "embedded", "alias"),
+        ({"source_instance": None, "project": ""}, " embedded ", "embedded"),
+        ({}, "embedded", "embedded"),
+    ],
+)
+def test_project_identity_precedence(
+    params: dict[str, Any], embedded: str, expected: str
+) -> None:
+    """Resolve a normalized project namespace without changing trace grouping."""
+    [session] = unified_parse(jsonl(span("root", project=embedded)), params)
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == f"{expected}:trace-1"
+    assert session.metadata["phoenix.source_instance"] == expected
+
+
+@pytest.mark.parametrize("value", [None, "", " \t"])
+def test_missing_project_identity(value: Any) -> None:
+    """Reject filename-only exports and explain how to provide their project."""
+    [failure] = unified_parse(
+        jsonl(span("root", project=value)),
+        {"source_instance": value, "project": value, "filename": "my-project.jsonl"},
+    )
+    assert isinstance(failure, ImportFailure)
+    assert '--params \'{"source_instance":"my-project"}\'' in failure.error
+
+
+@pytest.mark.parametrize("field", ["source_instance", "project", "embedded"])
+@pytest.mark.parametrize("value", [42, False, [], {}])
+def test_nonstring_project_identity_is_rejected(field: str, value: Any) -> None:
+    """Reject malformed identities even when a higher-priority value is usable."""
+    params: dict[str, Any] = {"source_instance": "selected", "project": "alias"}
+    record = span("root", project="embedded")
+    if field == "embedded":
+        record["project"] = value
+    else:
+        params[field] = value
+    [failure] = unified_parse(jsonl(record), params)
+    assert isinstance(failure, ImportFailure)
+    assert "must be a string or null" in failure.error
+
+
+@pytest.mark.parametrize("envelopes", [False, True])
+def test_conflicting_embedded_projects_fail_only_affected_trace(
+    envelopes: bool,
+) -> None:
+    """An explicit namespace does not hide conflicting project evidence."""
+    rows = [span("root", project="first"), span("child", project="second")]
+    if envelopes:
+        rows = [
+            {"traceId": "trace-1", "project": row.pop("project"), "spans": [row]}
+            for row in rows
+        ]
+    rows.append(span("root", trace_id="healthy", project="first"))
+    results = list(unified_parse(jsonl(*rows), {"source_instance": "override"}))
+    assert len(results) == 2
+    assert isinstance(results[0], ImportFailure)
+    assert "conflicting project identities" in results[0].error
+    assert isinstance(results[1], ImportedSession)
+    assert results[1].external_id == "override:healthy"

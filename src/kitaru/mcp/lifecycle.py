@@ -5,7 +5,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from contextvars import ContextVar
 from typing import TypeVar
 
 from kitaru.client.api_client import KitaruAPIClient
@@ -14,32 +14,67 @@ from kitaru.exports.operation import (
     ExportOperationState,
     ExportOperationStateMachine,
 )
+from kitaru.mcp.cache import TTLCache
+from kitaru.mcp.models.failure_matrix import GroupRecords
 from kitaru.mcp.settings import MCPSettings
 
 ResultT = TypeVar("ResultT")
 
 
-@dataclass(slots=True)
 class MCPServerState:
-    """One process-lifetime client with bounded concurrency."""
+    """Server settings, an optional Kitaru client, and bounded concurrency.
 
-    settings: MCPSettings
-    client: KitaruAPIClient
-    semaphore: asyncio.Semaphore = field(init=False)
-    _closed: bool = field(default=False, init=False)
-    _active_exports: dict[asyncio.Task[object], ExportOperationStateMachine] = field(
-        default_factory=dict, init=False
-    )
+    A state built without a client runs only tools that need no Kitaru server;
+    reading `client` from it raises.
+    """
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self, settings: MCPSettings, client: KitaruAPIClient | None = None
+    ) -> None:
         """Create the semaphore from the configured maximum concurrency."""
-        self.semaphore = asyncio.Semaphore(self.settings.max_concurrency)
+        self.settings = settings
+        self._client = client
+        self.semaphore = asyncio.Semaphore(settings.max_concurrency)
+        # Cell drill-downs must read the records the visible matrix was built
+        # from, so each matrix keeps its records briefly under a snapshot id.
+        self.matrix_snapshots: TTLCache[tuple[GroupRecords, ...]] = TTLCache(
+            max_entries=4, ttl_seconds=300
+        )
+        self._handler_deadline: ContextVar[float | None] = ContextVar(
+            "kitaru_mcp_handler_deadline", default=None
+        )
+        self._closed = False
+        self._active_exports: dict[
+            asyncio.Task[object], ExportOperationStateMachine
+        ] = {}
+
+    @property
+    def client(self) -> KitaruAPIClient:
+        """The Kitaru client.
+
+        Raises:
+            RuntimeError: The state was built without a client.
+        """
+        if self._client is None:
+            raise RuntimeError("This MCP server state has no Kitaru client.")
+        return self._client
 
     async def execute(self, operation: Callable[[], Awaitable[ResultT]]) -> ResultT:
         """Run one handler with bounded concurrency and timeout."""
-        async with asyncio.timeout(self.settings.handler_timeout):
-            async with self.semaphore:
-                return await operation()
+        async with asyncio.timeout(self.settings.handler_timeout) as timeout:
+            token = self._handler_deadline.set(timeout.when())
+            try:
+                async with self.semaphore:
+                    return await operation()
+            finally:
+                self._handler_deadline.reset(token)
+
+    def get_remaining_handler_time(self) -> float | None:
+        """Return the remaining time for the current handler, if any."""
+        deadline = self._handler_deadline.get()
+        if deadline is None:
+            return None
+        return max(0.0, deadline - asyncio.get_running_loop().time())
 
     @property
     def active_export_count(self) -> int:
@@ -83,7 +118,7 @@ class MCPServerState:
                     raise
                 if revocation_won:
                     if export_state.state is ExportOperationState.CANCELLED:
-                        raise timeout_error
+                        raise
                     raise RuntimeError(
                         "The export did not acknowledge timeout revocation."
                     ) from None
@@ -104,7 +139,7 @@ class MCPServerState:
                     raise
                 if revocation_won:
                     if export_state.state is ExportOperationState.CANCELLED:
-                        raise cancellation
+                        raise
                     raise RuntimeError(
                         "The export did not acknowledge caller cancellation."
                     ) from None
@@ -137,4 +172,5 @@ class MCPServerState:
                     *(self._join_export(worker) for worker, _ in active),
                     return_exceptions=True,
                 )
-            await self.client.close()
+            if self._client is not None:
+                await self._client.close()

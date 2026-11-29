@@ -85,7 +85,9 @@ RUN uv sync \
   --no-dev \
   --no-install-project \
   --extra server \
-  --extra otel
+  --extra s3 \
+  --extra otel \
+  --extra modal
 
 FROM pre-builder AS common-runtime
 
@@ -108,7 +110,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 # Keep the project editable so a source bind mount is immediately visible to
 # the reload process while retaining installed package metadata.
-RUN uv sync --locked --no-dev --extra server --extra otel && \
+RUN uv sync --locked --no-dev --extra server --extra s3 --extra otel --extra modal && \
   uv pip check && \
   python -c \
     "from kitaru.server.api.main import app; assert callable(app)" && \
@@ -147,7 +149,9 @@ RUN uv sync \
   --no-dev \
   --no-editable \
   --extra server \
-  --extra otel && \
+  --extra s3 \
+  --extra otel \
+  --extra modal && \
   uv pip check && \
   python -c \
     "from kitaru.server.api.main import app; assert callable(app)" && \

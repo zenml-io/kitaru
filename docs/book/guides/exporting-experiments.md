@@ -119,7 +119,7 @@ Use `--omit-content` when a destination should receive less evidence. Repeat the
 | `span_payloads` | Span inputs, outputs, selectors, and attributes |
 | `visible_reasoning` | Node reasoning |
 | `metadata` | Session and node metadata |
-| `diagnostic_details` | Errors, external IDs, trace IDs, and cache keys |
+| `diagnostic_details` | Errors, source external IDs, trace IDs, and cache keys. Node references use internal IDs when source IDs are omitted. |
 | `usage_and_cost` | Token usage and cost |
 
 For example:

@@ -11,7 +11,7 @@ Start from the closest current adapter and the target framework's public API. Do
 
 ## Choose the extension point
 
-Python adapters are independent distributions under `plugins/packages/<slug>/`, with focused tests under `plugins/tests/adapters/<slug>/`. TypeScript framework adapters are packages such as `packages/mastra/` and `packages/vercel-ai/`; shared adapter primitives live under `packages/core/src/adapter/`.
+Recording adapters are independent Python distributions under `plugins/packages/<slug>/`, with focused tests under `plugins/tests/adapters/<slug>/`. Importer-backed adapters are different: they live inside the provider's importer package as an `ImporterBackedAdapter` subclass, never intercept model or tool calls, and follow the kitaru-importer-development skill instead of this section's package rules. Agent versions running them declare `runtime_capabilities` with `overrides: false` and `tool_policies: false` on the run spec. TypeScript framework adapters are packages such as `packages/mastra/` and `packages/vercel-ai/`; shared adapter primitives live under `packages/core/src/adapter/`.
 
 Before editing, state:
 
@@ -25,14 +25,16 @@ Preserve the framework's ordinary behavior, configured hooks and state, public e
 
 ## Package and documentation work
 
-For a new Python adapter, inspect the current package inventory and update only the required integration points:
+Python feature PRs follow the version and dependency ownership rules in `plugins/AGENTS.md`. Leave existing package versions unchanged. Use the exact development dependency from `plugins/DEVELOPMENT.md` only when the adapter needs unreleased core; release prep selects the published compatibility floor.
+
+For a new Python adapter, complete the new-distribution integration review in the `kitaru-dev` skill before the PR; it covers worker installation and release wiring beyond the adapter package itself. Inspect the current package inventory and update only the required integration points:
 
 - `plugins/packages/<slug>/pyproject.toml`, README, changelog, source package, public exports, and focused tests
 - `tool.kitaru.artifact.import-module` for standalone artifact-smoke coverage
 - `plugins/pyproject.toml` only when the adapter must be a workspace development dependency or source
 - `release/release-units.toml` for an independently released distribution
 
-Python adapters are installed directly by agent projects. Never add one to `plugins/default-requirements.txt` or `DEFAULT_PLUGIN_DEFINITIONS`.
+Python adapters are installed directly by agent projects. Keep `default-catalog = false` in `release/release-units.toml` and do not add them to `DEFAULT_PLUGIN_DEFINITIONS`.
 
 For a new TypeScript adapter, add a separate package instead of framework-specific code in `packages/core/`. Inspect the root workspace scripts, lockstep version rules, packaging smoke, and `.github/workflows/release-typescript.yml`; do not assume a newly added package is automatically built or published.
 
@@ -59,5 +61,7 @@ Test the public wrapper, captured node semantics, native result preservation, su
 For Python adapters, run the focused adapter tests, then the plugin workspace format, lint, typecheck, and test commands from `plugins/AGENTS.md`. Run `just plugin-artifact-smoke` after package metadata or artifact-loading changes.
 
 For TypeScript adapters, run the affected package's test, typecheck, lint, and build scripts. Run the root `pnpm test`, `pnpm typecheck`, `pnpm lint`, and `pnpm pack:check` when shared primitives, workspace metadata, or packaging changes.
+
+The Mastra adapter is tested against every Mastra release set the memory replay factory accepts. `MEMORY_REPLAY_TESTED_VERSIONS` in `packages/mastra/src/memory-replay-versions.ts` lists those sets (`@mastra/core`, the `@mastra/memory` release built against it, and the `@mastra/pg` release the PostgreSQL tests use), and `assertMemoryReplayVersions` accepts exactly its core and memory pairs. `packages/mastra/` installs the oldest set. Each private `packages/mastra-compat/<major.minor>/` package installs one other set and runs every `packages/mastra` test against it through `packages/mastra-compat/shared/`; the 1.79 package also holds the Mastra compatibility suite. To add a Mastra release, check which memory and pg releases were built against it (their published `devDependencies`), copy a compat package with those pins, run its suite including PostgreSQL, then add the table row and the adapter's `@mastra/memory` peer version. `packages/mastra/test/tested-versions.test.ts` fails when the table, the test packages, the installed versions and the peer range disagree, and the packed-tarball smoke reads the table from the built adapter. Dependabot ignores these pins; see `.github/dependabot.yml`. When you raise the supported `@mastra/core` ceiling for the rest of the adapter, move the compatibility suite to the newest compat package in the same change.
 
 Use live provider or framework tests only when their credentials and external side effects are explicitly in scope.

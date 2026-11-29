@@ -96,6 +96,32 @@ async def test_duplicate_name_conflict(
     assert response.json() == {"detail": "Experiment name 'exp1' is already registered"}
 
 
+async def test_same_name_different_agent(
+    client: httpx.AsyncClient, agent_id: str
+) -> None:
+    """Accept the same experiment name under another agent."""
+    await _create_evaluator(client)
+    other = (await client.post("/api/v1/agents", json={"name": "reviewer"})).json()
+    response = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp1",
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": "accuracy"}],
+        },
+    )
+    assert response.status_code == 201
+    response = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp1",
+            "agent_id": other["id"],
+            "evaluators": [{"evaluator": "accuracy"}],
+        },
+    )
+    assert response.status_code == 201
+
+
 async def test_update_persists_across_requests(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
@@ -150,7 +176,7 @@ async def test_update_new_evaluators_replaces_config_across_requests(
     assert response.status_code == 200
     body = response.json()
     assert body["evaluators"] == [
-        {"evaluator": "relevance", "version": 1, "params": {}}
+        {"evaluator": "relevance", "version": 1, "params": {}, "connection_id": None}
     ]
 
 

@@ -20,9 +20,11 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
+from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionStatus
-from kitaru.api_models.v1.task import TaskStatus
+from kitaru.api_models.v1.task import TaskStatus, TaskWaitReason
 from kitaru.server.application.interfaces.job_repository import JobRepository
+from kitaru.server.application.interfaces.replay_repository import ReplayRepository
 from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.interfaces.worker_repository import WorkerRepository
@@ -42,6 +44,7 @@ from kitaru.server.application.models.task import (
 from kitaru.server.application.services.resource_access import check_task_attempt
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
+from kitaru.server.domain.base import NotFoundError, ValidationError
 from kitaru.server.domain.task import (
     AgentTask,
     IllegalTaskStatusTransition,
@@ -52,8 +55,15 @@ from kitaru.server.domain.task import (
     TaskResultTooLarge,
     TaskSpec,
     TaskUpdateRequiresStatus,
+    stale_abandon_error,
 )
-from kitaru.server.domain.worker import WorkerAccessDenied, WorkerCredentialRequired
+from kitaru.server.domain.task_diagnostics import TaskDiagnostic, TaskDiagnostics
+from kitaru.server.domain.worker import (
+    WorkerAccessDenied,
+    WorkerCredentialRequired,
+    get_scope_mismatch,
+)
+from kitaru.server.filtering import FilterCondition
 
 
 class TaskService:
@@ -65,9 +75,11 @@ class TaskService:
         worker_repository: WorkerRepository,
         session_repository: SessionRepository,
         job_repository: JobRepository,
+        replay_repository: ReplayRepository,
         spec_builder: TaskSpecBuilder,
         transitions: TaskTransitions,
         policy: TaskPolicy,
+        liveness_timeout_seconds: int = 60,
     ) -> None:
         """Initialize the service.
 
@@ -76,22 +88,130 @@ class TaskService:
             worker_repository: Worker repository.
             session_repository: Session repository.
             job_repository: Job repository.
+            replay_repository: Replay repository.
             spec_builder: Task execution spec builder.
             transitions: Task transition dispatch.
             policy: Task execution policy.
+            liveness_timeout_seconds: Worker heartbeat liveness window.
         """
         self._repository = repository
         self._workers = worker_repository
         self._sessions = session_repository
         self._jobs = job_repository
+        self._replays = replay_repository
         self._spec_builder = spec_builder
         self._transitions = transitions
         self._policy = policy
+        self._liveness_timeout_seconds = liveness_timeout_seconds
+
+    async def get_diagnostics(
+        self,
+        job_id: uuid.UUID | None,
+        experiment_run_id: uuid.UUID | None,
+        actor: AuthContext,
+    ) -> TaskDiagnostics:
+        """Summarize pending work and incompatible worker requirements.
+
+        Args:
+            job_id: Restrict to one job.
+            experiment_run_id: Restrict to a run's replay jobs.
+            actor: Caller context.
+
+        Raises:
+            ValidationError: Both scope filters were supplied.
+            JobNotFound: The requested job does not exist.
+
+        Returns:
+            Current coverage with bounded example ids and groups.
+        """
+        _ = actor
+        if job_id is not None and experiment_run_id is not None:
+            raise ValidationError("Specify job_id or experiment_run_id, not both")
+        if job_id is not None:
+            await self._jobs.get(job_id)
+        run_jobs = None
+        if experiment_run_id is not None:
+            run_jobs = {
+                replay.job_id
+                for replay in await self._replays.list_by_experiment_run(
+                    experiment_run_id
+                )
+                if replay.job_id is not None
+            }
+        cutoff = datetime.now(UTC) - timedelta(seconds=self._liveness_timeout_seconds)
+        workers = await self._workers.list_live(cutoff)
+        groups: dict[str, TaskDiagnostic] = {}
+        pending_count = 0
+        truncated = False
+        cursor = None
+        while True:
+            tasks, cursor = await self._repository.query(
+                TaskFilter(
+                    job_id=job_id,
+                    job_ids=sorted(run_jobs) if run_jobs is not None else None,
+                    size=1000,
+                    cursor=cursor,
+                    sort="created:asc",
+                    expression=FilterCondition(
+                        field="status", op=FilterOp.EQ, value=TaskStatus.PENDING
+                    ),
+                )
+            )
+            for task in tasks:
+                if task.cancel_requested_at is not None:
+                    continue
+                pending_count += 1
+                mismatches = {
+                    get_scope_mismatch(worker.scope, task) for worker in workers
+                }
+                reasons = (
+                    []
+                    if None in mismatches
+                    else sorted(reason for reason in mismatches if reason is not None)
+                    if workers
+                    else [TaskWaitReason.NO_LIVE_WORKERS]
+                )
+                version_id = (
+                    task.agent_version_id if isinstance(task, AgentTask) else None
+                )
+                key = json.dumps(
+                    [task.kind, str(version_id), task.labels, reasons], sort_keys=True
+                )
+                group = groups.get(key)
+                if group is None:
+                    if len(groups) >= 100:
+                        truncated = True
+                        continue
+                    group = TaskDiagnostic(
+                        kind=task.kind,
+                        agent_version_id=version_id,
+                        labels=task.labels,
+                        reasons=reasons,
+                        task_ids=[],
+                        job_ids=[],
+                    )
+                    groups[key] = group
+                group.task_count += 1
+                if len(group.task_ids) < 3:
+                    group.task_ids.append(task.id)
+                if len(group.job_ids) < 3 and task.job_id not in group.job_ids:
+                    group.job_ids.append(task.job_id)
+            if cursor is None:
+                break
+        return TaskDiagnostics(
+            live_worker_count=len(workers),
+            pending_task_count=pending_count,
+            groups=list(groups.values()),
+            truncated=truncated,
+        )
 
     async def claim_tasks(
         self, max_tasks: int, actor: WorkerAuthContext
     ) -> list[ClaimedTask]:
         """Claim pending tasks matching the worker's scope.
+
+        A claimed task whose inputs no longer resolve is canceled and left out
+        of the batch.
 
         Args:
             max_tasks: Maximum number of tasks to claim.
@@ -121,10 +241,21 @@ class TaskService:
             await self._transitions.start_job(job_id)
         results: list[ClaimedTask] = []
         for task in claimed:
+            try:
+                spec = await self._spec_builder.build_spec(task)
+            except NotFoundError:
+                # A task names its inputs by id, so one of them can be deleted
+                # between the enqueue and this claim. The task is canceled and
+                # left out of the batch, which drains its job the same way any
+                # other terminal task does.
+                await self._transitions.apply_status(
+                    task, partial(Task.cancel, now=now)
+                )
+                continue
             results.append(
                 ClaimedTask(
                     task=task,
-                    spec=await self._spec_builder.build_spec(task),
+                    spec=spec,
                     job_owner_id=owners[task.job_id].owner_id,
                 )
             )
@@ -332,11 +463,10 @@ class TaskService:
             await self._unlink_result_session(task)
             await self._apply_status(task, Task.requeue)
         else:
-            error = (
-                f"Task stopped reporting after {task.attempt} attempts "
-                "and was abandoned"
+            await self._apply_status(
+                task,
+                partial(Task.abandon, error=stale_abandon_error(task.attempt), now=now),
             )
-            await self._apply_status(task, partial(Task.abandon, error=error, now=now))
 
     async def list_unpropagated_cancel_job_ids(self) -> list[uuid.UUID]:
         """Read the ids of canceling jobs whose live tasks still owe the stamp.
@@ -363,7 +493,6 @@ class TaskService:
             DBAPIError: Another transaction holds one of the task rows.
         """
         await self._transitions.request_jobs_cancel([job_id], nowait=True)
-        await self._transitions.settle_job_if_drained(job_id)
 
     async def _apply_status(
         self, task: Task, transition: Callable[[Task], None]
@@ -425,20 +554,33 @@ class TaskService:
         """
         if not isinstance(task, AgentTask):
             return
-        if task.result_session_id is None:
+        session = await self._sessions.get_by_task_id(task.id, include_payloads=False)
+        if session is None:
             raise TaskResultSessionMissing(task.id)
-        session = await self._sessions.get(task.result_session_id)
         if session.status is not SessionStatus.COMPLETED:
             raise TaskResultSessionNotCompleted(task.id, session.id)
 
     async def _unlink_result_session(self, task: Task) -> None:
         """Free the result session slot a requeued attempt left behind.
 
+        Clears the replay's result session link too, when the task's job
+        holds a replay.
+
         Args:
             task: Task about to be requeued.
         """
-        if task.result_session_id is None:
+        if not isinstance(task, AgentTask):
             return
-        session = await self._sessions.get(task.result_session_id, exclusive=True)
+        # The replay's link is written together with the session, so no
+        # session means nothing to clear on the replay either.
+        session = await self._sessions.get_by_task_id(
+            task.id, include_payloads=False, exclusive=True
+        )
+        if session is None:
+            return
         session.unlink_task()
         await self._sessions.update(session)
+        replay = await self._replays.get_by_job_id(task.job_id)
+        if replay is not None:
+            replay.unlink_result_session()
+            await self._replays.update(replay)

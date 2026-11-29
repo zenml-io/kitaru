@@ -1,23 +1,21 @@
 #  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
-"""Offline deterministic evaluators for materialized Kitaru sessions.
+"""Package-backed offline evaluators for materialized Kitaru sessions."""
 
-This module is uploaded as one script-plugin source file. Keep every
-score-affecting helper in this file and limit imports to the standard library
-and Kitaru's evaluator contract models.
-"""
-
-import hashlib
 import heapq
-import json
-import math
 import uuid
 from collections import Counter
 from collections.abc import Mapping
-from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
-from enum import Enum
+from datetime import datetime
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    ROUND_HALF_EVEN,
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
 from itertools import pairwise
 from typing import Any
 
@@ -25,91 +23,24 @@ from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
+from kitaru_evaluator.evidence import (
+    create_json_result,
+    format_decimal,
+    normalize_observed,
+    resolve_pointer,
+    serialize_json,
+)
+from kitaru_evaluator.finding_evidence import format_finding_evidence
+from kitaru_evaluator.model_names import (
+    describe_model_name_differences,
+    find_model_name_differences,
+)
+from kitaru_evaluator.numeric_rules import evaluate_numeric_rules
 
-_ENCODING_REVISION = 1
 _EVIDENCE_LIMIT = 20
-_RESULT_VALUE_MAX_BYTES = 64_000
-_UNAVAILABLE = {"$kitaru": "unavailable"}
 _UNSET = object()
 _JSON_TYPES = {"null", "boolean", "number", "integer", "string", "array", "object"}
 _WORKFLOW_MODES = {"exact_order", "in_order", "contains_all", "exact_set"}
-
-
-def _format_decimal(value: Decimal) -> str:
-    """Format a finite decimal without exponent or insignificant zeroes."""
-    if not value.is_finite():
-        raise ValueError("number must be finite")
-    formatted = format(value, "f")
-    if "." in formatted:
-        formatted = formatted.rstrip("0").rstrip(".")
-    if value == 0:
-        return "0"
-    return formatted
-
-
-def _format_datetime(value: datetime) -> str | dict[str, str]:
-    """Format an aware datetime in UTC, or mark a naive value unavailable."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        return _UNAVAILABLE
-    return (
-        value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
-    )
-
-
-def _normalize_observed(value: Any) -> tuple[Any, bool]:
-    """Normalize observed evidence without failing on provider-specific values."""
-    if value is None or isinstance(value, (str, bool, int)):
-        return value, True
-    if isinstance(value, float):
-        if math.isfinite(value):
-            return value, True
-        return _UNAVAILABLE, False
-    if isinstance(value, Decimal):
-        if value.is_finite():
-            return _format_decimal(value), True
-        return _UNAVAILABLE, False
-    if isinstance(value, datetime):
-        normalized = _format_datetime(value)
-        return normalized, normalized is not _UNAVAILABLE
-    if isinstance(value, uuid.UUID):
-        return str(value), True
-    if isinstance(value, Enum):
-        return _normalize_observed(value.value)
-    if isinstance(value, (list, tuple)):
-        normalized_items: list[Any] = []
-        complete = True
-        for item in value:
-            normalized, available = _normalize_observed(item)
-            normalized_items.append(normalized)
-            complete = complete and available
-        return normalized_items, complete
-    if isinstance(value, dict):
-        if not all(isinstance(key, str) for key in value):
-            return _UNAVAILABLE, False
-        normalized_dict: dict[str, Any] = {}
-        complete = True
-        for key in sorted(value):
-            normalized, available = _normalize_observed(value[key])
-            normalized_dict[key] = normalized
-            complete = complete and available
-        return normalized_dict, complete
-    return _UNAVAILABLE, False
-
-
-def _canonical_json(value: Any) -> str:
-    """Serialize normalized JSON with the revision-1 encoding."""
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-
-
-def _hash(value: Any) -> str:
-    """Hash a normalized value using UTF-8 encoded canonical JSON."""
-    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
 def _token_fields(tokens: Any) -> Any:
@@ -124,99 +55,20 @@ def _token_fields(tokens: Any) -> Any:
     }
 
 
-def _input_envelope(view: SessionView) -> dict[str, Any]:
-    """Select the union of score-relevant fields in supplied node order."""
-    session = view.session
-    selected_session = {
-        "cost": session.cost,
-        "ended_at": session.ended_at,
-        "error": session.error,
-        "id": session.id,
-        "inputs": session.inputs,
-        "llm_call_count": session.llm_call_count,
-        "outputs": session.outputs,
-        "started_at": session.started_at,
-        "status": session.status,
-        "tokens": _token_fields(session.tokens),
-        "tool_call_count": session.tool_call_count,
-    }
-    selected_nodes = [
-        {
-            "cost": node.cost,
-            "ended_at": node.ended_at,
-            "error": node.error,
-            "id": node.id,
-            "index": node.index,
-            "inputs": node.inputs,
-            "model": node.model,
-            "node_type": node.node_type,
-            "outputs": node.outputs,
-            "parent_id": node.parent_id,
-            "parent_index": node.parent_index,
-            "provider": node.model_provider,
-            "requested_model": node.requested_model,
-            "secondary_parent_ids": node.secondary_parent_ids,
-            "secondary_parent_indexes": node.secondary_parent_indexes,
-            "started_at": node.started_at,
-            "status": node.status,
-            "tokens": _token_fields(node.tokens),
-            "tool_name": node.tool_name,
-        }
-        for node in view.nodes
-    ]
-    normalized, _ = _normalize_observed(
-        {
-            "encoding_revision": _ENCODING_REVISION,
-            "nodes": selected_nodes,
-            "session": selected_session,
-        }
-    )
-    return normalized
-
-
-def _base_results(view: SessionView, config: dict[str, Any]) -> list[EvaluationResult]:
-    """Emit stable retry receipts shared by every bundle."""
-    normalized_config, complete = _normalize_observed(
-        {"encoding_revision": _ENCODING_REVISION, "parameters": config}
-    )
-    if not complete:
-        raise ValueError("configuration must contain only finite JSON values")
-    return [
-        EvaluationResult(
-            name="input_sha256",
-            value=_hash(_input_envelope(view)),
-            explanation="Hash of the revision-1 materialized input envelope.",
-        ),
-        EvaluationResult(
-            name="config_sha256",
-            value=_hash(normalized_config),
-            explanation="Hash of the normalized revision-1 evaluator parameters.",
-        ),
-    ]
-
-
-def _json_result(
+def _float_result(
     name: str,
-    value: Any,
+    score: Decimal | int | float,
     explanation: str,
     *,
+    max_score: Decimal | int | float | None = None,
     passed: bool | None = None,
 ) -> EvaluationResult:
-    """Create a deterministic structured-string result."""
-    normalized, _ = _normalize_observed(value)
-    encoded = _canonical_json(normalized)
-    encoded_bytes = encoded.encode("utf-8")
-    if len(encoded_bytes) > _RESULT_VALUE_MAX_BYTES:
-        encoded = _canonical_json(
-            {
-                "$kitaru": "result_truncated",
-                "sha256": hashlib.sha256(encoded_bytes).hexdigest(),
-                "utf8_bytes": len(encoded_bytes),
-            }
-        )
+    """Create a non-negative numeric result with its available scale."""
     return EvaluationResult(
         name=name,
-        value=encoded,
+        score=float(score),
+        min_score=0.0,
+        max_score=float(max_score) if max_score is not None else None,
         explanation=explanation,
         passed=passed,
     )
@@ -227,23 +79,25 @@ def _finding_result(
     findings: list[dict[str, Any]],
     explanation: str,
     *,
-    limit: int = _EVIDENCE_LIMIT,
+    max_score: int | None = None,
 ) -> EvaluationResult:
-    """Encode bounded localized evidence and retain its unbounded count."""
-    return _json_result(
+    """Count localized findings and retain a bounded sample of their details."""
+    return _float_result(
         name,
-        {
-            "evidence": findings[:limit],
-            "total": len(findings),
-            "truncated": len(findings) > limit,
-        },
-        explanation,
+        len(findings),
+        format_finding_evidence(findings, explanation),
+        max_score=max_score,
     )
 
 
 def _analysis_nodes(view: SessionView) -> list[SessionNodeResponse]:
-    """Sort nodes for stable analysis and evidence presentation."""
-    return sorted(view.nodes, key=lambda node: (node.index, str(node.id)))
+    """Return session nodes in their materialized session order."""
+    return list(view.nodes)
+
+
+def _positions(nodes: list[SessionNodeResponse]) -> dict[uuid.UUID, int]:
+    """Map each node id to its position within the ordered node list."""
+    return {node.id: position for position, node in enumerate(nodes)}
 
 
 def _is_terminal(view: SessionView) -> bool:
@@ -311,26 +165,29 @@ def _is_nonnegative_integer(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _sum_decimals(values: list[Decimal]) -> Decimal:
+def sum_decimals(values: list[Decimal]) -> Decimal:
     """Sum finite decimals exactly without using the ambient decimal context."""
     if not values:
         return Decimal(0)
-    parts: list[tuple[int, tuple[int, ...], int]] = []
+    parts: list[tuple[tuple[int, ...], int]] = []
     for value in values:
         decimal_tuple = value.as_tuple()
         if not isinstance(decimal_tuple.exponent, int):
             raise ValueError("number must be finite")
-        parts.append((decimal_tuple.sign, decimal_tuple.digits, decimal_tuple.exponent))
-    minimum_exponent = min(exponent for _, _, exponent in parts)
-    total = 0
-    for sign, digits, exponent in parts:
-        coefficient = int("".join(str(digit) for digit in digits) or "0")
-        if sign:
-            coefficient = -coefficient
-        total += coefficient * 10 ** (exponent - minimum_exponent)
-    sign = 1 if total < 0 else 0
-    digits = tuple(int(digit) for digit in str(abs(total))) if total else (0,)
-    return Decimal((sign, digits, minimum_exponent))
+        parts.append((decimal_tuple.digits, decimal_tuple.exponent))
+    minimum_exponent = min(exponent for _, exponent in parts)
+    maximum_digit_position = max(exponent + len(digits) for digits, exponent in parts)
+    precision = max(
+        1,
+        maximum_digit_position - minimum_exponent + len(str(len(values))),
+    )
+    with localcontext() as context:
+        context.prec = precision
+        context.Emax = MAX_EMAX
+        context.Emin = MIN_EMIN
+        context.rounding = ROUND_HALF_EVEN
+        total = sum(values, start=Decimal(0))
+        return total.copy_abs() if total.is_zero() else total
 
 
 def _resource_value(value: Decimal | int | None) -> str:
@@ -339,17 +196,15 @@ def _resource_value(value: Decimal | int | None) -> str:
         return "unavailable"
     if isinstance(value, int):
         return str(value)
-    return _format_decimal(value)
+    return format_decimal(value)
 
 
 def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
     """Describe materialized session completeness and internal consistency."""
     nodes = _analysis_nodes(session)
-    supplied_keys = [(node.index, str(node.id)) for node in session.nodes]
-    ordered = supplied_keys == sorted(supplied_keys)
-    index_counts = Counter(node.index for node in nodes)
-    duplicate_indexes = sorted(
-        index for index, count in index_counts.items() if count > 1
+    positions = _positions(nodes)
+    ordered = [node.id for node in session.nodes] == sorted(
+        node.id for node in session.nodes
     )
     duplicate_ids = sorted(
         node_id
@@ -357,56 +212,28 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
         if count > 1
     )
 
-    indexes = {node.index for node in nodes}
-    ids = {node.id for node in nodes}
-    ids_by_index = {
-        node.index: node.id for node in nodes if index_counts[node.index] == 1
-    }
+    position_by_external_id = {node.external_id: positions[node.id] for node in nodes}
     parent_findings: list[dict[str, Any]] = []
     for node in nodes:
-        missing = sorted(
+        parents = [node.parent_external_id, *(link.external_id for link in node.links)]
+        missing_parents = sorted(
             parent
-            for parent in [node.parent_index, *node.secondary_parent_indexes]
-            if parent is not None and parent not in indexes
+            for parent in parents
+            if parent is not None and parent not in position_by_external_id
         )
-        nonpreceding = sorted(
+        nonpreceding_parents = sorted(
             parent
-            for parent in [node.parent_index, *node.secondary_parent_indexes]
-            if parent is not None and parent >= node.index
+            for parent in parents
+            if parent is not None
+            and parent in position_by_external_id
+            and position_by_external_id[parent] >= positions[node.id]
         )
-        id_mismatches: list[dict[str, Any]] = []
-        if node.parent_index is None:
-            if node.parent_id is not None:
-                id_mismatches.append({"kind": "primary_without_index"})
-        elif node.parent_id != ids_by_index.get(node.parent_index):
-            id_mismatches.append({"kind": "primary_index_id_mismatch"})
-        if len(node.secondary_parent_indexes) != len(node.secondary_parent_ids):
-            id_mismatches.append({"kind": "secondary_cardinality_mismatch"})
-        for parent_index, parent_id in zip(
-            node.secondary_parent_indexes,
-            node.secondary_parent_ids,
-            strict=False,
-        ):
-            if parent_id != ids_by_index.get(parent_index):
-                id_mismatches.append(
-                    {
-                        "kind": "secondary_index_id_mismatch",
-                        "parent_index": parent_index,
-                    }
-                )
-        missing_ids = sorted(
-            str(parent_id)
-            for parent_id in [node.parent_id, *node.secondary_parent_ids]
-            if parent_id is not None and parent_id not in ids
-        )
-        if missing or nonpreceding or id_mismatches or missing_ids:
+        if missing_parents or nonpreceding_parents:
             parent_findings.append(
                 {
-                    "id_mismatches": id_mismatches,
-                    "index": node.index,
-                    "missing_ids": missing_ids,
-                    "missing_indexes": missing,
-                    "nonpreceding_indexes": nonpreceding,
+                    "index": positions[node.id],
+                    "missing_references": missing_parents,
+                    "nonpreceding_references": nonpreceding_parents,
                 }
             )
 
@@ -417,7 +244,9 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
             and node.ended_at is not None
             and node.ended_at < node.started_at
         ):
-            chronology.append({"index": node.index, "kind": "negative_duration"})
+            chronology.append(
+                {"index": positions[node.id], "kind": "negative_duration"}
+            )
 
     payload_complete = sum(
         node.inputs is not None and node.outputs is not None for node in nodes
@@ -450,7 +279,7 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
     for node in nodes:
         if node.cost is not None and not _is_nonnegative_decimal(node.cost):
             resource_findings.append(
-                {"field": "cost", "index": node.index, "scope": "node"}
+                {"field": "cost", "index": positions[node.id], "scope": "node"}
             )
         if node.tokens is not None:
             for field, value in _token_fields(node.tokens).items():
@@ -458,46 +287,44 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
                     resource_findings.append(
                         {
                             "field": f"tokens.{field}",
-                            "index": node.index,
+                            "index": positions[node.id],
                             "scope": "node",
                         }
                     )
-    results = _base_results(session, {})
+    results: list[EvaluationResult] = []
     results.extend(
         [
-            _json_result(
+            _float_result(
                 "terminality",
-                {
-                    "status": session.session.status.value,
-                    "terminal": _is_terminal(session),
-                },
+                int(_is_terminal(session)),
                 "Recorded session status and terminality.",
+                max_score=1,
             ),
-            _json_result(
+            _float_result(
                 "node_order",
-                {
-                    "ordered": ordered,
-                    "duplicate_ids": duplicate_ids,
-                    "duplicate_indexes": duplicate_indexes,
-                },
+                int(ordered and not duplicate_ids),
                 "Supplied node ordering and identity diagnostics.",
+                max_score=1,
             ),
             _finding_result(
                 "parent_linkage",
                 parent_findings,
-                "Nodes with missing or nonpreceding parent indexes.",
+                "Nodes with missing or nonpreceding parents or links.",
+                max_score=len(nodes),
             ),
             _finding_result(
                 "chronology_findings",
                 chronology,
                 "Nodes whose recorded end precedes their start.",
+                max_score=len(nodes),
             ),
-            _json_result(
+            _float_result(
                 "payload_coverage",
-                {"complete": payload_complete, "total": len(nodes)},
+                payload_complete,
                 "Nodes with both input and output payloads present.",
+                max_score=len(nodes),
             ),
-            _json_result(
+            create_json_result(
                 "recorded_counts",
                 {
                     "fetched_nodes": len(nodes),
@@ -513,25 +340,23 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
                 value=_resource_value(duration),
                 explanation="Terminal wall-clock duration when valid timestamps exist.",
             ),
-            _json_result(
+            _float_result(
                 "cost_coverage",
-                {
-                    "node_recorded": sum(node.cost is not None for node in cost_nodes),
-                    "node_total": len(cost_nodes),
-                    "session": _resource_value(session.session.cost),
-                },
+                sum(node.cost is not None for node in cost_nodes)
+                + int(session.session.cost is not None),
                 "Availability of session and call-level cost evidence.",
+                max_score=len(cost_nodes) + 1,
             ),
-            _json_result(
+            _float_result(
                 "token_coverage",
-                {
-                    "node_complete": token_complete,
-                    "node_total": len(llm_nodes),
-                    "session_complete": session.session.tokens is not None
+                token_complete
+                + int(
+                    session.session.tokens is not None
                     and session.session.tokens.input_tokens is not None
-                    and session.session.tokens.output_tokens is not None,
-                },
+                    and session.session.tokens.output_tokens is not None
+                ),
                 "Availability of input and output token evidence.",
+                max_score=len(llm_nodes) + 1,
             ),
             _finding_result(
                 "resource_integrity",
@@ -541,56 +366,6 @@ def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
         ]
     )
     return results
-
-
-def _decode_pointer_part(raw_part: str) -> str:
-    """Decode one RFC 6901 reference token and reject invalid escapes."""
-    decoded: list[str] = []
-    position = 0
-    while position < len(raw_part):
-        character = raw_part[position]
-        if character != "~":
-            decoded.append(character)
-            position += 1
-            continue
-        if position + 1 >= len(raw_part) or raw_part[position + 1] not in {"0", "1"}:
-            raise ValueError("JSON Pointer '~' escapes must be '~0' or '~1'")
-        decoded.append("~" if raw_part[position + 1] == "0" else "/")
-        position += 2
-    return "".join(decoded)
-
-
-def _decode_pointer_parts(pointer: str) -> list[str]:
-    """Validate and decode every token in an RFC 6901 JSON Pointer."""
-    if pointer == "":
-        return []
-    if not pointer.startswith("/"):
-        raise ValueError("JSON Pointer paths must be empty or start with '/'")
-    return [_decode_pointer_part(part) for part in pointer[1:].split("/")]
-
-
-def _resolve_pointer(document: Any, pointer: str) -> tuple[bool, Any]:
-    """Resolve an RFC 6901 JSON Pointer against normalized JSON evidence."""
-    current = document
-    for part in _decode_pointer_parts(pointer):
-        if isinstance(current, dict):
-            if part not in current:
-                return False, None
-            current = current[part]
-        elif isinstance(current, list):
-            if (
-                not part.isascii()
-                or not part.isdigit()
-                or (len(part) > 1 and part.startswith("0"))
-            ):
-                return False, None
-            index = int(part)
-            if index >= len(current):
-                return False, None
-            current = current[index]
-        else:
-            return False, None
-    return True, current
 
 
 def _validate_pointer_list(value: list[str] | None) -> list[str] | None:
@@ -606,7 +381,7 @@ def _validate_pointer_list(value: list[str] | None) -> list[str] | None:
     if len(set(value)) != len(value):
         raise ValueError("required_paths contains a duplicate value")
     for pointer in value:
-        _resolve_pointer({}, pointer)
+        resolve_pointer({}, pointer)
     return sorted(value)
 
 
@@ -648,49 +423,41 @@ def output_contract(
         ):
             raise ValueError("type_requirements contains an invalid JSON type")
         for path in type_requirements:
-            _resolve_pointer({}, path)
+            resolve_pointer({}, path)
 
-    normalized_output, output_complete = _normalize_observed(session.session.outputs)
+    normalized_output, output_complete = normalize_observed(session.session.outputs)
     normalized_expected: Any = None
     if expected is not _UNSET:
-        normalized_expected, expected_complete = _normalize_observed(expected)
+        normalized_expected, expected_complete = normalize_observed(expected)
         if not expected_complete:
             raise ValueError("expected must contain only finite JSON values")
-    config: dict[str, Any] = {}
-    if expected is not _UNSET:
-        config["expected"] = normalized_expected
-    if paths is not None:
-        config["required_paths"] = paths
-    if type_requirements is not None:
-        config["type_requirements"] = dict(sorted(type_requirements.items()))
-    results = _base_results(session, config)
+    results: list[EvaluationResult] = []
     output_available = session.session.outputs is not None and output_complete
     terminal = _is_terminal(session)
     results.append(
-        EvaluationResult(
+        _float_result(
             name="output_availability",
-            value="available" if output_available else "unavailable",
+            score=int(output_available),
+            max_score=1,
             explanation="Whether a non-null output can be compared safely.",
         )
     )
     if expected is not _UNSET:
+        matched = False
         passed = None
         if output_available:
-            passed = _canonical_json(normalized_output) == _canonical_json(
+            matched = serialize_json(normalized_output) == serialize_json(
                 normalized_expected
             )
+            passed = matched
             if passed and not terminal:
                 passed = None
         results.append(
-            _json_result(
+            _float_result(
                 "exact_output",
-                {
-                    "expected_sha256": _hash(normalized_expected),
-                    "observed_sha256": (
-                        _hash(normalized_output) if output_available else None
-                    ),
-                },
+                int(matched),
                 "Exact canonical JSON comparison of recorded and expected output.",
+                max_score=1,
                 passed=passed,
             )
         )
@@ -700,13 +467,14 @@ def output_contract(
             missing = [
                 path
                 for path in paths
-                if not _resolve_pointer(normalized_output, path)[0]
+                if not resolve_pointer(normalized_output, path)[0]
             ]
         results.append(
-            _json_result(
+            _float_result(
                 "required_paths",
-                {"missing": missing, "required": paths},
-                "Required RFC 6901 JSON Pointer paths.",
+                len(missing) if output_available else 0,
+                "Missing required RFC 6901 JSON Pointer paths.",
+                max_score=len(paths),
                 passed=(False if missing else True if terminal else None)
                 if output_available
                 else None,
@@ -716,7 +484,7 @@ def output_contract(
         mismatches: list[dict[str, str]] = []
         if output_available:
             for path, expected_type in sorted(type_requirements.items()):
-                found, value = _resolve_pointer(normalized_output, path)
+                found, value = resolve_pointer(normalized_output, path)
                 observed_type = _json_type(value) if found else "missing"
                 matches = observed_type == expected_type or (
                     expected_type == "number" and observed_type == "integer"
@@ -730,13 +498,11 @@ def output_contract(
                         }
                     )
         results.append(
-            _json_result(
+            _float_result(
                 "type_requirements",
-                {
-                    "mismatches": mismatches,
-                    "required": dict(sorted(type_requirements.items())),
-                },
-                "Expected JSON types at RFC 6901 paths.",
+                len(mismatches) if output_available else 0,
+                "JSON type requirement mismatches at RFC 6901 paths.",
+                max_score=len(type_requirements),
                 passed=(False if mismatches else True if terminal else None)
                 if output_available
                 else None,
@@ -746,7 +512,7 @@ def output_contract(
 
 
 def _tool_calls(session: SessionView) -> list[SessionNodeResponse]:
-    """Project tool calls in stable index and id order."""
+    """Project tool calls in session order."""
     return [
         node
         for node in _analysis_nodes(session)
@@ -758,23 +524,27 @@ def _tool_identity(node: SessionNodeResponse) -> tuple[str, str] | None:
     """Return exact tool name and canonical input identity when available."""
     if node.tool_name is None or node.inputs is None:
         return None
-    normalized, complete = _normalize_observed(node.inputs)
+    normalized, complete = normalize_observed(node.inputs)
     if not complete:
         return None
-    return node.tool_name, _canonical_json(normalized)
+    return node.tool_name, serialize_json(normalized)
 
 
-def _cycle_findings(calls: list[SessionNodeResponse]) -> list[dict[str, Any]]:
-    """Detect left-maximal name cycles of period 2-5 repeated at least 3 times."""
+def _cycle_findings(
+    calls: list[SessionNodeResponse],
+    identities: list[tuple[str, str] | None],
+    positions: dict[uuid.UUID, int],
+) -> list[dict[str, Any]]:
+    """Detect left-maximal call cycles of period 2-5 repeated at least 3 times."""
     candidates: list[dict[str, Any]] = []
     names = [call.tool_name for call in calls]
     for period in range(2, 6):
         match_start: int | None = None
-        for position in range(len(names) - period + 1):
+        for position in range(len(identities) - period + 1):
             matches = (
-                position < len(names) - period
-                and names[position] is not None
-                and names[position] == names[position + period]
+                position < len(identities) - period
+                and identities[position] is not None
+                and identities[position] == identities[position + period]
             )
             if matches and match_start is None:
                 match_start = position
@@ -786,10 +556,10 @@ def _cycle_findings(calls: list[SessionNodeResponse]) -> list[dict[str, Any]]:
             if position - match_start >= 2 * period:
                 candidates.append(
                     {
-                        "end_index": calls[end - 1].index,
+                        "end_index": positions[calls[end - 1].id],
                         "period": period,
                         "repetitions": (end - match_start) // period,
-                        "start_index": calls[match_start].index,
+                        "start_index": positions[calls[match_start].id],
                         "tools": names[match_start : match_start + period],
                     }
                 )
@@ -814,6 +584,7 @@ def _cycle_findings(calls: list[SessionNodeResponse]) -> list[dict[str, Any]]:
 def trajectory_signals(session: SessionView) -> list[EvaluationResult]:
     """Describe exact retries, adjacent repetition, and bounded short cycles."""
     calls = _tool_calls(session)
+    positions = _positions(_analysis_nodes(session))
     identities = [_tool_identity(call) for call in calls]
     repeats: list[dict[str, Any]] = []
     retries: list[dict[str, Any]] = []
@@ -823,44 +594,39 @@ def trajectory_signals(session: SessionView) -> list[EvaluationResult]:
         if first_identity is None or first_identity != second_identity:
             continue
         evidence = {
-            "indexes": [first.index, second.index],
+            "indexes": [positions[first.id], positions[second.id]],
             "tool_name": first.tool_name,
         }
         repeats.append(evidence)
         if first.status is NodeStatus.FAILED:
             retries.append(evidence)
-    results = _base_results(session, {})
+    results: list[EvaluationResult] = []
     results.extend(
         [
-            _json_result(
+            _float_result(
                 "tool_identity_coverage",
-                {
-                    "complete": sum(identity is not None for identity in identities),
-                    "total": len(calls),
-                    "unknown_indexes": [
-                        call.index
-                        for call, identity in zip(calls, identities, strict=True)
-                        if identity is None
-                    ],
-                },
+                sum(identity is not None for identity in identities),
                 "Tool calls with exact name and canonically encodable inputs.",
+                max_score=len(calls),
             ),
             _finding_result(
                 "adjacent_identical_calls",
                 repeats,
                 "Adjacent exact tool-call identities.",
+                max_score=max(len(calls) - 1, 0),
             ),
             _finding_result(
                 "failed_identical_retries",
                 retries,
                 "Adjacent exact calls whose first call is recorded failed.",
+                max_score=max(len(calls) - 1, 0),
             ),
             _finding_result(
                 "short_cycles",
-                _cycle_findings(calls),
-                "Repeated exact tool-name cycles.",
+                _cycle_findings(calls, identities, positions),
+                "Repeated exact tool-call cycles.",
             ),
-            _json_result(
+            create_json_result(
                 "cycle_detector_bounds",
                 {"max_period": 5, "min_period": 2, "min_repetitions": 3},
                 "Revision-1 short-cycle detector bounds.",
@@ -878,23 +644,24 @@ def _is_empty(value: Any) -> bool:
 def tool_health(session: SessionView) -> list[EvaluationResult]:
     """Describe recorded tool failures and result-payload health."""
     calls = _tool_calls(session)
+    positions = _positions(_analysis_nodes(session))
     failed = [
-        {"index": node.index, "tool_name": node.tool_name}
+        {"index": positions[node.id], "tool_name": node.tool_name}
         for node in calls
         if node.status is NodeStatus.FAILED
     ]
     null = [
-        {"index": node.index, "tool_name": node.tool_name}
+        {"index": positions[node.id], "tool_name": node.tool_name}
         for node in calls
         if node.outputs is None
     ]
     empty = [
-        {"index": node.index, "tool_name": node.tool_name}
+        {"index": positions[node.id], "tool_name": node.tool_name}
         for node in calls
         if node.outputs is not None and _is_empty(node.outputs)
     ]
     inconsistent = [
-        {"index": node.index, "tool_name": node.tool_name}
+        {"index": positions[node.id], "tool_name": node.tool_name}
         for node in calls
         if (node.status is NodeStatus.FAILED and node.error is None)
         or (node.status is not NodeStatus.FAILED and node.error is not None)
@@ -908,29 +675,43 @@ def tool_health(session: SessionView) -> list[EvaluationResult]:
             and first.tool_name == second.tool_name
         ):
             repeated_failures.append(
-                {"indexes": [first.index, second.index], "tool_name": first.tool_name}
+                {
+                    "indexes": [positions[first.id], positions[second.id]],
+                    "tool_name": first.tool_name,
+                }
             )
-    results = _base_results(session, {})
+    results: list[EvaluationResult] = []
     results.extend(
         [
-            _finding_result("failed_calls", failed, "Tool calls recorded as failed."),
             _finding_result(
-                "null_results", null, "Tool calls with a null recorded result."
+                "failed_calls",
+                failed,
+                "Tool calls recorded as failed.",
+                max_score=len(calls),
+            ),
+            _finding_result(
+                "null_results",
+                null,
+                "Tool calls with a null recorded result.",
+                max_score=len(calls),
             ),
             _finding_result(
                 "empty_results",
                 empty,
                 "Tool calls with an empty string or container result.",
+                max_score=len(calls),
             ),
             _finding_result(
                 "error_status_inconsistencies",
                 inconsistent,
                 "Tool calls whose error field disagrees with recorded status.",
+                max_score=len(calls),
             ),
             _finding_result(
                 "adjacent_repeated_failures",
                 repeated_failures,
                 "Adjacent failed calls to the same named tool.",
+                max_score=max(len(calls) - 1, 0),
             ),
         ]
     )
@@ -943,6 +724,7 @@ def timing_profile(
     """Describe wall-clock and node timing evidence without outlier labels."""
     limit = _validate_limit(evidence_limit)
     nodes = _analysis_nodes(session)
+    positions = _positions(nodes)
     intervals: list[tuple[datetime, datetime, SessionNodeResponse, Decimal]] = []
     invalid: list[dict[str, Any]] = []
     for node in nodes:
@@ -950,41 +732,33 @@ def timing_profile(
             continue
         duration = _duration(node.started_at, node.ended_at)
         if duration is None:
-            invalid.append({"index": node.index})
+            invalid.append({"index": positions[node.id]})
             continue
         intervals.append((node.started_at, node.ended_at, node, duration))
     slowest = [
-        {"duration_seconds": _format_decimal(duration), "index": node.index}
+        {"duration_seconds": format_decimal(duration), "index": positions[node.id]}
         for _, _, node, duration in heapq.nsmallest(
             limit,
             intervals,
-            key=lambda item: (-item[3], item[2].index, str(item[2].id)),
+            key=lambda item: (-item[3], positions[item[2].id], str(item[2].id)),
         )
     ]
 
-    overlaps: list[dict[str, Any]] = []
     overlap_total = 0
     active_heap: list[tuple[datetime, str]] = []
-    active: dict[str, SessionNodeResponse] = {}
+    active: set[str] = set()
     for started_at, ended_at, node, _ in sorted(
-        intervals, key=lambda item: (item[0], item[2].index, str(item[2].id))
+        intervals, key=lambda item: (item[0], positions[item[2].id], str(item[2].id))
     ):
         while active_heap and active_heap[0][0] <= started_at:
             _, node_id = heapq.heappop(active_heap)
-            active.pop(node_id, None)
+            active.discard(node_id)
         overlap_total += len(active)
-        if len(overlaps) < limit:
-            for other in sorted(
-                active.values(), key=lambda item: (item.index, str(item.id))
-            ):
-                if len(overlaps) == limit:
-                    break
-                overlaps.append({"indexes": [other.index, node.index]})
         node_id = str(node.id)
-        active[node_id] = node
+        active.add(node_id)
         heapq.heappush(active_heap, (ended_at, node_id))
     wall_clock = _duration(session.session.started_at, session.session.ended_at)
-    results = _base_results(session, {"evidence_limit": limit})
+    results: list[EvaluationResult] = []
     results.extend(
         [
             EvaluationResult(
@@ -992,16 +766,13 @@ def timing_profile(
                 value=_resource_value(wall_clock),
                 explanation="Valid recorded session wall-clock duration.",
             ),
-            _json_result(
+            _float_result(
                 "node_duration_coverage",
-                {
-                    "complete": len(intervals) + len(invalid),
-                    "total": len(nodes),
-                    "valid": len(intervals),
-                },
-                "Node records with both timing endpoints and valid intervals.",
+                len(intervals),
+                "Node records with both timing endpoints and a valid interval.",
+                max_score=len(nodes),
             ),
-            _json_result(
+            create_json_result(
                 "slowest_nodes",
                 {
                     "evidence": slowest,
@@ -1010,20 +781,17 @@ def timing_profile(
                 },
                 "Longest valid node intervals in descending duration order.",
             ),
-            _json_result(
+            _float_result(
                 "overlapping_intervals",
-                {
-                    "evidence": overlaps,
-                    "total": overlap_total,
-                    "truncated": overlap_total > len(overlaps),
-                },
+                overlap_total,
                 "Pairs of node intervals that overlap in recorded time.",
+                max_score=len(intervals) * (len(intervals) - 1) // 2,
             ),
             _finding_result(
                 "invalid_intervals",
                 invalid,
                 "Node intervals whose end precedes their start.",
-                limit=limit,
+                max_score=len(nodes),
             ),
         ]
     )
@@ -1043,9 +811,7 @@ def _sum_cost(nodes: list[SessionNodeResponse]) -> tuple[Decimal | None, bool]:
     )
     if not complete:
         return None, False
-    return _sum_decimals(
-        [node.cost for node in relevant if node.cost is not None]
-    ), True
+    return sum_decimals([node.cost for node in relevant if node.cost is not None]), True
 
 
 def _sum_tokens(nodes: list[SessionNodeResponse]) -> tuple[int | None, bool]:
@@ -1090,15 +856,11 @@ def _budget_result(
         passed = True
     else:
         passed = None
-    return _json_result(
+    return _float_result(
         name,
-        {
-            "ceiling": _format_decimal(ceiling),
-            "observed": {
-                key: _resource_value(value) for key, value in observations.items()
-            },
-        },
+        max(available, default=Decimal(0)),
         explanation,
+        max_score=ceiling,
         passed=passed,
     )
 
@@ -1128,12 +890,7 @@ def resource_budget(
             raise ValueError(f"{name} must be an integer")
     if all(value is None for value in ceilings.values()):
         raise ValueError("at least one resource ceiling is required")
-    config = {
-        name: _format_decimal(value)
-        for name, value in ceilings.items()
-        if value is not None
-    }
-    results = _base_results(session, config)
+    results: list[EvaluationResult] = []
     terminal = _is_terminal(session)
     nodes = _analysis_nodes(session)
     tool_count = sum(node.node_type is NodeType.TOOL_CALL for node in nodes)
@@ -1253,8 +1010,9 @@ def tool_policy(
     required_tools: list[str] | None = None,
     forbidden_tools: list[str] | None = None,
     max_calls_per_tool: dict[str, int] | None = None,
+    numeric_rules: list[dict[str, Any]] | None = None,
 ) -> list[EvaluationResult]:
-    """Apply exact case-sensitive rules to recorded tool names."""
+    """Apply exact tool-name, call-count, and numeric payload policies."""
     required = _validate_string_list(required_tools, "required_tools")
     forbidden = _validate_string_list(forbidden_tools, "forbidden_tools")
     if (
@@ -1277,19 +1035,15 @@ def tool_policy(
             max_calls_per_tool.get(name) == 0 for name in required
         ):
             raise ValueError("a required tool cannot have a maximum of zero calls")
-    if required is None and forbidden is None and max_calls_per_tool is None:
+    if (
+        required is None
+        and forbidden is None
+        and max_calls_per_tool is None
+        and numeric_rules is None
+    ):
         raise ValueError("at least one tool policy rule is required")
     maximums = dict(sorted((max_calls_per_tool or {}).items()))
-    config = {
-        key: value
-        for key, value in {
-            "forbidden_tools": forbidden,
-            "max_calls_per_tool": maximums or None,
-            "required_tools": required,
-        }.items()
-        if value is not None
-    }
-    results = _base_results(session, config)
+    results: list[EvaluationResult] = []
     calls = _tool_calls(session)
     known, name_coverage = _get_tool_name_coverage(calls)
     complete = _is_terminal(session) and len(known) == len(calls)
@@ -1298,10 +1052,11 @@ def tool_policy(
     if required is not None:
         missing = [name for name in required if counts[name] == 0]
         results.append(
-            _json_result(
+            _float_result(
                 "required_tools",
-                {"missing": missing, "required": required},
-                "Required exact tool names.",
+                len(missing),
+                "Missing required exact tool names.",
+                max_score=len(required),
                 passed=(not missing) if complete else None,
             )
         )
@@ -1309,10 +1064,11 @@ def tool_policy(
         violations = [name for name in forbidden if counts[name] > 0]
         passed = False if violations else True if complete else None
         results.append(
-            _json_result(
+            _float_result(
                 "forbidden_tools",
-                {"forbidden": forbidden, "violations": violations},
-                "Forbidden exact tool names.",
+                len(violations),
+                "Forbidden exact tool names observed.",
+                max_score=len(forbidden),
                 passed=passed,
             )
         )
@@ -1324,18 +1080,21 @@ def tool_policy(
         ]
         passed = False if violations else True if complete else None
         results.append(
-            _json_result(
+            _float_result(
                 "per_tool_maximums",
-                {"maximums": maximums, "violations": violations},
-                "Maximum recorded calls per exact tool name.",
+                len(violations),
+                "Per-tool call maximum violations.",
+                max_score=len(maximums),
                 passed=passed,
             )
         )
+    if numeric_rules is not None:
+        results.extend(evaluate_numeric_rules(session, numeric_rules))
     return results
 
 
 def _llm_calls(session: SessionView) -> list[SessionNodeResponse]:
-    """Project LLM calls in stable index and id order."""
+    """Project LLM calls in session order."""
     return [
         node for node in _analysis_nodes(session) if node.node_type is NodeType.LLM_CALL
     ]
@@ -1346,83 +1105,83 @@ def _get_tool_name_coverage(
 ) -> tuple[list[str], EvaluationResult]:
     """Return known tool names and their coverage result."""
     known = [call.tool_name for call in calls if call.tool_name is not None]
-    return known, _json_result(
+    return known, _float_result(
         "tool_name_coverage",
-        {
-            "complete": len(known),
-            "total": len(calls),
-            "unknown_indexes": [call.index for call in calls if call.tool_name is None],
-        },
+        len(known),
         "Tool calls with exact recorded names.",
+        max_score=len(calls),
     )
 
 
 def llm_call_signals(session: SessionView) -> list[EvaluationResult]:
     """Describe exact LLM call repetition, failures, and metadata coverage."""
     calls = _llm_calls(session)
+    positions = _positions(_analysis_nodes(session))
     failed = [
-        {"index": node.index} for node in calls if node.status is NodeStatus.FAILED
+        {"index": positions[node.id]}
+        for node in calls
+        if node.status is NodeStatus.FAILED
     ]
     empty = [
-        {"index": node.index}
+        {"index": positions[node.id]}
         for node in calls
         if node.outputs is None or _is_empty(node.outputs)
     ]
     repeated: list[dict[str, Any]] = []
     previous: tuple[SessionNodeResponse, Any, bool] | None = None
     for call in calls:
-        normalized, complete = _normalize_observed(call.inputs)
+        normalized, complete = normalize_observed(call.inputs)
         if (
             previous is not None
             and previous[2]
             and complete
-            and _canonical_json(previous[1]) == _canonical_json(normalized)
+            and serialize_json(previous[1]) == serialize_json(normalized)
         ):
-            repeated.append({"indexes": [previous[0].index, call.index]})
+            repeated.append(
+                {"indexes": [positions[previous[0].id], positions[call.id]]}
+            )
         previous = call, normalized, complete and call.inputs is not None
-    mismatches = [
-        {"index": node.index, "requested": node.requested_model, "served": node.model}
-        for node in calls
-        if node.requested_model is not None
-        and node.model is not None
-        and node.requested_model != node.model
-    ]
-    results = _base_results(session, {})
+    mismatches = find_model_name_differences(calls, positions)
+    results: list[EvaluationResult] = []
     results.extend(
         [
-            _finding_result("failed_calls", failed, "LLM calls recorded as failed."),
             _finding_result(
-                "empty_results", empty, "LLM calls with null or empty recorded output."
+                "failed_calls",
+                failed,
+                "LLM calls recorded as failed.",
+                max_score=len(calls),
+            ),
+            _finding_result(
+                "empty_results",
+                empty,
+                "LLM calls with null or empty recorded output.",
+                max_score=len(calls),
             ),
             _finding_result(
                 "adjacent_identical_inputs",
                 repeated,
                 "Adjacent LLM calls with exact canonical inputs.",
+                max_score=max(len(calls) - 1, 0),
             ),
-            _finding_result(
+            _float_result(
                 "requested_model_mismatches",
-                mismatches,
-                "Calls whose requested and served model names differ.",
+                len(mismatches),
+                describe_model_name_differences(mismatches),
+                max_score=len(calls),
             ),
-            _json_result(
+            _float_result(
                 "metadata_coverage",
-                {
-                    "complete_model": sum(node.model is not None for node in calls),
-                    "complete_provider": sum(
-                        node.model_provider is not None for node in calls
-                    ),
-                    "complete_requested_model": sum(
-                        node.requested_model is not None for node in calls
-                    ),
-                    "complete_tokens": sum(
-                        node.tokens is not None
-                        and node.tokens.input_tokens is not None
-                        and node.tokens.output_tokens is not None
-                        for node in calls
-                    ),
-                    "total": len(calls),
-                },
+                sum(node.model is not None for node in calls)
+                + sum(node.model_provider is not None for node in calls)
+                + sum(node.requested_model is not None for node in calls)
+                + sum(
+                    node.tokens is not None
+                    and node.tokens.input_tokens is not None
+                    and node.tokens.output_tokens is not None
+                    for node in calls
+                ),
                 "Coverage of LLM model, provider, and token metadata.",
+                max_score=4 * len(calls),
             ),
         ]
     )
@@ -1435,76 +1194,63 @@ def model_policy(
     allowed_providers: list[str] | None = None,
     require_requested_model_match: bool = False,
 ) -> list[EvaluationResult]:
-    """Apply exact model and provider policies to recorded LLM calls."""
+    """Apply exact allowlists and verified requested/served model equivalence."""
     models = _validate_string_list(allowed_models, "allowed_models")
     providers = _validate_string_list(allowed_providers, "allowed_providers")
     if not isinstance(require_requested_model_match, bool):
         raise ValueError("require_requested_model_match must be a boolean")
     if models is None and providers is None and not require_requested_model_match:
         raise ValueError("at least one model policy rule is required")
-    config: dict[str, Any] = {
-        "require_requested_model_match": require_requested_model_match
-    }
-    if models is not None:
-        config["allowed_models"] = models
-    if providers is not None:
-        config["allowed_providers"] = providers
-    results = _base_results(session, config)
+    results: list[EvaluationResult] = []
     calls = _llm_calls(session)
+    positions = _positions(_analysis_nodes(session))
     terminal = _is_terminal(session)
     can_pass = terminal and bool(calls)
     if models is not None:
         violations = [
-            {"index": node.index, "model": node.model}
+            {"index": positions[node.id], "model": node.model}
             for node in calls
             if node.model is not None and node.model not in models
         ]
         complete = can_pass and all(node.model is not None for node in calls)
         results.append(
-            _json_result(
+            _float_result(
                 "allowed_models",
-                {"allowed": models, "violations": violations},
-                "Allowed exact served model names.",
+                len(violations),
+                "Calls outside the allowed exact served model names.",
+                max_score=len(calls),
                 passed=False if violations else True if complete else None,
             )
         )
     if providers is not None:
         violations = [
-            {"index": node.index, "provider": node.model_provider}
+            {"index": positions[node.id], "provider": node.model_provider}
             for node in calls
             if node.model_provider is not None and node.model_provider not in providers
         ]
         complete = can_pass and all(node.model_provider is not None for node in calls)
         results.append(
-            _json_result(
+            _float_result(
                 "allowed_providers",
-                {"allowed": providers, "violations": violations},
-                "Allowed exact provider names.",
+                len(violations),
+                "Calls outside the allowed exact provider names.",
+                max_score=len(calls),
                 passed=False if violations else True if complete else None,
             )
         )
     if require_requested_model_match:
-        mismatches = [
-            {
-                "index": node.index,
-                "requested": node.requested_model,
-                "served": node.model,
-            }
-            for node in calls
-            if node.requested_model is not None
-            and node.model is not None
-            and node.requested_model != node.model
-        ]
+        mismatches = find_model_name_differences(calls, positions)
         complete = can_pass and all(
             node.requested_model is not None and node.model is not None
             for node in calls
         )
         results.append(
-            _json_result(
+            _float_result(
                 "requested_model_match",
-                {"mismatches": mismatches},
-                "Exact equality of requested and served model names.",
-                passed=False if mismatches else True if complete else None,
+                len(mismatches),
+                describe_model_name_differences(mismatches),
+                max_score=len(calls),
+                passed=True if complete and not mismatches else None,
             )
         )
     return results
@@ -1533,7 +1279,7 @@ def workflow_conformance(
         raise ValueError("expected_tools must be a non-empty list of non-empty strings")
     if mode not in _WORKFLOW_MODES:
         raise ValueError(f"mode must be one of {sorted(_WORKFLOW_MODES)}")
-    results = _base_results(session, {"expected_tools": expected_tools, "mode": mode})
+    results: list[EvaluationResult] = []
     calls = _tool_calls(session)
     observed, name_coverage = _get_tool_name_coverage(calls)
     matched = False
@@ -1558,10 +1304,11 @@ def workflow_conformance(
     results.extend(
         [
             name_coverage,
-            _json_result(
+            _float_result(
                 "workflow_match",
-                {"expected": expected_tools, "mode": mode, "observed": observed},
+                int(matched),
                 "Exact recorded tool sequence comparison under the selected mode.",
+                max_score=1,
                 passed=passed,
             ),
         ]

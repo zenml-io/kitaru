@@ -6,6 +6,7 @@ import { createKitaruToolLoopAgent } from "../src/index.js";
 import {
   AGENT_ID,
   FakeClient,
+  reasoningResponse,
   replayEnvironment,
   replaySpec,
   textResponse,
@@ -80,6 +81,86 @@ describe("createKitaruToolLoopAgent", () => {
       { temperature: 0.2 },
       { temperature: 0.7 },
     ]);
+  });
+
+  it("selects the recorded reasoning text when a step reasons", async () => {
+    const client = new FakeClient();
+    const agent = createKitaruToolLoopAgent(
+      {
+        model: new MockLanguageModelV4({
+          doGenerate: reasoningResponse(),
+        }),
+      },
+      { agentId: AGENT_ID, client, environment: {} },
+    );
+
+    await agent.generate({ prompt: "Help" });
+
+    const modelNodes = client.nodeBatches.flatMap((batch) =>
+      batch.nodes.filter((node) => node.node_type === "llm_call"),
+    );
+    expect(modelNodes.map((node) => node.reasoning_selectors)).toEqual([
+      ["/reasoning_text"],
+    ]);
+  });
+
+  it("selects no reasoning text when a step does not reason", async () => {
+    const client = new FakeClient();
+    const agent = createKitaruToolLoopAgent(
+      {
+        model: new MockLanguageModelV4({ doGenerate: textResponse("done") }),
+      },
+      { agentId: AGENT_ID, client, environment: {} },
+    );
+
+    await agent.generate({ prompt: "Help" });
+
+    const modelNodes = client.nodeBatches.flatMap((batch) =>
+      batch.nodes.filter((node) => node.node_type === "llm_call"),
+    );
+    expect(modelNodes.map((node) => node.reasoning_selectors)).toEqual([[]]);
+  });
+
+  it("selects the joined reply text of a step that replies", async () => {
+    const client = new FakeClient();
+    const reply = textResponse("Looking it up. ");
+    const agent = createKitaruToolLoopAgent(
+      {
+        model: new MockLanguageModelV4({
+          doGenerate: [
+            toolResponse([{ id: "call-1", name: "work" }]),
+            {
+              ...reply,
+              content: [...reply.content, { text: "Done.", type: "text" }],
+            },
+          ],
+        }),
+        tools: {
+          work: tool({
+            execute: async () => "done",
+            inputSchema: jsonSchema<Record<never, never>>({
+              additionalProperties: false,
+              properties: {},
+              type: "object",
+            }),
+          }),
+        },
+      },
+      { agentId: AGENT_ID, client, environment: {} },
+    );
+
+    await agent.generate({ prompt: "Work" });
+
+    const modelNodes = client.nodeBatches.flatMap((batch) =>
+      batch.nodes.filter((node) => node.node_type === "llm_call"),
+    );
+    expect(modelNodes.map((node) => node.output_text_selector)).toEqual([
+      null,
+      "/text",
+    ]);
+    expect(modelNodes[1]?.outputs).toMatchObject({
+      text: "Looking it up. Done.",
+    });
   });
 
   it("records caller model settings without applying replay bounds", async () => {

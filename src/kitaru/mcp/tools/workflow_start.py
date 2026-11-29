@@ -1,13 +1,15 @@
 #  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
-"""Evaluation and experiment-run workflow starts."""
+"""Evaluation, analysis, and experiment-run workflow starts."""
 
+from kitaru.api_models.v1.analysis import AnalysisCreateRequest
 from kitaru.api_models.v1.evaluation import EvaluationBatchCreateRequest
 from kitaru.api_models.v1.experiment_run import ExperimentRunCreateRequest
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.workflows import (
+    AnalysisStart,
     EvaluationStart,
     WorkflowStartRequest,
 )
@@ -24,7 +26,8 @@ async def handle_workflow_start(
             EvaluationBatchCreateRequest(
                 input_session_ids=request.session_ids,
                 evaluators=resolved.configs,
-            )
+            ),
+            idempotency_key=request.idempotency_key,
         )
         return {
             "operation": "evaluation",
@@ -41,12 +44,16 @@ async def handle_workflow_start(
             ],
             "result": job.model_dump(mode="json"),
         }
+    if isinstance(request, AnalysisStart):
+        return await _start_analysis(state, request)
     dto = ExperimentRunCreateRequest(
         cohort_version_id=request.cohort_version_id,
         agent_version_id=request.agent_version_id,
-        evaluate_baselines=request.evaluate_baselines,
+        baseline_evaluation_mode=request.baseline_evaluation_mode,
     )
-    run = await state.client.experiments.start_run(request.experiment_id, dto)
+    run = await state.client.experiments.start_run(
+        request.experiment_id, dto, idempotency_key=request.idempotency_key
+    )
     if (
         run.experiment_id != request.experiment_id
         or run.cohort_version_id != request.cohort_version_id
@@ -60,6 +67,30 @@ async def handle_workflow_start(
         "experiment_id": str(request.experiment_id),
         "cohort_version_id": str(request.cohort_version_id),
         "agent_version_id": str(request.agent_version_id),
-        "evaluate_baselines": request.evaluate_baselines,
+        "baseline_evaluation_mode": request.baseline_evaluation_mode,
         "result": run.model_dump(mode="json"),
+    }
+
+
+async def _start_analysis(state: MCPServerState, request: AnalysisStart) -> object:
+    """Queue one analysis job and echo the requested filter."""
+    job = await state.client.analyses.create(
+        AnalysisCreateRequest(
+            agent_id=request.agent_id,
+            analyzers=request.analyzers,
+            filter=request.filter,
+        ),
+        idempotency_key=request.idempotency_key,
+    )
+    return {
+        "operation": "analysis",
+        "agent_id": str(request.agent_id),
+        "filter": None
+        if request.filter is None
+        else request.filter.model_dump(mode="json", by_alias=True, exclude_unset=True),
+        "analyzers": [
+            config.model_dump(mode="json", exclude_unset=True)
+            for config in request.analyzers
+        ],
+        "result": job.model_dump(mode="json"),
     }

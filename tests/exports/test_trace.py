@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
     SessionOrigin,
-    SessionResponse,
     SessionStatus,
 )
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
@@ -22,7 +22,7 @@ from kitaru.exports.trace import TraceFormat, convert_trace, redact_secret_value
 def _context() -> SessionWithNodesResponse:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     return SessionWithNodesResponse(
-        session=SessionResponse(
+        session=SessionDetailResponse(
             id=uuid.UUID(int=1),
             owner_id=uuid.UUID(int=2),
             agent_id=uuid.UUID(int=3),
@@ -174,21 +174,12 @@ def _kitaru_trace(
     source_id = uuid.UUID(int=99)
     error = "agent failed" if status == SessionStatus.FAILED else None
     nodes = []
-    for node in view.nodes:
+    for index, node in enumerate(view.nodes):
         nodes.append(
             node.model_copy(
                 update={
-                    "id": uuid.uuid5(source_id, f"export-trace-node:{node.index}"),
+                    "id": uuid.uuid5(source_id, f"export-trace-node:{index}"),
                     "session_id": source_id,
-                    "parent_id": uuid.uuid5(
-                        source_id, f"export-trace-node:{node.parent_index}"
-                    )
-                    if node.parent_index is not None
-                    else None,
-                    "secondary_parent_ids": [
-                        uuid.uuid5(source_id, f"export-trace-node:{parent}")
-                        for parent in node.secondary_parent_indexes
-                    ],
                 }
             ).model_dump(mode="json")
         )
@@ -284,9 +275,17 @@ def test_convert_atif_keeps_parallel_tool_calls_as_siblings_and_joins() -> None:
 
     view = convert_trace(trace, format="atif", context=_context())
 
-    assert [node.parent_index for node in view.nodes] == [None, 0, 1, 1, 2]
-    assert view.nodes[4].secondary_parent_indexes == [3]
-    assert view.nodes[4].secondary_parent_ids == [view.nodes[3].id]
+    ids = [node.external_id for node in view.nodes]
+    assert [node.parent_external_id for node in view.nodes] == [
+        None,
+        ids[0],
+        ids[1],
+        ids[1],
+        ids[2],
+    ]
+    [link] = view.nodes[4].links
+    assert link.external_id == view.nodes[3].external_id
+    assert link.kind == "source_parent"
 
 
 def test_convert_atif_prefers_declared_final_usage_and_cost() -> None:
@@ -342,7 +341,7 @@ def test_convert_verifiers_preserves_linear_message_trace() -> None:
     assert view.session.outputs == "The answer is 42."
     assert view.session.llm_call_count == 2
     assert view.session.tool_call_count == 1
-    assert [node.index for node in view.nodes] == [0, 1, 2, 3]
+    assert len({node.external_id for node in view.nodes}) == 4
     assert view.nodes[1].outputs["tool_calls"][0]["arguments"] == '{"a":6,"b":7}'
     assert view.nodes[1].inputs == {
         "messages": [{"role": "user", "content": "Calculate 6 * 7"}]
@@ -491,7 +490,14 @@ def test_convert_verifiers_preserves_branches_without_linearizing() -> None:
 
     view = convert_trace(trace, format="verifiers-v1", context=_context())
 
-    assert [node.parent_index for node in view.nodes] == [None, 0, 0, 1, 3]
+    ids = [node.external_id for node in view.nodes]
+    assert [node.parent_external_id for node in view.nodes] == [
+        None,
+        ids[0],
+        ids[0],
+        ids[1],
+        ids[3],
+    ]
     assert view.nodes[4].inputs == {
         "messages": [
             {"role": "user", "content": "Calculate 6 * 7"},
@@ -585,9 +591,10 @@ def test_convert_full_session_preserves_secondary_ancestry() -> None:
 
     view = convert_trace(emitted, format="kitaru", context=_context())
 
-    assert view.nodes[4].parent_index == 2
-    assert view.nodes[4].secondary_parent_indexes == [3]
-    assert view.nodes[4].secondary_parent_ids == [view.nodes[3].id]
+    assert view.nodes[4].parent_external_id == view.nodes[2].external_id
+    [link] = view.nodes[4].links
+    assert link.external_id == view.nodes[3].external_id
+    assert link.kind == "source_parent"
 
 
 @pytest.mark.parametrize(
@@ -622,15 +629,31 @@ def test_convert_kitaru_rejects_nonterminal_session() -> None:
 @pytest.mark.parametrize(
     ("mutate", "code"),
     [
-        (lambda nodes: nodes[1].update(parent_index="0"), "malformed_trace_parent"),
-        (lambda nodes: nodes[2].update(parent_index=99), "trace_parent_out_of_range"),
-        (lambda nodes: nodes[2].update(parent_index=3), "forward_trace_parent"),
         (
-            lambda nodes: nodes[3].update(parent_index=1, secondary_parent_indexes=[1]),
+            lambda nodes: nodes[1].update(parent_external_id=nodes[1]["external_id"]),
+            "malformed_trace_parent",
+        ),
+        (
+            lambda nodes: nodes[2].update(parent_external_id="missing"),
+            "missing_trace_parent",
+        ),
+        (
+            lambda nodes: nodes[0].update(parent_external_id=nodes[1]["external_id"]),
+            "malformed_trace_parent",
+        ),
+        (
+            lambda nodes: nodes[3].update(
+                links=[
+                    {
+                        "external_id": nodes[3]["parent_external_id"],
+                        "kind": "source_parent",
+                    }
+                ]
+            ),
             "duplicate_trace_parent",
         ),
         (
-            lambda nodes: nodes[1].update(index=10),
+            lambda nodes: nodes[1].update(external_id="renamed"),
             "missing_trace_parent",
         ),
     ],

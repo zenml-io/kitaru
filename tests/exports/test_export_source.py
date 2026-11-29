@@ -235,6 +235,7 @@ def test_inventory_source_rejects_mutation_during_open_read(
     def mutating_read(source: BinaryIO, *, max_bytes: int) -> bytes:
         content = original(source, max_bytes=max_bytes)
         source_file.write_text("after!\n")
+        os.utime(source_file, ns=(0, 0))
         return content
 
     monkeypatch.setattr(source_module, "_read_opened_file", mutating_read)

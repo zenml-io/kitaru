@@ -1,5 +1,6 @@
 """Target-neutral entrypoint vendored into generated evaluation projects."""
 
+import asyncio
 import json
 import os
 import sys
@@ -59,7 +60,9 @@ def _get_script_path(root: Path, value: object) -> Path | None:
     return candidate
 
 
-def _run(task: dict[str, Any], trace_path: Path, metadata_path: Path) -> dict[str, Any]:
+async def _run(
+    task: dict[str, Any], trace_path: Path, metadata_path: Path
+) -> dict[str, Any]:
     trace = _load_json(trace_path, max_bytes=_MAX_SESSION_BYTES)
     metadata = _load_json(metadata_path, max_bytes=_MAX_METADATA_BYTES)
     if not isinstance(trace, dict):
@@ -112,7 +115,7 @@ def _run(task: dict[str, Any], trace_path: Path, metadata_path: Path) -> dict[st
         context=context,
         secret_values=secrets,
     )
-    outcome = evaluate_session(loaded, selector, session, secret_values=secrets)
+    outcome = await evaluate_session(loaded, selector, session, secret_values=secrets)
     return {"ok": True, "reward": outcome.reward, "metrics": outcome.metrics}
 
 
@@ -142,7 +145,7 @@ def main() -> int:
                 for name in names
                 if isinstance(name, str) and name in os.environ
             ]
-        result = _run(task, trace_path, metadata_path)
+        result = asyncio.run(_run(task, trace_path, metadata_path))
     except ExportError as error:
         sanitizer = EphemeralSanitizer.for_runtime(secrets)
         _write_result(

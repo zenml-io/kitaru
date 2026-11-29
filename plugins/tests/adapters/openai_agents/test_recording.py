@@ -16,6 +16,8 @@
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock
@@ -23,7 +25,13 @@ from unittest.mock import AsyncMock
 import pytest
 from agents import (
     Agent,
+    AgentOutputSchemaBase,
+    Handoff,
+    Model,
     ModelResponse,
+    ModelSettings,
+    ModelTracing,
+    MultiProvider,
     RunConfig,
     RunContextWrapper,
     RunErrorDetails,
@@ -31,28 +39,40 @@ from agents import (
     RunItem,
     Runner,
     RunResult,
+    Tool,
     TResponseInputItem,
     Usage,
+    function_tool,
 )
 from agents.items import HandoffOutputItem, ToolCallItem, ToolCallOutputItem
 from openai.types.responses import (
     ResponseFunctionToolCall,
     ResponseOutputMessage,
     ResponseOutputText,
+    ResponseReasoningItem,
+)
+from openai.types.responses.response_prompt_param import ResponsePromptParam
+from openai.types.responses.response_reasoning_item import Summary
+from openai.types.responses.response_usage import (
+    InputTokensDetails,
+    OutputTokensDetails,
 )
 
 import kitaru_openai_agents.recording as recording_module
-from kitaru.api_models.v1.session import SessionStatus
+from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.client import KitaruAPIClient
 from kitaru_openai_agents import KitaruRunner
 from kitaru_openai_agents.recording import (
+    ROOT_EXTERNAL_ID,
     KitaruRecordingError,
     RunRecorder,
     UnsupportedInterruptionError,
     finalize_failure,
 )
+
+from .conftest import DeterministicModel
 
 
 class _FakeSessions:
@@ -158,19 +178,19 @@ async def test_records_complete_session_and_model_node(
     deterministic_agent: Agent[None],
 ) -> None:
     result = await KitaruRunner(agent_id=uuid.uuid4()).run(
-        deterministic_agent,
-        "hello",
-        run_config=RunConfig(tracing_disabled=True),
+        deterministic_agent, "hello", run_config=RunConfig(tracing_disabled=True)
     )
     client = _FakeClient.instances[0]
     nodes = _nodes(client)
 
     assert result.final_output == "deterministic result"
-    assert [node.index for node in nodes] == [0, 1, 0]
+    assert len(nodes) == 3
+    assert nodes[0].external_id == ROOT_EXTERNAL_ID
+    assert nodes[2].external_id == ROOT_EXTERNAL_ID
     assert nodes[0].node_type is NodeType.SPAN
     assert nodes[0].status is NodeStatus.IN_PROGRESS
     assert nodes[1].node_type is NodeType.LLM_CALL
-    assert nodes[1].parent_index == 0
+    assert nodes[1].parent_external_id == ROOT_EXTERNAL_ID
     assert nodes[1].status is NodeStatus.COMPLETED
     assert nodes[2].node_type is NodeType.SPAN
     assert nodes[2].status is NodeStatus.COMPLETED
@@ -344,7 +364,10 @@ async def test_concurrent_runs_on_one_agent_keep_sessions_isolated(
     assert len(_FakeClient.instances) == 2
     assert len({client.session_id for client in _FakeClient.instances}) == 2
     for client in _FakeClient.instances:
-        assert [node.index for node in _nodes(client)] == [0, 1, 0]
+        nodes = _nodes(client)
+        assert len(nodes) == 3
+        assert nodes[0].external_id == ROOT_EXTERNAL_ID
+        assert nodes[2].external_id == ROOT_EXTERNAL_ID
         assert client.closed
 
 
@@ -490,9 +513,9 @@ async def test_flush_restores_all_nodes_after_a_batch_failure(
         await recorder._append_node(
             node_type=NodeType.SPAN,
             name=f"observation-{index}",
-            parent_index=0,
+            parent_external_id=ROOT_EXTERNAL_ID,
             external_id=None,
-            started_at=None,
+            started_at=datetime.now(UTC),
             ended_at=None,
             inputs=None,
             outputs=None,
@@ -512,7 +535,11 @@ async def test_flush_restores_all_nodes_after_a_batch_failure(
     with pytest.raises(OSError, match="batch failed"):
         await recorder.flush()
 
-    assert [node.index for node in recorder.buffer] == [1, 2, 3]
+    assert [node.name for node in recorder.buffer] == [
+        "observation-0",
+        "observation-1",
+        "observation-2",
+    ]
     monkeypatch.setattr(client.sessions, "ingest_nodes", ingest_nodes)
     await recorder.flush()
     assert recorder.buffer == []
@@ -679,17 +706,106 @@ async def test_reconciles_tools_hosted_calls_and_handoffs_by_public_ids() -> Non
     ]
     tool = nodes[2]
     assert tool.external_id == "call-1"
+    assert tool.inputs == {"city": "Paris"}
     assert tool.outputs == {"forecast": "sunny"}
     assert nodes[3].external_id == "hosted-1"
     assert nodes[4].subagent_id == "target"
-    assert nodes[1].parent_index == 0
-    assert nodes[2].parent_index == 1
-    assert nodes[3].parent_index == 0
-    assert nodes[4].parent_index == 0
+    assert nodes[1].parent_external_id == ROOT_EXTERNAL_ID
+    assert nodes[2].parent_external_id == nodes[1].external_id
+    assert nodes[3].parent_external_id == ROOT_EXTERNAL_ID
+    assert nodes[4].parent_external_id == ROOT_EXTERNAL_ID
     assert nodes[5].status is NodeStatus.COMPLETED
     for node in nodes[1:5]:
-        assert node.started_at is None
+        assert node.started_at == recorder.started_at
         assert node.ended_at is None
+
+
+def test_records_user_fields_named_like_capture_metadata() -> None:
+    agent = Agent(name="source")
+    inputs, attributes = recording_module._capture_tool_input(
+        ToolCallItem(
+            agent=agent,
+            raw_item=ResponseFunctionToolCall(
+                arguments=(
+                    '{"_kitaru_truncated":false,'
+                    '"_kitaru_unsupported_type":"application_value",'
+                    '"value":1}'
+                ),
+                call_id="call-1",
+                name="lookup",
+                type="function_call",
+                id="item-1",
+                status="completed",
+            ),
+        )
+    )
+
+    assert inputs == {
+        "_kitaru_truncated": False,
+        "_kitaru_unsupported_type": "application_value",
+        "value": 1,
+    }
+    assert attributes == {}
+
+
+def test_lone_surrogate_tool_argument_is_recorded_as_capture_loss() -> None:
+    agent = Agent(name="source")
+    inputs, attributes = recording_module._capture_tool_input(
+        ToolCallItem(
+            agent=agent,
+            raw_item=ResponseFunctionToolCall(
+                arguments=r'{"value":"\ud800"}',
+                call_id="call-1",
+                name="lookup",
+                type="function_call",
+                id="item-1",
+                status="completed",
+            ),
+        )
+    )
+
+    assert inputs is None
+    assert attributes == {"kitaru.tool_arguments": "capture_loss"}
+
+
+def test_overflowed_tool_argument_is_recorded_as_capture_loss() -> None:
+    agent = Agent(name="source")
+    inputs, attributes = recording_module._capture_tool_input(
+        ToolCallItem(
+            agent=agent,
+            raw_item=ResponseFunctionToolCall(
+                arguments='{"value":1e400}',
+                call_id="call-1",
+                name="lookup",
+                type="function_call",
+                id="item-1",
+                status="completed",
+            ),
+        )
+    )
+
+    assert inputs is None
+    assert attributes == {"kitaru.tool_arguments": "capture_loss"}
+
+
+def test_deeply_nested_tool_argument_is_recorded_as_capture_loss() -> None:
+    agent = Agent(name="source")
+    inputs, attributes = recording_module._capture_tool_input(
+        ToolCallItem(
+            agent=agent,
+            raw_item=ResponseFunctionToolCall(
+                arguments="[" * 5000 + "0" + "]" * 5000,
+                call_id="call-1",
+                name="lookup",
+                type="function_call",
+                id="item-1",
+                status="completed",
+            ),
+        )
+    )
+
+    assert inputs is None
+    assert attributes == {"kitaru.tool_arguments": "capture_loss"}
 
 
 async def test_same_name_tool_calls_match_outputs_and_parents_by_call_id() -> None:
@@ -756,12 +872,19 @@ async def test_same_name_tool_calls_match_outputs_and_parents_by_call_id() -> No
     tool_nodes = [node for node in nodes if node.node_type is NodeType.TOOL_CALL]
 
     assert [
-        (node.external_id, node.outputs, node.parent_index) for node in tool_nodes
+        (node.external_id, node.outputs, node.parent_external_id) for node in tool_nodes
     ] == [
-        ("call-1", "first", 1),
-        ("call-2", "second", 2),
+        ("call-1", "first", "response-1"),
+        ("call-2", "second", "response-2"),
     ]
-    assert all(node.started_at is None for node in tool_nodes)
+    model_starts = {
+        node.external_id: node.started_at
+        for node in nodes
+        if node.node_type is NodeType.LLM_CALL
+    }
+    assert [node.started_at for node in tool_nodes] == [
+        model_starts[node.parent_external_id] for node in tool_nodes
+    ]
     assert all(node.ended_at is None for node in tool_nodes)
 
 
@@ -855,3 +978,169 @@ async def test_composed_hooks_forward_caller_events_once(
     )
 
     assert events == ["llm:start", "llm:end"]
+
+
+class _ScriptedOpenAIModel(DeterministicModel):
+    """Answer like a reasoning OpenAI model: think, call a tool, then reply."""
+
+    def __init__(self, *, call_tool: bool = True) -> None:
+        super().__init__()
+        self.call_tool = call_tool
+        self.calls = 0
+
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> ModelResponse:
+        self.calls += 1
+        reasoning = ResponseReasoningItem(
+            id=f"reasoning-{self.calls}",
+            type="reasoning",
+            summary=[Summary(text=f"thought {self.calls}", type="summary_text")],
+        )
+        answer: Any = (
+            ResponseFunctionToolCall(
+                arguments='{"order_id": "ORD-1007"}',
+                call_id="call-1",
+                name="lookup_order",
+                type="function_call",
+                id="item-1",
+                status="completed",
+            )
+            if self.call_tool and self.calls == 1
+            else ResponseOutputMessage(
+                id="message-2",
+                content=[
+                    ResponseOutputText(
+                        annotations=[], text="Shipped.", type="output_text", logprobs=[]
+                    )
+                ],
+                role="assistant",
+                status="completed",
+                type="message",
+            )
+        )
+        return ModelResponse(
+            output=[reasoning, answer],
+            usage=Usage(
+                requests=1,
+                input_tokens=1000,
+                output_tokens=500,
+                total_tokens=1500,
+                input_tokens_details=InputTokensDetails(
+                    cached_tokens=200, cache_write_tokens=0
+                ),
+                output_tokens_details=OutputTokensDetails(reasoning_tokens=300),
+            ),
+            response_id=f"response-{self.calls}",
+        )
+
+
+async def test_string_model_calls_record_model_usage_cost_and_reasoning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scripted = _ScriptedOpenAIModel()
+    requested: list[str | None] = []
+
+    def get_model(self: MultiProvider, model_name: str | None) -> Model:
+        requested.append(model_name)
+        return scripted
+
+    # Keep the stock provider object so the adapter sees an ordinary
+    # OpenAI-routed run; only the network-facing model is scripted.
+    monkeypatch.setattr(MultiProvider, "get_model", get_model)
+
+    @function_tool
+    def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return f"{order_id} shipped"
+
+    agent = Agent[None](name="support", model="gpt-5-nano", tools=[lookup_order])
+    result = await KitaruRunner(agent_id=uuid.uuid4()).run(
+        agent, "Where is ORD-1007?", run_config=RunConfig(tracing_disabled=True)
+    )
+    nodes = _nodes(_FakeClient.instances[0])
+    model_nodes = [node for node in nodes if node.node_type is NodeType.LLM_CALL]
+
+    assert result.final_output == "Shipped."
+    assert requested == ["gpt-5-nano", "gpt-5-nano"]
+    assert len(model_nodes) == 2
+    for position, node in enumerate(model_nodes, start=1):
+        assert node.requested_model == "gpt-5-nano"
+        assert node.model == "gpt-5-nano"
+        assert node.model_provider == "openai"
+        assert node.tokens == TokenUsage(
+            input_tokens=1000,
+            output_tokens=500,
+            cached_input_tokens=200,
+            cache_write_input_tokens=0,
+            reasoning_tokens=300,
+        )
+        # 800 uncached and 200 cached input tokens plus 500 output tokens at
+        # gpt-5-nano's $0.05 / $0.005 / $0.40 per million token prices.
+        assert node.cost == Decimal("0.000241")
+        assert node.attributes == {
+            "cost": {"status": "estimated", "source": "genai-prices"}
+        }
+        assert node.outputs[0] == {
+            "id": f"reasoning-{position}",
+            "type": "reasoning",
+            "summary": [f"thought {position}"],
+            "content": [],
+        }
+        assert node.reasoning_selectors == ["/0/summary/0"]
+    assert all(node.name != "unsupported_openai_item" for node in nodes)
+
+
+@pytest.mark.parametrize(
+    ("agent_model", "run_model", "expected"),
+    [
+        (None, "openai/gpt-5-mini", ("openai/gpt-5-mini", "gpt-5-mini", "openai")),
+        ("gpt-5-nano", "gpt-5-mini", ("gpt-5-mini", "gpt-5-mini", "openai")),
+        (
+            "litellm/anthropic/claude-haiku-4-5",
+            None,
+            (
+                "litellm/anthropic/claude-haiku-4-5",
+                None,
+                None,
+            ),
+        ),
+    ],
+)
+async def test_model_identity_follows_sdk_resolution_order(
+    monkeypatch: pytest.MonkeyPatch,
+    agent_model: str | None,
+    run_model: str | None,
+    expected: tuple[str | None, str | None, str | None],
+) -> None:
+    monkeypatch.setattr(
+        MultiProvider,
+        "get_model",
+        lambda self, name: _ScriptedOpenAIModel(call_tool=False),
+    )
+    agent = Agent[None](name="support", model=agent_model)
+
+    await KitaruRunner(agent_id=uuid.uuid4()).run(
+        agent, "hi", run_config=RunConfig(model=run_model, tracing_disabled=True)
+    )
+    node = next(
+        node
+        for node in _nodes(_FakeClient.instances[0])
+        if node.node_type is NodeType.LLM_CALL
+    )
+
+    assert (node.requested_model, node.model, node.model_provider) == expected
+    if expected[1] is None:
+        assert node.cost is None
+        assert node.attributes["cost"]["status"] == "unavailable"

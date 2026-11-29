@@ -14,22 +14,15 @@
 """Tests for session node use cases."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeReplayRepository,
-    FakeSessionNodeRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    create_session,
-)
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
+from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.server.application.models.auth import (
     AuthContext,
     GrantKind,
@@ -40,14 +33,29 @@ from kitaru.server.application.models.session_node import (
     SessionNodeFilter,
     SessionNodeUpsert,
 )
+from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services.session_node_service import (
     SessionNodeService,
 )
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.blob import BlobStorageBackend
+from kitaru.server.domain.payload import PayloadMediaType
 from kitaru.server.domain.session import SessionAccessDenied
-from kitaru.server.domain.session_node import SessionNodeParentNotFound
 from kitaru.server.domain.task import AgentTask
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeBlobDataStore,
+    FakeBlobRepository,
+    FakeImportRepository,
+    FakeReplayRepository,
+    FakeSessionNodeRepository,
+    FakeSessionRepository,
+    FakeTaskRepository,
+    build_payload_store,
+    create_session,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -71,27 +79,39 @@ def task_repository() -> FakeTaskRepository:
 
 
 @pytest.fixture
+def payload_store() -> PayloadStore:
+    """Provide a payload store backed by fresh fake blob storage."""
+    return build_payload_store().store
+
+
+@pytest.fixture
 def service(
     node_repository: FakeSessionNodeRepository,
     session_repository: FakeSessionRepository,
     task_repository: FakeTaskRepository,
+    payload_store: PayloadStore,
 ) -> SessionNodeService:
     """Provide a session node service backed by the fake repositories."""
     return SessionNodeService(
         repository=node_repository,
         session_repository=session_repository,
         task_repository=task_repository,
+        payload_store=payload_store,
     )
 
 
 @pytest.fixture
-def session_service(session_repository: FakeSessionRepository) -> SessionService:
+def session_service(
+    session_repository: FakeSessionRepository, payload_store: PayloadStore
+) -> SessionService:
     """Provide a session service sharing the fake session repository."""
     return SessionService(
         repository=session_repository,
         task_repository=FakeTaskRepository(),
         agent_version_repository=FakeAgentVersionRepository(FakeAgentRepository()),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=payload_store,
     )
 
 
@@ -108,9 +128,21 @@ async def session_id(session_repository: FakeSessionRepository) -> uuid.UUID:
     return session.id
 
 
-def _llm_node(index: int, **overrides: Any) -> SessionNodeUpsert:
+def _start(offset: int) -> datetime:
+    """Build a start time offset from a fixed base.
+
+    Args:
+        offset: Minutes past the base time.
+
+    Returns:
+        Start time.
+    """
+    return datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=offset)
+
+
+def _llm_node(external_id: str, **overrides: Any) -> SessionNodeUpsert:
     values: dict[str, Any] = {
-        "index": index,
+        "external_id": external_id,
         "node_type": NodeType.LLM_CALL,
         "name": "call",
         "status": NodeStatus.COMPLETED,
@@ -126,10 +158,14 @@ async def test_ingest_insert_assigns_ids_and_rollups(
 ) -> None:
     """Insert new nodes and roll up their cost, tokens, and call counts."""
     batch = [
-        _llm_node(0, cost=Decimal("1.50"), tokens=TokenUsage(input_tokens=10)),
+        _llm_node(
+            "n0",
+            cost=Decimal("1.50"),
+            tokens=TokenUsage(input_tokens=10, cache_write_input_tokens=4),
+        ),
         SessionNodeUpsert(
-            index=1,
-            parent_index=0,
+            external_id="n1",
+            parent_external_id="n0",
             node_type=NodeType.TOOL_CALL,
             name="search",
             status=NodeStatus.COMPLETED,
@@ -139,14 +175,14 @@ async def test_ingest_insert_assigns_ids_and_rollups(
     ]
     stored = await service.ingest_nodes(session_id, batch, actor=ACTOR)
 
-    assert stored[0].parent_id is None
-    assert stored[1].parent_id == stored[0].id
+    assert stored[1].parent_external_id == "n0"
     assert stored[1].cache_key is not None
 
-    session = await session_repository.get(session_id)
+    session = await session_repository.get(session_id, include_payloads=True)
     assert session.cost == Decimal("1.50")
     assert session.tokens is not None
     assert session.tokens.input_tokens == 10
+    assert session.tokens.cache_write_input_tokens == 4
     assert session.llm_call_count == 1
     assert session.tool_call_count == 1
 
@@ -157,7 +193,7 @@ async def test_ingest_cache_key_null_when_tool_name_missing(
     """Leave cache_key null on a tool call node without a tool name."""
     batch = [
         SessionNodeUpsert(
-            index=0,
+            external_id="n0",
             node_type=NodeType.TOOL_CALL,
             name="unknown-tool",
             status=NodeStatus.COMPLETED,
@@ -173,7 +209,7 @@ async def test_ingest_cache_key_null_when_inputs_missing(
     """Leave cache_key null on a tool call node without recorded inputs."""
     batch = [
         SessionNodeUpsert(
-            index=0,
+            external_id="n0",
             node_type=NodeType.TOOL_CALL,
             name="search",
             status=NodeStatus.COMPLETED,
@@ -184,63 +220,55 @@ async def test_ingest_cache_key_null_when_inputs_missing(
     assert stored[0].cache_key is None
 
 
-async def test_ingest_secondary_parents_resolve(
+async def test_ingest_keeps_an_unresolved_parent_external_id_unlinked(
     service: SessionNodeService, session_id: uuid.UUID
 ) -> None:
-    """Resolve secondary_parent_indexes into secondary_parent_ids."""
-    batch = [
-        _llm_node(0),
-        _llm_node(1),
-        SessionNodeUpsert(
-            index=2,
-            parent_index=0,
-            secondary_parent_indexes=[1],
-            node_type=NodeType.SUBAGENT_CALL,
-            name="merge",
-            status=NodeStatus.COMPLETED,
-        ),
-    ]
-    stored = await service.ingest_nodes(session_id, batch, actor=ACTOR)
-    assert stored[2].parent_id == stored[0].id
-    assert stored[2].secondary_parent_ids == [stored[1].id]
-
-
-async def test_ingest_parent_resolves_against_stored_row(
-    service: SessionNodeService, session_id: uuid.UUID
-) -> None:
-    """Resolve a parent_index against a row stored in an earlier batch."""
-    first = await service.ingest_nodes(session_id, [_llm_node(0)], actor=ACTOR)
-    second = await service.ingest_nodes(
-        session_id,
-        [
-            SessionNodeUpsert(
-                index=1,
-                parent_index=0,
-                node_type=NodeType.TOOL_CALL,
-                name="search",
-                status=NodeStatus.COMPLETED,
-            )
-        ],
-        actor=ACTOR,
-    )
-    assert second[0].parent_id == first[0].id
-
-
-async def test_ingest_unresolved_parent_index_raises(
-    service: SessionNodeService, session_id: uuid.UUID
-) -> None:
-    """Raise when a parent_index matches no stored or batched node."""
+    """Store a node whose parent external id matches nothing yet as a root."""
     batch = [
         SessionNodeUpsert(
-            index=1,
-            parent_index=0,
+            external_id="n1",
+            parent_external_id="n0",
             node_type=NodeType.TOOL_CALL,
             name="search",
             status=NodeStatus.COMPLETED,
         )
     ]
-    with pytest.raises(SessionNodeParentNotFound):
-        await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    stored = await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    assert stored[0].parent_external_id == "n0"
+
+
+async def test_list_nodes_orders_untimed_nodes_last(
+    service: SessionNodeService, session_id: uuid.UUID
+) -> None:
+    """Sort a node without a start time after every timed node."""
+    batch = [
+        _llm_node("untimed"),
+        _llm_node("n1", started_at=_start(1)),
+        _llm_node("n0", started_at=_start(0)),
+    ]
+    await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    nodes = await service.list_all_nodes(
+        session_id, include_payloads=False, actor=ACTOR
+    )
+    assert [node.external_id for node in nodes] == ["n0", "n1", "untimed"]
+
+
+async def test_ingest_replace_keeps_the_position_of_a_started_node(
+    service: SessionNodeService, session_id: uuid.UUID
+) -> None:
+    """Carry a resent start time into the replacement."""
+    created = await service.ingest_nodes(
+        session_id, [_llm_node("n0", started_at=_start(3))], actor=ACTOR
+    )
+    replaced = await service.ingest_nodes(
+        session_id, [_llm_node("n0", started_at=_start(3), name="renamed")], actor=ACTOR
+    )
+
+    assert replaced[0].id == created[0].id
+    assert replaced[0].started_at == _start(3)
 
 
 async def test_ingest_replace_clears_omitted_fields(
@@ -249,10 +277,10 @@ async def test_ingest_replace_clears_omitted_fields(
     """Replace a node whole, clearing fields the resent version omits."""
     created = await service.ingest_nodes(
         session_id,
-        [_llm_node(0, error="boom", requested_model="gpt", tool_name="unused")],
+        [_llm_node("n0", error="boom", requested_model="gpt", tool_name="unused")],
         actor=ACTOR,
     )
-    replaced = await service.ingest_nodes(session_id, [_llm_node(0)], actor=ACTOR)
+    replaced = await service.ingest_nodes(session_id, [_llm_node("n0")], actor=ACTOR)
     assert replaced[0].id == created[0].id
     assert replaced[0].error is None
     assert replaced[0].requested_model is None
@@ -262,10 +290,10 @@ async def test_ingest_replace_clears_omitted_fields(
 async def test_ingest_replace_preserves_id(
     service: SessionNodeService, session_id: uuid.UUID
 ) -> None:
-    """Preserve the row id when replacing an already-stored index."""
-    created = await service.ingest_nodes(session_id, [_llm_node(0)], actor=ACTOR)
+    """Preserve the row id when replacing an already-stored external id."""
+    created = await service.ingest_nodes(session_id, [_llm_node("n0")], actor=ACTOR)
     replaced = await service.ingest_nodes(
-        session_id, [_llm_node(0, name="renamed")], actor=ACTOR
+        session_id, [_llm_node("n0", name="renamed")], actor=ACTOR
     )
     assert replaced[0].id == created[0].id
     assert replaced[0].name == "renamed"
@@ -279,19 +307,88 @@ async def test_ingest_replace_updates_rollup_delta(
     """Correct the session rollup when a replace changes cost and tokens."""
     await service.ingest_nodes(
         session_id,
-        [_llm_node(0, cost=Decimal("1.00"), tokens=TokenUsage(input_tokens=10))],
+        [_llm_node("n0", cost=Decimal("1.00"), tokens=TokenUsage(input_tokens=10))],
         actor=ACTOR,
     )
     await service.ingest_nodes(
         session_id,
-        [_llm_node(0, cost=Decimal("4.00"), tokens=TokenUsage(input_tokens=30))],
+        [_llm_node("n0", cost=Decimal("4.00"), tokens=TokenUsage(input_tokens=30))],
         actor=ACTOR,
     )
-    session = await session_repository.get(session_id)
+    session = await session_repository.get(session_id, include_payloads=True)
     assert session.cost == Decimal("4.00")
     assert session.tokens is not None
     assert session.tokens.input_tokens == 30
     assert session.llm_call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("batch_costs", "expected_cost"),
+    [
+        (((None, None),), None),
+        ((("1.50", None),), None),
+        ((("1.50",), (None,)), None),
+        (((None,), ("1.50",)), None),
+        ((("0.00",),), Decimal("0.00")),
+    ],
+    ids=["all-unknown", "mixed", "known-then-unknown", "unknown-then-known", "zero"],
+)
+async def test_ingest_cost_requires_every_llm_call_to_be_priced(
+    service: SessionNodeService,
+    session_repository: FakeSessionRepository,
+    session_id: uuid.UUID,
+    batch_costs: tuple[tuple[str | None, ...], ...],
+    expected_cost: Decimal | None,
+) -> None:
+    """Keep unknown costs through separate batches and identical retries."""
+    for batch_index, costs in enumerate(batch_costs):
+        batch = [
+            _llm_node(
+                f"n{batch_index}-{index}",
+                cost=Decimal(cost) if cost is not None else None,
+            )
+            for index, cost in enumerate(costs)
+        ]
+        await service.ingest_nodes(session_id, batch, actor=ACTOR)
+        await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    session = await session_repository.get(session_id, include_payloads=True)
+    assert session.cost == expected_cost
+
+
+async def test_ingest_cost_recovers_after_replacing_unpriced_calls(
+    service: SessionNodeService,
+    session_repository: FakeSessionRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Restore all known node costs when the last unpriced call is replaced."""
+    await service.ingest_nodes(
+        session_id,
+        [
+            _llm_node("known", cost=Decimal("2.00")),
+            _llm_node("first"),
+            _llm_node("last"),
+            _llm_node(
+                "priced-tool", node_type=NodeType.TOOL_CALL, cost=Decimal("0.25")
+            ),
+            _llm_node("unpriced-tool", node_type=NodeType.TOOL_CALL),
+            _llm_node("unpriced-span", node_type=NodeType.SPAN),
+        ],
+        actor=ACTOR,
+    )
+    for external_id, cost, expected_cost in [
+        ("first", Decimal("1.00"), None),
+        ("last", Decimal("4.00"), Decimal("7.25")),
+        ("first", None, None),
+        ("first", Decimal("0.00"), Decimal("6.25")),
+    ]:
+        batch = [_llm_node(external_id, cost=cost)]
+        await service.ingest_nodes(session_id, batch, actor=ACTOR)
+        session = await session_repository.get(session_id, include_payloads=True)
+        assert session.cost == expected_cost
+        await service.ingest_nodes(session_id, batch, actor=ACTOR)
+        retried = await session_repository.get(session_id, include_payloads=True)
+        assert retried.cost == expected_cost
 
 
 async def test_ingest_replace_changing_node_type_updates_call_counts(
@@ -300,12 +397,12 @@ async def test_ingest_replace_changing_node_type_updates_call_counts(
     session_id: uuid.UUID,
 ) -> None:
     """Move the call count from one kind to another when the type changes."""
-    await service.ingest_nodes(session_id, [_llm_node(0)], actor=ACTOR)
+    await service.ingest_nodes(session_id, [_llm_node("n0")], actor=ACTOR)
     await service.ingest_nodes(
         session_id,
         [
             SessionNodeUpsert(
-                index=0,
+                external_id="n0",
                 node_type=NodeType.SPAN,
                 name="span",
                 status=NodeStatus.COMPLETED,
@@ -313,7 +410,7 @@ async def test_ingest_replace_changing_node_type_updates_call_counts(
         ],
         actor=ACTOR,
     )
-    session = await session_repository.get(session_id)
+    session = await session_repository.get(session_id, include_payloads=True)
     assert session.llm_call_count == 0
     assert session.tool_call_count == 0
 
@@ -324,11 +421,11 @@ async def test_ingest_retry_identical_batch_nets_zero_delta(
     session_id: uuid.UUID,
 ) -> None:
     """Net a zero rollup delta when an identical batch is retried."""
-    batch = [_llm_node(0, cost=Decimal("2.00"), tokens=TokenUsage(input_tokens=5))]
+    batch = [_llm_node("n0", cost=Decimal("2.00"), tokens=TokenUsage(input_tokens=5))]
     await service.ingest_nodes(session_id, batch, actor=ACTOR)
-    before = await session_repository.get(session_id)
+    before = await session_repository.get(session_id, include_payloads=True)
     await service.ingest_nodes(session_id, batch, actor=ACTOR)
-    after = await session_repository.get(session_id)
+    after = await session_repository.get(session_id, include_payloads=True)
     assert after.cost == before.cost
     assert after.tokens == before.tokens
     assert after.llm_call_count == before.llm_call_count
@@ -347,7 +444,25 @@ async def test_ingest_into_terminal_imported_session_allowed(
         origin=SessionOrigin.IMPORTED,
         status=SessionStatus.COMPLETED,
     )
-    stored = await service.ingest_nodes(session.id, [_llm_node(0)], actor=ACTOR)
+    stored = await service.ingest_nodes(session.id, [_llm_node("n0")], actor=ACTOR)
+    assert len(stored) == 1
+
+
+async def test_ingest_into_terminal_import_sourced_session_allowed(
+    service: SessionNodeService,
+    session_service: SessionService,
+    session_repository: FakeSessionRepository,
+) -> None:
+    """Allow node ingest into a finished session naming an import source."""
+    session = await create_session(
+        session_repository,
+        ACTOR.account.id,
+        agent_id=uuid.uuid4(),
+        origin=SessionOrigin.REPLAY,
+        status=SessionStatus.COMPLETED,
+        imported_from="langfuse",
+    )
+    stored = await service.ingest_nodes(session.id, [_llm_node("n0")], actor=ACTOR)
     assert len(stored) == 1
 
 
@@ -361,7 +476,7 @@ async def test_ingest_into_terminal_recorded_session_rejected(
         session_id, SessionUpdate(status=SessionStatus.COMPLETED), actor=ACTOR
     )
     with pytest.raises(Exception, match="does not accept node ingestion"):
-        await service.ingest_nodes(session_id, [_llm_node(0)], actor=ACTOR)
+        await service.ingest_nodes(session_id, [_llm_node("n0")], actor=ACTOR)
 
 
 async def test_list_nodes_include_payloads_true(
@@ -370,16 +485,23 @@ async def test_list_nodes_include_payloads_true(
     """Populate inputs, outputs, and attributes when include_payloads is set."""
     await service.ingest_nodes(
         session_id,
-        [_llm_node(0, inputs={"q": "hi"}, outputs={"a": "there"}, attributes={"k": 1})],
+        [
+            _llm_node(
+                "n0", inputs={"q": "hi"}, outputs={"a": "there"}, attributes={"k": 1}
+            )
+        ],
         actor=ACTOR,
     )
     nodes, next_cursor = await service.list_nodes(
         SessionNodeFilter(session_id=session_id, include_payloads=True), actor=ACTOR
     )
     assert next_cursor is None
-    assert nodes[0].inputs == {"q": "hi"}
-    assert nodes[0].outputs == {"a": "there"}
-    assert nodes[0].attributes == {"k": 1}
+    assert nodes[0].inputs is not None
+    assert nodes[0].inputs.value == {"q": "hi"}
+    assert nodes[0].outputs is not None
+    assert nodes[0].outputs.value == {"a": "there"}
+    assert nodes[0].attributes is not None
+    assert nodes[0].attributes.value == {"k": 1}
 
 
 async def test_list_nodes_include_payloads_false(
@@ -388,7 +510,11 @@ async def test_list_nodes_include_payloads_false(
     """Null inputs, outputs, and attributes when include_payloads is unset."""
     await service.ingest_nodes(
         session_id,
-        [_llm_node(0, inputs={"q": "hi"}, outputs={"a": "there"}, attributes={"k": 1})],
+        [
+            _llm_node(
+                "n0", inputs={"q": "hi"}, outputs={"a": "there"}, attributes={"k": 1}
+            )
+        ],
         actor=ACTOR,
     )
     nodes, _ = await service.list_nodes(
@@ -399,34 +525,41 @@ async def test_list_nodes_include_payloads_false(
     assert nodes[0].attributes is None
 
 
-async def test_list_nodes_ordered_by_index_with_pagination(
+async def test_list_nodes_ordered_by_start_with_pagination(
     service: SessionNodeService, session_id: uuid.UUID
 ) -> None:
-    """Page through nodes in index-ascending order via next_cursor."""
-    batch = [_llm_node(index) for index in (2, 0, 1, 4, 3)]
+    """Page through nodes in start-ascending order via next_cursor."""
+    batch = [
+        _llm_node(f"n{position}", started_at=_start(position))
+        for position in (2, 0, 1, 4, 3)
+    ]
     await service.ingest_nodes(session_id, batch, actor=ACTOR)
 
-    collected: list[int] = []
+    collected: list[str] = []
     cursor = None
     while True:
         nodes, next_cursor = await service.list_nodes(
             SessionNodeFilter(session_id=session_id, cursor=cursor, size=2),
             actor=ACTOR,
         )
-        collected.extend(node.index for node in nodes)
+        collected.extend(node.external_id for node in nodes)
         if next_cursor is None:
             break
         cursor = next_cursor
 
-    assert collected == [0, 1, 2, 3, 4]
+    assert collected == ["n0", "n1", "n2", "n3", "n4"]
 
 
 async def test_ingest_empty_batch_is_a_no_op(
-    service: SessionNodeService, session_id: uuid.UUID
+    service: SessionNodeService,
+    session_repository: FakeSessionRepository,
+    session_id: uuid.UUID,
 ) -> None:
     """Return an empty list for an empty batch without touching rollups."""
     stored = await service.ingest_nodes(session_id, [], actor=ACTOR)
     assert stored == []
+    session = await session_repository.get(session_id, include_payloads=True)
+    assert session.cost is None
 
 
 def _task_principal(
@@ -461,7 +594,7 @@ async def test_ingest_nodes_denies_a_task_principal_for_another_tasks_session(
     )
     actor = _task_principal(uuid.uuid4())
     with pytest.raises(SessionAccessDenied):
-        await service.ingest_nodes(session.id, [_llm_node(0)], actor=actor)
+        await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
 
 async def test_ingest_nodes_denies_a_task_principal_for_its_input_session(
@@ -477,7 +610,7 @@ async def test_ingest_nodes_denies_a_task_principal_for_its_input_session(
     )
     actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
     with pytest.raises(SessionAccessDenied):
-        await service.ingest_nodes(session.id, [_llm_node(0)], actor=actor)
+        await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
 
 async def test_ingest_nodes_allows_a_task_principal_for_its_own_session(
@@ -498,40 +631,8 @@ async def test_ingest_nodes_allows_a_task_principal_for_its_own_session(
         status=SessionStatus.IN_PROGRESS,
     )
     actor = _task_principal(task_id)
-    stored = await service.ingest_nodes(session.id, [_llm_node(0)], actor=actor)
+    stored = await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
     assert len(stored) == 1
-
-
-async def test_get_indexes_by_ids_denies_a_task_principal_for_another_tasks_session(
-    service: SessionNodeService, session_repository: FakeSessionRepository
-) -> None:
-    """Reject a task principal reading the index of a session it does not own."""
-    session = await create_session(
-        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
-    )
-    actor = _task_principal(uuid.uuid4())
-    with pytest.raises(SessionAccessDenied):
-        await service.get_indexes_by_ids(session.id, [], actor=actor)
-
-
-async def test_get_indexes_by_ids_allows_a_task_principal_for_its_input_session(
-    service: SessionNodeService, session_repository: FakeSessionRepository
-) -> None:
-    """Allow a task principal to read the index of its input session."""
-    session = await create_session(
-        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
-    )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
-    index_by_id = await service.get_indexes_by_ids(session.id, [], actor=actor)
-    assert index_by_id == {}
-
-
-async def test_get_indexes_by_ids_skips_the_ownership_check_for_an_account_principal(
-    service: SessionNodeService,
-) -> None:
-    """Preserve the existing empty-dict result for an unknown session id."""
-    index_by_id = await service.get_indexes_by_ids(uuid.uuid4(), [], actor=ACTOR)
-    assert index_by_id == {}
 
 
 async def test_list_nodes_denies_a_task_principal_for_another_tasks_session(
@@ -559,3 +660,208 @@ async def test_list_nodes_allows_a_task_principal_for_its_input_session(
     )
     assert nodes == []
     assert next_cursor is None
+
+
+def _service_with_threshold(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    threshold_bytes: int,
+) -> tuple[SessionNodeService, FakeBlobRepository, FakeBlobDataStore]:
+    """Build a session node service backed by a payload store at a given threshold."""
+    fakes = build_payload_store(threshold_bytes)
+    service = SessionNodeService(
+        repository=node_repository,
+        session_repository=session_repository,
+        task_repository=task_repository,
+        payload_store=fakes.store,
+    )
+    return service, fakes.blob_repository, fakes.blob_data_store
+
+
+async def test_ingest_offloads_over_threshold_payloads(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Offload inputs, outputs, and attributes above the threshold."""
+    service, blob_repository, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=10
+    )
+    inputs = {"a": "i" * 50}
+    outputs = {"b": "o" * 50}
+    attributes = {"c": "attr" * 50}
+    batch = [
+        _llm_node(
+            "n0",
+            inputs=inputs,
+            outputs=outputs,
+            attributes=attributes,
+        )
+    ]
+    await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    raw = (
+        await node_repository.get_by_external_ids(
+            session_id, ["n0"], include_payloads=True
+        )
+    )["n0"]
+    assert raw.inputs is not None
+    assert raw.inputs.blob_id is not None
+    assert raw.outputs is not None
+    assert raw.outputs.blob_id is not None
+    assert raw.attributes is not None
+    assert raw.attributes.blob_id is not None
+
+    inputs_blob = await blob_repository.get(raw.inputs.blob_id)
+    assert inputs_blob.owner_id == ACTOR.account.id
+    assert inputs_blob.media_type == PayloadMediaType.JSON
+    assert inputs_blob.stored_in == BlobStorageBackend.DATABASE
+
+
+async def test_ingest_under_threshold_stays_inline(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Keep small payloads inline, with no blob reference."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=1024
+    )
+    batch = [
+        _llm_node("n0", inputs={"a": 1}, attributes={"c": 3}),
+    ]
+    await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    raw = (
+        await node_repository.get_by_external_ids(
+            session_id, ["n0"], include_payloads=True
+        )
+    )["n0"]
+    assert raw.inputs is not None
+    assert raw.inputs.value == {"a": 1}
+    assert raw.inputs.blob_id is None
+    assert raw.attributes is not None
+    assert raw.attributes.value == {"c": 3}
+    assert raw.attributes.blob_id is None
+    assert raw.outputs is None
+
+
+async def test_ingest_dedupes_identical_inputs_across_nodes(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Share one blob between two nodes offloading the same value."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=10
+    )
+    shared_inputs = {"a": "i" * 50}
+    batch = [
+        _llm_node("n0", inputs=shared_inputs),
+        _llm_node("n1", inputs=shared_inputs),
+    ]
+    await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    raw = await node_repository.get_by_external_ids(
+        session_id, ["n0", "n1"], include_payloads=True
+    )
+    assert raw["n0"].inputs is not None
+    assert raw["n1"].inputs is not None
+    assert raw["n0"].inputs.blob_id is not None
+    assert raw["n0"].inputs.blob_id == raw["n1"].inputs.blob_id
+
+
+async def test_ingest_threshold_zero_offloads_every_non_null_payload(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Offload every non-null payload when the threshold is zero."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=0
+    )
+    batch = [_llm_node("n0", inputs={"a": 1})]
+    await service.ingest_nodes(session_id, batch, actor=ACTOR)
+
+    raw = (
+        await node_repository.get_by_external_ids(
+            session_id, ["n0"], include_payloads=True
+        )
+    )["n0"]
+    assert raw.inputs is not None
+    assert raw.inputs.blob_id is not None
+    # outputs was never set, so it stays trivially None with no payload at all.
+    assert raw.outputs is None
+
+
+async def test_ingest_cache_key_computed_from_raw_inputs_before_offload(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Compute the cache key from the raw inputs, unaffected by offload."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=10
+    )
+    inputs = {"q": "i" * 50}
+    batch = [
+        SessionNodeUpsert(
+            external_id="n0",
+            node_type=NodeType.TOOL_CALL,
+            name="search",
+            status=NodeStatus.COMPLETED,
+            tool_name="search",
+            inputs=inputs,
+        )
+    ]
+    stored = await service.ingest_nodes(session_id, batch, actor=ACTOR)
+    assert stored[0].cache_key == compute_tool_cache_key("search", inputs)
+
+
+async def test_list_all_nodes_include_payloads_hydrates_offloaded_values(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Return the original values for offloaded payloads when listing with payloads."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=10
+    )
+    inputs = {"a": "i" * 50}
+    await service.ingest_nodes(
+        session_id, [_llm_node("n0", inputs=inputs)], actor=ACTOR
+    )
+
+    nodes = await service.list_all_nodes(session_id, include_payloads=True, actor=ACTOR)
+    assert nodes[0].inputs is not None
+    assert nodes[0].inputs.value == inputs
+
+
+async def test_list_all_nodes_exclude_payloads_returns_no_payloads(
+    node_repository: FakeSessionNodeRepository,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    session_id: uuid.UUID,
+) -> None:
+    """Return no payloads, offloaded or inline, when payloads are excluded."""
+    service, _, _ = _service_with_threshold(
+        node_repository, session_repository, task_repository, threshold_bytes=10
+    )
+    inputs = {"a": "i" * 50}
+    await service.ingest_nodes(
+        session_id, [_llm_node("n0", inputs=inputs)], actor=ACTOR
+    )
+
+    nodes = await service.list_all_nodes(
+        session_id, include_payloads=False, actor=ACTOR
+    )
+    assert nodes[0].inputs is None
+    assert nodes[0].outputs is None
+    assert nodes[0].attributes is None

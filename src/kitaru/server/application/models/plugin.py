@@ -42,11 +42,22 @@ class EvaluatorFilter(PluginFilter):
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
         "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "name": FilterField(value_type=str, ops=STRING_OPS),
+        "agent_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS | NULLABLE_OPS),
     }
 
 
 class ImporterFilter(PluginFilter):
     """Importer list filter."""
+
+    filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
+        "name": FilterField(value_type=str, ops=STRING_OPS),
+        "provider": FilterField(value_type=str, ops=STRING_OPS | NULLABLE_OPS),
+    }
+
+
+class AnalyzerFilter(PluginFilter):
+    """Analyzer list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
         "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
@@ -69,6 +80,14 @@ class PluginCreate(FrozenModel):
     provider: str | None = None
     logo_url: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    connection_schema: dict[str, Any] | None = None
+    agent_id: uuid.UUID | None = None
+
+
+class PluginVersionUpdate(FrozenModel):
+    """Plugin version update command."""
+
+    display_version: str | None = None
 
 
 class PluginUpdate(FrozenModel):
@@ -77,3 +96,25 @@ class PluginUpdate(FrozenModel):
     description: str | None = None
     logo_url: str | None = None
     metadata: dict[str, Any] | None = None
+    connection_schema: dict[str, Any] | None = None
+
+
+class PluginConfigInput(FrozenModel):
+    """Plugin config awaiting resolution."""
+
+    version: int | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    connection_id: uuid.UUID | None = None
+
+
+class EvaluatorConfigInput(PluginConfigInput):
+    """Evaluator config awaiting resolution."""
+
+    evaluator: str
+
+
+class AnalyzerConfigInput(PluginConfigInput):
+    """Analyzer config awaiting resolution."""
+
+    analyzer: str
+    min_sessions: int | None = Field(default=None, ge=1)

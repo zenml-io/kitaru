@@ -217,7 +217,6 @@ async def test_resolve_export_uses_exact_reads_and_materializes_scripts(
 ) -> None:
     _write_source(tmp_path)
     client, ids = _client()
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -266,7 +265,6 @@ async def test_resolve_export_normalizes_working_directory(
     client, ids = _client()
     run_spec = client.agent_versions.values[ids["agent_version"]].run_spec
     run_spec.working_dir = working_dir
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -289,7 +287,6 @@ async def test_resolve_export_sanitizes_nested_exact_values_and_freezes_environm
         "MODE": "test",
         "MODEL_API_KEY": "stale configuration",
     }
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -314,7 +311,6 @@ async def test_resolve_export_runtime_only_moves_registered_environment_to_requi
 ) -> None:
     _write_source(tmp_path)
     client, ids = _client()
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -353,9 +349,8 @@ async def test_resolve_export_applies_selected_content_omissions(
         return SimpleNamespace(
             id=_id(),
             session_id=ids["session"],
-            index=0,
-            parent_index=None,
-            secondary_parent_indexes=[],
+            parent_external_id=None,
+            links=[],
             node_type=node_type,
             status="completed",
             name=node_type,
@@ -364,7 +359,7 @@ async def test_resolve_export_applies_selected_content_omissions(
             input_text_selector="/request",
             output_text_selector="/response",
             system_prompt_selector="/system",
-            reasoning="visible chain",
+            reasoning_selectors=["/reasoning"],
             model_params={"temperature": 0},
             attributes={"span": "payload"},
             metadata={"private": "node metadata"},
@@ -395,7 +390,6 @@ async def test_resolve_export_applies_selected_content_omissions(
             "usage_and_cost",
         )
     )
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -426,10 +420,10 @@ async def test_resolve_export_applies_selected_content_omissions(
         assert item.outputs is None
         assert item.input_text_selector is None
         assert item.output_text_selector is None
-        assert item.reasoning is None
+        assert item.reasoning_selectors == []
         assert item.metadata == {}
         assert item.error is None
-        assert item.external_id is None
+        assert item.external_id == str(item.id)
         assert item.trace_id is None
         assert item.cache_key is None
         assert item.cost is None
@@ -648,7 +642,6 @@ async def test_resolve_export_deduplicates_secret_reads_but_preserves_requiremen
     client, ids = _client()
     run_spec = client.agent_versions.values[ids["agent_version"]].run_spec
     run_spec.secret_ids = [ids["secret"], ids["secret"]]
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],
@@ -982,7 +975,6 @@ async def test_resolve_export_materializes_exact_package_requirement(
         requirement="example-evaluator==1.2.3",
         entrypoint="package:evaluate",
     )
-
     resolved = await resolve_export(
         client,
         experiment_id=ids["experiment"],

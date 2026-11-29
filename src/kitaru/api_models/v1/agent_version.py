@@ -19,6 +19,19 @@ from pydantic import Field, PositiveInt
 
 from kitaru.api_models.v1.base import OwnedResponseModel, RequestModel
 from kitaru.api_models.v1.filter import FilterableListParams
+from kitaru.api_models.v1.hook import TaskHook
+
+
+class RuntimeCapabilities(RequestModel):
+    """Runtime capabilities."""
+
+    overrides: bool = Field(
+        default=True, description="Whether the runtime can apply replay overrides."
+    )
+    tool_policies: bool = Field(
+        default=True,
+        description="Whether the runtime can apply non-passthrough tool policies.",
+    )
 
 
 class RunSpec(RequestModel):
@@ -31,6 +44,12 @@ class RunSpec(RequestModel):
     )
     secret_ids: list[uuid.UUID] = Field(
         default_factory=list, description="Secrets merged into the process environment."
+    )
+    hooks: list[TaskHook] = Field(
+        default_factory=list, description="Hooks run around the task process."
+    )
+    runtime_capabilities: RuntimeCapabilities = Field(
+        default_factory=RuntimeCapabilities, description="Runtime capabilities."
     )
     timeout_seconds: PositiveInt = Field(default=3600, description="Process timeout.")
 

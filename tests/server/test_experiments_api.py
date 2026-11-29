@@ -20,15 +20,6 @@ from collections.abc import AsyncGenerator
 import httpx
 import pytest
 
-from conftest import (
-    FakeExperimentRepository,
-    FakePluginRepository,
-    ReplayServices,
-    build_replay_services,
-    create_agent,
-    create_plugin,
-    override_idempotency,
-)
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_experiment_service,
@@ -38,6 +29,16 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru_test_support import (
+    FakeExperimentRepository,
+    FakePluginRepository,
+    ReplayServices,
+    build_replay_services,
+    create_agent,
+    create_experiment_run,
+    create_plugin,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -117,7 +118,14 @@ async def test_create_experiment(client: httpx.AsyncClient, agent_id: str) -> No
     assert body["agent_id"] == agent_id
     assert body["override"] is None
     assert body["tool_policy"] == {"default": {"type": "passthrough"}, "tools": {}}
-    assert body["evaluators"] == [{"evaluator": "accuracy", "version": 1, "params": {}}]
+    assert body["evaluators"] == [
+        {
+            "evaluator": "accuracy",
+            "version": 1,
+            "params": {},
+            "connection_id": None,
+        }
+    ]
     assert uuid.UUID(body["id"])
 
 
@@ -165,6 +173,31 @@ async def test_create_experiment_duplicate_name(
     assert response.json() == {"detail": "Experiment name 'exp1' is already registered"}
 
 
+async def test_create_experiment_same_name_different_agent(
+    client: httpx.AsyncClient, services: ReplayServices, agent_id: str
+) -> None:
+    """Observe HTTP 201 for the same experiment name under another agent."""
+    other_agent = await create_agent(services.agents, ACCOUNT.id, name="reviewer")
+    response = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp1",
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": "accuracy"}],
+        },
+    )
+    assert response.status_code == 201
+    response = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp1",
+            "agent_id": str(other_agent.id),
+            "evaluators": [{"evaluator": "accuracy"}],
+        },
+    )
+    assert response.status_code == 201
+
+
 async def test_create_experiment_requires_at_least_one_evaluator(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
@@ -174,6 +207,38 @@ async def test_create_experiment_requires_at_least_one_evaluator(
         json={"name": "exp1", "agent_id": agent_id, "evaluators": []},
     )
     assert response.status_code == 422
+
+
+async def test_create_experiment_rejects_output_contract_without_rules(
+    client: httpx.AsyncClient,
+    agent_id: str,
+    plugin_repository: FakePluginRepository,
+) -> None:
+    """Reject an unconfigured output contract before creating an experiment."""
+    plugin = await create_plugin(
+        plugin_repository,
+        ACCOUNT.id,
+        kind=PluginKind.EVALUATOR,
+        name="kitaru/output-contract",
+    )
+    await plugin_repository.create_version(plugin.id, SOURCE, display_version="v1")
+
+    response = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp1",
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": "kitaru/output-contract"}],
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": (
+            "Evaluator 'kitaru/output-contract' requires at least one rule: "
+            "expected, required_paths, or type_requirements"
+        )
+    }
 
 
 async def test_get_experiment(client: httpx.AsyncClient, agent_id: str) -> None:
@@ -323,7 +388,12 @@ async def test_update_experiment_new_evaluators_replaces_config(
     assert response.status_code == 200
     body = response.json()
     assert body["evaluators"] == [
-        {"evaluator": "relevance", "version": 1, "params": {}}
+        {
+            "evaluator": "relevance",
+            "version": 1,
+            "params": {},
+            "connection_id": None,
+        }
     ]
 
 
@@ -353,6 +423,40 @@ async def test_update_experiment_not_found(client: httpx.AsyncClient) -> None:
         f"/api/v1/experiments/{uuid.uuid4()}", json={"description": "x"}
     )
     assert response.status_code == 404
+
+
+async def test_update_experiment_frozen_returns_actionable_conflict(
+    client: httpx.AsyncClient, services: ReplayServices, agent_id: str
+) -> None:
+    """Observe HTTP 409 with next-step guidance when updating a frozen experiment."""
+    created = (
+        await client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "exp1",
+                "agent_id": agent_id,
+                "evaluators": [{"evaluator": "accuracy"}],
+            },
+        )
+    ).json()
+    await create_experiment_run(
+        services.experiment_runs,
+        ACCOUNT.id,
+        experiment_id=uuid.UUID(created["id"]),
+        cohort_version_id=uuid.uuid4(),
+        agent_version_id=uuid.uuid4(),
+    )
+    response = await client.patch(
+        f"/api/v1/experiments/{created['id']}",
+        json={"override": {"prompt": "updated"}},
+    )
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": (
+            f"Experiment {created['id']} has runs and its replay config cannot be "
+            "changed; create a new experiment with the new settings."
+        )
+    }
 
 
 async def test_delete_experiment(client: httpx.AsyncClient, agent_id: str) -> None:

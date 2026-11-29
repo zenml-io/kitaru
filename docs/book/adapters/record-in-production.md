@@ -21,13 +21,14 @@ An agent is the identity your sessions hang off. Register it once:
 kitaru agent register support-agent --command "python support.py"
 ```
 
-Registration creates the agent and its first version. A version pins the run specification Kitaru needs to execute your code later: the `--command`, `--working-dir`, `--env KEY=VALUE` pairs, `--secret-id` references, and `--timeout-seconds`. Register a new version whenever that specification changes:
+Registration creates the agent and its first version. A version pins the run specification Kitaru needs to execute your code later: the `--command`, `--working-dir`, `--env KEY=VALUE` pairs, `--secret-id` references to [secrets](../deploy/secrets.md) that hold the agent's credentials, and `--timeout-seconds`. Register a new version whenever that specification changes:
 
 ```bash
 kitaru agent version register support-agent \
   --command "python support.py" \
   --working-dir /srv/support \
-  --env KITARU_AGENT_ID="$KITARU_AGENT_ID"
+  --env KITARU_AGENT_ID="$KITARU_AGENT_ID" \
+  --secret-id <openai-secret-id>
 ```
 
 Recording itself only needs the agent ID. The run specification matters because a replay re-runs your real code, and the version is where Kitaru learns how.
@@ -61,8 +62,9 @@ import uuid
 from pydantic_ai import Agent
 from kitaru_pydantic_ai import KitaruAgent
 
-agent = Agent("openai:gpt-5.4", name="support-agent",
-              system_prompt="You resolve support tickets.")
+agent = Agent(
+    "openai:gpt-5.4", name="support-agent", system_prompt="You resolve support tickets."
+)
 
 support = KitaruAgent(agent, agent_id=uuid.UUID(os.environ["KITARU_AGENT_ID"]))
 
@@ -118,7 +120,8 @@ Alongside the custom `redactor`, `CapturePolicy` carries the per-invocation boun
 The other adapters have no user-supplied redaction hook:
 
 - **OpenAI Agents SDK** applies fixed size, depth, and collection limits with truncation metadata, and excludes caller context, clients, credentials, callbacks, and private SDK fields.
-- **Mastra** and the **Vercel AI SDK** adapter replace credential-shaped keys (`authorization`, `token`, `secret`, `password`, `api_key`, `apikey`, `cookie`) with a redaction marker and bound oversized values.
+- The history-only Mastra **`KitaruAgent`** and the **Vercel AI SDK** adapter replace credential-shaped keys (`authorization`, `token`, `secret`, `password`, `api_key`, `apikey`, `cookie`) with a redaction marker and bound oversized values.
+- The Mastra **memory replay agent** (`createMemoryReplayAgent`) records application data as it is, including keys such as `token`, `password`, or `api_key`, so replay sees what the live turn saw. It never stores `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `headers`, or `abortSignal` keys, redacts URL credentials, and masks other keys only when you pass `isSecretKey`. See "Credentials in recorded data" in the [Mastra adapter guide](mastra.md).
 - **PydanticAI** applies no redaction and no size bounds to recorded payloads. Prompts and tool payloads are serialized as-is.
 
 A key-name redactor is a safety net, not a data classifier. Sensitive values under names it cannot recognize, and free text inside prompts, still reach the server. Where the data is regulated, redact in your own tool and prompt construction, and apply the same access and retention rules to Kitaru sessions that you apply to the original payloads.

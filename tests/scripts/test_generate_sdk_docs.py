@@ -203,9 +203,12 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
             "TimestampedResponseModel",
             "OwnedResponseModel",
             "ErrorBody",
+            "ValidationErrorItem",
+            "ValidationErrorBody",
             "PlainSerializedSecretStr",
             "FiniteFloat",
             "JsonValue",
+            "PlainStr",
             "ItemT",
         }
     ),
@@ -214,15 +217,37 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kitaru.api_models.v1.evaluation": frozenset(
         {"EvaluationResult", "EvaluationName", "MAX_NAME_LENGTH"}
     ),
-    # Published under kitaru.task.importer (reexports).
+    # Published under kitaru.task.importer (reexports). ImportSource is an
+    # annotated discriminated-union alias; the two concrete sources are the
+    # developer-facing entry points. DEFAULT_FETCH_CONCURRENCY backs
+    # ImportQuery.concurrency's default and is not meant to be imported on
+    # its own.
     "kitaru.api_models.v1.imports": frozenset(
-        {"ImportFailure", "ImportStats", "MAX_IMPORT_FAILURES"}
+        {
+            "ImportFailure",
+            "ImportStats",
+            "MAX_IMPORT_FAILURES",
+            "ImportSource",
+            "DEFAULT_FETCH_CONCURRENCY",
+        }
     ),
+    # Validation helper shared by the two requests carrying the deprecated
+    # evaluate_baselines bool.
+    "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
     # Annotated discriminated-union alias; the four concrete configs are the
     # developer-facing entry points.
     "kitaru.api_models.v1.replay_config": frozenset({"ToolConfig"}),
+    # PluginSource and its two concrete sources are internal wire models used
+    # only by evaluator/analyzer/importer registration, not published.
+    "kitaru.api_models.v1.plugin": frozenset(
+        {"PluginSource", "ScriptPluginSource", "PackagePluginSource"}
+    ),
     # Annotated union aliases; the concrete filter models are published.
     "kitaru.api_models.v1.filter": frozenset({"Filter", "FilterParam"}),
+    # Annotated discriminated-union alias plus the batch size cap.
+    "kitaru.api_models.v1.insight": frozenset(
+        {"InsightData", "MAX_INSIGHT_BATCH_SIZE"}
+    ),
 }
 
 # Resource classes that exist in kitaru.client.resources but are deliberately
@@ -236,6 +261,7 @@ UNPUBLISHED_RESOURCE_CLASSES = frozenset(
         "ApiKeysResource",
         "AuthResource",
         "BlobsResource",
+        "ConnectionsResource",
         "DevicesResource",
         "ImportersResource",
         "ImportsResource",
@@ -307,7 +333,9 @@ class TestAllowlistConfiguration:
             "kitaru.client.resources",
             "kitaru.exports",
             "kitaru.exports.render_support",
+            "kitaru.json_pointer",
             "kitaru.task",
+            "kitaru.task.analyzer",
             "kitaru.task.evaluator",
             "kitaru.task.importer",
         }
@@ -370,6 +398,7 @@ class TestAllowlistConfiguration:
         import kitaru.client
         import kitaru.exports
         import kitaru.exports.render_support
+        import kitaru.task.analyzer
         import kitaru.task.evaluator
         import kitaru.task.importer
 
@@ -380,6 +409,7 @@ class TestAllowlistConfiguration:
             ("kitaru.client", kitaru.client),
             ("kitaru.exports", kitaru.exports),
             ("kitaru.exports.render_support", kitaru.exports.render_support),
+            ("kitaru.task.analyzer", kitaru.task.analyzer),
             ("kitaru.task.evaluator", kitaru.task.evaluator),
             ("kitaru.task.importer", kitaru.task.importer),
         ]:
@@ -404,6 +434,7 @@ class TestExtractedPublicApi:
             "api_models",
             "client",
             "exports",
+            "json_pointer",
             "task",
         }
 
@@ -457,9 +488,21 @@ class TestExtractedPublicApi:
         client = public_api["modules"]["client"]
         assert "KitaruAPIClient" in client["classes"]
 
+        experiment_run = public_api["modules"]["api_models"]["modules"]["v1"][
+            "modules"
+        ]["experiment_run"]
+        for symbol in (
+            "EvaluationAggregateResponse",
+            "EvaluationStats",
+            "EvaluationValue",
+            "ReplayEvaluationValues",
+        ):
+            assert symbol in experiment_run["classes"]
+
         task = public_api["modules"]["task"]
         evaluator = task["modules"]["evaluator"]
         assert "EvaluationResult" in evaluator["classes"]
+        assert "EvaluationBaselineContext" in evaluator["classes"]
         assert "SessionView" in evaluator["classes"]
 
         importer = task["modules"]["importer"]

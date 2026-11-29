@@ -182,7 +182,7 @@ function requireNonemptyText(outputs: unknown): string {
 
 function assertRecordedShape(nodes: readonly SessionNodeResponse[]): void {
   const roots = nodes.filter(
-    (node) => node.node_type === "span" && node.parent_index === null,
+    (node) => node.node_type === "span" && node.parent_external_id === null,
   );
   const llmNodes = nodes.filter((node) => node.node_type === "llm_call");
   const toolNames = new Set(
@@ -209,11 +209,14 @@ async function getResultSessionId(
   if (tasks.next_cursor !== null) {
     throw new Error(`Job ${job.id} has too many tasks to inspect safely`);
   }
-  const ids = tasks.items.flatMap((task) =>
-    task.kind === "agent" && task.result_session_id !== null
-      ? [task.result_session_id]
-      : [],
-  );
+  const sessions = await client.sessions.list({
+    filter: {
+      field: "task_id",
+      op: "in",
+      value: tasks.items.map((task) => task.id),
+    },
+  });
+  const ids = sessions.items.map((session) => session.id);
   if (ids.length !== 1 || ids[0] === undefined) {
     throw new Error(
       `Kitaru job ${job.id} produced ${ids.length} result sessions`,
@@ -811,6 +814,9 @@ async function runLockedDemo(
           ) {
             throw new Error("Adopted replay does not match this run");
           }
+          if (replay.job_id === null || replay.job_id === undefined) {
+            throw new Error("Created replay has no job to verify");
+          }
           await verifyOwnedJob({
             client,
             expectedAgentVersionId: agentVersionId,
@@ -820,6 +826,9 @@ async function runLockedDemo(
           });
         },
         (current, replay) => {
+          if (replay.job_id === null || replay.job_id === undefined) {
+            throw new Error("Created replay has no job to record");
+          }
           current.resources.replay_id = replay.id;
           current.resources.replay_job_id = replay.job_id;
         },

@@ -20,15 +20,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from conftest import (
-    FakeAccountRepository,
-    FakeApiKeyRepository,
-    FakeControlPlaneClient,
-    FakePasswordHasher,
-    control_plane_settings,
-    create_api_key,
-    lifespan_client,
-)
+from conftest import control_plane_settings, lifespan_client, stub_auth_session
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.control_plane import (
@@ -41,6 +33,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_account_service,
     get_api_key_service,
     get_auth_service,
+    get_auth_session,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -49,6 +42,13 @@ from kitaru.server.application.services.account_service import AccountService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeApiKeyRepository,
+    FakeControlPlaneClient,
+    FakePasswordHasher,
+    create_api_key,
+)
 
 
 @pytest.fixture
@@ -107,6 +107,7 @@ def build_app(
         control_plane=control_plane,
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     api_key_service = ApiKeyService(repository=api_key_repository)
     app.dependency_overrides[get_api_key_service] = lambda: api_key_service
     account_service = AccountService(
@@ -219,7 +220,10 @@ async def test_password_grant_type_rejected(client: httpx.AsyncClient) -> None:
         "/api/v1/login", data={"username": "alice", "password": "secret"}
     )
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported grant type: password"}
+    assert response.json() == {
+        "error": "unsupported_grant_type",
+        "detail": "Unsupported grant type: password",
+    }
 
 
 async def test_local_api_key_rejected(

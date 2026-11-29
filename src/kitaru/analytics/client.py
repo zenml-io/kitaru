@@ -22,7 +22,7 @@ import httpx
 from pydantic import BaseModel
 
 from kitaru.analytics.events import AnalyticsEvent
-from kitaru.analytics.source import AnalyticsSource, current_attribution
+from kitaru.analytics.source import AnalyticsSource, current_event_context
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ class AnalyticsClient:
         self._closed = False
 
     def set_context(self, context: dict[str, Any]) -> None:
-        """Set the context merged into every track message.
+        """Set the context merged into outgoing messages.
 
         Args:
             context: Values merged into event properties.
@@ -144,8 +144,11 @@ class AnalyticsClient:
             user_id: User ID.
             traits: User traits.
         """
+        traits = dict(traits or {})
+        if (server_id := self._context.get("server_id")) is not None:
+            traits["server_id"] = server_id
         self._enqueue(
-            IdentifyMessage(user_id=user_id, traits=traits or {}, debug=self._debug)
+            IdentifyMessage(user_id=user_id, traits=traits, debug=self._debug)
         )
 
     def alias(self, user_id: UUID, previous_id: UUID) -> None:
@@ -182,7 +185,7 @@ class AnalyticsClient:
                 self._deliver_messages()
             )
         try:
-            self._queue.put_nowait((current_attribution.get().source, message))
+            self._queue.put_nowait((current_event_context.get().source, message))
         except asyncio.QueueFull:
             logger.debug("Analytics queue is full, dropping message")
 

@@ -1,6 +1,7 @@
 import type { HttpMethod } from "./transport.js";
 import type {
   ReplayResponse,
+  SessionDetailResponse,
   SessionNodeResponse,
   SessionResponse,
   TaskSpecResponse,
@@ -95,6 +96,15 @@ export function validateSession(
   requireId(value, "id", method, path, status);
   requireDiscriminator(value, "origin", SESSION_ORIGINS, method, path, status);
   requireDiscriminator(value, "status", SESSION_STATUSES, method, path, status);
+}
+
+export function validateSessionDetail(
+  value: unknown,
+  method: HttpMethod,
+  path: string,
+  status: number,
+): asserts value is SessionDetailResponse {
+  validateSession(value, method, path, status);
 }
 
 export function validateNode(
@@ -234,10 +244,37 @@ export function validateToolLookup(
   path: string,
   status: number,
 ): asserts value is ToolLookupResponse {
-  if (!isRecord(value) || typeof value.found !== "boolean") {
-    invalidResponse(method, path, status, "missing found discriminator");
+  if (!isRecord(value) || !Object.hasOwn(value, "match")) {
+    invalidResponse(method, path, status, "missing match");
   }
-  if (!Object.hasOwn(value, "result")) {
+  if (
+    value.rejected_candidate !== undefined &&
+    typeof value.rejected_candidate !== "boolean"
+  ) {
+    invalidResponse(method, path, status, "invalid rejected_candidate");
+  }
+  if (value.match === null) {
+    return;
+  }
+  if (!isRecord(value.match)) {
+    invalidResponse(method, path, status, "invalid match");
+  }
+  if (!Object.hasOwn(value.match, "result")) {
     invalidResponse(method, path, status, "missing result");
+  }
+  requireDiscriminator(
+    value.match,
+    "status",
+    NODE_STATUSES,
+    method,
+    path,
+    status,
+  );
+  if (
+    value.match.error !== undefined &&
+    value.match.error !== null &&
+    typeof value.match.error !== "string"
+  ) {
+    invalidResponse(method, path, status, "invalid error");
   }
 }

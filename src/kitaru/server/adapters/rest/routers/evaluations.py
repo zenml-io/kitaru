@@ -36,6 +36,7 @@ from kitaru.server.adapters.rest.mapping.evaluations import (
     evaluation_to_response,
 )
 from kitaru.server.adapters.rest.mapping.jobs import job_to_response
+from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.evaluation_service import EvaluationService
@@ -44,7 +45,9 @@ from kitaru.server.application.services.job_service import JobService
 router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
 @idempotent
 async def create_evaluations(
     body: EvaluationBatchCreateRequest,
@@ -54,8 +57,8 @@ async def create_evaluations(
     """Score every input session with every evaluator, as one job.
 
     Clients observe HTTP 201 on success, 404 when an evaluator or version
-    does not exist, and 422 when the pair count exceeds the cap or an input
-    session does not exist.
+    does not exist, 409 when an input session is not finished, and 422 when
+    the pair count exceeds the cap or an input session does not exist.
 
     Args:
         body: Evaluation batch create request.
@@ -97,7 +100,7 @@ async def list_evaluations(
     )
 
 
-@router.get("/{evaluation_id}")
+@router.get("/{evaluation_id}", responses=error_responses(404))
 async def get_evaluation(
     evaluation_id: uuid.UUID,
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],

@@ -7,7 +7,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,11 +16,12 @@ from pydantic import ValidationError
 
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.mcp.apps import build_apps_extension
 from kitaru.mcp.connection import MCPConnection
 from kitaru.mcp.connection import resolve_connection as resolve_fixed_connection
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.redaction import redact
-from kitaru.mcp.registry import register_tools
+from kitaru.mcp.registry import build_tools
 from kitaru.mcp.settings import CapabilityMode, MCPSettings
 
 ClientFactory = Callable[[], KitaruAPIClient]
@@ -38,7 +39,7 @@ def create_server(
     @asynccontextmanager
     async def lifespan(
         _server: MCPServer[MCPServerState],
-    ) -> AsyncIterator[MCPServerState]:
+    ) -> AsyncGenerator[MCPServerState]:
         if connection is None:
             raise RuntimeError(
                 "A resolved connection is required to run the MCP server."
@@ -54,15 +55,15 @@ def create_server(
         finally:
             await state.close()
 
-    server = MCPServer[MCPServerState](
+    return MCPServer[MCPServerState](
         "kitaru",
         description="Bounded typed access to Kitaru v2.",
         debug=settings.debug,
         log_level="DEBUG" if settings.debug else "WARNING",
         lifespan=lifespan,
+        extensions=[build_apps_extension()],
+        tools=build_tools(settings.mode),
     )
-    register_tools(server, settings.mode)
-    return server
 
 
 async def run_stdio(settings: MCPSettings) -> None:
@@ -130,6 +131,7 @@ def _parse_arguments(argv: Sequence[str] | None) -> dict[str, object]:
         dest="workspace_roots",
         help="Allow experiment exports below this absolute directory; repeatable.",
     )
+    parser.add_argument("--viewers-dir", dest="viewers_dir")
     parser.add_argument("--debug", action="store_true", default=None)
     namespace = parser.parse_args(list(argv or ()))
     return {key: value for key, value in vars(namespace).items() if value is not None}

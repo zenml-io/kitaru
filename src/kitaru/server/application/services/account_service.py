@@ -33,6 +33,7 @@ from kitaru.server.application.models.permissions import Action, ResourceType
 from kitaru.server.application.services.analytics_events import (
     build_account_created_properties,
     build_account_traits,
+    build_survey_traits,
     build_user_enriched_properties,
 )
 from kitaru.server.application.services.permission_service import PermissionService
@@ -115,6 +116,7 @@ class AccountService:
         Raises:
             ForbiddenError: The caller may not create accounts.
             DuplicateAccountName: The account name is already registered.
+            ValidationError: The password is not supported by the hasher.
 
         Returns:
             Created account and its activation token when one was generated.
@@ -174,6 +176,9 @@ class AccountService:
             name: Account name.
             password: Login password, hashed before storage.
 
+        Raises:
+            ValidationError: The password is not supported by the hasher.
+
         Returns:
             Stored account.
         """
@@ -182,8 +187,10 @@ class AccountService:
         except AccountNotFound:
             account = None
         if account is not None:
-            if not account.is_admin:
+            if not account.is_admin or not account.active:
                 account.update_is_admin(True)
+                account.update_active(True)
+                account.update_activation_token_hash(None)
                 account = await self._repository.update(account)
         else:
             password_hash = None
@@ -195,10 +202,10 @@ class AccountService:
                 account = await self._repository.create(
                     Account(name=name, password_hash=password_hash, is_admin=True)
                 )
+                self._identify(account, AccountOrigin.BOOTSTRAP)
                 self._track_account_created(account, AccountOrigin.BOOTSTRAP)
             except DuplicateAccountName:
                 account = await self._repository.get_by_name(name)
-        self._identify(account, AccountOrigin.BOOTSTRAP)
         return account
 
     async def get_account(self, account_id: uuid.UUID, actor: AuthContext) -> Account:
@@ -256,6 +263,7 @@ class AccountService:
             ForbiddenError: The caller may not set admin rights, writes its
                 own admin flag or another account's password or metadata,
                 or the current password is missing or does not match.
+            ValidationError: The password is not supported by the hasher.
 
         Returns:
             Updated account.
@@ -299,6 +307,7 @@ class AccountService:
             and not survey_finished_before
             and FINISHED_ONBOARDING_SURVEY_KEY in account.metadata
         ):
+            self._analytics.identify(account.id, build_survey_traits(account))
             self._analytics.track(
                 account.id,
                 AnalyticsEvent.USER_ENRICHED,
@@ -379,6 +388,7 @@ class AccountService:
         Raises:
             AccountNotFound: No user has this id.
             ForbiddenError: The account has no pending token or it does not match.
+            ValidationError: The password is not supported by the hasher.
 
         Returns:
             Activated account.

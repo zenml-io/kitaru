@@ -17,14 +17,20 @@ import uuid
 
 from kitaru.api_models.v1.task import (
     AgentTaskDetails,
+    AnalysisTaskDetails,
+    ApiImportSourceSpec,
+    BlobImportSourceSpec,
+    EvaluationBaselineContext,
     EvaluationTaskDetails,
+    ImportSourceSpec,
     ImportTaskDetails,
     PackagePluginSpec,
-    PayloadSpec,
     PluginSpec,
     ScriptPluginSpec,
     TaskClaimResponse,
     TaskDetails,
+    TaskDiagnosticResponse,
+    TaskDiagnosticsResponse,
     TaskListParams,
     TaskResponse,
     TaskRunSpec,
@@ -33,9 +39,11 @@ from kitaru.api_models.v1.task import (
     TaskWithSpec,
 )
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
+from kitaru.server.adapters.rest.mapping.hooks import hook_to_response
 from kitaru.server.application.models.task import ClaimedTask, TaskFilter, TaskUpdate
 from kitaru.server.domain.task import (
     AgentTask,
+    AnalysisTask,
     EvaluationTask,
     ImportTask,
     Task,
@@ -45,13 +53,19 @@ from kitaru.server.domain.task import (
     AgentTaskDetails as DomainAgentTaskDetails,
 )
 from kitaru.server.domain.task import (
+    AnalysisTaskDetails as DomainAnalysisTaskDetails,
+)
+from kitaru.server.domain.task import (
+    ApiImportSourceSpec as DomainApiSourceSpec,
+)
+from kitaru.server.domain.task import (
+    BlobImportSourceSpec as DomainBlobSourceSpec,
+)
+from kitaru.server.domain.task import (
     EvaluationTaskDetails as DomainEvaluationTaskDetails,
 )
 from kitaru.server.domain.task import (
     ImportTaskDetails as DomainImportTaskDetails,
-)
-from kitaru.server.domain.task import (
-    PayloadSpec as DomainPayloadSpec,
 )
 from kitaru.server.domain.task import (
     PluginSpec as DomainPluginSpec,
@@ -62,6 +76,7 @@ from kitaru.server.domain.task import (
 from kitaru.server.domain.task import (
     TaskRunSpec as DomainTaskRunSpec,
 )
+from kitaru.server.domain.task_diagnostics import TaskDiagnostics
 
 
 def task_to_response(task: Task) -> TaskResponse:
@@ -88,16 +103,17 @@ def task_to_response(task: Task) -> TaskResponse:
         ),
         plugin_version_id=(
             task.plugin_version_id
-            if isinstance(task, EvaluationTask | ImportTask)
+            if isinstance(task, (EvaluationTask, AnalysisTask))
             else None
         ),
-        payload_blob_id=task.payload_blob_id if isinstance(task, ImportTask) else None,
         input_session_id=(
             task.input_session_id if isinstance(task, EvaluationTask) else None
         ),
-        agent_id=task.agent_id if isinstance(task, ImportTask) else None,
+        import_id=(
+            task.import_id if isinstance(task, (ImportTask, AnalysisTask)) else None
+        ),
+        agent_id=task.agent_id if isinstance(task, AnalysisTask) else None,
         worker_id=task.worker_id,
-        result_session_id=task.result_session_id,
         claimed_at=task.claimed_at,
         heartbeat_at=task.heartbeat_at,
         cancel_requested_at=task.cancel_requested_at,
@@ -128,16 +144,20 @@ def _plugin_spec_to_response(plugin: DomainPluginSpec) -> PluginSpec:
     )
 
 
-def _payload_spec_to_response(payload: DomainPayloadSpec) -> PayloadSpec:
-    """Convert a payload spec value object to its response DTO.
+def _source_spec_to_response(
+    source: DomainBlobSourceSpec | DomainApiSourceSpec,
+) -> ImportSourceSpec:
+    """Convert a source spec value object to its response DTO.
 
     Args:
-        payload: Payload the importer parses.
+        source: Where the payload comes from.
 
     Returns:
-        Payload spec DTO.
+        Source spec DTO.
     """
-    return PayloadSpec(blob_id=payload.blob_id, sha256=payload.sha256)
+    if isinstance(source, DomainBlobSourceSpec):
+        return BlobImportSourceSpec(blob_id=source.blob_id, sha256=source.sha256)
+    return ApiImportSourceSpec(query=source.query)
 
 
 def _run_spec_to_response(run_spec: DomainTaskRunSpec) -> TaskRunSpec:
@@ -161,7 +181,7 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
         spec: Execution spec.
 
     Raises:
-        ValueError: The details are not one of the three known kinds.
+        ValueError: The details are not one of the four known kinds.
 
     Returns:
         Task details DTO.
@@ -175,14 +195,30 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
             params=details.params,
             plugin=_plugin_spec_to_response(details.plugin),
             input_session_id=details.input_session_id,
+            baseline=EvaluationBaselineContext(
+                session_id=details.baseline.session_id,
+                metadata=details.baseline.metadata,
+            )
+            if details.baseline is not None
+            else None,
         )
     if isinstance(details, DomainImportTaskDetails):
         return ImportTaskDetails(
             plugin=_plugin_spec_to_response(details.plugin),
-            payload=_payload_spec_to_response(details.payload),
+            source=_source_spec_to_response(details.source),
             provider=details.provider,
             agent_id=details.agent_id,
             params=details.params,
+            max_sessions=details.max_sessions,
+        )
+    if isinstance(details, DomainAnalysisTaskDetails):
+        return AnalysisTaskDetails(
+            analyzer_name=details.analyzer_name,
+            params=details.params,
+            plugin=_plugin_spec_to_response(details.plugin),
+            agent_id=details.agent_id,
+            import_id=details.import_id,
+            session_group_id=details.session_group_id,
         )
     raise ValueError(f"Task {spec.task_id} details have no response mapping")
 
@@ -205,6 +241,8 @@ def spec_to_response(spec: TaskSpec) -> TaskSpecResponse:
         ),
         env=spec.env,
         secret_env=spec.secret_env,
+        unset_env=spec.unset_env,
+        hooks=[hook_to_response(hook) for hook in spec.hooks],
         details=_details_to_response(spec),
     )
 
@@ -262,3 +300,31 @@ def task_update_to_command(body: TaskUpdateRequest) -> TaskUpdate:
         Task update command carrying only the request's set fields.
     """
     return TaskUpdate(**body.model_dump(exclude_unset=True))
+
+
+def diagnostics_to_response(diagnostics: TaskDiagnostics) -> TaskDiagnosticsResponse:
+    """Convert pending-task coverage to its response DTO.
+
+    Args:
+        diagnostics: Current coverage snapshot.
+
+    Returns:
+        Task diagnostics response.
+    """
+    return TaskDiagnosticsResponse(
+        live_worker_count=diagnostics.live_worker_count,
+        pending_task_count=diagnostics.pending_task_count,
+        truncated=diagnostics.truncated,
+        groups=[
+            TaskDiagnosticResponse(
+                kind=group.kind,
+                agent_version_id=group.agent_version_id,
+                labels=group.labels,
+                reasons=group.reasons,
+                task_count=group.task_count,
+                task_ids=group.task_ids,
+                job_ids=group.job_ids,
+            )
+            for group in diagnostics.groups
+        ],
+    )

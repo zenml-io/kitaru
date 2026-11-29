@@ -19,30 +19,54 @@ from collections.abc import AsyncGenerator
 import pytest
 from pydantic import SecretStr
 
-from conftest import FakeSecretRepository, pg_session, postgres_available
+from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.db.encryption import AesGcmCipher
 from kitaru.server.adapters.db.orm.secret import SecretORM
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
+from kitaru.server.adapters.db.repositories.agent_repository import SQLAgentRepository
+from kitaru.server.adapters.db.repositories.agent_version_repository import (
+    SQLAgentVersionRepository,
+)
+from kitaru.server.adapters.db.repositories.connection_repository import (
+    SQLConnectionRepository,
+)
 from kitaru.server.adapters.db.repositories.secret_repository import (
     SQLSecretRepository,
+)
+from kitaru.server.application.interfaces.agent_version_repository import (
+    AgentVersionRepository,
+)
+from kitaru.server.application.interfaces.connection_repository import (
+    ConnectionRepository,
 )
 from kitaru.server.application.interfaces.secret_repository import (
     SecretRepository,
 )
 from kitaru.server.application.models.secret import SecretFilter
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.agent import Agent
+from kitaru.server.domain.agent_version import AgentVersion, RunSpec
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.connection import Connection
 from kitaru.server.domain.secret import (
     DuplicateSecretName,
     Secret,
+    SecretInUse,
     SecretNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeConnectionRepository,
+    FakeSecretRepository,
+)
 
 Setup = tuple[SecretRepository, uuid.UUID, uuid.UUID]
+RestrictionSetup = tuple[SecretRepository, AgentVersionRepository, uuid.UUID, uuid.UUID]
 
 VALUES = {"username": SecretStr("svc"), "password": SecretStr("hunter2")}
 
@@ -121,6 +145,18 @@ async def test_get_not_found(setup: Setup) -> None:
     missing_id = uuid.uuid4()
     with pytest.raises(SecretNotFound, match=f"Secret {missing_id} was not found"):
         await repository.get(missing_id)
+
+
+async def test_get_many(setup: Setup) -> None:
+    """Bulk-load stored secrets keyed by id, omitting unknown ids."""
+    repository, owner_id, _ = setup
+    db = await repository.create(Secret(owner_id=owner_id, name="db", values=VALUES))
+    smtp = await repository.create(
+        Secret(owner_id=owner_id, name="smtp", values=VALUES)
+    )
+    loaded = await repository.get_many([db.id, smtp.id, uuid.uuid4()])
+    assert loaded == {db.id: db, smtp.id: smtp}
+    assert loaded[db.id].values == VALUES
 
 
 async def test_query(setup: Setup) -> None:
@@ -346,6 +382,109 @@ async def test_delete_not_found(setup: Setup) -> None:
     missing_id = uuid.uuid4()
     with pytest.raises(SecretNotFound, match=f"Secret {missing_id} was not found"):
         await repository.delete(missing_id)
+
+
+@pytest.fixture(params=["fake", "postgres"])
+async def restriction_setup(
+    request: pytest.FixtureRequest,
+) -> AsyncGenerator[RestrictionSetup, None]:
+    """Provide a secret repository and its collaborators.
+
+    Yields the repository wired to an agent version repository sharing its
+    backend, an owner id, and an agent id.
+    """
+    if request.param == "fake":
+        owner_id = uuid.uuid4()
+        agents = FakeAgentRepository()
+        agent = await agents.create(Agent(owner_id=owner_id, name="assistant"))
+        agent_versions = FakeAgentVersionRepository(agents)
+        secrets = FakeSecretRepository(agent_versions=agent_versions)
+        yield secrets, agent_versions, owner_id, agent.id
+        return
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session() as session:
+        accounts = SQLAccountRepository(session)
+        owner = await accounts.create(Account(name="owner"))
+        agents_repository = SQLAgentRepository(session)
+        agent = await agents_repository.create(
+            Agent(owner_id=owner.id, name="assistant")
+        )
+        yield (
+            SQLSecretRepository(session, AesGcmCipher("test-encryption-key")),
+            SQLAgentVersionRepository(session),
+            owner.id,
+            agent.id,
+        )
+
+
+async def test_delete_restricted_by_agent_version(
+    restriction_setup: RestrictionSetup,
+) -> None:
+    """Reject deleting a secret referenced by an agent version's run spec."""
+    repository, agent_versions, owner_id, agent_id = restriction_setup
+    secret = await repository.create(
+        Secret(owner_id=owner_id, name="db", values=VALUES)
+    )
+    await agent_versions.create(
+        AgentVersion(
+            owner_id=owner_id,
+            agent_id=agent_id,
+            run_spec=RunSpec(command="run.sh", secret_ids=[secret.id]),
+        )
+    )
+
+    with pytest.raises(SecretInUse):
+        await repository.delete(secret.id)
+
+
+ConnectionRestrictionSetup = tuple[SecretRepository, ConnectionRepository, uuid.UUID]
+
+
+@pytest.fixture(params=["fake", "postgres"])
+async def connection_restriction_setup(
+    request: pytest.FixtureRequest,
+) -> AsyncGenerator[ConnectionRestrictionSetup, None]:
+    """Provide a secret repository, its connection repository, and an owner id.
+
+    Yields the repository wired to a connection repository sharing its
+    backend, and an owner id.
+    """
+    if request.param == "fake":
+        connections = FakeConnectionRepository()
+        yield FakeSecretRepository(connections=connections), connections, uuid.uuid4()
+        return
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session() as session:
+        accounts = SQLAccountRepository(session)
+        owner = await accounts.create(Account(name="owner"))
+        yield (
+            SQLSecretRepository(session, AesGcmCipher("test-encryption-key")),
+            SQLConnectionRepository(session),
+            owner.id,
+        )
+
+
+async def test_delete_restricted_by_connection(
+    connection_restriction_setup: ConnectionRestrictionSetup,
+) -> None:
+    """Reject deleting a secret referenced by a connection."""
+    repository, connections, owner_id = connection_restriction_setup
+    secret = await repository.create(
+        Secret(owner_id=owner_id, name="db", internal=True, values=VALUES)
+    )
+    await connections.create(
+        Connection(
+            owner_id=owner_id,
+            name="langfuse-prod",
+            provider="langfuse",
+            secret_id=secret.id,
+        )
+    )
+
+    with pytest.raises(SecretInUse, match=f"Secret {secret.id} is in use"):
+        await repository.delete(secret.id)
 
 
 async def test_values_encrypted_at_rest() -> None:

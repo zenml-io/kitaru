@@ -68,6 +68,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "KitaruAPIClient",
                 "KitaruClient",
                 "KitaruSyncClient",
+                "AgentRegistrationResult",
                 "ClientConfig",
                 "load_config",
                 "save_config",
@@ -88,6 +89,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "device_login",
                 "DeviceLoginError",
                 "KitaruClientError",
+                "AgentRegistrationError",
                 "APIError",
                 "AuthenticationError",
                 "AuthorizationError",
@@ -110,12 +112,15 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "AgentVersionsResource",
                 "JobsResource",
                 "EvaluatorsResource",
+                "AnalyzersResource",
                 "EvaluationsResource",
+                "AnalysesResource",
                 "CohortsResource",
                 "CohortVersionsResource",
                 "ExperimentsResource",
                 "ExperimentRunsResource",
                 "InvestigationsResource",
+                "InsightsResource",
                 "iterate_pages",
             }
         ),
@@ -161,6 +166,9 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             "write_canonical_json": "kitaru.exports.writer",
         },
     ),
+    "kitaru.json_pointer": ModuleSpec(
+        symbols=frozenset({"resolve_json_pointer"}),
+    ),
     # Container entries: kitaru.api_models and kitaru.api_models.v1 define no
     # developer-facing symbols themselves, but the attach step in
     # build_public_api requires every published module's parent to be
@@ -180,6 +188,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "SessionEvaluationsRequest",
                 "SessionListParams",
                 "SessionResponse",
+                "SessionDetailResponse",
                 "SessionOrigin",
                 "SessionStatus",
                 "TokenUsage",
@@ -191,9 +200,11 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             {
                 "SessionNodeCreateRequest",
                 "SessionNodeBatchRequest",
+                "SessionIngestRequest",
                 "SessionNodeListParams",
                 "SessionNodeResponse",
                 "SessionWithNodesResponse",
+                "NodeLink",
                 "NodeType",
                 "NodeStatus",
             }
@@ -215,10 +226,12 @@ PUBLIC_API: dict[str, ModuleSpec] = {
     "kitaru.api_models.v1.replay": ModuleSpec(
         symbols=frozenset(
             {
+                "BaselineEvaluationMode",
                 "ReplayCreateRequest",
                 "ReplayListParams",
                 "ReplayResponse",
                 "ReplayStatus",
+                "ToolLookupMatch",
                 "ToolLookupRequest",
                 "ToolLookupResponse",
             }
@@ -227,7 +240,6 @@ PUBLIC_API: dict[str, ModuleSpec] = {
     "kitaru.api_models.v1.replay_config": ModuleSpec(
         symbols=frozenset(
             {
-                "EvaluatorConfig",
                 "HistoryConfig",
                 "PassthroughConfig",
                 "StaticConfig",
@@ -240,6 +252,9 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "StaticMatchMode",
             }
         ),
+    ),
+    "kitaru.api_models.v1.plugin": ModuleSpec(
+        symbols=frozenset({"EvaluatorConfig", "AnalyzerConfig"}),
     ),
     "kitaru.api_models.v1.job": ModuleSpec(
         symbols=frozenset(
@@ -255,7 +270,17 @@ PUBLIC_API: dict[str, ModuleSpec] = {
     # ImportFailure / ImportStats / MAX_IMPORT_FAILURES stay published under
     # kitaru.task.importer (see its reexports entry).
     "kitaru.api_models.v1.imports": ModuleSpec(
-        symbols=frozenset({"ImportCreateRequest"}),
+        symbols=frozenset(
+            {
+                "ImportAnalyzeRequest",
+                "ImportCreateRequest",
+                "ImportListParams",
+                "ImportResponse",
+                "BlobImportSource",
+                "ApiImportSource",
+                "ImportQuery",
+            }
+        ),
     ),
     "kitaru.api_models.v1.agent": ModuleSpec(
         symbols=frozenset(
@@ -276,6 +301,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "AgentVersionResponse",
                 "RunSpec",
                 "AgentCapabilities",
+                "RuntimeCapabilities",
             }
         ),
     ),
@@ -312,6 +338,19 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             }
         ),
     ),
+    "kitaru.api_models.v1.analyzer": ModuleSpec(
+        symbols=frozenset(
+            {
+                "AnalyzerCreateRequest",
+                "AnalyzerUpdateRequest",
+                "AnalyzerListParams",
+                "AnalyzerResponse",
+                "AnalyzerVersionCreateRequest",
+                "AnalyzerVersionUpdateRequest",
+                "AnalyzerVersionResponse",
+            }
+        ),
+    ),
     "kitaru.api_models.v1.experiment": ModuleSpec(
         symbols=frozenset(
             {
@@ -331,6 +370,10 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "ExperimentRunResponse",
                 "ExperimentRunProgress",
                 "ExperimentRunStatus",
+                "EvaluationAggregateResponse",
+                "EvaluationStats",
+                "EvaluationValue",
+                "ReplayEvaluationValues",
             }
         ),
     ),
@@ -349,6 +392,22 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "InvestigationSessionsListParams",
                 "InvestigationSessionUpdateRequest",
                 "InvestigationSessionResponse",
+            }
+        ),
+    ),
+    "kitaru.api_models.v1.insight": ModuleSpec(
+        symbols=frozenset(
+            {
+                "TextInsightData",
+                "CategoryValue",
+                "CategoricalInsightData",
+                "Bin",
+                "BinnedInsightData",
+                "InsightInput",
+                "InsightBatchCreateRequest",
+                "InsightUpdateRequest",
+                "InsightListParams",
+                "InsightResponse",
             }
         ),
     ),
@@ -387,7 +446,22 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "call_evaluator",
             }
         ),
-        reexports={"EvaluationResult": "kitaru.api_models.v1.evaluation"},
+        reexports={
+            "EvaluationResult": "kitaru.api_models.v1.evaluation",
+            "EvaluationBaselineContext": "kitaru.api_models.v1.task",
+        },
+    ),
+    "kitaru.task.analyzer": ModuleSpec(
+        symbols=frozenset(
+            {
+                "AnalysisError",
+                "AnalyzerReturn",
+                "call_analyzer",
+            }
+        ),
+        reexports={
+            "InsightInput": "kitaru.api_models.v1.insight",
+        },
     ),
     "kitaru.task.importer": ModuleSpec(
         symbols=frozenset(
@@ -397,8 +471,16 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "ImportedItem",
                 "SessionImportError",
                 "Parser",
+                "Fetcher",
+                "FetchingImporter",
+                "Importer",
+                "gather_bounded",
+                "stream_bounded",
+                "retry_rate_limited",
                 "call_parser",
+                "call_fetcher",
                 "flatten_nodes",
+                "ingest_session",
                 "session_request",
                 "NODE_BATCH_SIZE",
             }
@@ -706,8 +788,7 @@ def extract_api(module_name: str) -> dict:
 
     # Round-trip through JSON to get plain dicts (CustomEncoder handles
     # griffe Expr objects, Path objects, etc.)
-    raw = json.loads(json.dumps(parsed, cls=CustomEncoder))
-    return raw
+    return json.loads(json.dumps(parsed, cls=CustomEncoder))
 
 
 def count_symbols(module: dict) -> tuple[int, int, int]:

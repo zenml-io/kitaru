@@ -19,19 +19,14 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from conftest import (
-    FakeAccountRepository,
-    FakeApiKeyRepository,
-    FakePasswordHasher,
-    create_api_key,
-    local_settings,
-)
+from conftest import local_settings, stub_auth_session
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
 from kitaru.server.adapters.rest.dependencies import (
     get_account_service,
     get_api_key_service,
     get_auth_service,
+    get_auth_session,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -39,6 +34,12 @@ from kitaru.server.application.services.account_service import AccountService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeApiKeyRepository,
+    FakePasswordHasher,
+    create_api_key,
+)
 
 COOKIE_NAME = "kitaru_session"
 
@@ -86,6 +87,7 @@ def build_app(
         password_hasher=FakePasswordHasher(),
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     api_key_service = ApiKeyService(repository=api_key_repository)
     app.dependency_overrides[get_api_key_service] = lambda: api_key_service
     return app
@@ -207,7 +209,10 @@ async def test_login_missing_fields(client: httpx.AsyncClient) -> None:
     """Observe HTTP 400 when the login form omits the username."""
     response = await client.post("/api/v1/login", data={})
     assert response.status_code == 400
-    assert response.json() == {"detail": "Invalid request: username is required."}
+    assert response.json() == {
+        "error": "invalid_request",
+        "detail": "Invalid request: username is required.",
+    }
 
     response = await client.post("/api/v1/login", data={"username": "alice"})
     assert response.status_code == 401
@@ -219,14 +224,20 @@ async def test_login_unknown_grant_type(client: httpx.AsyncClient) -> None:
         "/api/v1/login", data={"grant_type": "client_credentials"}
     )
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported grant type: client_credentials"}
+    assert response.json() == {
+        "error": "unsupported_grant_type",
+        "detail": "Unsupported grant type: client_credentials",
+    }
 
 
 async def test_login_grant_type_rejected_by_scheme(client: httpx.AsyncClient) -> None:
     """Observe HTTP 400 for the control plane grant type under the local scheme."""
     response = await client.post("/api/v1/login", data={"grant_type": "control-plane"})
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported grant type: control-plane"}
+    assert response.json() == {
+        "error": "unsupported_grant_type",
+        "detail": "Unsupported grant type: control-plane",
+    }
 
 
 async def test_login_unavailable_under_none_scheme(
@@ -251,7 +262,34 @@ async def test_login_unavailable_under_none_scheme(
             "/api/v1/login", data={"username": "alice", "password": "secret"}
         )
         assert response.status_code == 400
-        assert response.json() == {"detail": "Unsupported grant type: password"}
+        assert response.json() == {
+            "error": "unsupported_grant_type",
+            "detail": "Unsupported grant type: password",
+        }
+
+
+async def test_login_missing_grant_type_under_none_scheme(
+    account_repository: FakeAccountRepository,
+    api_key_repository: FakeApiKeyRepository,
+) -> None:
+    """Observe HTTP 400 when no grant type can be resolved."""
+    app = build_app(
+        APISettings(
+            DB_HOST="localhost",
+            SECRET_ENCRYPTION_KEY="test-encryption-key",
+            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+        ),
+        account_repository,
+        api_key_repository,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/login", data={})
+        assert response.status_code == 400
+        assert response.json() == {
+            "error": "invalid_request",
+            "detail": "Invalid request: grant type is required.",
+        }
 
 
 async def test_none_scheme_requires_bootstrap(

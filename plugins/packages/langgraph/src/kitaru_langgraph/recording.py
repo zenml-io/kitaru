@@ -9,14 +9,20 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version
+from itertools import chain
 from typing import Any, Protocol, TypeVar
 
+from langchain_core.callbacks.manager import AsyncCallbackManager, CallbackManager
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages.ai import UsageMetadata, add_usage
+from langchain_core.outputs import ChatGeneration, LLMResult
+from langgraph.config import get_config
 from langgraph.types import GraphOutput
 
 from kitaru.api_models.v1.replay import ReplayResponse
@@ -26,6 +32,7 @@ from kitaru.api_models.v1.session import (
     SessionOrigin,
     SessionStatus,
     SessionUpdateRequest,
+    TokenUsage,
 )
 from kitaru.api_models.v1.session_node import (
     NodeStatus,
@@ -38,10 +45,22 @@ from kitaru.client import KitaruAPIClient
 
 from .capability import UnsupportedWorkerInterruptError
 from .capture import CaptureBudget, CapturePolicy, capture_execution_view, capture_value
+from .pricing import estimate_cost
 
 ADAPTER_VERSION = version("kitaru-langgraph")
 FRAMEWORK = "langgraph"
+ROOT_EXTERNAL_ID = "root"
 _LOGGER = logging.getLogger(__name__)
+_CACHE_WRITE_DETAIL_KEYS = (
+    "cache_creation",
+    "ephemeral_5m_input_tokens",
+    "ephemeral_1h_input_tokens",
+)
+
+
+def _error_text(error: BaseException) -> str:
+    """Return a useful stored error message with a class-name fallback."""
+    return str(error) or type(error).__name__
 
 
 @dataclass(frozen=True)
@@ -56,13 +75,15 @@ class RecordingFailure:
 class PendingRun:
     """Public callback data retained until a run completes."""
 
-    index: int
-    parent_index: int
+    external_id: str
+    parent_external_id: str
     name: str
     started_at: datetime
     inputs: Any
     node_type: NodeType
     inputs_lossy: bool = False
+    requested_model: str | None = None
+    model_provider: str | None = None
 
 
 BridgeResultT = TypeVar("BridgeResultT")
@@ -90,11 +111,13 @@ class InvocationRecorder:
     session_id: uuid.UUID
     started_at: datetime
     budget: CaptureBudget
-    next_index: int = 1
     history_occurrences: dict[str, int] = field(default_factory=dict)
+    history_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     buffer: list[tuple[SessionNodeCreateRequest, int]] = field(default_factory=list)
-    run_indexes: dict[uuid.UUID, int] = field(default_factory=dict)
+    run_external_ids: dict[uuid.UUID, str] = field(default_factory=dict)
     pending_runs: dict[uuid.UUID, PendingRun] = field(default_factory=dict)
+    tool_attempts: dict[uuid.UUID, dict[str, PendingRun]] = field(default_factory=dict)
+    run_parents: dict[uuid.UUID, uuid.UUID | None] = field(default_factory=dict)
     failure: RecordingFailure | None = None
     writes_disabled: bool = False
     finished: bool = False
@@ -115,11 +138,17 @@ class InvocationRecorder:
         policy: CapturePolicy,
     ) -> "InvocationRecorder":
         """Resolve execution context and persist the root before delegation."""
+        task_value = (os.environ.get("KITARU_TASK_ID") or "").strip()
+        task_id = uuid.UUID(task_value) if task_value else None
+        if agent_id is None and agent_version_id is None and task_id is None:
+            raise ValueError(
+                "This run is not inside a Kitaru worker task, so it needs an agent: "
+                "pass agent_id=<agent UUID> (or agent_version_id=<version UUID>; "
+                "see `kitaru agent get <name>`)."
+            )
         client = KitaruAPIClient()
         session_id: uuid.UUID | None = None
         try:
-            task_value = os.environ.get("KITARU_TASK_ID")
-            task_id = uuid.UUID(task_value) if task_value else None
             replay_value = os.environ.get("KITARU_REPLAY_ID")
             replay_id = uuid.UUID(replay_value) if replay_value else None
             replay = await client.replays.get(replay_id) if replay_id else None
@@ -160,8 +189,8 @@ class InvocationRecorder:
                 SessionNodeBatchRequest(
                     nodes=[
                         SessionNodeCreateRequest(
-                            index=0,
-                            parent_index=None,
+                            external_id=ROOT_EXTERNAL_ID,
+                            parent_external_id=None,
                             node_type=NodeType.SPAN,
                             name="invoke",
                             status=NodeStatus.IN_PROGRESS,
@@ -208,14 +237,10 @@ class InvocationRecorder:
             self.failure = RecordingFailure(stage, type(error).__name__)
         self.writes_disabled = True
 
-    async def allocate_index(self) -> int | None:
-        """Allocate one bounded child index."""
+    async def reserve_node_budget(self) -> bool:
+        """Reserve one bounded child node slot."""
         async with self.lock:
-            if self.writes_disabled or not self.budget.reserve_node():
-                return None
-            index = self.next_index
-            self.next_index += 1
-            return index
+            return not self.writes_disabled and self.budget.reserve_node()
 
     async def buffer_node(self, node: SessionNodeCreateRequest) -> None:
         """Buffer one node and contain any post-delegation persistence failure."""
@@ -260,19 +285,22 @@ class InvocationRecorder:
         """Map the outer graph to root or persist a nested public ancestor."""
         if self.writes_disabled:
             return
-        if parent_run_id is None and not self.run_indexes:
-            self.run_indexes[run_id] = 0
+        if parent_run_id is None and not self.run_external_ids:
+            self.run_parents[run_id] = None
+            self.run_external_ids[run_id] = ROOT_EXTERNAL_ID
+            self._track_tool_attempts(run_id, ROOT_EXTERNAL_ID, self.started_at, inputs)
             return
-        index = await self.allocate_index()
-        if index is None:
+        if not await self.reserve_node_budget():
             return
-        parent_index = self.run_indexes.get(parent_run_id, 0)
+        self.run_parents[run_id] = parent_run_id
+        external_id = str(run_id)
+        parent_external_id = self.run_external_ids.get(parent_run_id, ROOT_EXTERNAL_ID)
         started_at = datetime.now(UTC)
         captured = capture_value(inputs, self.policy)
-        self.run_indexes[run_id] = index
+        self.run_external_ids[run_id] = external_id
         self.pending_runs[run_id] = PendingRun(
-            index=index,
-            parent_index=parent_index,
+            external_id=external_id,
+            parent_external_id=parent_external_id,
             name=name,
             started_at=started_at,
             inputs=captured.value,
@@ -281,9 +309,8 @@ class InvocationRecorder:
         )
         await self.persist_node(
             SessionNodeCreateRequest(
-                index=index,
-                parent_index=parent_index,
-                external_id=str(run_id),
+                external_id=external_id,
+                parent_external_id=parent_external_id,
                 node_type=NodeType.SPAN,
                 name=name,
                 status=NodeStatus.IN_PROGRESS,
@@ -293,24 +320,104 @@ class InvocationRecorder:
                 attributes={},
             )
         )
+        self._track_tool_attempts(run_id, external_id, started_at, inputs)
+
+    def _track_tool_attempts(
+        self, run_id: uuid.UUID, external_id: str, started_at: datetime, inputs: Any
+    ) -> None:
+        """Retain bounded arguments from a tool-call batch."""
+        if not isinstance(inputs, list):
+            return
+        attempts: dict[str, PendingRun] = {}
+        for call in inputs[: self.policy.max_collection_items]:
+            if not isinstance(call, Mapping) or call.get("type") != "tool_call":
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if not isinstance(call_id, str) or not isinstance(name, str):
+                continue
+            if call_id in attempts:
+                # Conflicting IDs cannot be matched to a result reliably.
+                return
+            arguments = capture_value(call.get("args", {}), self.policy)
+            attempts[call_id] = PendingRun(
+                external_id=f"{run_id}:{call_id}",
+                parent_external_id=external_id,
+                name=name,
+                started_at=started_at,
+                inputs=arguments.value,
+                node_type=NodeType.TOOL_CALL,
+                inputs_lossy=arguments.lossy,
+            )
+        if attempts:
+            self.tool_attempts[run_id] = attempts
+
+    def _mark_tool_observed(self, run_id: uuid.UUID | None, call_id: str) -> None:
+        """Remove an attempt from its callback run and enclosing runs."""
+        while run_id is not None:
+            self.tool_attempts.get(run_id, {}).pop(call_id, None)
+            run_id = self.run_parents.get(run_id)
+
+    async def _record_unexecuted_tools(self, run_id: uuid.UUID, outputs: Any) -> None:
+        """Record native results returned without a tool execution callback."""
+        attempts = self.tool_attempts.get(run_id)
+        if not attempts or not isinstance(outputs, Mapping):
+            self.tool_attempts.pop(run_id, None)
+            return
+        messages = outputs.get("messages")
+        if not isinstance(messages, list):
+            self.tool_attempts.pop(run_id, None)
+            return
+        for message in messages[: self.policy.max_collection_items]:
+            if not isinstance(message, ToolMessage):
+                continue
+            attempt = attempts.get(message.tool_call_id)
+            if attempt is None:
+                continue
+            self._mark_tool_observed(run_id, message.tool_call_id)
+            if not await self.reserve_node_budget():
+                continue
+            output = self._encode_tool_result(
+                message, inputs_lossy=attempt.inputs_lossy
+            )
+            await self.buffer_node(
+                SessionNodeCreateRequest(
+                    external_id=attempt.external_id,
+                    parent_external_id=attempt.parent_external_id,
+                    node_type=NodeType.TOOL_CALL,
+                    name=attempt.name,
+                    status=NodeStatus.COMPLETED,
+                    started_at=attempt.started_at,
+                    ended_at=datetime.now(UTC),
+                    inputs=attempt.inputs,
+                    outputs=output,
+                    tool_name=attempt.name,
+                    attributes={"execution": "short_circuited"},
+                )
+            )
+        self.tool_attempts.pop(run_id, None)
 
     async def finish_chain(
         self, *, run_id: uuid.UUID, outputs: Any, error: BaseException | None
     ) -> None:
         """Update one nested public ancestor when it completes."""
+        if error is None and not self.writes_disabled:
+            await self._record_unexecuted_tools(run_id, outputs)
+        else:
+            self.tool_attempts.pop(run_id, None)
+        self.run_parents.pop(run_id, None)
         pending = self.pending_runs.pop(run_id, None)
-        if pending is None or pending.index == 0 or self.writes_disabled:
+        if pending is None or self.writes_disabled:
             return
         output_capture = capture_value(outputs, self.policy)
         await self.persist_node(
             SessionNodeCreateRequest(
-                index=pending.index,
-                parent_index=pending.parent_index,
-                external_id=str(run_id),
+                external_id=pending.external_id,
+                parent_external_id=pending.parent_external_id,
                 node_type=NodeType.SPAN,
                 name=pending.name,
                 status=NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED,
-                error=type(error).__name__ if error is not None else None,
+                error=_error_text(error) if error is not None else None,
                 started_at=pending.started_at,
                 ended_at=datetime.now(UTC),
                 inputs=pending.inputs,
@@ -327,23 +434,44 @@ class InvocationRecorder:
         name: str,
         inputs: Any,
         node_type: NodeType,
+        requested_model: str | None = None,
+        model_provider: str | None = None,
+        tool_call_id: str | None = None,
     ) -> None:
         """Reserve one observable model or tool call."""
+        if tool_call_id is not None:
+            self._mark_tool_observed(parent_run_id, tool_call_id)
         if run_id in self.pending_runs:
             return
-        index = await self.allocate_index()
-        if index is None:
+        if not await self.reserve_node_budget():
             return
+        self.run_parents[run_id] = parent_run_id
         captured = capture_value(inputs, self.policy)
         self.pending_runs[run_id] = PendingRun(
-            index=index,
-            parent_index=self.run_indexes.get(parent_run_id, 0),
+            external_id=str(run_id),
+            parent_external_id=self.run_external_ids.get(
+                parent_run_id, ROOT_EXTERNAL_ID
+            ),
             name=name,
             started_at=datetime.now(UTC),
             inputs=captured.value,
             node_type=node_type,
             inputs_lossy=captured.lossy,
+            requested_model=requested_model,
+            model_provider=model_provider,
         )
+
+    def _encode_tool_result(self, result: Any, *, inputs_lossy: bool) -> dict[str, Any]:
+        """Encode a native result and mark lossy arguments as non-replayable."""
+        from .codec import encode_tool_outcome
+
+        output = encode_tool_outcome(result, policy=self.policy)
+        if inputs_lossy:
+            output["replayable"] = False
+            output["loss_reasons"] = list(
+                dict.fromkeys([*output.get("loss_reasons", []), "lossy_tool_arguments"])
+            )
+        return output
 
     async def finish_call(
         self,
@@ -355,35 +483,38 @@ class InvocationRecorder:
         """Buffer one completed observable model or tool call."""
         pending = self.pending_runs.pop(run_id, None)
         if pending is None or self.writes_disabled:
+            self.run_parents.pop(run_id, None)
             return
         if pending.node_type is NodeType.TOOL_CALL:
-            from langchain_core.messages import ToolMessage
             from langgraph.types import Command
 
-            from .codec import encode_tool_outcome
-
+            if isinstance(outputs, ToolMessage):
+                self._mark_tool_observed(run_id, outputs.tool_call_id)
             if isinstance(outputs, (ToolMessage, Command)):
-                output_value = encode_tool_outcome(outputs, policy=self.policy)
-                if pending.inputs_lossy:
-                    output_value["replayable"] = False
-                    reasons = list(output_value.get("loss_reasons", []))
-                    if "lossy_tool_arguments" not in reasons:
-                        reasons.append("lossy_tool_arguments")
-                    output_value["loss_reasons"] = reasons
-                output = output_value
+                output = self._encode_tool_result(
+                    outputs, inputs_lossy=pending.inputs_lossy
+                )
             else:
                 output = capture_value(outputs, self.policy).value
         else:
             output = capture_value(outputs, self.policy).value
+        model_fields: dict[str, Any] = (
+            {
+                **_describe_model_call(pending, outputs),
+                "output_text_selector": _get_output_text_selector(output),
+            }
+            if pending.node_type is NodeType.LLM_CALL
+            else {}
+        )
+        self.run_parents.pop(run_id, None)
         await self.buffer_node(
             SessionNodeCreateRequest(
-                index=pending.index,
-                parent_index=pending.parent_index,
-                external_id=str(run_id),
+                external_id=pending.external_id,
+                parent_external_id=pending.parent_external_id,
                 node_type=pending.node_type,
                 name=pending.name,
                 status=NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED,
-                error=type(error).__name__ if error is not None else None,
+                error=_error_text(error) if error is not None else None,
                 started_at=pending.started_at,
                 ended_at=datetime.now(UTC),
                 inputs=pending.inputs,
@@ -391,7 +522,8 @@ class InvocationRecorder:
                 tool_name=(
                     pending.name if pending.node_type is NodeType.TOOL_CALL else None
                 ),
-                attributes={},
+                attributes=model_fields.pop("attributes", {}),
+                **model_fields,
             )
         )
 
@@ -406,8 +538,13 @@ class InvocationRecorder:
         error: BaseException | None = None,
     ) -> None:
         """Record a middleware short-circuit that emits no live callback."""
-        index = await self.allocate_index()
-        if index is None:
+        try:
+            callbacks = get_config().get("callbacks")
+        except RuntimeError:
+            callbacks = None
+        if isinstance(callbacks, (CallbackManager, AsyncCallbackManager)):
+            self._mark_tool_observed(callbacks.parent_run_id, tool_call_id)
+        if not await self.reserve_node_budget():
             return
         input_capture = capture_value(arguments, self.policy)
         if error is None:
@@ -425,13 +562,12 @@ class InvocationRecorder:
             output = None
         await self.buffer_node(
             SessionNodeCreateRequest(
-                index=index,
-                parent_index=0,
                 external_id=tool_call_id,
+                parent_external_id=ROOT_EXTERNAL_ID,
                 node_type=NodeType.TOOL_CALL,
                 name=tool_name,
                 status=NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED,
-                error=type(error).__name__ if error is not None else None,
+                error=_error_text(error) if error is not None else None,
                 started_at=datetime.now(UTC),
                 ended_at=datetime.now(UTC),
                 inputs=input_capture.value,
@@ -466,7 +602,7 @@ class InvocationRecorder:
         ended_at = datetime.now(UTC)
         interrupted = _has_interrupt(result)
         output_capture = capture_value(result, self.policy)
-        error_class = type(error).__name__ if error is not None else None
+        error_text = _error_text(error) if error is not None else None
         node_status = NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED
         session_status = (
             SessionStatus.FAILED if error is not None else SessionStatus.COMPLETED
@@ -474,7 +610,7 @@ class InvocationRecorder:
         if interrupted and self.task_id is not None:
             node_status = NodeStatus.FAILED
             session_status = SessionStatus.FAILED
-            error_class = UnsupportedWorkerInterruptError.__name__
+            error_text = UnsupportedWorkerInterruptError.__name__
         metadata: dict[str, Any] = {
             "interrupted": interrupted,
             "recording_truncated": (
@@ -488,12 +624,12 @@ class InvocationRecorder:
         if self.failure is None:
             try:
                 root = SessionNodeCreateRequest(
-                    index=0,
-                    parent_index=None,
+                    external_id=ROOT_EXTERNAL_ID,
+                    parent_external_id=None,
                     node_type=NodeType.SPAN,
                     name="invoke",
                     status=node_status,
-                    error=error_class,
+                    error=error_text,
                     started_at=self.started_at,
                     ended_at=ended_at,
                     inputs=self.captured_input,
@@ -510,7 +646,7 @@ class InvocationRecorder:
                     SessionUpdateRequest(
                         status=session_status,
                         outputs=output_capture.value if error is None else None,
-                        error=error_class,
+                        error=error_text,
                         ended_at=ended_at,
                         metadata=metadata,
                     ),
@@ -569,6 +705,79 @@ class InvocationRecorder:
                     "kitaru_session_id": str(self.session_id),
                 },
             )
+
+
+def get_text_field(mapping: dict[str, Any] | None, key: str) -> str | None:
+    """Return one non-empty string value from a loosely typed mapping."""
+    value = mapping.get(key) if mapping else None
+    return value if isinstance(value, str) and value else None
+
+
+def _get_cache_write_tokens(details: Mapping[str, Any]) -> int | None:
+    """Sum LangChain's prompt-cache write counts.
+
+    langchain-anthropic zeroes ``cache_creation`` when Anthropic splits the
+    writes by cache lifetime and reports each part under its own key.
+    """
+    counts = [details.get(key) for key in _CACHE_WRITE_DETAIL_KEYS]
+    present = [count for count in counts if isinstance(count, int)]
+    return sum(present) if present else None
+
+
+def _get_output_text_selector(output: Any) -> str | None:
+    """Select the reply text of a captured ``LLMResult`` with one generation.
+
+    LangChain joins a message's text content blocks into ``generation.text``
+    and leaves reasoning and tool-call blocks out. A call that returned several
+    generations has no single reply to point at.
+    """
+    match output:
+        case {"generations": [[{"text": str(text)}]]} if text:
+            return "/generations/0/0/text"
+    return None
+
+
+def _describe_model_call(pending: PendingRun, response: Any) -> dict[str, Any]:
+    """Return model identity, usage, and cost fields for one model node.
+
+    Chat models report the served model, provider, and usage on their response
+    messages. The start callback's ``ls_*`` metadata names the requested model
+    and fills the provider when a response omits it.
+    """
+    served_model: str | None = None
+    provider = pending.model_provider
+    usage: UsageMetadata | None = None
+    if isinstance(response, LLMResult):
+        for generation in chain.from_iterable(response.generations):
+            if not isinstance(generation, ChatGeneration):
+                continue
+            message = generation.message
+            metadata = message.response_metadata
+            served_model = served_model or get_text_field(metadata, "model_name")
+            provider = get_text_field(metadata, "model_provider") or provider
+            if isinstance(message, AIMessage) and message.usage_metadata:
+                usage = add_usage(usage, message.usage_metadata)
+        served_model = served_model or get_text_field(response.llm_output, "model_name")
+    model = served_model or pending.requested_model
+    fields: dict[str, Any] = {
+        "requested_model": pending.requested_model,
+        "model": model,
+        "model_provider": provider,
+        "attributes": {},
+    }
+    if usage is None:
+        return fields
+    tokens = TokenUsage(
+        input_tokens=usage["input_tokens"],
+        output_tokens=usage["output_tokens"],
+        cached_input_tokens=usage.get("input_token_details", {}).get("cache_read"),
+        cache_write_input_tokens=_get_cache_write_tokens(
+            usage.get("input_token_details", {})
+        ),
+        reasoning_tokens=usage.get("output_token_details", {}).get("reasoning"),
+    )
+    cost, cost_attributes = estimate_cost(tokens, model, provider, pending.started_at)
+    return {**fields, "tokens": tokens, "cost": cost, "attributes": cost_attributes}
 
 
 def _has_interrupt(result: Any) -> bool:

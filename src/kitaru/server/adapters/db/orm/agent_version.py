@@ -14,7 +14,9 @@
 """Agent version ORM table."""
 
 import uuid
+from typing import Any
 
+from pydantic import TypeAdapter
 from sqlalchemy import ForeignKeyConstraint, Index, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -33,7 +35,11 @@ from kitaru.server.domain.agent_version import (
     AgentCapabilities,
     AgentVersion,
     RunSpec,
+    RuntimeCapabilities,
 )
+from kitaru.server.domain.hook import TaskHook
+
+_TASK_HOOKS_ADAPTER: TypeAdapter[list[TaskHook]] = TypeAdapter(list[TaskHook])
 
 AGENT_VERSION_AGENT_ID_VERSION_UNIQUE_CONSTRAINT = unique_constraint_name(
     "agent_version", ["agent_id", "version"]
@@ -52,7 +58,10 @@ class AgentVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "agent_id", "version", name=AGENT_VERSION_AGENT_ID_VERSION_UNIQUE_CONSTRAINT
         ),
         ForeignKeyConstraint(
-            ["agent_id"], ["agent.id"], name=AGENT_VERSION_AGENT_ID_FOREIGN_KEY
+            ["agent_id"],
+            ["agent.id"],
+            name=AGENT_VERSION_AGENT_ID_FOREIGN_KEY,
+            ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
             ["owner_id"], ["account.id"], name=AGENT_VERSION_OWNER_ID_FOREIGN_KEY
@@ -68,6 +77,12 @@ class AgentVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     run_command: Mapped[str | None] = mapped_column(Text)
     run_working_dir: Mapped[str | None] = mapped_column(Text)
     run_env: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
+    run_hooks: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    run_runtime_capabilities: Mapped[dict[str, bool] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
     run_timeout_seconds: Mapped[int | None]
     capabilities: Mapped[dict[str, list[str]]] = mapped_column(JSONB)
 
@@ -96,6 +111,16 @@ class AgentVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             run_command=run_spec.command if run_spec is not None else None,
             run_working_dir=run_spec.working_dir if run_spec is not None else None,
             run_env=run_spec.env if run_spec is not None else None,
+            run_hooks=(
+                [hook.model_dump(mode="json") for hook in run_spec.hooks]
+                if run_spec is not None
+                else None
+            ),
+            run_runtime_capabilities=(
+                run_spec.runtime_capabilities.model_dump(mode="json")
+                if run_spec is not None
+                else None
+            ),
             run_timeout_seconds=(
                 run_spec.timeout_seconds if run_spec is not None else None
             ),
@@ -119,6 +144,16 @@ class AgentVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 working_dir=self.run_working_dir,
                 env=self.run_env if self.run_env is not None else {},
                 secret_ids=secret_ids,
+                hooks=(
+                    _TASK_HOOKS_ADAPTER.validate_python(self.run_hooks)
+                    if self.run_hooks is not None
+                    else []
+                ),
+                runtime_capabilities=(
+                    RuntimeCapabilities(**self.run_runtime_capabilities)
+                    if self.run_runtime_capabilities is not None
+                    else RuntimeCapabilities()
+                ),
                 timeout_seconds=self.run_timeout_seconds,
             )
         return AgentVersion(

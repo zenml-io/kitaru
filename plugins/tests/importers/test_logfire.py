@@ -17,11 +17,14 @@ import json
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
-from kitaru_logfire_importer.importer import LogfireRecordsImporter
+from kitaru_logfire_importer.importer import LogfireRecordsImporter, importer
+from kitaru_logfire_importer.importer import parse as unified_parse
 
 
 def row(
@@ -73,6 +76,13 @@ def parse(
 def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
     """Flatten imported nodes depth-first."""
     return [node for root in nodes for node in (root, *flatten(root.children))]
+
+
+def test_importer_instance_parse_matches_module_parse() -> None:
+    """Yield the same sessions from the module-level instance as from parse."""
+    content = jsonl(row("root"))
+
+    assert list(importer.parse(content, {})) == list(unified_parse(content, {}))
 
 
 def test_maps_trace_corpus_genai_spans() -> None:
@@ -196,6 +206,25 @@ def test_keeps_same_named_sessions_from_projects_separate() -> None:
     ]
 
 
+def test_emits_sessions_in_first_appearance_order() -> None:
+    """Emit sessions in payload order rather than sorted by grouping key."""
+    parsed = parse(
+        jsonl(
+            row("root-2", trace_id="trace-2", project_id="project-2"),
+            row("root-1", trace_id="trace-1", project_id="project-1"),
+        )
+    )
+
+    assert [
+        session.external_id
+        for session in parsed
+        if isinstance(session, ImportedSession)
+    ] == [
+        "project-2:conversation-1",
+        "project-1:conversation-1",
+    ]
+
+
 def test_parses_streaming_query_api_ndjson() -> None:
     """Read schema, batched rows, and terminal messages from Query API v2."""
     payload = b"\n".join(
@@ -305,3 +334,264 @@ def test_rejects_parent_cycles_per_session() -> None:
     [failure] = parsed
     assert isinstance(failure, ImportFailure)
     assert "parent cycle" in failure.error
+
+
+@pytest.mark.parametrize("value", ["NaN", "-NaN", "sNaN", "Infinity", "-Infinity", -1])
+def test_invalid_cost_isolates_session(value: Any) -> None:
+    """Reject invalid costs without losing neighboring sessions."""
+    records = []
+    for trace_id in ("good-before", "bad", "good-after"):
+        attributes = {"operation.cost": value if trace_id == "bad" else "0.25"}
+        records.append(
+            row(
+                "root",
+                trace_id=trace_id,
+                attributes={"gen_ai.conversation.id": trace_id, **attributes},
+            )
+        )
+    results = parse(jsonl(*records))
+    sessions = [item for item in results if isinstance(item, ImportedSession)]
+    failures = [item for item in results if isinstance(item, ImportFailure)]
+    assert len(sessions) == 2
+    assert len(failures) == 1
+    assert "cost" in failures[0].error.lower()
+    assert all(session.nodes[0].cost == Decimal("0.25") for session in sessions)
+    for item in results:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.details.cache_read_tokens",
+        "gen_ai.usage.details.cache_write_tokens",
+        "gen_ai.usage.details.reasoning_tokens",
+    ],
+)
+@pytest.mark.parametrize("value", [-1, -0.25, float("inf"), float("nan")])
+def test_invalid_tokens_isolate_session(field: str, value: Any) -> None:
+    """Reject negative or non-finite token counts at the session boundary."""
+    records = []
+    for trace_id in ("good-before", "bad", "good-after"):
+        attributes = {field: value if trace_id == "bad" else 3}
+        records.append(
+            row(
+                "root",
+                trace_id=trace_id,
+                attributes={"gen_ai.conversation.id": trace_id, **attributes},
+            )
+        )
+    results = parse(jsonl(*records))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 2
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65, 1200])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parent_depth_boundary_preserves_other_sessions(
+    depth: int, reverse: bool
+) -> None:
+    """Accept 64 levels with intact parent links and contain deeper traces."""
+    records = [
+        row(str(index), parent_span_id=(str(index - 1) if index else None))
+        for index in range(depth)
+    ]
+    if reverse:
+        records.reverse()
+    attributes = {"gen_ai.conversation.id": "healthy"}
+    records.append(row("healthy", trace_id="healthy", attributes=attributes))
+    results = parse(jsonl(*records))
+    assert len(results) == 2
+    if depth <= 64:
+        sessions = [item for item in results if isinstance(item, ImportedSession)]
+        assert len(sessions) == 2
+        chain = next(item for item in sessions if len(flatten(item.nodes)) == depth)
+        current = chain.nodes[0]
+        for index in range(depth):
+            assert current.external_id == f"trace-1:{index}"
+            if index + 1 < depth:
+                [current] = current.children
+        chain.model_dump_json()
+    else:
+        [failure] = [item for item in results if isinstance(item, ImportFailure)]
+        assert "64" in failure.error
+        assert sum(isinstance(item, ImportedSession) for item in results) == 1
+
+
+@pytest.mark.parametrize("location", ["trace_id", "name", "input", "attribute"])
+@pytest.mark.parametrize("text", ["\ud800", "\udfff"])
+def test_surrogate_failure_is_serializable(location: str, text: str) -> None:
+    """Contain malformed Unicode while preserving valid Unicode neighbors."""
+    attributes = {"gen_ai.conversation.id": "bad"}
+    bad = row("bad", trace_id="bad", attributes=attributes)
+    if location == "trace_id":
+        bad["trace_id"] = text
+    elif location == "name":
+        bad["span_name"] = text
+    elif location == "input":
+        bad["attributes"]["input"] = {"nested": text}
+    else:
+        bad["attributes"][text] = text
+    healthy = row(
+        "healthy",
+        trace_id="healthy",
+        attributes={"gen_ai.conversation.id": "healthy", "input": "café 😀"},
+    )
+    results = parse(jsonl(bad, healthy))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 1
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+    for item in results:
+        item.model_dump_json()
+
+
+def test_nested_attribute_json_decode_is_contained() -> None:
+    """Contain decoder recursion inside a trace and retain a valid neighbor."""
+    nested = "[" * 2000 + "0" + "]" * 2000
+    bad = row(
+        "bad",
+        trace_id="bad",
+        attributes={"gen_ai.conversation.id": "bad", "input": nested},
+    )
+    healthy = row(
+        "healthy", trace_id="healthy", attributes={"gen_ai.conversation.id": "healthy"}
+    )
+    results = parse(jsonl(bad, healthy))
+    assert sum(isinstance(item, ImportedSession) for item in results) == 1
+    assert sum(isinstance(item, ImportFailure) for item in results) == 1
+
+
+@pytest.mark.parametrize(
+    "level, status",
+    [
+        ("info", NodeStatus.COMPLETED),
+        ("error", NodeStatus.FAILED),
+        ("fatal", NodeStatus.FAILED),
+        (-1, NodeStatus.COMPLETED),
+        (float("inf"), NodeStatus.COMPLETED),
+        (float("-inf"), NodeStatus.COMPLETED),
+    ],
+)
+def test_textual_log_levels_retain_status_mapping(
+    level: Any, status: NodeStatus
+) -> None:
+    """Token validation must not change the separate log-level coercion."""
+    [session] = parse(jsonl(row("root", level=level)))
+    assert isinstance(session, ImportedSession)
+    assert session.nodes[0].status is status
+
+
+@pytest.mark.parametrize("value", [None, "", 0, "0", 2, "2"])
+def test_valid_numeric_attributes_are_preserved(value: Any) -> None:
+    """Keep missing values, zero, and ordinary numeric strings valid."""
+    [session] = parse(
+        jsonl(
+            row(
+                "root",
+                attributes={
+                    "operation.cost": value,
+                    "gen_ai.usage.input_tokens": value,
+                },
+            )
+        )
+    )
+    assert isinstance(session, ImportedSession)
+    node = session.nodes[0]
+    if value in (None, ""):
+        assert node.cost is None
+        assert node.tokens is None
+    else:
+        assert node.cost == Decimal(str(value))
+        assert node.tokens is not None
+        assert node.tokens.input_tokens == int(value)
+    session.model_dump_json()
+
+
+@pytest.mark.parametrize("missing", [None, "", "   "])
+def test_requires_project_identity(missing: Any) -> None:
+    """Missing identity fails with an actionable command."""
+    [failure] = parse(jsonl(row("root", project_id=missing)))
+    assert isinstance(failure, ImportFailure)
+    assert '--params \'{"source_instance":"my-logfire-project"}\'' in failure.error
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"source_instance": " override ", "project_id": "alias"}, "override"),
+        ({"source_instance": " ", "project_id": " alias "}, "alias"),
+        ({"source_instance": None, "project_id": ""}, "project-1"),
+    ],
+)
+def test_normalizes_project_identity_precedence(
+    params: dict[str, Any], expected: str
+) -> None:
+    """Explicit identities precede normalized embedded identity."""
+    [session] = parse(jsonl(row("root", project_id=" project-1 ")), params)
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == f"{expected}:conversation-1"
+    assert session.metadata["logfire.project_id"] == "project-1"
+
+
+@pytest.mark.parametrize("invalid", [42, False, [], {}])
+@pytest.mark.parametrize("field", ["source_instance", "project_id", "embedded"])
+def test_rejects_nonstring_project_identity(field: str, invalid: Any) -> None:
+    """Invalid identity types never become strings or disappear as false values."""
+    record = row("root", project_id=invalid) if field == "embedded" else row("root")
+    params = (
+        {"source_instance": "override"} if field == "embedded" else {field: invalid}
+    )
+    [failure] = parse(jsonl(record), params)
+    assert isinstance(failure, ImportFailure)
+    assert "must be a string" in failure.error
+
+
+@pytest.mark.parametrize("same_trace", [True, False])
+def test_override_preserves_embedded_project_conflicts(same_trace: bool) -> None:
+    """An override cannot combine conflicting embedded projects."""
+    records = [
+        row("root-1", trace_id="trace-1", project_id="project-1"),
+        row(
+            "root-2",
+            trace_id="trace-1" if same_trace else "trace-2",
+            project_id="project-2",
+        ),
+    ]
+    [failure] = parse(jsonl(*records), {"source_instance": "override"})
+    assert isinstance(failure, ImportFailure)
+    assert "conflicting Logfire project ids" in failure.error
+
+
+def test_missing_project_identity_isolates_trace() -> None:
+    """A rejected trace leaves valid sibling traces importable."""
+    parsed = parse(jsonl(row("bad", project_id=None), row("good", trace_id="trace-2")))
+    assert sum(isinstance(item, ImportedSession) for item in parsed) == 1
+    assert sum(isinstance(item, ImportFailure) for item in parsed) == 1
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "gen_ai.usage.details.cache_write_tokens",
+        "gen_ai.usage.cache_creation.input_tokens",
+    ],
+)
+def test_maps_cache_write_tokens(key: str) -> None:
+    """Read prompt-cache writes from PydanticAI details or the GenAI convention."""
+    attributes = {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "claude-sonnet-4-5",
+        "gen_ai.usage.input_tokens": 2300,
+        "gen_ai.usage.details.cache_read_tokens": 800,
+        key: 300,
+    }
+
+    [session] = parse(jsonl(row("llm", span_name="chat", attributes=attributes)))
+
+    assert isinstance(session, ImportedSession)
+    [node] = flatten(session.nodes)
+    assert node.tokens is not None
+    assert node.tokens.input_tokens == 2300
+    assert node.tokens.cached_input_tokens == 800
+    assert node.tokens.cache_write_input_tokens == 300

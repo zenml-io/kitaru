@@ -30,6 +30,7 @@ class PluginRepository(Protocol):
             plugin: Plugin to store.
 
         Raises:
+            AgentNotFound: The plugin names an agent id and no agent has it.
             DuplicatePluginName: The (kind, name) pair is already registered.
 
         Returns:
@@ -102,7 +103,6 @@ class PluginRepository(Protocol):
 
         Raises:
             PluginNotFound: No plugin has this id.
-            PluginInUse: A version is referenced by a stored evaluation.
         """
         ...
 

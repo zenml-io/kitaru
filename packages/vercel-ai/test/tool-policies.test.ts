@@ -1,3 +1,4 @@
+import { ToolPolicyError } from "@zenml-io/kitaru";
 import { jsonSchema, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -155,25 +156,28 @@ describe("replay tool policies", () => {
   it.each([
     ["provider", { type: "provider" }],
     ["dynamic", { type: "dynamic", execute: async () => "done" }],
-  ])("rejects a passthrough %s tool before model execution", async (_name, replayTool) => {
-    const client = new FakeClient({ replay: replaySpec() });
-    const model = modelForValue();
-    const generate = createKitaruGenerateText({
-      agentId: AGENT_ID,
-      client,
-      environment: replayEnvironment(),
-    });
+  ])(
+    "rejects a passthrough %s tool before model execution",
+    async (_name, replayTool) => {
+      const client = new FakeClient({ replay: replaySpec() });
+      const model = modelForValue();
+      const generate = createKitaruGenerateText({
+        agentId: AGENT_ID,
+        client,
+        environment: replayEnvironment(),
+      });
 
-    await expect(
-      generate({
-        model,
-        prompt: "go",
-        tools: { write: replayTool as never },
-      }),
-    ).rejects.toThrow(/provider|dynamic/);
-    expect(client.created).toHaveLength(0);
-    expect(model.doGenerateCalls).toHaveLength(0);
-  });
+      await expect(
+        generate({
+          model,
+          prompt: "go",
+          tools: { write: replayTool as never },
+        }),
+      ).rejects.toThrow(/provider|dynamic/);
+      expect(client.created).toHaveLength(0);
+      expect(model.doGenerateCalls).toHaveLength(0);
+    },
+  );
 
   it("runs passthrough once with unchanged execution options", async () => {
     const client = new FakeClient({ replay: replaySpec() });
@@ -218,7 +222,14 @@ describe("replay tool policies", () => {
       name: "history",
       client: () =>
         new FakeClient({
-          lookup: () => ({ found: true, result: { source: "history" } }),
+          lookup: () => ({
+            rejected_candidate: false,
+            match: {
+              error: null,
+              result: { source: "history" },
+              status: "completed",
+            },
+          }),
           replay: replaySpec({ on_miss: "fail", type: "history" }),
         }),
       expected: { source: "history" },
@@ -289,12 +300,53 @@ describe("replay tool policies", () => {
     expect(client.updated.at(-1)?.status).toBe("failed");
   });
 
-  it("fails closed when history returns an ambiguous null result", async () => {
+  it("returns and records a completed null history result", async () => {
     const client = new FakeClient({
-      lookup: () => ({ found: true, result: null }),
-      replay: replaySpec({ on_miss: "passthrough", type: "history" }),
+      lookup: () => ({
+        rejected_candidate: false,
+        match: { error: null, result: null, status: "completed" },
+      }),
+      replay: replaySpec({ on_miss: "fail", type: "history" }),
     });
     const execute = vi.fn(async () => ({ saved: true }));
+    const generate = createKitaruGenerateText({
+      agentId: AGENT_ID,
+      client,
+      environment: replayEnvironment(),
+    });
+
+    const result = await generate({
+      model: modelForValue(),
+      prompt: "go",
+      tools: { write: tool({ execute, inputSchema: VALUE_INPUT }) },
+    });
+
+    expect(result.toolResults[0]?.output).toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+    expect(client.updated.at(-1)?.status).toBe("completed");
+    const toolNode = client.nodeBatches
+      .flatMap((batch) => batch.nodes)
+      .find((node) => node.node_type === "tool_call");
+    expect(toolNode).toMatchObject({
+      attributes: { mocked: true, policy: "history" },
+      outputs: null,
+      status: "completed",
+    });
+  });
+
+  it("throws and records a failed history result", async () => {
+    const client = new FakeClient({
+      lookup: () => ({
+        rejected_candidate: false,
+        match: {
+          error: "recorded tool failure",
+          result: null,
+          status: "failed",
+        },
+      }),
+      replay: replaySpec({ on_miss: "passthrough", type: "history" }),
+    });
+    const execute = vi.fn(async () => "live");
     const generate = createKitaruGenerateText({
       agentId: AGENT_ID,
       client,
@@ -305,17 +357,9 @@ describe("replay tool policies", () => {
       generate({
         model: modelForValue(),
         prompt: "go",
-        tools: {
-          write: tool({
-            execute,
-            inputSchema: VALUE_INPUT,
-            outputSchema: SUCCESS_OUTPUT,
-          }),
-        },
+        tools: { write: tool({ execute, inputSchema: VALUE_INPUT }) },
       }),
-    ).rejects.toThrow(
-      /cannot distinguish a failed recording from a null result/,
-    );
+    ).rejects.toBeInstanceOf(ToolPolicyError);
 
     expect(execute).not.toHaveBeenCalled();
     expect(client.updated.at(-1)?.status).toBe("failed");
@@ -323,9 +367,8 @@ describe("replay tool policies", () => {
       .flatMap((batch) => batch.nodes)
       .find((node) => node.node_type === "tool_call");
     expect(toolNode).toMatchObject({
-      error: expect.stringContaining(
-        "cannot distinguish a failed recording from a null result",
-      ),
+      attributes: { mocked: true, policy: "history" },
+      error: "recorded tool failure",
       outputs: null,
       status: "failed",
     });
@@ -477,44 +520,55 @@ describe("replay tool policies", () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
-  it("warns once when a replay repeats a tool call with identical arguments", async () => {
-    const client = new FakeClient({
-      lookup: () => ({ found: true, result: "recorded" }),
-      replay: replaySpec({ on_miss: "fail", type: "history" }),
-    });
-    const model = new MockLanguageModelV4({
-      doGenerate: toolResponse([
-        { id: "call-1", input: '{"value":"a"}', name: "write" },
-        { id: "call-2", input: '{"value":"a"}', name: "write" },
-      ]),
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const generate = createKitaruGenerateText({
-      agentId: AGENT_ID,
-      client,
-      environment: replayEnvironment(),
-    });
-
-    try {
-      await generate({
-        model,
-        prompt: "go",
-        tools: {
-          write: tool({
-            execute: async () => "live",
-            inputSchema: VALUE_INPUT,
-          }),
-        },
+  it.each([
+    ["baseline", 0],
+    ["agent", 1],
+  ] as const)(
+    "handles repeated %s history calls",
+    async (scope, expectedWarnings) => {
+      const client = new FakeClient({
+        lookup: () => ({
+          rejected_candidate: false,
+          match: { error: null, result: "recorded", status: "completed" },
+        }),
+        replay: replaySpec({ on_miss: "fail", scope, type: "history" }),
+      });
+      const model = new MockLanguageModelV4({
+        doGenerate: toolResponse([
+          { id: "call-1", input: '{"value":"a"}', name: "write" },
+          { id: "call-2", input: '{"value":"a"}', name: "write" },
+        ]),
+      });
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const generate = createKitaruGenerateText({
+        agentId: AGENT_ID,
+        client,
+        environment: replayEnvironment(),
       });
 
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toContain(
-        "called again with identical arguments",
-      );
-    } finally {
-      warn.mockRestore();
-    }
-  });
+      try {
+        await generate({
+          model,
+          prompt: "go",
+          tools: {
+            write: tool({
+              execute: async () => "live",
+              inputSchema: VALUE_INPUT,
+            }),
+          },
+        });
+
+        expect(warn).toHaveBeenCalledTimes(expectedWarnings);
+        if (expectedWarnings > 0) {
+          expect(warn.mock.calls[0]?.[0]).toContain("newest completed result");
+        }
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("keeps an ordinary replay passthrough error native", async () => {
     const client = new FakeClient({ replay: replaySpec() });

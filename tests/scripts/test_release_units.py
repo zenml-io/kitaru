@@ -3,15 +3,23 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
+from packaging.version import Version
 from scripts.release_units import (
     ReleaseInventoryError,
+    build_plugin_checks,
     build_plugin_matrix,
+    default_requirements,
     format_inventory,
     load_inventory,
     parse_package_tag,
+    prepare_core_development_reset,
+    propose_core_version,
+    validate_canonical_version,
     validate_version,
 )
 
@@ -21,6 +29,8 @@ INVENTORY_PATH = REPO_ROOT / "release" / "release-units.toml"
 EXPECTED_UNITS = {
     "kitaru": "kitaru",
     "braintrust-importer": "kitaru-braintrust-importer",
+    "claude-agent-sdk": "kitaru-claude-agent-sdk",
+    "elevenlabs-importer": "kitaru-elevenlabs-importer",
     "evaluator": "kitaru-evaluator",
     "harbor-exporter": "kitaru-harbor-exporter",
     "jsonl-importer": "kitaru-jsonl-importer",
@@ -28,19 +38,25 @@ EXPECTED_UNITS = {
     "langgraph": "kitaru-langgraph",
     "logfire-importer": "kitaru-logfire-importer",
     "langsmith-importer": "kitaru-langsmith-importer",
+    "mastra-importer": "kitaru-mastra-importer",
+    "mlflow-importer": "kitaru-mlflow-importer",
     "openai-agents": "kitaru-openai-agents",
     "phoenix-importer": "kitaru-phoenix-importer",
+    "post-import-insights": "kitaru-post-import-insights",
     "pydantic-ai": "kitaru-pydantic-ai",
     "verifiers-exporter": "kitaru-verifiers-exporter",
+    "typesafe-evaluator": "kitaru-typesafe-evaluator",
 }
 
 EXPECTED_DEFAULT_DISTRIBUTIONS = {
+    "kitaru-post-import-insights",
     "kitaru-braintrust-importer",
     "kitaru-evaluator",
     "kitaru-jsonl-importer",
     "kitaru-langfuse-importer",
     "kitaru-logfire-importer",
     "kitaru-langsmith-importer",
+    "kitaru-mlflow-importer",
     "kitaru-phoenix-importer",
 }
 
@@ -49,8 +65,11 @@ EXPECTED_DEFAULT_DISTRIBUTIONS = {
 def release_repo(tmp_path: Path) -> Path:
     for relative_path in (
         "pyproject.toml",
+        "CHANGELOG.md",
+        "openapi/openapi.json",
+        "uv.lock",
         "release/release-units.toml",
-        "plugins/default-requirements.txt",
+        "plugins/uv.lock",
         "src/kitaru/server/api/bootstrap.py",
     ):
         source = REPO_ROOT / relative_path
@@ -58,16 +77,55 @@ def release_repo(tmp_path: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
 
-    for manifest in (REPO_ROOT / "plugins" / "packages").glob("*/pyproject.toml"):
-        relative_path = manifest.relative_to(REPO_ROOT)
-        destination = tmp_path / relative_path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(manifest, destination)
+    for project in (REPO_ROOT / "plugins" / "packages").iterdir():
+        for filename in ("pyproject.toml", "README.md", "CHANGELOG.md"):
+            source = project / filename
+            relative_path = source.relative_to(REPO_ROOT)
+            destination = tmp_path / relative_path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
 
     return tmp_path
 
 
-def test_inventory_describes_exactly_the_thirteen_python_distributions() -> None:
+@pytest.fixture(params=["0.22.3", "1.4.2"])
+def core_release_repo(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> tuple[Path, str]:
+    """Create stable release files independently of the checkout's release state."""
+    version = str(request.param)
+    documents = {
+        "pyproject.toml": (
+            f'[project]\nname = "kitaru"\nversion = "{version}"\n'
+            f'description = "Release {version}"\n'
+        ),
+        "openapi/openapi.json": json.dumps(
+            {
+                "openapi": "3.1.0",
+                "info": {"title": "Kitaru", "version": version},
+                "paths": {},
+                "components": {"schemas": {"Example": {"example": version}}},
+            },
+            indent=2,
+        )
+        + "\n",
+    }
+    for lock_path, source in (("uv.lock", "."), ("plugins/uv.lock", "../")):
+        documents[lock_path] = (
+            'version = 1\n\n[[package]]\nname = "kitaru"\n'
+            f'version = "{version}"\nsource = {{ editable = "{source}" }}\n'
+            '\n[[package]]\nname = "example-plugin"\n'
+            f'version = "{version}"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+        )
+    for relative_path, content in documents.items():
+        path = tmp_path / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    return tmp_path, version
+
+
+def test_inventory_describes_core_and_plugin_distributions() -> None:
     inventory = load_inventory()
 
     assert {unit.slug: unit.distribution for unit in inventory.units} == EXPECTED_UNITS
@@ -77,47 +135,42 @@ def test_inventory_describes_exactly_the_thirteen_python_distributions() -> None
     assert all(unit.registry == "pypi" for unit in inventory.units)
     assert all(unit.path != "docs" for unit in inventory.units)
     assert all(not unit.path.startswith("packages/") for unit in inventory.units)
+    assert all((REPO_ROOT / unit.changelog).is_file() for unit in inventory.units)
+    assert all((REPO_ROOT / unit.lock_source).is_file() for unit in inventory.units)
+    assert len({unit.release_label for unit in inventory.units}) == len(inventory.units)
+    assert len({unit.maintenance_branch for unit in inventory.units}) == len(
+        inventory.units
+    )
+    assert all(unit.impact_paths for unit in inventory.units)
+
+
+def test_default_requirements_are_derived_from_release_units() -> None:
+    inventory = load_inventory()
+    assert set(default_requirements(inventory).values()) == {
+        "kitaru-post-import-insights==0.5.0",
+        "kitaru-braintrust-importer==0.5.0",
+        "kitaru-evaluator==0.3.0",
+        "kitaru-jsonl-importer==0.2.0",
+        "kitaru-langfuse-importer==0.6.0",
+        "kitaru-langsmith-importer==0.5.0",
+        "kitaru-mlflow-importer==0.2.0",
+        "kitaru-logfire-importer==0.5.0",
+        "kitaru-phoenix-importer==0.5.0",
+    }
 
 
 def test_inventory_versions_and_tags_match_project_manifests() -> None:
     inventory = load_inventory()
 
     for unit in inventory.units:
-        resolved = parse_package_tag(unit.tag, inventory)
-        assert resolved == unit
         assert unit.tag == f"python/{unit.distribution}/v{unit.version}"
-
-
-def test_inventory_rejects_exporter_without_core_contract_floor(
-    release_repo: Path,
-) -> None:
-    manifest_path = (
-        release_repo / "plugins" / "packages" / "harbor-exporter" / "pyproject.toml"
-    )
-    manifest_path.write_text(
-        manifest_path.read_text().replace("kitaru>=0.23.0", "kitaru>=0.22.2")
-    )
-
-    with pytest.raises(
-        ReleaseInventoryError,
-        match=r"harbor-exporter: exporter contract requires kitaru>=0\.23\.0",
-    ):
-        load_inventory(repo_root=release_repo)
-
-
-def test_inventory_rejects_exporter_against_older_core_candidate(
-    release_repo: Path,
-) -> None:
-    manifest_path = release_repo / "pyproject.toml"
-    manifest_path.write_text(
-        manifest_path.read_text().replace('version = "0.23.0"', 'version = "0.22.2"')
-    )
-
-    with pytest.raises(
-        ReleaseInventoryError,
-        match=r"harbor-exporter: repository Kitaru 0\.22\.2 does not satisfy",
-    ):
-        load_inventory(repo_root=release_repo)
+        version = Version(unit.version)
+        assert unit.maintenance_branch.endswith(f"/{version.major}.{version.minor}")
+        if Version(unit.version).local is not None:
+            with pytest.raises(ReleaseInventoryError, match="local segment"):
+                parse_package_tag(unit.tag, inventory)
+            continue
+        assert parse_package_tag(unit.tag, inventory) == unit
 
 
 @pytest.mark.parametrize("version", ["0.22.0rc1", "0.22.0", "1.0.dev1"])
@@ -139,6 +192,111 @@ def test_local_python_versions_are_rejected_for_pypi() -> None:
         validate_version("1.0+build.1")
 
 
+@pytest.mark.parametrize("version", ["0.22.2+dev", "0.22.0rc1", "1.0.dev1"])
+def test_manifest_versions_keep_their_local_segment(version: str) -> None:
+    assert validate_canonical_version(version) == version
+
+
+def test_noncanonical_manifest_versions_are_rejected() -> None:
+    with pytest.raises(ReleaseInventoryError, match="canonical PEP 440"):
+        validate_canonical_version("v0.22.0")
+
+
+def test_local_package_tags_are_rejected_for_pypi() -> None:
+    with pytest.raises(ReleaseInventoryError, match="local segment"):
+        parse_package_tag("python/kitaru/v0.22.2+dev", load_inventory())
+
+
+@pytest.mark.parametrize(
+    ("latest_version", "labels", "expected"),
+    [
+        ("0.22.2", [], "0.22.3"),
+        ("0.22.2", ["Breaking Change"], "0.23.0"),
+        ("1.4.2", ["enhancement"], "1.4.3"),
+        ("1.4.2", ["Breaking Change"], "2.0.0"),
+    ],
+)
+def test_core_version_proposal_follows_release_labels(
+    latest_version: str, labels: list[str], expected: str
+) -> None:
+    assert propose_core_version(latest_version, labels) == expected
+
+
+@pytest.mark.parametrize("version", ["0.22", "0.23.0rc1", "0.23.0.dev1", "0.22.3+dev"])
+def test_core_version_proposal_requires_a_stable_semantic_version(
+    version: str,
+) -> None:
+    with pytest.raises(ReleaseInventoryError, match="latest stable core version"):
+        propose_core_version(version, [])
+
+
+def test_core_development_reset_updates_only_release_state(
+    core_release_repo: tuple[Path, str],
+) -> None:
+    release_repo, release_version = core_release_repo
+    development_version = f"{release_version}+dev"
+    project = release_repo / "pyproject.toml"
+    openapi = release_repo / "openapi" / "openapi.json"
+    root_lock = release_repo / "uv.lock"
+    plugin_lock = release_repo / "plugins" / "uv.lock"
+
+    originals = {
+        path: path.read_text() for path in (project, openapi, root_lock, plugin_lock)
+    }
+
+    assert (
+        prepare_core_development_reset(release_version, release_repo)
+        == development_version
+    )
+    assert project.read_text() == originals[project].replace(
+        f'version = "{release_version}"', f'version = "{development_version}"', 1
+    )
+    assert openapi.read_text() == originals[openapi].replace(
+        f'"version": "{release_version}"', f'"version": "{development_version}"', 1
+    )
+    for lock in (root_lock, plugin_lock):
+        assert lock.read_text() == originals[lock].replace(
+            f'name = "kitaru"\nversion = "{release_version}"',
+            f'name = "kitaru"\nversion = "{development_version}"',
+            1,
+        )
+
+
+@pytest.mark.parametrize("version", ["0.23.0rc1", "0.23.0+dev", "1.0.post1"])
+def test_core_development_reset_requires_a_stable_release(
+    tmp_path: Path, version: str
+) -> None:
+    with pytest.raises(ReleaseInventoryError, match=r"stable X\.Y\.Z"):
+        prepare_core_development_reset(version, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "error"),
+    [
+        ("pyproject.toml", "project"),
+        ("openapi/openapi.json", "OpenAPI"),
+        ("uv.lock", "root lock"),
+        ("plugins/uv.lock", "plugin lock"),
+    ],
+)
+def test_core_development_reset_rejects_mismatched_versions_without_writes(
+    core_release_repo: tuple[Path, str], relative_path: str, error: str
+) -> None:
+    release_repo, release_version = core_release_repo
+    path = release_repo / relative_path
+    path.write_text(path.read_text().replace(release_version, f"{release_version}+dev"))
+    originals = {
+        path: path.read_bytes() for path in release_repo.rglob("*") if path.is_file()
+    }
+
+    with pytest.raises(
+        ReleaseInventoryError, match=f"{error} must contain exactly one"
+    ):
+        prepare_core_development_reset(release_version, release_repo)
+
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
 def test_core_release_publishes_deployables_without_waiting_for_plugins() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
     plugin_workflow = (
@@ -149,7 +307,6 @@ def test_core_release_publishes_deployables_without_waiting_for_plugins() -> Non
     assert "python/kitaru/v*" in workflow
     assert "bundle/kitaru/v*" not in workflow
     assert "publish-deployables:" in workflow
-    assert "plugins/default-requirements.txt" not in workflow
     assert 'bundle_version="${BASH_REMATCH[1]}-rc.${BASH_REMATCH[2]}"' in workflow
     assert "gh release upload" not in workflow
     assert "create-release:" in workflow
@@ -160,6 +317,29 @@ def test_core_release_publishes_deployables_without_waiting_for_plugins() -> Non
     assert "promote-latest:" in workflow
     assert "publish-deployables:" not in plugin_workflow
     assert "!python/kitaru/**" in plugin_workflow
+
+
+def test_stable_core_release_creates_a_draft_development_reset_pr() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
+    reset_job = workflow.split("\n  create-development-reset-pr:\n", maxsplit=1)[1]
+
+    assert "github.event_name == 'push'" in reset_job
+    assert "needs.build.outputs.is-prerelease == 'false'" in reset_job
+    assert "needs: [build, create-release, advance-maintenance-branch]" in reset_job
+    assert "secrets.RELEASE_GIT_TOKEN" in reset_job
+    assert "prepare-core-development-reset" in reset_job
+    assert "uv lock --check" in reset_job
+    assert "uv lock --project plugins --check" in reset_job
+    assert "ref: ${{ github.sha }}" in reset_job
+    assert "ref: develop" not in reset_job
+    assert "--base develop" in reset_job
+    assert "--draft" in reset_job
+    assert "main` contains release commit" in reset_job
+    assert (
+        "git add pyproject.toml uv.lock plugins/uv.lock openapi/openapi.json\n"
+        in reset_job
+    )
+    assert "CHANGELOG.md" not in reset_job
 
 
 def test_managed_image_failure_does_not_block_the_release() -> None:
@@ -296,6 +476,23 @@ def test_inventory_rejects_duplicate_unit_identity(release_repo: Path) -> None:
         load_inventory(release_repo)
 
 
+def test_inventory_rejects_an_invalid_maintenance_branch_prefix(
+    release_repo: Path,
+) -> None:
+    inventory_path = release_repo / "release" / "release-units.toml"
+    inventory_path.write_text(
+        inventory_path.read_text().replace(
+            'maintenance-branch-prefix = "release/langfuse/"',
+            'maintenance-branch-prefix = "../langfuse/"',
+        )
+    )
+
+    with pytest.raises(
+        ReleaseInventoryError, match="invalid maintenance branch prefix"
+    ):
+        load_inventory(release_repo)
+
+
 def test_inventory_rejects_an_unlisted_plugin_project(release_repo: Path) -> None:
     manifest = release_repo / "plugins" / "packages" / "unlisted" / "pyproject.toml"
     manifest.parent.mkdir(parents=True)
@@ -313,6 +510,64 @@ def test_inventory_rejects_a_missing_plugin_project(release_repo: Path) -> None:
     with pytest.raises(
         ReleaseInventoryError, match="langgraph: project path does not exist"
     ):
+        load_inventory(release_repo)
+
+
+def test_inventory_rejects_plugin_metadata_without_a_readme(
+    release_repo: Path,
+) -> None:
+    manifest = (
+        release_repo / "plugins" / "packages" / "langfuse-importer" / "pyproject.toml"
+    )
+    manifest.write_text(manifest.read_text().replace('readme = "README.md"\n', ""))
+
+    with pytest.raises(ReleaseInventoryError, match="readme must be"):
+        load_inventory(release_repo)
+
+
+def test_inventory_rejects_plugin_metadata_with_a_missing_readme_file(
+    release_repo: Path,
+) -> None:
+    readme = release_repo / "plugins" / "packages" / "langfuse-importer" / "README.md"
+    readme.unlink()
+
+    with pytest.raises(ReleaseInventoryError, match="non-empty file"):
+        load_inventory(release_repo)
+
+
+def test_inventory_rejects_plugin_metadata_without_project_urls(
+    release_repo: Path,
+) -> None:
+    manifest = (
+        release_repo / "plugins" / "packages" / "langfuse-importer" / "pyproject.toml"
+    )
+    manifest.write_text(
+        manifest.read_text().replace(
+            'Documentation = "https://docs.zenml.io/kitaru/guides/import-langfuse-traces"\n',
+            "",
+        )
+    )
+
+    with pytest.raises(
+        ReleaseInventoryError, match="missing project URL: Documentation"
+    ):
+        load_inventory(release_repo)
+
+
+def test_inventory_rejects_plugin_metadata_without_keywords(
+    release_repo: Path,
+) -> None:
+    manifest = (
+        release_repo / "plugins" / "packages" / "langfuse-importer" / "pyproject.toml"
+    )
+    manifest.write_text(
+        manifest.read_text().replace(
+            'keywords = ["ai-agents", "kitaru", "langfuse", "observability", "traces"]',
+            "keywords = []",
+        )
+    )
+
+    with pytest.raises(ReleaseInventoryError, match="keywords must not be empty"):
         load_inventory(release_repo)
 
 
@@ -336,6 +591,29 @@ def test_inventory_rejects_an_adapter_in_the_default_catalog(
         load_inventory(release_repo)
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            'requirement="kitaru-langfuse-importer==0.6.0"',
+            'requirement="kitaru-langfuse-importer==0.1.1"',
+        ),
+        ('display_version="0.6.0"', 'display_version="0.1.1"'),
+    ],
+)
+def test_inventory_rejects_stale_server_default_versions(
+    release_repo: Path, old: str, new: str
+) -> None:
+    bootstrap = release_repo / "src" / "kitaru" / "server" / "api" / "bootstrap.py"
+    bootstrap.write_text(bootstrap.read_text().replace(old, new, 1))
+
+    with pytest.raises(
+        ReleaseInventoryError,
+        match=r"server default requirement and display version must match 0\.6\.0",
+    ):
+        load_inventory(release_repo)
+
+
 def test_text_and_json_outputs_contain_the_same_unit_identities() -> None:
     inventory = load_inventory()
     text_output = format_inventory(inventory)
@@ -348,18 +626,60 @@ def test_text_and_json_outputs_contain_the_same_unit_identities() -> None:
     assert all(unit.distribution in text_output for unit in inventory.units)
 
 
-def test_plugin_matrix_is_generated_from_the_twelve_plugin_units() -> None:
-    matrix = build_plugin_matrix(load_inventory())
+def test_plugin_matrix_is_generated_from_the_plugin_units_in_three_shards() -> None:
+    inventory = load_inventory()
+    matrix = build_plugin_matrix(inventory)
 
-    assert matrix == {
-        "include": [
-            {
-                "package": slug,
-                "path": f"plugins/packages/{slug}",
-            }
-            for slug in EXPECTED_UNITS
-            if slug != "kitaru"
-        ]
+    shards = matrix["include"]
+    assert [shard["shard"] for shard in shards] == ["1/3", "2/3", "3/3"]
+    assert [len(shard["package_paths"].splitlines()) for shard in shards] == [6, 6, 6]
+    assert [
+        package_path
+        for shard in shards
+        for package_path in shard["package_paths"].splitlines()
+    ] == [unit.path for unit in inventory.plugin_units]
+
+
+@pytest.mark.parametrize("plugin_count", [0, 1, 2, 8])
+def test_plugin_matrix_uses_only_nonempty_balanced_shards(plugin_count: int) -> None:
+    inventory = load_inventory()
+    plugin_units = inventory.plugin_units[:plugin_count]
+    reduced_inventory = replace(
+        inventory,
+        units=(inventory.units[0], *plugin_units),
+    )
+
+    shards = build_plugin_matrix(reduced_inventory)["include"]
+
+    assert len(shards) == min(plugin_count, 3)
+    assert all(shard["package_paths"] for shard in shards)
+    assert [
+        package_path
+        for shard in shards
+        for package_path in shard["package_paths"].splitlines()
+    ] == [unit.path for unit in plugin_units]
+    shard_sizes = [len(shard["package_paths"].splitlines()) for shard in shards]
+    if shard_sizes:
+        assert max(shard_sizes) - min(shard_sizes) <= 1
+
+
+@pytest.mark.parametrize("plugin_count", [0, 1, 2, 8])
+def test_plugin_checks_match_each_dynamic_matrix_shard(plugin_count: int) -> None:
+    inventory = load_inventory()
+    plugin_units = inventory.plugin_units[:plugin_count]
+    reduced_inventory = replace(
+        inventory,
+        units=(inventory.units[0], *plugin_units),
+    )
+
+    matrix = build_plugin_matrix(reduced_inventory)["include"]
+    checks = build_plugin_checks(reduced_inventory)
+
+    assert checks == {
+        unit.slug: frozenset({f"plugin packages ({shard['shard']})"})
+        for shard in matrix
+        for unit in plugin_units
+        if unit.path in shard["package_paths"].splitlines()
     }
 
 
@@ -372,6 +692,56 @@ def test_plugin_release_workflow_resolves_plugin_tags_from_the_inventory() -> No
     assert "scripts/release_ui.py --version" not in workflow
     assert "uv version" not in workflow
     assert "name: pypi-${{ needs.build.outputs.distribution }}" in workflow
+
+
+def test_python_release_workflows_accept_develop_and_maintenance_sources() -> None:
+    workflows = [
+        (REPO_ROOT / ".github" / "workflows" / name).read_text()
+        for name in ("release.yml", "release-plugins.yml")
+    ]
+
+    for workflow in workflows:
+        build_job = workflow.split("\n  publish-python:\n", maxsplit=1)[0]
+        assert "git fetch origin develop" in build_job
+        assert 'git merge-base --is-ancestor "$release_sha" origin/develop' in build_job
+        assert "origin/$MAINTENANCE_BRANCH" in build_job
+        assert "git fetch origin main" not in build_job
+
+
+def test_stable_python_releases_advance_maintenance_branches() -> None:
+    core = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
+    plugins = (REPO_ROOT / ".github" / "workflows" / "release-plugins.yml").read_text()
+
+    assert "  advance-maintenance-branch:\n" in core
+    assert "  advance-maintenance-branch:\n" in plugins
+    for workflow in (core, plugins):
+        assert "needs.build.outputs.is-prerelease == 'false'" in workflow
+        assert 'ref="refs/heads/$MAINTENANCE_BRANCH"' in workflow
+        assert "-F force=false" in workflow
+        assert "needs: [build, create-release]" in workflow
+
+
+def test_core_release_workflow_leaves_main_promotion_to_the_release_owner() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
+    branch_job = workflow.split("\n  advance-maintenance-branch:\n", maxsplit=1)[1]
+
+    assert "git fetch origin main" not in branch_job
+    assert "git/refs/heads/main" not in branch_job
+
+
+def test_plugin_release_workflow_validates_wheel_metadata_before_publish() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release-plugins.yml").read_text()
+    build_job = workflow.split("\n  publish-python:\n", maxsplit=1)[0]
+
+    build_step = build_job.index("      - name: Build plugin\n")
+    metadata_step = build_job.index("      - name: Validate distribution metadata\n")
+    checksum_step = build_job.index("      - name: Record artifact checksums\n")
+
+    assert build_step < metadata_step < checksum_step
+    assert "scripts/smoke_plugin_artifacts.py" in build_job
+    assert '--validate-wheel "$wheel"' in build_job
+    assert '--distribution "$DISTRIBUTION"' in build_job
+    assert '--version "$VERSION"' in build_job
 
 
 def test_python_release_workflow_can_resume_after_partial_publication() -> None:
@@ -428,49 +798,89 @@ def test_ci_plugin_matrix_is_loaded_from_the_release_inventory() -> None:
         "matrix: ${{ fromJSON(needs.release-units.outputs.plugin-matrix).matrix }}"
         in workflow
     )
-    assert "PACKAGE_PATH: ${{ matrix.path }}" in workflow
+    assert "PACKAGE_PATHS: ${{ matrix.package_paths }}" in workflow
+    assert "set -euo pipefail" in workflow
     assert "--package" in workflow
-    assert '"$PACKAGE_PATH"' in workflow
+    assert '"$package_path"' in workflow
+    assert "</dev/null" in workflow
     assert "          - braintrust-importer\n" not in workflow
 
 
-def test_ci_public_template_job_enforces_the_canonical_walkthrough() -> None:
+def test_ci_artifact_contracts_share_one_runner() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert "\n  canonical-example:\n" not in workflow
+    artifact_job = workflow.split("\n  artifact-contracts:\n", maxsplit=1)[1].split(
+        "\n  test:\n", maxsplit=1
+    )[0]
+
+    assert "\n  client-import:\n" not in workflow
+    assert "\n  cli-artifact-contract:\n" not in workflow
+    assert "\n  mcp-wheel-contract:\n" not in workflow
+    assert "Test clean client import" in artifact_job
+    assert '"$RUNNER_TEMP/client-import/bin/python"' in artifact_job
+    assert "smoke_cli_artifacts.py" in artifact_job
+    assert "Test clean base and MCP wheel installations" in artifact_job
+
+
+def test_ci_quickstart_example_job_enforces_the_walkthrough() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "\n  quickstart-example:\n" in workflow
     lint_job = workflow.split("\n  lint:\n", maxsplit=1)[1].split(
         "\n  typescript:\n", maxsplit=1
     )[0]
-    template_job = workflow.split("\n  public-template-contract:\n", maxsplit=1)[
-        1
-    ].split("\n  links:\n", maxsplit=1)[0]
+    example_job = workflow.split("\n  quickstart-example:\n", maxsplit=1)[1].split(
+        "\n  links:\n", maxsplit=1
+    )[0]
 
-    assert "scripts/audit-example-coverage.py" in lint_job
-    assert "name: Public template against current Kitaru" in template_job
-    assert "repository: zenml-io/kitaru-template" in template_job
-    assert "Install current Kitaru artifacts into template" in template_job
-    assert "plugins/candidate-wheels/kitaru-*.whl" in template_job
-    assert "plugins/candidate-wheels/kitaru_pydantic_ai-*.whl" in template_job
-    assert "plugins/candidate-wheels/kitaru_langfuse_importer-*.whl" in template_job
-    assert "tests/test_contract.py" in template_job
-    assert "tests/test_repository_contract.py" in template_job
-    assert "uv run --no-sync python scripts/run_ci_e2e.py" in template_job
+    assert "- run: just example-coverage-audit" in lint_job
+    justfile = (REPO_ROOT / "Justfile").read_text()
+    example_audit_recipe = justfile.split("\nexample-coverage-audit:\n", maxsplit=1)[
+        1
+    ].split("\n\n", maxsplit=1)[0]
+    assert "scripts/audit-example-coverage.py" in example_audit_recipe
+    assert "name: Quickstart example end to end" in example_job
+    assert "repository: zenml-io/kitaru-template" not in example_job
+    assert (
+        "working-directory: examples/python/pydantic_ai_ticket_resolver" in example_job
+    )
+    assert "Install current Kitaru artifacts into quickstart example" in example_job
+    assert "plugins/candidate-wheels/kitaru-*.whl" in example_job
+    assert "plugins/candidate-wheels/kitaru_pydantic_ai-*.whl" in example_job
+    assert "plugins/candidate-wheels/kitaru_langfuse_importer-*.whl" in example_job
+    assert "tests/test_contract.py" in example_job
+    assert "tests/test_repository_contract.py" in example_job
+    assert "uv run --no-sync python scripts/run_ci_e2e.py" in example_job
+
+
+def test_core_release_requires_every_python_ci_matrix_check() -> None:
+    inventory = load_inventory()
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    test_job = workflow["jobs"]["test"]
+    emitted_checks = {
+        test_job["name"].replace("${{ matrix.name }}", entry["name"])
+        for entry in test_job["strategy"]["matrix"]["include"]
+    }
+    core = next(unit for unit in inventory.units if unit.slug == "kitaru")
+    required_python_checks = {
+        check for check in core.required_checks if check.startswith("test (")
+    }
+
+    assert required_python_checks == emitted_checks
 
 
 def test_each_unit_exposes_its_exact_release_critical_checks() -> None:
     inventory = load_inventory()
+    plugin_checks = build_plugin_checks(inventory)
 
-    assert "Public template against current Kitaru" in inventory.common_checks
-    assert "Canonical example end to end" not in inventory.common_checks
+    assert "Quickstart example end to end" in inventory.common_checks
+    assert "artifact-contracts" in inventory.common_checks
+    assert "client-import" not in inventory.common_checks
+    assert "Public template against current Kitaru" not in inventory.common_checks
     for unit in inventory.units:
         assert inventory.common_checks <= unit.required_checks
         if unit.slug == "kitaru":
-            assert "cli-artifact-contract" in unit.required_checks
-            assert "export-artifact-contract" in unit.required_checks
-            assert "mcp-wheel-contract" in unit.required_checks
+            assert "artifact-contracts" in unit.required_checks
         else:
-            assert f"plugin package ({unit.slug})" in unit.required_checks
-            if unit.slug in {"harbor-exporter", "verifiers-exporter"}:
-                assert "export-artifact-contract" in unit.required_checks
+            assert plugin_checks[unit.slug] <= unit.required_checks
 
 
 def _run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -488,7 +898,17 @@ def _run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
     [
         (["list"], "SLUG\tDISTRIBUTION\tVERSION\tDEFAULT\tTAG"),
         (["resolve", "--unit", "kitaru"], "python/kitaru/v"),
-        (["validate"], "Validated 13 release units."),
+        (["validate"], "Validated 19 release units."),
+        (
+            [
+                "propose-core-version",
+                "--latest-version",
+                "0.22.2",
+                "--label",
+                "Breaking Change",
+            ],
+            "0.23.0",
+        ),
     ],
 )
 def test_cli_text_commands_succeed(
@@ -508,6 +928,18 @@ def test_cli_text_commands_succeed(
         (["matrix"], "matrix"),
         (["resolve", "--unit", "kitaru", "--format", "json"], "unit"),
         (["validate", "--format", "json"], "status"),
+        (
+            [
+                "propose-core-version",
+                "--latest-version",
+                "0.22.2",
+                "--label",
+                "Breaking Change",
+                "--format",
+                "json",
+            ],
+            "proposed_version",
+        ),
     ],
 )
 def test_cli_json_commands_succeed(arguments: list[str], expected_key: str) -> None:
@@ -519,12 +951,38 @@ def test_cli_json_commands_succeed(arguments: list[str], expected_key: str) -> N
 
 
 def test_cli_resolves_the_current_package_tag() -> None:
-    tag = load_inventory().units[0].tag
+    tag = next(
+        unit.tag
+        for unit in load_inventory().units
+        if Version(unit.version).local is None
+    )
     result = _run_cli("resolve", "--tag", tag, "--format", "json")
 
     assert result.returncode == 0
     assert json.loads(result.stdout)["unit"]["tag"] == tag
     assert result.stderr == ""
+
+
+def test_cli_refuses_to_release_a_local_version_tag() -> None:
+    result = _run_cli("resolve", "--tag", "python/kitaru/v0.22.2+dev")
+
+    assert result.returncode == 2
+    assert "local segment" in result.stderr
+
+
+def test_cli_rejects_a_candidate_that_ignores_breaking_change_labels() -> None:
+    result = _run_cli(
+        "propose-core-version",
+        "--latest-version",
+        "0.22.2",
+        "--label",
+        "Breaking Change",
+        "--candidate",
+        "0.22.3",
+    )
+
+    assert result.returncode == 2
+    assert "does not match required version 0.23.0" in result.stderr
 
 
 def test_cli_json_errors_are_structured() -> None:

@@ -18,7 +18,7 @@ Two schemes, set by `KITARU_SERVER_AUTH_SCHEME`:
 kitaru login https://kitaru.internal.example.com
 ```
 
-Interactive login uses a device flow (the CLI shows a short `XXXX-XXXX` code and opens your browser) or a password prompt. Credentials are stored separately for each server. Logging in selects that server for later commands; you can override it with `--server` or `KITARU_API_URL`. Non-interactive variants:
+Interactive login uses a device flow (the CLI opens your browser to complete the login, or prints a verification link when browser opening is disabled) or a password prompt. Credentials are stored separately for each server. Logging in selects that server for later commands; you can override it with `--server` or `KITARU_API_URL`. Non-interactive variants:
 
 ```bash
 kitaru login https://... --username you --password-stdin
@@ -41,7 +41,7 @@ Create a key with the Python client (the plaintext is returned exactly once, at 
 from kitaru.api_models.v1.api_key import ApiKeyCreateRequest
 
 issued = await client.api_keys.create(ApiKeyCreateRequest(name="ci-runner"))
-print(issued.key)        # shown once; store it in your secret manager
+print(issued.key)  # shown once; store it in your secret manager
 ```
 
 <!-- TODO(v2-launch): `kitaru api-key create` / `kitaru account` CLI verbs
@@ -64,10 +64,10 @@ This is intended for local developer workflows. It reads the CLI store without m
 
 ## Workers and tasks get scoped tokens
 
-An API key is the only long-lived credential a worker holds. It uses the key to register and again whenever it re-registers to renew its worker token. Credentials narrow for task execution:
+An API key is the only long-lived credential a worker holds. It uses the key to register and again whenever it renews its worker token. Credentials narrow for task execution:
 
-- Registering (`kitaru worker start`) returns a **worker token**, a bearer token scoped to that one worker, which the worker renews on its own by re-registering under the same name.
-- Each claimed task comes with a **task token** scoped to that single task and attempt, carrying an explicit allowlist of the sessions and blobs the task may touch. The worker hands _that_ to your agent subprocess as `KITARU_API_TOKEN`, and your broad API key is stripped from the child environment.
+- Registering (`kitaru worker start`) returns a **worker token**, a bearer token scoped to that one worker, which the worker renews on its own through `POST /api/v1/workers/{worker_id}/token`.
+- Each claimed task comes with a **task token** scoped to that single task and attempt, carrying an explicit allowlist of the sessions and blobs the task may touch. It may also list the sessions its own task produced. The worker hands _that_ to your agent subprocess as `KITARU_API_TOKEN`, and your broad API key is stripped from the child environment.
 
 Clients that consume `KITARU_API_TOKEN`, including `KitaruAPIClient`, use the task-scoped credential. Its expiry is set when the task is claimed to the task's execution timeout plus a server-configured leeway; completing the attempt does not revoke it immediately. The CLI does not currently consume that variable and may fall back to a stored login credential. Run workers under a dedicated OS or container identity with no broader stored Kitaru credentials when agent code can invoke the CLI.
 
@@ -87,7 +87,7 @@ from kitaru.api_models.v1.account import (
 
 account = await client.users.create(UserCreateRequest(name="dana"))
 assert isinstance(account, UserActivationTokenResponse)
-print(account.activation_token)   # share once, out of band
+print(account.activation_token)  # share once, out of band
 ```
 
 When a password is supplied, `create()` returns a normal `AccountResponse`. Without one, it returns `UserActivationTokenResponse` with the one-time token.

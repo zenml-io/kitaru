@@ -118,8 +118,8 @@ export interface paths {
          * Delete Agent Version
          * @description Delete an agent version.
          *
-         *     Clients observe HTTP 204 on success and 404 when no agent version has
-         *     this id.
+         *     Clients observe HTTP 204 on success, 404 when no agent version has
+         *     this id, and 409 when an experiment run references it.
          *
          *     Args:
          *         agent_version_id: Id of the agent version.
@@ -220,10 +220,12 @@ export interface paths {
         post?: never;
         /**
          * Delete Agent
-         * @description Delete an agent.
+         * @description Delete an agent, hiding the agent and retaining its subtree.
          *
-         *     Clients observe HTTP 204 on success, 404 when no agent has this id, and
-         *     409 when the agent has versions.
+         *     The agent's stored sessions, versions, cohorts, experiments, and
+         *     investigations are retained and stay readable through their own routes.
+         *     Creating new ones for the agent returns HTTP 404. Clients observe HTTP
+         *     204 on success and 404 when no agent has this id.
          *
          *     Args:
          *         agent_id: Id of the agent.
@@ -298,6 +300,242 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analyses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Analyses
+         * @description Run analyzers over one agent's selected sessions, as one job.
+         *
+         *     Clients observe HTTP 201 on success, 404 when an analyzer, version, or
+         *     connection does not exist, and 422 when no finished session matches, more
+         *     sessions match than the cap allows, or the input is invalid.
+         *
+         *     Args:
+         *         body: Analysis create request.
+         *         service: Job service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created job.
+         */
+        post: operations["create_analyses_api_v1_analyses_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analyzers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Analyzers
+         * @description List analyzers.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters.
+         *
+         *     Args:
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *         params: Analyzer list params.
+         *
+         *     Returns:
+         *         Page of analyzers.
+         */
+        get: operations["list_analyzers_api_v1_analyzers_get"];
+        put?: never;
+        /**
+         * Create Analyzer
+         * @description Create an analyzer.
+         *
+         *     Clients observe HTTP 201 on success, 409 when the name is already
+         *     registered, and 422 on invalid input.
+         *
+         *     Args:
+         *         body: Analyzer create request.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created analyzer.
+         */
+        post: operations["create_analyzer_api_v1_analyzers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analyzers/{analyzer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analyzer
+         * @description Get an analyzer by id.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no analyzer has this
+         *     id.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored analyzer.
+         */
+        get: operations["get_analyzer_api_v1_analyzers__analyzer_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Analyzer
+         * @description Delete an analyzer, cascading its versions.
+         *
+         *     Clients observe HTTP 204 on success, 403 when the analyzer is
+         *     server-managed, and 404 when no analyzer has this id.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_analyzer_api_v1_analyzers__analyzer_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Analyzer
+         * @description Update an analyzer.
+         *
+         *     Clients observe HTTP 200 on success, 403 when the analyzer is
+         *     server-managed, 404 when no analyzer has this id, and 422 on invalid input.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         body: Analyzer update request.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated analyzer.
+         */
+        patch: operations["update_analyzer_api_v1_analyzers__analyzer_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/analyzers/{analyzer_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Analyzer Versions
+         * @description List an analyzer's versions.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *         params: List params.
+         *
+         *     Returns:
+         *         Page of analyzer versions.
+         */
+        get: operations["list_analyzer_versions_api_v1_analyzers__analyzer_id__versions_get"];
+        put?: never;
+        /**
+         * Create Analyzer Version
+         * @description Create an analyzer version.
+         *
+         *     Clients observe HTTP 201 on success, 403 when the analyzer is
+         *     server-managed, 404 when no analyzer has this id or a script source names
+         *     an unknown blob, and 422 on invalid input.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         body: Analyzer version create request.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created analyzer version.
+         */
+        post: operations["create_analyzer_version_api_v1_analyzers__analyzer_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analyzers/{analyzer_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analyzer Version
+         * @description Get an analyzer version by version number.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no version with this
+         *     number exists for this analyzer.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         version: Version number.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored analyzer version.
+         */
+        get: operations["get_analyzer_version_api_v1_analyzers__analyzer_id__versions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Analyzer Version
+         * @description Update an analyzer version's display version.
+         *
+         *     Clients observe HTTP 200 on success, 403 when the analyzer is
+         *     server-managed, and 404 when no version with this number exists for this
+         *     analyzer.
+         *
+         *     Args:
+         *         analyzer_id: Id of the analyzer.
+         *         version: Version number.
+         *         body: Analyzer version update request.
+         *         service: Analyzer service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated analyzer version.
+         */
+        patch: operations["update_analyzer_version_api_v1_analyzers__analyzer_id__versions__version__patch"];
         trace?: never;
     };
     "/api/v1/annotations": {
@@ -791,7 +1029,8 @@ export interface paths {
          * @description Delete a cohort.
          *
          *     Deleting a cohort cascades its versions. Clients observe HTTP 204 on
-         *     success and 404 when no cohort has this id.
+         *     success, 404 when no cohort has this id, and 409 when an experiment
+         *     run references one of its versions.
          *
          *     Args:
          *         cohort_id: Id of the cohort.
@@ -872,6 +1111,113 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Connections
+         * @description List connections.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters. List responses never include secret values.
+         *
+         *     Args:
+         *         service: Connection service.
+         *         actor: Caller context.
+         *         params: Connection list params.
+         *
+         *     Returns:
+         *         Page of connections without secret values.
+         */
+        get: operations["list_connections_api_v1_connections_get"];
+        put?: never;
+        /**
+         * Create Connection
+         * @description Create a connection.
+         *
+         *     Clients observe HTTP 201 on success, 409 when the name is already
+         *     registered, and 422 when a key uses the reserved prefix or is set as
+         *     both an env value and a secret. The response omits the secret values.
+         *
+         *     Args:
+         *         body: Connection create request.
+         *         service: Connection service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created connection without secret values.
+         */
+        post: operations["create_connection_api_v1_connections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Connection
+         * @description Get a connection by id.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no connection has this
+         *     id.
+         *
+         *     Args:
+         *         connection_id: Id of the connection.
+         *         service: Connection service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored connection without secret values.
+         */
+        get: operations["get_connection_api_v1_connections__connection_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Connection
+         * @description Delete a connection and the secret holding its values.
+         *
+         *     Clients observe HTTP 204 on success and 404 when no connection has this
+         *     id.
+         *
+         *     Args:
+         *         connection_id: Id of the connection.
+         *         service: Connection service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_connection_api_v1_connections__connection_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Connection
+         * @description Update a connection.
+         *
+         *     Clients observe HTTP 200 on success, 404 when no connection has this id,
+         *     and 422 when a key uses the reserved prefix or is set as both an env
+         *     value and a secret.
+         *
+         *     Args:
+         *         connection_id: Id of the connection.
+         *         body: Connection update request.
+         *         service: Connection service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated connection without secret values.
+         */
+        patch: operations["update_connection_api_v1_connections__connection_id__patch"];
+        trace?: never;
+    };
     "/api/v1/device_authorization": {
         parameters: {
             query?: never;
@@ -901,7 +1247,7 @@ export interface paths {
          *         client_version: Kitaru version the caller runs.
          *
          *     Raises:
-         *         HTTPException: This server does not authenticate requests.
+         *         TokenGrantError: This server does not authenticate requests.
          *
          *     Returns:
          *         Device authorization carrying the plaintext codes.
@@ -1070,8 +1416,8 @@ export interface paths {
          * @description Score every input session with every evaluator, as one job.
          *
          *     Clients observe HTTP 201 on success, 404 when an evaluator or version
-         *     does not exist, and 422 when the pair count exceeds the cap or an input
-         *     session does not exist.
+         *     does not exist, 409 when an input session is not finished, and 422 when
+         *     the pair count exceeds the cap or an input session does not exist.
          *
          *     Args:
          *         body: Evaluation batch create request.
@@ -1194,8 +1540,8 @@ export interface paths {
          * Delete Evaluator
          * @description Delete an evaluator, cascading its versions.
          *
-         *     Clients observe HTTP 204 on success and 404 when no evaluator has this
-         *     id.
+         *     Clients observe HTTP 204 on success, 403 when the evaluator is
+         *     server-managed, and 404 when no evaluator has this id.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1209,8 +1555,8 @@ export interface paths {
          * Update Evaluator
          * @description Update an evaluator.
          *
-         *     Clients observe HTTP 200 on success, 404 when no evaluator has this id,
-         *     and 422 on invalid input.
+         *     Clients observe HTTP 200 on success, 403 when the evaluator is
+         *     server-managed, 404 when no evaluator has this id, and 422 on invalid input.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1253,8 +1599,9 @@ export interface paths {
          * Create Evaluator Version
          * @description Create an evaluator version.
          *
-         *     Clients observe HTTP 201 on success, 404 when no evaluator has this id
-         *     or a script source names an unknown blob, and 422 on invalid input.
+         *     Clients observe HTTP 201 on success, 403 when the evaluator is
+         *     server-managed, 404 when no evaluator has this id or a script source names
+         *     an unknown blob, and 422 on invalid input.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1305,8 +1652,9 @@ export interface paths {
          * Update Evaluator Version
          * @description Update an evaluator version's display version.
          *
-         *     Clients observe HTTP 200 on success and 404 when no version with this
-         *     number exists for this evaluator.
+         *     Clients observe HTTP 200 on success, 403 when the evaluator is
+         *     server-managed, and 404 when no version with this number exists for this
+         *     evaluator.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1378,7 +1726,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Experiment Run
-         * @description Delete an experiment run and its jobs.
+         * @description Delete an experiment run and its replays.
          *
          *     Clients observe HTTP 204 on success and 404 when no run has this id.
          *
@@ -1418,6 +1766,40 @@ export interface paths {
          *         Run carrying the cancel request.
          */
         post: operations["cancel_experiment_run_api_v1_experiment_runs__experiment_run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/experiment-runs/{experiment_run_id}/evaluation-aggregates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Experiment Run Evaluation Aggregates
+         * @description Aggregate the evaluations linked to an experiment run's replays.
+         *
+         *     Groups contain whole-run baseline and result statistics, plus evaluation
+         *     values for the 50 most recent replays, oldest first. Only evaluations
+         *     pinned to the run's replays contribute. Clients observe HTTP 200 on
+         *     success and 404 when no experiment run has this id.
+         *
+         *     Args:
+         *         experiment_run_id: Id of the experiment run.
+         *         service: Experiment run evaluation service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         One aggregate per evaluation name, evaluator version, and data type,
+         *         sorted by name, data type, and evaluator version id.
+         */
+        get: operations["list_experiment_run_evaluation_aggregates_api_v1_experiment_runs__experiment_run_id__evaluation_aggregates_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1578,10 +1960,12 @@ export interface paths {
          * @description Start an experiment run, fanning out one replay per cohort version session.
          *
          *     Clients observe HTTP 201 on success, 404 when the experiment, the
-         *     cohort version, or the resolved agent version does not exist, and 422
-         *     when the cohort version has no sessions, the cohort version or agent
-         *     version belongs to another agent, or the resolved agent version has no
-         *     run spec.
+         *     cohort version, or the resolved agent version does not exist, 409 when
+         *     the baseline evaluation mode is not none and a cohort version session
+         *     is not finished, and 422 when the cohort version has no sessions, the
+         *     cohort version or agent version belongs to another agent, the resolved
+         *     agent version has no run spec, or the config carries an override or
+         *     tool policy the agent version's runtime capabilities do not declare.
          *
          *     Args:
          *         experiment_id: Id of the experiment.
@@ -1674,8 +2058,8 @@ export interface paths {
          * Delete Importer
          * @description Delete an importer, cascading its versions.
          *
-         *     Clients observe HTTP 204 on success and 404 when no importer has this
-         *     id.
+         *     Clients observe HTTP 204 on success, 403 when the importer is
+         *     server-managed, and 404 when no importer has this id.
          *
          *     Args:
          *         importer_id: Id of the importer.
@@ -1689,8 +2073,8 @@ export interface paths {
          * Update Importer
          * @description Update an importer.
          *
-         *     Clients observe HTTP 200 on success, 404 when no importer has this id,
-         *     and 422 on invalid input.
+         *     Clients observe HTTP 200 on success, 403 when the importer is
+         *     server-managed, 404 when no importer has this id, and 422 on invalid input.
          *
          *     Args:
          *         importer_id: Id of the importer.
@@ -1733,8 +2117,9 @@ export interface paths {
          * Create Importer Version
          * @description Create an importer version.
          *
-         *     Clients observe HTTP 201 on success, 404 when no importer has this id
-         *     or a script source names an unknown blob, and 422 on invalid input.
+         *     Clients observe HTTP 201 on success, 403 when the importer is
+         *     server-managed, 404 when no importer has this id or a script source names
+         *     an unknown blob, and 422 on invalid input.
          *
          *     Args:
          *         importer_id: Id of the importer.
@@ -1785,8 +2170,9 @@ export interface paths {
          * Update Importer Version
          * @description Update an importer version's display version.
          *
-         *     Clients observe HTTP 200 on success and 404 when no version with this
-         *     number exists for this importer.
+         *     Clients observe HTTP 200 on success, 403 when the importer is
+         *     server-managed, and 404 when no version with this number exists for this
+         *     importer.
          *
          *     Args:
          *         importer_id: Id of the importer.
@@ -1808,24 +2194,107 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Imports
+         * @description List imports.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters.
+         *
+         *     Args:
+         *         service: Import service.
+         *         actor: Caller context.
+         *         params: Import list params.
+         *
+         *     Returns:
+         *         Page of imports.
+         */
+        get: operations["list_imports_api_v1_imports_get"];
         put?: never;
         /**
          * Create Import
          * @description Import sessions from a payload blob, as a job holding one importer task.
          *
-         *     Clients observe HTTP 201 on success and 404 when the importer, the
-         *     version, the payload blob, or the agent does not exist.
+         *     Clients observe HTTP 201 on success, 404 when the importer, the version,
+         *     the payload blob, the agent, the agent version, or an evaluator does not
+         *     exist, and 422 when the agent version belongs to another agent, an
+         *     evaluator is scoped to another agent, or an evaluator version repeats.
          *
          *     Args:
          *         body: Import create request.
-         *         service: Job service.
+         *         service: Import service.
+         *         starter: Ephemeral worker starter.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created import.
+         */
+        post: operations["create_import_api_v1_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/imports/{import_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Import
+         * @description Get an import by id.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no import has this id.
+         *
+         *     Args:
+         *         import_id: Id of the import.
+         *         service: Import service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored import.
+         */
+        get: operations["get_import_api_v1_imports__import_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/imports/{import_id}/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Analyze Import
+         * @description Run analyzers over the sessions of an import, as one job.
+         *
+         *     Clients observe HTTP 201 on success, 404 when the import, an analyzer,
+         *     a version, or a connection does not exist, and 422 when an analyzer
+         *     version repeats or its minimum session count is invalid. Below the
+         *     minimum, the job records a skipped analysis without launching a worker.
+         *
+         *     Args:
+         *         import_id: Id of the import.
+         *         body: Import analyze request.
+         *         service: Import service.
+         *         starter: Ephemeral worker starter.
          *         actor: Caller context.
          *
          *     Returns:
          *         Created job.
          */
-        post: operations["create_import_api_v1_imports_post"];
+        post: operations["analyze_import_api_v1_imports__import_id__analyze_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1850,6 +2319,7 @@ export interface paths {
          *         settings: Service settings governing auth behavior.
          *         server_id: Persisted server id.
          *         ui_version: UI version served by this process.
+         *         activity: User activity service, absent before startup.
          *
          *     Returns:
          *         Server info.
@@ -1861,6 +2331,109 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Insights
+         * @description List insights.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters.
+         *
+         *     Args:
+         *         service: Insight service.
+         *         actor: Caller context.
+         *         params: Insight list params.
+         *
+         *     Returns:
+         *         Page of insights.
+         */
+        get: operations["list_insights_api_v1_insights_get"];
+        put?: never;
+        /**
+         * Create Insights
+         * @description Create a batch of insights for one agent in one shot.
+         *
+         *     Clients observe HTTP 201 on success, 404 when the agent does not exist,
+         *     and 422 on validation.
+         *
+         *     Args:
+         *         body: Insight batch create request.
+         *         service: Insight service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created insights in input order.
+         */
+        post: operations["create_insights_api_v1_insights_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insights/{insight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Insight
+         * @description Get an insight by id.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no insight has this id.
+         *
+         *     Args:
+         *         insight_id: Id of the insight.
+         *         service: Insight service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored insight.
+         */
+        get: operations["get_insight_api_v1_insights__insight_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Insight
+         * @description Delete an insight.
+         *
+         *     Clients observe HTTP 204 on success and 404 when no insight has this id.
+         *
+         *     Args:
+         *         insight_id: Id of the insight.
+         *         service: Insight service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_insight_api_v1_insights__insight_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Insight
+         * @description Update an insight's title and description.
+         *
+         *     Clients observe HTTP 200 on success, 404 when no insight has this id,
+         *     and 422 when the update clears the insight title.
+         *
+         *     Args:
+         *         insight_id: Id of the insight.
+         *         body: Insight update request.
+         *         service: Insight service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated insight.
+         */
+        patch: operations["update_insight_api_v1_insights__insight_id__patch"];
         trace?: never;
     };
     "/api/v1/investigations": {
@@ -2093,9 +2666,10 @@ export interface paths {
         post?: never;
         /**
          * Delete Job
-         * @description Delete a job, cascading its tasks.
+         * @description Delete a settled job, cascading its tasks.
          *
-         *     Clients observe HTTP 204 on success and 404 when no job has this id.
+         *     Clients observe HTTP 204 on success, 404 when no job has this id, and
+         *     409 when the job has not settled.
          *
          *     Args:
          *         job_id: Id of the job.
@@ -2194,9 +2768,9 @@ export interface paths {
          *
          *     Clients observe HTTP 200 on success, 400 when the grant type is not
          *     accepted by this server or a device authorization is not ready, and 401
-         *     when the credentials cannot be validated. A 400 for the device grant type
-         *     carries an OAuth 2.0 ``error`` code, of which ``authorization_pending``
-         *     means the caller should poll again.
+         *     when the credentials cannot be validated. A 400 carries an OAuth 2.0
+         *     ``error`` code, of which ``authorization_pending`` means the caller
+         *     should poll again.
          *
          *     Args:
          *         request: Incoming request.
@@ -2273,10 +2847,13 @@ export interface paths {
          * @description Create a standalone replay of a recorded or imported session.
          *
          *     Clients observe HTTP 201 on success, 404 when the baseline session or
-         *     the resolved agent version or an evaluator config does not exist, and
-         *     422 when the baseline session carries no agent version and none was
-         *     given, the resolved agent version has no run spec, the tool policy uses
-         *     cohort-version-scoped history, or an evaluator version repeats.
+         *     the resolved agent version or an evaluator config does not exist, 409
+         *     when the baseline evaluation mode is not none and the baseline session
+         *     is not finished, and 422 when the baseline session carries no agent
+         *     version and none was given, the resolved agent version has no run spec,
+         *     the tool policy uses cohort-version-scoped history, the config carries
+         *     an override or tool policy the agent version's runtime capabilities do
+         *     not declare, or an evaluator version repeats.
          *
          *     Args:
          *         body: Replay create request.
@@ -2318,7 +2895,19 @@ export interface paths {
         get: operations["get_replay_api_v1_replays__replay_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Replay
+         * @description Delete a replay.
+         *
+         *     Clients observe HTTP 204 on success, 404 when no replay has this id, and
+         *     409 when the replay belongs to an experiment run.
+         *
+         *     Args:
+         *         replay_id: Id of the replay.
+         *         service: Replay service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_replay_api_v1_replays__replay_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2349,7 +2938,7 @@ export interface paths {
          *         actor: Caller context.
          *
          *     Returns:
-         *         Whether a cached result was found, and the result if so.
+         *         Matching recorded tool call, unset on a miss.
          */
         post: operations["tool_lookup_api_v1_replays__replay_id__tool_lookup_post"];
         delete?: never;
@@ -2435,8 +3024,8 @@ export interface paths {
          * Delete Secret
          * @description Delete a secret.
          *
-         *     Clients observe HTTP 204 on success and 404 when no secret has this
-         *     id.
+         *     Clients observe HTTP 204 on success, 404 when no secret has this id,
+         *     and 409 when an agent version references it.
          *
          *     Args:
          *         secret_id: Id of the secret.
@@ -2572,8 +3161,8 @@ export interface paths {
          * List Sessions
          * @description List sessions.
          *
-         *     Clients observe HTTP 200 on success and 422 on invalid pagination
-         *     parameters.
+         *     Clients observe HTTP 200 on success, 403 when a task token is not granted
+         *     a listing, and 422 on invalid pagination parameters.
          *
          *     Args:
          *         service: Session service.
@@ -2581,7 +3170,7 @@ export interface paths {
          *         params: Session list params.
          *
          *     Returns:
-         *         Page of sessions.
+         *         Page of sessions, with payloads when include_payloads is set.
          */
         get: operations["list_sessions_api_v1_sessions_get"];
         put?: never;
@@ -2603,6 +3192,38 @@ export interface paths {
          *         Created session.
          */
         post: operations["create_session_api_v1_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Session
+         * @description Create a session and all its initial nodes atomically.
+         *
+         *     Clients observe HTTP 201 on success, 409 for an existing source identity,
+         *     and 422 on invalid input. A node failure rolls back the session and all
+         *     initial nodes.
+         *
+         *     Args:
+         *         body: Session and complete initial nodes.
+         *         service: Session ingestion service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created session with its node rollups.
+         */
+        post: operations["ingest_session_api_v1_sessions_ingest_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2639,7 +3260,8 @@ export interface paths {
          * @description Delete a session.
          *
          *     Deleting a session cascades its nodes. Clients observe HTTP 204 on
-         *     success and 404 when no session has this id.
+         *     success, 404 when no session has this id, and 409 when the session is
+         *     referenced by a cohort version, investigation, or replay.
          *
          *     Args:
          *         session_id: Id of the session.
@@ -2654,8 +3276,8 @@ export interface paths {
          * @description Update a session.
          *
          *     Clients observe HTTP 200 on success, 404 when no session has this id,
-         *     409 when the update moves a terminal session back to in_progress, and
-         *     422 on invalid input, including an attempt to clear the status.
+         *     409 when the session is no longer in progress, and 422 on invalid
+         *     input, including an attempt to clear the status.
          *
          *     Args:
          *         session_id: Id of the session.
@@ -2679,15 +3301,16 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Merge Session Evaluations
-         * @description Merge manual evaluations into a session.
+         * Create Session Evaluations
+         * @description Create manual evaluations on a session.
          *
-         *     A resent name overwrites its score, value, data type, and explanation.
          *     Clients observe HTTP 200 on success, 404 when no session has this id,
-         *     and 422 when the request names the same evaluation twice.
+         *     409 when the session is not finished or an evaluation name already
+         *     exists for the session, and 422 when the request names the same
+         *     evaluation twice.
          *
          *     Args:
-         *         session_id: Id of the session to merge evaluations into.
+         *         session_id: Id of the session to create evaluations on.
          *         body: Session evaluations request.
          *         service: Evaluation service.
          *         actor: Caller context.
@@ -2695,7 +3318,7 @@ export interface paths {
          *     Returns:
          *         Stored evaluations in request order.
          */
-        post: operations["merge_session_evaluations_api_v1_sessions__session_id__evaluations_post"];
+        post: operations["create_session_evaluations_api_v1_sessions__session_id__evaluations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2725,7 +3348,7 @@ export interface paths {
          *         actor: Caller context.
          *
          *     Returns:
-         *         Session with every node, ordered by index.
+         *         Session with every node, ordered by position.
          */
         get: operations["get_session_with_nodes_api_v1_sessions__session_id__full_get"];
         put?: never;
@@ -2745,10 +3368,10 @@ export interface paths {
         };
         /**
          * List Session Nodes
-         * @description List the nodes of a session, ordered by index ascending.
+         * @description List the nodes of a session, ordered by position ascending.
          *
          *     Clients observe HTTP 200 on success, 403 when a task token neither owns
-         *     nor reads this session, and 422 on invalid pagination parameters.
+         *     nor reads this session, and 422 on invalid filters or pagination parameters.
          *
          *     Args:
          *         session_id: Id of the session.
@@ -2757,7 +3380,7 @@ export interface paths {
          *         params: Session node list params.
          *
          *     Returns:
-         *         Page of session nodes, ordered by index.
+         *         Page of session nodes, ordered by position.
          */
         get: operations["list_session_nodes_api_v1_sessions__session_id__nodes_get"];
         put?: never;
@@ -2765,11 +3388,10 @@ export interface paths {
          * Ingest Session Nodes
          * @description Ingest a batch of session nodes.
          *
-         *     An index already stored is replaced whole, matching the upsert
+         *     An external id already stored is replaced whole, matching the upsert
          *     semantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,
-         *     404 when no session has this id, 409 when the session does not
-         *     currently accept node ingestion, and 422 when a parent_index does not
-         *     resolve.
+         *     404 when no session has this id, and 409 when the session does not
+         *     currently accept node ingestion.
          *
          *     Args:
          *         session_id: Id of the session to ingest into.
@@ -2778,8 +3400,7 @@ export interface paths {
          *         actor: Caller context.
          *
          *     Returns:
-         *         Stored nodes in batch order, with inputs, outputs, and attributes
-         *         populated.
+         *         Stored nodes in batch order, with inputs, outputs, and attributes null.
          */
         post: operations["ingest_session_nodes_api_v1_sessions__session_id__nodes_post"];
         delete?: never;
@@ -2891,8 +3512,9 @@ export interface paths {
          * Create Tag Link
          * @description Link a tag to a resource.
          *
-         *     Clients observe HTTP 201 on success, 404 when no tag has this id, 409
-         *     when the link is already registered, and 422 on invalid input.
+         *     Clients observe HTTP 201 on success, 404 when no tag or no resource of
+         *     the given type and id exists, 409 when the link is already registered,
+         *     and 422 on invalid input.
          *
          *     Args:
          *         tag_id: Id of the tag.
@@ -3004,6 +3626,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Diagnostics
+         * @description Read pending-task coverage.
+         *
+         *     Clients observe HTTP 200 on success, 404 for a missing job, and 422
+         *     when both scope filters are supplied.
+         *
+         *     Args:
+         *         service: Task service.
+         *         actor: Caller context.
+         *         job_id: Restrict to one job.
+         *         experiment_run_id: Restrict to one experiment run.
+         *
+         *     Returns:
+         *         Current heartbeat-based coverage snapshot.
+         */
+        get: operations["get_task_diagnostics_api_v1_tasks_diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -3094,27 +3748,58 @@ export interface paths {
         };
         /**
          * List Experiment Run Evaluation Aggregates
-         * @description Aggregate the evaluations of an experiment run's replays.
+         * @description Aggregate the evaluations linked to an experiment run's replays.
          *
-         *     Baseline and result sessions are aggregated separately, and each
-         *     aggregate carries the per-replay evaluation values of the 50 most
-         *     recent replays. Clients observe HTTP 200 on success and 404 when no
-         *     experiment run has this id.
+         *     The input set is the evaluations linked to the run's replays, grouped by
+         *     name, evaluator version, and data type. Baseline and result sessions are
+         *     aggregated separately, and each aggregate carries the per-replay
+         *     evaluation values of the 50 most recent replays. Clients observe HTTP
+         *     200 on success and 404 when no experiment run has this id.
          *
          *     Args:
          *         experiment_run_id: Id of the experiment run.
-         *         run_service: Experiment run service.
-         *         replay_service: Replay service.
-         *         evaluation_service: Evaluation service.
+         *         service: Experiment run evaluation service.
          *         actor: Caller context.
          *
          *     Returns:
-         *         One aggregate per evaluation name and data type pair, sorted by
-         *         name.
+         *         One aggregate per evaluation name, evaluator version, and data
+         *         type, sorted by name.
          */
         get: operations["list_experiment_run_evaluation_aggregates_api_v1_ui_experiment_runs__experiment_run_id__evaluation_aggregates_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ui/sample-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Sample Data
+         * @description Seed the sample agent and everything recorded under it.
+         *
+         *     Clients observe HTTP 201 on success and 409 when the agent name is
+         *     already registered.
+         *
+         *     Args:
+         *         seeder: Sample data seeder.
+         *         session: Request-scoped database session.
+         *         actor: Caller context.
+         *         body: Sample data create request, None uses the sample data's agent name.
+         *
+         *     Returns:
+         *         Agent the sample data was seeded under.
+         */
+        post: operations["create_sample_data_api_v1_ui_sample_data_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3335,7 +4020,8 @@ export interface paths {
          * List Workers
          * @description List workers.
          *
-         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     Workers past the liveness window are left out unless include_stale is
+         *     set. Clients observe HTTP 200 on success and 422 on invalid pagination
          *     parameters.
          *
          *     Args:
@@ -3351,13 +4037,11 @@ export interface paths {
         put?: never;
         /**
          * Register Worker
-         * @description Register a worker, upserting by name.
+         * @description Register a worker.
          *
-         *     Re-registration refreshes the scope, runtime, and metadata, stamps
-         *     last_seen_at, and mints a fresh token, keeping the id and created time.
-         *     Re-registering with a fresh token is how a worker renews before its
-         *     current token expires. Clients observe HTTP 200 on both the first
-         *     registration and every re-registration, and 422 on invalid input.
+         *     Every registration creates a new worker, names are labels and need not
+         *     be unique. Clients observe HTTP 200 on success, 426 from an SDK that
+         *     renews by re-registering, and 422 on invalid input.
          *
          *     Args:
          *         body: Worker create request.
@@ -3365,6 +4049,7 @@ export interface paths {
          *         auth_service: Authentication service for the current request.
          *         actor: Caller context.
          *         settings: API settings for this process.
+         *         client: Client identification header value.
          *
          *     Returns:
          *         Stored worker with a bearer token scoped to it.
@@ -3445,6 +4130,39 @@ export interface paths {
          *         Held tasks the worker should stop running.
          */
         post: operations["heartbeat_worker_api_v1_workers__worker_id__heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workers/{worker_id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew Worker Token
+         * @description Issue a fresh token for a registered worker.
+         *
+         *     Renewal stamps last_seen_at. Clients observe HTTP 200 on success, 403
+         *     when the worker belongs to another account, and 404 when no worker has
+         *     this id.
+         *
+         *     Args:
+         *         worker_id: Id of the worker.
+         *         service: Worker service.
+         *         auth_service: Authentication service for the current request.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Bearer token scoped to the worker.
+         */
+        post: operations["renew_worker_token_api_v1_workers__worker_id__token_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3777,6 +4495,317 @@ export interface components {
             run_spec?: components["schemas"]["RunSpec"] | null;
         };
         /**
+         * AnalysisCreateRequest
+         * @description Analysis create request.
+         *
+         *     Without a filter, every finished session of the agent is analyzed.
+         */
+        AnalysisCreateRequest: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent whose sessions are analyzed.
+             */
+            agent_id: string;
+            /**
+             * Analyzers
+             * @description Analyzers run across the selected sessions.
+             */
+            analyzers: components["schemas"]["AnalyzerConfig"][];
+            /**
+             * Filter
+             * @description Only sessions matching this session filter.
+             */
+            filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+        };
+        /**
+         * AnalysisTaskDetails
+         * @description Analysis task details.
+         */
+        AnalysisTaskDetails: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent the insights belong to.
+             */
+            agent_id: string;
+            /**
+             * Analyzer Name
+             * @description Name the analyzer emits insights under.
+             */
+            analyzer_name: string;
+            /**
+             * Import Id
+             * @description Import whose sessions are analyzed, unset with a session group.
+             */
+            import_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "analyzer";
+            /**
+             * Params
+             * @description Parameters passed to the analyzer.
+             */
+            params: {
+                [key: string]: unknown;
+            };
+            /**
+             * Plugin
+             * @description Analyzer plugin to load.
+             */
+            plugin: components["schemas"]["ScriptPluginSpec"] | components["schemas"]["PackagePluginSpec"];
+            /**
+             * Session Group Id
+             * @description Group of sessions analyzed, fixed when the task was created.
+             */
+            session_group_id?: string | null;
+        };
+        /**
+         * AnalyzerConfig
+         * @description Analyzer config.
+         */
+        AnalyzerConfig: {
+            /**
+             * Analyzer
+             * @description Analyzer name.
+             */
+            analyzer: string;
+            /**
+             * Connection Id
+             * @description Credential connection; defaults to the provider's default.
+             */
+            connection_id?: string | null;
+            /**
+             * Min Sessions
+             * @description Session minimum (built-in insights: 5; others: 1).
+             */
+            min_sessions?: number | null;
+            /**
+             * Params
+             * @description Plugin arguments.
+             */
+            params?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Version
+             * @description Analyzer version; defaults to latest.
+             */
+            version?: number | null;
+        };
+        /**
+         * AnalyzerCreateRequest
+         * @description Analyzer create request.
+         */
+        AnalyzerCreateRequest: {
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this analyzer reads.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Description
+             * @description Analyzer description.
+             */
+            description?: string | null;
+            /**
+             * Logo Url
+             * @description Analyzer logo URL.
+             */
+            logo_url?: string | null;
+            /**
+             * Metadata
+             * @description Arbitrary metadata.
+             */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @description Analyzer name.
+             */
+            name: string;
+            /**
+             * Provider
+             * @description External service this analyzer calls.
+             */
+            provider?: string | null;
+        };
+        /**
+         * AnalyzerResponse
+         * @description Analyzer response.
+         */
+        AnalyzerResponse: {
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this analyzer reads.
+             */
+            connection_schema: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Description
+             * @description Analyzer description.
+             */
+            description: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Analyzer id.
+             */
+            id: string;
+            /**
+             * Latest Version
+             * @description Highest version number created for this analyzer.
+             */
+            latest_version: number;
+            /**
+             * Logo Url
+             * @description Analyzer logo URL.
+             */
+            logo_url: string | null;
+            /**
+             * Metadata
+             * @description Arbitrary metadata.
+             */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @description Analyzer name.
+             */
+            name: string;
+            /**
+             * Owner Id
+             * @description Id of the owning account, null for a default plugin.
+             */
+            owner_id: string | null;
+            /**
+             * Provider
+             * @description External service this analyzer calls.
+             */
+            provider: string | null;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * AnalyzerUpdateRequest
+         * @description Analyzer update request.
+         */
+        AnalyzerUpdateRequest: {
+            /**
+             * Connection Schema
+             * @description New connection schema.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Description
+             * @description New analyzer description.
+             */
+            description?: string | null;
+            /**
+             * Logo Url
+             * @description New logo URL.
+             */
+            logo_url?: string | null;
+            /**
+             * Metadata
+             * @description New metadata.
+             */
+            metadata?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * AnalyzerVersionCreateRequest
+         * @description Analyzer version create request.
+         */
+        AnalyzerVersionCreateRequest: {
+            /**
+             * Display Version
+             * @description Human-readable designator.
+             */
+            display_version?: string | null;
+            /**
+             * Source
+             * @description Analyzer code to load.
+             */
+            source: components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"];
+        };
+        /**
+         * AnalyzerVersionResponse
+         * @description Analyzer version response.
+         */
+        AnalyzerVersionResponse: {
+            /**
+             * Analyzer Id
+             * Format: uuid
+             * @description Analyzer this version belongs to.
+             */
+            analyzer_id: string;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Display Version
+             * @description Human-readable designator.
+             */
+            display_version: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Analyzer version id.
+             */
+            id: string;
+            /**
+             * Source
+             * @description Analyzer code to load.
+             */
+            source: components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"];
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+            /**
+             * Version
+             * @description Server-assigned version number.
+             */
+            version: number;
+        };
+        /**
+         * AnalyzerVersionUpdateRequest
+         * @description Analyzer version update request.
+         */
+        AnalyzerVersionUpdateRequest: {
+            /**
+             * Display Version
+             * @description New human-readable designator.
+             */
+            display_version?: string | null;
+        };
+        /**
          * AndFilter
          * @description And filter.
          */
@@ -3884,6 +4913,37 @@ export interface components {
              * @description New annotation value.
              */
             value: unknown;
+        };
+        /**
+         * ApiImportSource
+         * @description API import source.
+         */
+        ApiImportSource: {
+            /**
+             * Connection Id
+             * @description Connection supplying provider credentials, an omitted value resolves to the provider's default.
+             */
+            connection_id?: string | null;
+            /** @description Importer-defined selection of what to fetch. */
+            query: components["schemas"]["ImportQuery"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "api";
+        };
+        /**
+         * ApiImportSourceSpec
+         * @description API import source spec.
+         */
+        ApiImportSourceSpec: {
+            /** @description Importer-defined selection of what to fetch. */
+            query: components["schemas"]["ImportQuery"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "api";
         };
         /**
          * ApiKeyCreateRequest
@@ -4031,6 +5091,93 @@ export interface components {
          */
         AuthScheme: "none" | "local" | "control_plane";
         /**
+         * BaselineEvaluationMode
+         * @description Baseline evaluation mode.
+         * @enum {string}
+         */
+        BaselineEvaluationMode: "none" | "if_missing" | "force";
+        /**
+         * Bin
+         * @description Bin.
+         */
+        Bin: {
+            /**
+             * Count
+             * @description Observations in the bin.
+             */
+            count: number;
+            /**
+             * Lower Bound
+             * @description Inclusive lower bound, None on an open-ended first bin.
+             */
+            lower_bound?: number | null;
+            /**
+             * Upper Bound
+             * @description Exclusive upper bound, None on an open-ended last bin.
+             */
+            upper_bound?: number | null;
+        };
+        /**
+         * BinnedInsightData
+         * @description Binned insight data.
+         */
+        BinnedInsightData: {
+            /**
+             * Bins
+             * @description Bins, in ascending order.
+             */
+            bins: components["schemas"]["Bin"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "binned";
+            /**
+             * Unit
+             * @description Unit of the values.
+             */
+            unit?: string | null;
+        };
+        /**
+         * BlobImportSource
+         * @description Blob import source.
+         */
+        BlobImportSource: {
+            /**
+             * Blob Id
+             * Format: uuid
+             * @description Blob holding the payload to parse.
+             */
+            blob_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "blob";
+        };
+        /**
+         * BlobImportSourceSpec
+         * @description Blob import source spec.
+         */
+        BlobImportSourceSpec: {
+            /**
+             * Blob Id
+             * Format: uuid
+             * @description Blob holding the payload.
+             */
+            blob_id: string;
+            /**
+             * Sha256
+             * @description Blob content hash.
+             */
+            sha256: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "blob";
+        };
+        /**
          * BlobResponse
          * @description Blob response.
          */
@@ -4091,6 +5238,43 @@ export interface components {
         Body_upload_blob_api_v1_blobs_post: {
             /** File */
             file: string;
+        };
+        /**
+         * CategoricalInsightData
+         * @description Categorical insight data.
+         */
+        CategoricalInsightData: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "categorical";
+            /**
+             * Unit
+             * @description Unit of the values.
+             */
+            unit?: string | null;
+            /**
+             * Values
+             * @description Values per category.
+             */
+            values: components["schemas"]["CategoryValue"][];
+        };
+        /**
+         * CategoryValue
+         * @description Category value.
+         */
+        CategoryValue: {
+            /**
+             * Label
+             * @description Category label.
+             */
+            label: string;
+            /**
+             * Value
+             * @description Measured value.
+             */
+            value: number;
         };
         /**
          * CohortCreateRequest
@@ -4291,6 +5475,141 @@ export interface components {
             display_version?: string | null;
         };
         /**
+         * ConnectionCreateRequest
+         * @description Connection create request.
+         */
+        ConnectionCreateRequest: {
+            /**
+             * Default
+             * @description Whether this is the provider's default connection.
+             * @default false
+             */
+            default: boolean;
+            /**
+             * Env
+             * @description Non-secret environment values.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Name
+             * @description Connection name.
+             */
+            name: string;
+            /**
+             * Provider
+             * @description Provider the connection addresses.
+             */
+            provider: string;
+            /**
+             * Secrets
+             * @description Sensitive environment values.
+             */
+            secrets?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * ConnectionResponse
+         * @description Connection response.
+         */
+        ConnectionResponse: {
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Default
+             * @description Whether this is the provider's default connection.
+             */
+            default: boolean;
+            /**
+             * Env
+             * @description Non-secret environment values.
+             */
+            env: {
+                [key: string]: string;
+            };
+            /**
+             * Id
+             * Format: uuid
+             * @description Connection id.
+             */
+            id: string;
+            /**
+             * Name
+             * @description Connection name.
+             */
+            name: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Provider
+             * @description Provider the connection addresses.
+             */
+            provider: string;
+            /**
+             * Secret Id
+             * Format: uuid
+             * @description Secret holding the sensitive values.
+             */
+            secret_id: string;
+            /**
+             * Secret Keys
+             * @description Key names of the sensitive values.
+             */
+            secret_keys: string[];
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * ConnectionUpdateRequest
+         * @description Connection update request.
+         */
+        ConnectionUpdateRequest: {
+            /**
+             * Default
+             * @description Whether this is the provider's default connection.
+             */
+            default?: boolean | null;
+            /**
+             * Env
+             * @description New non-secret environment values.
+             */
+            env?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Secrets
+             * @description New sensitive environment values.
+             */
+            secrets?: {
+                [key: string]: string;
+            } | null;
+        };
+        /**
+         * CopyWorkdirHook
+         * @description Copy workdir hook.
+         */
+        CopyWorkdirHook: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "copy_workdir";
+        };
+        /**
          * DeviceAuthorizationResponse
          * @description Device authorization response.
          */
@@ -4443,6 +5762,22 @@ export interface components {
             user_code: string;
         };
         /**
+         * ErrorBody
+         * @description Error body.
+         */
+        ErrorBody: {
+            /**
+             * Code
+             * @description Machine-readable error code.
+             */
+            code?: string | null;
+            /**
+             * Detail
+             * @description Error message.
+             */
+            detail: string;
+        };
+        /**
          * EvaluationAggregateResponse
          * @description Evaluation aggregate response.
          */
@@ -4451,6 +5786,21 @@ export interface components {
             baseline: components["schemas"]["EvaluationStats"];
             /** @description Evaluation data type. */
             data_type: components["schemas"]["EvaluationDataType"];
+            /**
+             * Evaluator Name
+             * @description Name of the evaluator that produced the group.
+             */
+            evaluator_name?: string | null;
+            /**
+             * Evaluator Version
+             * @description Version of the evaluator that produced the group.
+             */
+            evaluator_version?: number | null;
+            /**
+             * Evaluator Version Id
+             * @description Evaluator version that produced the group.
+             */
+            evaluator_version_id?: string | null;
             /**
              * Name
              * @description Evaluation name.
@@ -4465,6 +5815,25 @@ export interface components {
             result: components["schemas"]["EvaluationStats"];
         };
         /**
+         * EvaluationBaselineContext
+         * @description Baseline identity and case metadata for evaluating a replay result.
+         */
+        EvaluationBaselineContext: {
+            /**
+             * Metadata
+             * @description Baseline session metadata.
+             */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /**
+             * Session Id
+             * Format: uuid
+             * @description Baseline session.
+             */
+            session_id: string;
+        };
+        /**
          * EvaluationBatchCreateRequest
          * @description Evaluation batch create request.
          */
@@ -4476,7 +5845,7 @@ export interface components {
             evaluators: components["schemas"]["EvaluatorConfig"][];
             /**
              * Input Session Ids
-             * @description Sessions to score.
+             * @description Sessions to score, all belonging to one agent.
              */
             input_session_ids: string[];
         };
@@ -4505,6 +5874,13 @@ export interface components {
              */
             evaluator_name?: string | null;
             /**
+             * Evaluator Params
+             * @description Params the evaluator ran with.
+             */
+            evaluator_params?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Evaluator Version
              * @description Version of the evaluator that produced the result.
              */
@@ -4525,6 +5901,16 @@ export interface components {
              * @description Evaluation id.
              */
             id: string;
+            /**
+             * Max Score
+             * @description Upper bound of the score scale.
+             */
+            max_score?: number | null;
+            /**
+             * Min Score
+             * @description Lower bound of the score scale.
+             */
+            min_score?: number | null;
             /**
              * Name
              * @description Evaluation name.
@@ -4553,6 +5939,11 @@ export interface components {
              */
             session_id: string;
             /**
+             * Target Score
+             * @description Score to beat.
+             */
+            target_score?: number | null;
+            /**
              * Task Id
              * @description Evaluator task that produced the result.
              */
@@ -4580,6 +5971,16 @@ export interface components {
              */
             explanation?: string | null;
             /**
+             * Max Score
+             * @description Upper bound of the score scale.
+             */
+            max_score?: number | null;
+            /**
+             * Min Score
+             * @description Lower bound of the score scale.
+             */
+            min_score?: number | null;
+            /**
              * Name
              * @description Evaluation name.
              */
@@ -4594,6 +5995,11 @@ export interface components {
              * @description Numeric or boolean score.
              */
             score?: number | boolean | null;
+            /**
+             * Target Score
+             * @description Score to beat.
+             */
+            target_score?: number | null;
             /**
              * Value
              * @description Label or string value.
@@ -4616,6 +6022,11 @@ export interface components {
              */
             max?: number | null;
             /**
+             * Max Score
+             * @description Upper bound of the score scale shared by every aggregated evaluation, null when they differ or one lacks it.
+             */
+            max_score?: number | null;
+            /**
              * Mean
              * @description Mean score of float evaluations, share of true results of bool evaluations, null for other data types.
              */
@@ -4626,10 +6037,20 @@ export interface components {
              */
             min?: number | null;
             /**
+             * Min Score
+             * @description Lower bound of the score scale shared by every aggregated evaluation, null when they differ or one lacks it.
+             */
+            min_score?: number | null;
+            /**
              * Pass Rate
              * @description Share of passed evaluations among those carrying a passed flag, null when none do.
              */
             pass_rate?: number | null;
+            /**
+             * Target Score
+             * @description Score to beat shared by every aggregated evaluation, null when they differ or one lacks it.
+             */
+            target_score?: number | null;
             /**
              * Value Counts
              * @description Occurrences per value, only for categorical evaluations.
@@ -4643,6 +6064,8 @@ export interface components {
          * @description Evaluation task details.
          */
         EvaluationTaskDetails: {
+            /** @description Baseline metadata when the scored session is a replay result. */
+            baseline?: components["schemas"]["EvaluationBaselineContext"] | null;
             /**
              * Evaluator Name
              * @description Name the evaluator emits results under.
@@ -4678,6 +6101,16 @@ export interface components {
          */
         EvaluationValue: {
             /**
+             * Max Score
+             * @description Upper bound of the score scale.
+             */
+            max_score?: number | null;
+            /**
+             * Min Score
+             * @description Lower bound of the score scale.
+             */
+            min_score?: number | null;
+            /**
              * Passed
              * @description Pass or fail verdict.
              */
@@ -4687,6 +6120,11 @@ export interface components {
              * @description Numeric or boolean score.
              */
             score?: number | boolean | null;
+            /**
+             * Target Score
+             * @description Score to beat.
+             */
+            target_score?: number | null;
             /**
              * Value
              * @description Label or string value.
@@ -4698,6 +6136,11 @@ export interface components {
          * @description Evaluator config.
          */
         EvaluatorConfig: {
+            /**
+             * Connection Id
+             * @description Credential connection, an omitted value resolves to the provider's default.
+             */
+            connection_id?: string | null;
             /**
              * Evaluator
              * @description Evaluator name.
@@ -4722,6 +6165,18 @@ export interface components {
          */
         EvaluatorCreateRequest: {
             /**
+             * Agent Id
+             * @description Id of the agent this evaluator is scoped to, null for a global evaluator.
+             */
+            agent_id?: string | null;
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this evaluator reads.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Description
              * @description Evaluator description.
              */
@@ -4743,12 +6198,29 @@ export interface components {
              * @description Evaluator name.
              */
             name: string;
+            /**
+             * Provider
+             * @description External service this evaluator calls.
+             */
+            provider?: string | null;
         };
         /**
          * EvaluatorResponse
          * @description Evaluator response.
          */
         EvaluatorResponse: {
+            /**
+             * Agent Id
+             * @description Id of the agent this evaluator is scoped to, null for a global evaluator.
+             */
+            agent_id: string | null;
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this evaluator reads.
+             */
+            connection_schema: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Created
              * Format: date-time
@@ -4794,6 +6266,11 @@ export interface components {
              */
             owner_id: string | null;
             /**
+             * Provider
+             * @description External service this evaluator calls.
+             */
+            provider: string | null;
+            /**
              * Updated
              * Format: date-time
              * @description Last modification time.
@@ -4805,6 +6282,13 @@ export interface components {
          * @description Evaluator update request.
          */
         EvaluatorUpdateRequest: {
+            /**
+             * Connection Schema
+             * @description New connection schema.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Description
              * @description New evaluator description.
@@ -4992,6 +6476,8 @@ export interface components {
              * @description Agent version to replay with.
              */
             agent_version_id: string;
+            /** @description How to score each baseline session. */
+            baseline_evaluation_mode?: components["schemas"]["BaselineEvaluationMode"] | null;
             /**
              * Cohort Version Id
              * Format: uuid
@@ -5000,6 +6486,7 @@ export interface components {
             cohort_version_id: string;
             /**
              * Evaluate Baselines
+             * @deprecated
              * @description Whether to also score each baseline session.
              * @default false
              */
@@ -5052,6 +6539,8 @@ export interface components {
              * @description Agent version to replay with.
              */
             agent_version_id: string;
+            /** @description How baseline sessions are scored. */
+            baseline_evaluation_mode: components["schemas"]["BaselineEvaluationMode"];
             /**
              * Cohort Version Id
              * Format: uuid
@@ -5076,6 +6565,7 @@ export interface components {
             error?: string | null;
             /**
              * Evaluate Baselines
+             * @deprecated
              * @description Whether baseline sessions are also scored.
              */
             evaluate_baselines: boolean;
@@ -5173,11 +6663,6 @@ export interface components {
          * @enum {string}
          */
         FilterOp: "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "in" | "is_null" | "startswith" | "endswith" | "contains";
-        /** HTTPValidationError */
-        HTTPValidationError: {
-            /** Detail */
-            detail?: components["schemas"]["ValidationError"][];
-        };
         /**
          * HistoryConfig
          * @description History tool config.
@@ -5200,6 +6685,17 @@ export interface components {
          */
         HistoryScope: "baseline" | "cohort_version" | "agent";
         /**
+         * ImportAnalyzeRequest
+         * @description Import analyze request.
+         */
+        ImportAnalyzeRequest: {
+            /**
+             * Analyzers
+             * @description Analyzers run across the import's sessions.
+             */
+            analyzers: components["schemas"]["AnalyzerConfig"][];
+        };
+        /**
          * ImportCreateRequest
          * @description Import create request.
          */
@@ -5216,10 +6712,25 @@ export interface components {
              */
             agent_version_id?: string | null;
             /**
+             * Analyzers
+             * @description Analyzers selected to run across the imported sessions.
+             */
+            analyzers?: components["schemas"]["AnalyzerConfig"][];
+            /**
+             * Evaluators
+             * @description Evaluators run against every imported session.
+             */
+            evaluators?: components["schemas"]["EvaluatorConfig"][];
+            /**
              * Importer
              * @description Importer name.
              */
             importer: string;
+            /**
+             * Max Sessions
+             * @description Maximum number of sessions created by the import.
+             */
+            max_sessions?: number | null;
             /**
              * Params
              * @description Parameters passed to the importer.
@@ -5229,15 +6740,192 @@ export interface components {
             };
             /**
              * Payload Blob Id
-             * Format: uuid
+             * @deprecated
              * @description Blob holding the payload to parse.
              */
-            payload_blob_id: string;
+            payload_blob_id?: string | null;
+            /**
+             * Source
+             * @description Where the payload comes from.
+             */
+            source?: (components["schemas"]["BlobImportSource"] | components["schemas"]["ApiImportSource"]) | null;
             /**
              * Version
              * @description Importer version, an omitted value resolves to latest.
              */
             version?: number | null;
+        };
+        /**
+         * ImportFailure
+         * @description Import failure.
+         */
+        ImportFailure: {
+            /**
+             * Error
+             * @description Failure reason.
+             */
+            error: string;
+            /**
+             * External Id
+             * @description External id of the failed item.
+             */
+            external_id?: string | null;
+            /**
+             * Line
+             * @description Line the failure occurred at.
+             */
+            line: number;
+        };
+        /**
+         * ImportQuery
+         * @description Import query.
+         */
+        ImportQuery: {
+            /**
+             * Concurrency
+             * @description Fetches the importer runs at once.
+             * @default 4
+             */
+            concurrency: number;
+            /**
+             * Since
+             * @description Start of the time window to fetch.
+             */
+            since?: string | null;
+            /**
+             * Trace Ids
+             * @description Exact trace ids to fetch, instead of a time window.
+             */
+            trace_ids?: string[] | null;
+            /**
+             * Until
+             * @description End of the time window to fetch.
+             */
+            until?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ImportResponse
+         * @description Import response.
+         */
+        ImportResponse: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent imported sessions are created under.
+             */
+            agent_id: string;
+            /**
+             * Agent Version Id
+             * @description Agent version recorded on the imported sessions.
+             */
+            agent_version_id?: string | null;
+            /**
+             * Analyzers
+             * @description Analyzers run against every imported session.
+             */
+            analyzers: components["schemas"]["AnalyzerConfig"][];
+            /**
+             * Connection Id
+             * @description Connection resolved for the import.
+             */
+            connection_id?: string | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Error
+             * @description Error from a failed import.
+             */
+            error?: string | null;
+            /**
+             * Evaluators
+             * @description Evaluators run against every imported session.
+             */
+            evaluators: components["schemas"]["EvaluatorConfig"][];
+            /**
+             * Id
+             * Format: uuid
+             * @description Import id.
+             */
+            id: string;
+            /**
+             * Importer Version Id
+             * @description Importer version run.
+             */
+            importer_version_id?: string | null;
+            /**
+             * Job Id
+             * @description Job running the import.
+             */
+            job_id?: string | null;
+            /**
+             * Max Sessions
+             * @description Maximum number of sessions created by the import.
+             */
+            max_sessions?: number | null;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Params
+             * @description Parameters passed to the importer.
+             */
+            params: {
+                [key: string]: unknown;
+            };
+            /**
+             * Source
+             * @description Where the payload comes from.
+             */
+            source: components["schemas"]["BlobImportSource"] | components["schemas"]["ApiImportSource"];
+            /** @description Stats from a completed import. */
+            stats?: components["schemas"]["ImportStats"] | null;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * ImportStats
+         * @description Import stats.
+         */
+        ImportStats: {
+            /**
+             * Created
+             * @description Sessions created.
+             */
+            created: number;
+            /**
+             * Failed
+             * @description Items that failed to import.
+             */
+            failed: number;
+            /**
+             * Failures
+             * @description Sample of failures.
+             */
+            failures?: components["schemas"]["ImportFailure"][];
+            /**
+             * Limit Reached
+             * @description Whether the import stopped at its session limit.
+             * @default false
+             */
+            limit_reached: boolean;
+            /**
+             * Skipped
+             * @description Sessions skipped as duplicates.
+             */
+            skipped: number;
         };
         /**
          * ImportTaskDetails
@@ -5256,14 +6944,17 @@ export interface components {
              */
             kind: "importer";
             /**
+             * Max Sessions
+             * @description Maximum number of sessions created by the import.
+             */
+            max_sessions?: number | null;
+            /**
              * Params
              * @description Parameters passed to the importer.
              */
             params: {
                 [key: string]: unknown;
             };
-            /** @description Payload to parse. */
-            payload: components["schemas"]["PayloadSpec"];
             /**
              * Plugin
              * @description Importer plugin to load.
@@ -5274,12 +6965,24 @@ export interface components {
              * @description Source system named on the import.
              */
             provider?: string | null;
+            /**
+             * Source
+             * @description Where the payload comes from.
+             */
+            source: components["schemas"]["BlobImportSourceSpec"] | components["schemas"]["ApiImportSourceSpec"];
         };
         /**
          * ImporterCreateRequest
          * @description Importer create request.
          */
         ImporterCreateRequest: {
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this importer reads.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Description
              * @description Importer description.
@@ -5313,6 +7016,13 @@ export interface components {
          * @description Importer response.
          */
         ImporterResponse: {
+            /**
+             * Connection Schema
+             * @description JSON Schema of the connection values this importer reads.
+             */
+            connection_schema: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Created
              * Format: date-time
@@ -5374,6 +7084,13 @@ export interface components {
          * @description Importer update request.
          */
         ImporterUpdateRequest: {
+            /**
+             * Connection Schema
+             * @description New connection schema.
+             */
+            connection_schema?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Description
              * @description New importer description.
@@ -5463,6 +7180,152 @@ export interface components {
              * @description New human-readable designator.
              */
             display_version?: string | null;
+        };
+        /**
+         * InsightBatchCreateRequest
+         * @description Insight batch create request.
+         */
+        InsightBatchCreateRequest: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent the insights belong to.
+             */
+            agent_id: string;
+            /**
+             * Insights
+             * @description Insights to create, in input order.
+             */
+            insights: components["schemas"]["InsightInput"][];
+        };
+        /**
+         * InsightInput
+         * @description Insight input.
+         */
+        InsightInput: {
+            /**
+             * Data
+             * @description Insight data.
+             */
+            data: components["schemas"]["TextInsightData"] | components["schemas"]["CategoricalInsightData"] | components["schemas"]["BinnedInsightData"];
+            /**
+             * Description
+             * @description Insight description.
+             */
+            description?: string | null;
+            /**
+             * Metadata
+             * @description Arbitrary metadata.
+             */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @description Insight name.
+             */
+            name: string;
+            /**
+             * Title
+             * @description Insight title.
+             */
+            title: string;
+        };
+        /**
+         * InsightResponse
+         * @description Insight response.
+         */
+        InsightResponse: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent the insight belongs to.
+             */
+            agent_id: string;
+            /**
+             * Analyzer Params
+             * @description Params the analyzer ran with.
+             */
+            analyzer_params?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Analyzer Version Id
+             * @description Analyzer version that produced the insight.
+             */
+            analyzer_version_id?: string | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Data
+             * @description Insight data.
+             */
+            data: components["schemas"]["TextInsightData"] | components["schemas"]["CategoricalInsightData"] | components["schemas"]["BinnedInsightData"];
+            /**
+             * Description
+             * @description Insight description.
+             */
+            description: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Insight id.
+             */
+            id: string;
+            /**
+             * Import Id
+             * @description Import whose sessions produced the insight.
+             */
+            import_id?: string | null;
+            /**
+             * Metadata
+             * @description Arbitrary metadata.
+             */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @description Insight name.
+             */
+            name: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Title
+             * @description Insight title.
+             */
+            title: string;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * InsightUpdateRequest
+         * @description Insight update request.
+         */
+        InsightUpdateRequest: {
+            /**
+             * Description
+             * @description New insight description.
+             */
+            description?: string | null;
+            /**
+             * Title
+             * @description New insight title.
+             */
+            title?: string | null;
         };
         /**
          * InvestigationAnswerCreateRequest
@@ -5731,7 +7594,7 @@ export interface components {
          * @description Job kind.
          * @enum {string}
          */
-        JobKind: "session_run" | "import" | "evaluation" | "replay";
+        JobKind: "session_run" | "import" | "evaluation" | "replay" | "analysis";
         /**
          * JobResponse
          * @description Job response.
@@ -5755,7 +7618,7 @@ export interface components {
             ended_at?: string | null;
             /**
              * Error
-             * @description First counted task failure's error.
+             * @description Error the job settled with.
              */
             error?: string | null;
             /**
@@ -5852,6 +7715,22 @@ export interface components {
              * @description Annotation value.
              */
             value: unknown;
+        };
+        /**
+         * NodeLink
+         * @description Node link.
+         */
+        NodeLink: {
+            /**
+             * External Id
+             * @description External id of the linked node.
+             */
+            external_id: string;
+            /**
+             * Kind
+             * @description Relation the link states.
+             */
+            kind: string;
         };
         /**
          * NodeStatus
@@ -5968,6 +7847,32 @@ export interface components {
              */
             next_cursor: string | null;
         };
+        /** Page[AnalyzerResponse] */
+        Page_AnalyzerResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["AnalyzerResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[AnalyzerVersionResponse] */
+        Page_AnalyzerVersionResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["AnalyzerVersionResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
         /** Page[AnnotationResponse] */
         Page_AnnotationResponse_: {
             /**
@@ -6014,6 +7919,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["CohortVersionResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[ConnectionResponse] */
+        Page_ConnectionResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["ConnectionResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -6098,6 +8016,19 @@ export interface components {
              */
             next_cursor: string | null;
         };
+        /** Page[ImportResponse] */
+        Page_ImportResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["ImportResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
         /** Page[ImporterResponse] */
         Page_ImporterResponse_: {
             /**
@@ -6118,6 +8049,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["ImporterVersionResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[InsightResponse] */
+        Page_InsightResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["InsightResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -6183,6 +8127,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["SecretResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[SessionDetailResponse] */
+        Page_SessionDetailResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["SessionDetailResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -6279,23 +8236,6 @@ export interface components {
             type: "passthrough";
         };
         /**
-         * PayloadSpec
-         * @description Payload spec.
-         */
-        PayloadSpec: {
-            /**
-             * Blob Id
-             * Format: uuid
-             * @description Blob holding the payload.
-             */
-            blob_id: string;
-            /**
-             * Sha256
-             * @description Blob content hash.
-             */
-            sha256: string;
-        };
-        /**
          * ReplayCreateRequest
          * @description Replay create request.
          */
@@ -6305,6 +8245,8 @@ export interface components {
              * @description Agent version to replay with, the baseline session's recorded version when unset.
              */
             agent_version_id?: string | null;
+            /** @description How to score the baseline session. */
+            baseline_evaluation_mode?: components["schemas"]["BaselineEvaluationMode"] | null;
             /**
              * Baseline Session Id
              * Format: uuid
@@ -6313,6 +8255,7 @@ export interface components {
             baseline_session_id: string;
             /**
              * Evaluate Baselines
+             * @deprecated
              * @description Whether to also score the baseline session.
              * @default false
              */
@@ -6378,6 +8321,8 @@ export interface components {
          * @description Replay response.
          */
         ReplayResponse: {
+            /** @description How the baseline session is scored. */
+            baseline_evaluation_mode: components["schemas"]["BaselineEvaluationMode"];
             /**
              * Baseline Session Id
              * Format: uuid
@@ -6397,6 +8342,7 @@ export interface components {
             error?: string | null;
             /**
              * Evaluate Baselines
+             * @deprecated
              * @description Whether the baseline session is also scored.
              */
             evaluate_baselines: boolean;
@@ -6418,10 +8364,9 @@ export interface components {
             id: string;
             /**
              * Job Id
-             * Format: uuid
              * @description Job running the replay.
              */
-            job_id: string;
+            job_id?: string | null;
             /** @description Override applied. */
             override: components["schemas"]["ReplayOverride"] | null;
             /**
@@ -6463,6 +8408,12 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Hooks
+             * @description Hooks run around the task process.
+             */
+            hooks?: (components["schemas"]["CopyWorkdirHook"] | components["schemas"]["SetupCommandHook"] | components["schemas"]["TeardownCommandHook"])[];
+            runtime_capabilities?: components["schemas"]["RuntimeCapabilities"];
+            /**
              * Secret Ids
              * @description Secrets merged into the process environment.
              */
@@ -6478,6 +8429,47 @@ export interface components {
              * @description Working directory.
              */
             working_dir?: string | null;
+        };
+        /**
+         * RuntimeCapabilities
+         * @description Runtime capabilities.
+         */
+        RuntimeCapabilities: {
+            /**
+             * Overrides
+             * @description Whether the runtime can apply replay overrides.
+             * @default true
+             */
+            overrides: boolean;
+            /**
+             * Tool Policies
+             * @description Whether the runtime can apply non-passthrough tool policies.
+             * @default true
+             */
+            tool_policies: boolean;
+        };
+        /**
+         * SampleDataCreateRequest
+         * @description Sample data create request.
+         */
+        SampleDataCreateRequest: {
+            /**
+             * Agent Name
+             * @description Agent name, None uses the sample data's agent name.
+             */
+            agent_name?: string | null;
+        };
+        /**
+         * SampleDataResponse
+         * @description Sample data response.
+         */
+        SampleDataResponse: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent the sample data was seeded under.
+             */
+            agent_id: string;
         };
         /**
          * ScriptPluginSource
@@ -6661,6 +8653,11 @@ export interface components {
          * @description Server info response.
          */
         ServerInfoResponse: {
+            /**
+             * Analytics Enabled
+             * @description Whether the server sends analytics events.
+             */
+            analytics_enabled?: boolean | null;
             /** @description Scheme used to authenticate requests. */
             auth_scheme: components["schemas"]["AuthScheme"];
             /**
@@ -6674,10 +8671,25 @@ export interface components {
              */
             dashboard_url?: string | null;
             /**
+             * Evaluation Pair Limit
+             * @description Maximum accepted (session, evaluator) pairs per evaluation request.
+             */
+            evaluation_pair_limit?: number | null;
+            /**
              * Id
              * @description Server ID.
              */
             id?: string | null;
+            /**
+             * Last User Activity
+             * @description UTC time of the last user activity, or the current time while a task is in flight. Null when unknown or not recorded.
+             */
+            last_user_activity?: string | null;
+            /**
+             * Max Blob Size Bytes
+             * @description Maximum accepted blob size in bytes.
+             */
+            max_blob_size_bytes?: number | null;
             /**
              * Server Url
              * @description URL the server API is reachable at.
@@ -6774,6 +8786,11 @@ export interface components {
              */
             imported_from?: string | null;
             /**
+             * Input Text Selector
+             * @description RFC 6901 JSON Pointer selecting display text from session inputs.
+             */
+            input_text_selector?: string | null;
+            /**
              * Inputs
              * @description Session inputs.
              */
@@ -6793,6 +8810,11 @@ export interface components {
             /** @description How the session came to exist. */
             origin: components["schemas"]["SessionOrigin"];
             /**
+             * Output Text Selector
+             * @description RFC 6901 JSON Pointer selecting display text from session outputs.
+             */
+            output_text_selector?: string | null;
+            /**
              * Outputs
              * @description Session outputs.
              */
@@ -6806,6 +8828,167 @@ export interface components {
             status?: components["schemas"]["SessionStatus"] | null;
         };
         /**
+         * SessionDetailResponse
+         * @description Session detail response.
+         */
+        SessionDetailResponse: {
+            /**
+             * Adapter Version
+             * @description Recording adapter version.
+             */
+            adapter_version?: string | null;
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent the session belongs to.
+             */
+            agent_id: string;
+            /**
+             * Agent Version Id
+             * @description Agent version recorded for the session.
+             */
+            agent_version_id?: string | null;
+            /**
+             * Cost
+             * @description Total cost.
+             */
+            cost?: string | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Ended At
+             * @description Time the session ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Error
+             * @description Error from a failed session.
+             */
+            error?: string | null;
+            /**
+             * External Id
+             * @description Id from the source system.
+             */
+            external_id?: string | null;
+            /**
+             * Framework
+             * @description Agent framework used.
+             */
+            framework?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Session id.
+             */
+            id: string;
+            /**
+             * Import Id
+             * @description Import the session was created by.
+             */
+            import_id?: string | null;
+            /**
+             * Imported From
+             * @description Source system the session was imported from.
+             */
+            imported_from?: string | null;
+            /**
+             * Input Text Selector
+             * @description RFC 6901 JSON Pointer selecting display text from session inputs.
+             */
+            input_text_selector?: string | null;
+            /**
+             * Inputs
+             * @description Session inputs.
+             */
+            inputs: unknown;
+            /**
+             * Llm Call Count
+             * @description Number of LLM call nodes.
+             */
+            llm_call_count: number;
+            /**
+             * Metadata
+             * @description Arbitrary metadata.
+             */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /**
+             * Name
+             * @description Session name.
+             */
+            name?: string | null;
+            /**
+             * Number
+             * @description Session number within the agent.
+             */
+            number: number;
+            /** @description How the session came to exist. */
+            origin: components["schemas"]["SessionOrigin"];
+            /**
+             * Output Text Selector
+             * @description RFC 6901 JSON Pointer selecting display text from session outputs.
+             */
+            output_text_selector?: string | null;
+            /**
+             * Outputs
+             * @description Session outputs.
+             */
+            outputs: unknown;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Started At
+             * @description Time the session started.
+             */
+            started_at?: string | null;
+            status: components["schemas"]["SessionStatus"];
+            /**
+             * Tags
+             * @description Linked tags.
+             */
+            tags?: components["schemas"]["TagResponse"][];
+            /**
+             * Task Id
+             * @description Task the session was produced by.
+             */
+            task_id?: string | null;
+            /** @description Total token usage. */
+            tokens?: components["schemas"]["TokenUsage"] | null;
+            /**
+             * Tool Call Count
+             * @description Number of tool call nodes.
+             */
+            tool_call_count: number;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * SessionDetailWithEvaluationsResponse
+         * @description Session detail with evaluations response.
+         */
+        SessionDetailWithEvaluationsResponse: {
+            /**
+             * Evaluations
+             * @description Every evaluation of the session, newest first.
+             */
+            evaluations: components["schemas"]["EvaluationResponse"][];
+            /** @description Session. */
+            session: components["schemas"]["SessionDetailResponse"];
+        };
+        /**
          * SessionEvaluationsRequest
          * @description Session evaluations request.
          */
@@ -6817,13 +9000,26 @@ export interface components {
             evaluations: components["schemas"]["EvaluationResult"][];
         };
         /**
+         * SessionIngestRequest
+         * @description Session creation with all initial nodes in one transaction.
+         */
+        SessionIngestRequest: {
+            /**
+             * Nodes
+             * @description Complete initial nodes, in any order.
+             */
+            nodes: components["schemas"]["SessionNodeCreateRequest"][];
+            /** @description Session to create. */
+            session: components["schemas"]["SessionCreateRequest"];
+        };
+        /**
          * SessionNodeBatchRequest
          * @description Session node batch request.
          */
         SessionNodeBatchRequest: {
             /**
              * Nodes
-             * @description Nodes to upsert, parent before child.
+             * @description Nodes to upsert, in any order.
              */
             nodes: components["schemas"]["SessionNodeCreateRequest"][];
         };
@@ -6854,14 +9050,9 @@ export interface components {
             error?: string | null;
             /**
              * External Id
-             * @description Id from the source system.
+             * @description Id from the source system, the wire identity.
              */
-            external_id?: string | null;
-            /**
-             * Index
-             * @description Position within the session, the wire identity.
-             */
-            index: number;
+            external_id: string;
             /**
              * Input Text Selector
              * @description RFC 6901 JSON Pointer selecting display text from node inputs.
@@ -6872,6 +9063,11 @@ export interface components {
              * @description Node inputs.
              */
             inputs: unknown;
+            /**
+             * Links
+             * @description Links to other nodes of the session.
+             */
+            links?: components["schemas"]["NodeLink"][];
             /**
              * Metadata
              * @description Arbitrary metadata.
@@ -6914,25 +9110,20 @@ export interface components {
              */
             outputs: unknown;
             /**
-             * Parent Index
-             * @description Index of the parent node.
+             * Parent External Id
+             * @description External id of the parent node.
              */
-            parent_index?: number | null;
+            parent_external_id?: string | null;
             /**
-             * Reasoning
-             * @description Visible reasoning produced by the model call.
+             * Reasoning Selectors
+             * @description RFC 6901 JSON Pointers selecting visible reasoning from node outputs.
              */
-            reasoning?: string | null;
+            reasoning_selectors?: string[];
             /**
              * Requested Model
              * @description Model requested by the call.
              */
             requested_model?: string | null;
-            /**
-             * Secondary Parent Indexes
-             * @description Indexes of additional parent nodes.
-             */
-            secondary_parent_indexes?: number[];
             /**
              * Started At
              * @description Time the node started.
@@ -6997,18 +9188,13 @@ export interface components {
              * External Id
              * @description Id from the source system.
              */
-            external_id?: string | null;
+            external_id: string;
             /**
              * Id
              * Format: uuid
              * @description Node id.
              */
             id: string;
-            /**
-             * Index
-             * @description Position within the session.
-             */
-            index: number;
             /**
              * Input Text Selector
              * @description RFC 6901 JSON Pointer selecting display text from node inputs.
@@ -7019,6 +9205,11 @@ export interface components {
              * @description Node inputs, null unless include_payloads.
              */
             inputs?: unknown;
+            /**
+             * Links
+             * @description Links to other nodes of the session.
+             */
+            links: components["schemas"]["NodeLink"][];
             /**
              * Metadata
              * @description Arbitrary metadata.
@@ -7061,35 +9252,20 @@ export interface components {
              */
             outputs?: unknown;
             /**
-             * Parent Id
-             * @description Parent node.
+             * Parent External Id
+             * @description External id of the parent node.
              */
-            parent_id?: string | null;
+            parent_external_id?: string | null;
             /**
-             * Parent Index
-             * @description Parent node index.
+             * Reasoning Selectors
+             * @description RFC 6901 JSON Pointers selecting visible reasoning from node outputs.
              */
-            parent_index: number | null;
-            /**
-             * Reasoning
-             * @description Visible reasoning, null unless payloads are included.
-             */
-            reasoning?: string | null;
+            reasoning_selectors?: string[];
             /**
              * Requested Model
              * @description Model requested by the call.
              */
             requested_model?: string | null;
-            /**
-             * Secondary Parent Ids
-             * @description Additional parent nodes.
-             */
-            secondary_parent_ids: string[];
-            /**
-             * Secondary Parent Indexes
-             * @description Secondary parent indexes.
-             */
-            secondary_parent_indexes: number[];
             /**
              * Session Id
              * Format: uuid
@@ -7191,15 +9367,15 @@ export interface components {
              */
             id: string;
             /**
+             * Import Id
+             * @description Import the session was created by.
+             */
+            import_id?: string | null;
+            /**
              * Imported From
              * @description Source system the session was imported from.
              */
             imported_from?: string | null;
-            /**
-             * Inputs
-             * @description Session inputs.
-             */
-            inputs: unknown;
             /**
              * Llm Call Count
              * @description Number of LLM call nodes.
@@ -7225,11 +9401,6 @@ export interface components {
             /** @description How the session came to exist. */
             origin: components["schemas"]["SessionOrigin"];
             /**
-             * Outputs
-             * @description Session outputs.
-             */
-            outputs: unknown;
-            /**
              * Owner Id
              * Format: uuid
              * @description Id of the owning account.
@@ -7241,6 +9412,11 @@ export interface components {
              */
             started_at?: string | null;
             status: components["schemas"]["SessionStatus"];
+            /**
+             * Tags
+             * @description Linked tags.
+             */
+            tags?: components["schemas"]["TagResponse"][];
             /**
              * Task Id
              * @description Task the session was produced by.
@@ -7304,6 +9480,11 @@ export interface components {
              */
             error?: string | null;
             /**
+             * Inputs
+             * @description Final replay inputs for a pending Mastra recording.
+             */
+            inputs?: unknown;
+            /**
              * Metadata
              * @description New metadata.
              */
@@ -7315,6 +9496,11 @@ export interface components {
              * @description New session name.
              */
             name?: string | null;
+            /**
+             * Output Text Selector
+             * @description New output text selector.
+             */
+            output_text_selector?: string | null;
             /**
              * Outputs
              * @description New session outputs.
@@ -7343,11 +9529,27 @@ export interface components {
         SessionWithNodesResponse: {
             /**
              * Nodes
-             * @description Every node of the session, ordered by index ascending.
+             * @description Every node of the session, ordered by position ascending.
              */
             nodes: components["schemas"]["SessionNodeResponse"][];
             /** @description Session. */
-            session: components["schemas"]["SessionResponse"];
+            session: components["schemas"]["SessionDetailResponse"];
+        };
+        /**
+         * SetupCommandHook
+         * @description Setup command hook.
+         */
+        SetupCommandHook: {
+            /**
+             * Command
+             * @description Shell command to run.
+             */
+            command: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "setup_command";
         };
         /**
          * StaticCase
@@ -7529,11 +9731,77 @@ export interface components {
             tasks: components["schemas"]["TaskWithSpec"][];
         };
         /**
+         * TaskDiagnosticResponse
+         * @description Pending tasks sharing worker requirements and coverage.
+         */
+        TaskDiagnosticResponse: {
+            /**
+             * Agent Version Id
+             * @description Required agent version.
+             */
+            agent_version_id?: string | null;
+            /**
+             * Job Ids
+             * @description Up to three example job ids.
+             */
+            job_ids: string[];
+            /** @description Task kind. */
+            kind: components["schemas"]["TaskKind"];
+            /**
+             * Labels
+             * @description Required task labels.
+             */
+            labels: {
+                [key: string]: string;
+            };
+            /**
+             * Reasons
+             * @description Coverage mismatches; empty when a compatible worker exists.
+             */
+            reasons: components["schemas"]["TaskWaitReason"][];
+            /**
+             * Task Count
+             * @description Pending tasks in this group.
+             */
+            task_count: number;
+            /**
+             * Task Ids
+             * @description Up to three example task ids.
+             */
+            task_ids: string[];
+        };
+        /**
+         * TaskDiagnosticsResponse
+         * @description Heartbeat-based coverage snapshot of pending work.
+         */
+        TaskDiagnosticsResponse: {
+            /**
+             * Groups
+             * @description Up to 100 groups of pending work.
+             */
+            groups: components["schemas"]["TaskDiagnosticResponse"][];
+            /**
+             * Live Worker Count
+             * @description Workers with recent heartbeats.
+             */
+            live_worker_count: number;
+            /**
+             * Pending Task Count
+             * @description Pending tasks examined.
+             */
+            pending_task_count: number;
+            /**
+             * Truncated
+             * @description Whether additional groups were omitted.
+             */
+            truncated: boolean;
+        };
+        /**
          * TaskKind
          * @description Kind of work a task runs.
          * @enum {string}
          */
-        TaskKind: "agent" | "evaluator" | "importer";
+        TaskKind: "agent" | "evaluator" | "importer" | "analyzer";
         /**
          * TaskOnFailure
          * @description What a task's hard failure does to the rest of its job.
@@ -7547,7 +9815,7 @@ export interface components {
         TaskResponse: {
             /**
              * Agent Id
-             * @description Agent an importer task creates sessions under.
+             * @description Agent for an analysis task.
              */
             agent_id?: string | null;
             /**
@@ -7598,6 +9866,11 @@ export interface components {
              */
             id: string;
             /**
+             * Import Id
+             * @description Import run by an importer task or analyzed by an analysis task.
+             */
+            import_id?: string | null;
+            /**
              * Input Session Id
              * @description Input session for an evaluator task.
              */
@@ -7620,13 +9893,8 @@ export interface components {
             /** @description Effect of a hard failure on the job. */
             on_failure: components["schemas"]["TaskOnFailure"];
             /**
-             * Payload Blob Id
-             * @description Payload blob for an importer task.
-             */
-            payload_blob_id?: string | null;
-            /**
              * Plugin Version Id
-             * @description Plugin version run by an evaluator or importer task.
+             * @description Plugin version run by an evaluator task.
              */
             plugin_version_id?: string | null;
             /**
@@ -7634,11 +9902,6 @@ export interface components {
              * @description Task result, diagnostic output on a non-completed task.
              */
             result: unknown;
-            /**
-             * Result Session Id
-             * @description Session an agent task produced.
-             */
-            result_session_id?: string | null;
             /**
              * Started At
              * @description Time execution started.
@@ -7689,7 +9952,7 @@ export interface components {
              * Details
              * @description Kind-specific task details.
              */
-            details: components["schemas"]["AgentTaskDetails"] | components["schemas"]["EvaluationTaskDetails"] | components["schemas"]["ImportTaskDetails"];
+            details: components["schemas"]["AgentTaskDetails"] | components["schemas"]["EvaluationTaskDetails"] | components["schemas"]["ImportTaskDetails"] | components["schemas"]["AnalysisTaskDetails"];
             /**
              * Env
              * @description Creator-set process environment extras.
@@ -7697,9 +9960,14 @@ export interface components {
             env: {
                 [key: string]: string;
             };
+            /**
+             * Hooks
+             * @description Hooks run around the task process.
+             */
+            hooks?: (components["schemas"]["CopyWorkdirHook"] | components["schemas"]["SetupCommandHook"] | components["schemas"]["TeardownCommandHook"])[];
             /** @description Kind of work the task runs. */
             kind: components["schemas"]["TaskKind"];
-            /** @description Command to run, unset for evaluator and importer tasks. */
+            /** @description Command to run, unset for evaluator, importer, and analyzer tasks. */
             run?: components["schemas"]["TaskRunSpec"] | null;
             /**
              * Secret Env
@@ -7719,13 +9987,18 @@ export interface components {
              * @description Process timeout.
              */
             timeout_seconds: number;
+            /**
+             * Unset Env
+             * @description Inherited variables removed before the spec's values apply.
+             */
+            unset_env?: string[];
         };
         /**
          * TaskStatus
          * @description Task status.
          * @enum {string}
          */
-        TaskStatus: "pending" | "claimed" | "running" | "completed" | "failed" | "timed_out" | "canceled" | "abandoned";
+        TaskStatus: "pending" | "claimed" | "running" | "completed" | "skipped" | "failed" | "timed_out" | "canceled" | "abandoned";
         /**
          * TaskUpdateRequest
          * @description Task update request.
@@ -7745,6 +10018,12 @@ export interface components {
             status?: components["schemas"]["TaskStatus"] | null;
         };
         /**
+         * TaskWaitReason
+         * @description Why no live worker covers a pending task.
+         * @enum {string}
+         */
+        TaskWaitReason: "no_live_workers" | "claim_mismatch" | "job_mismatch" | "selector_mismatch" | "credential_mismatch";
+        /**
          * TaskWithSpec
          * @description Task with spec.
          */
@@ -7755,10 +10034,48 @@ export interface components {
             task: components["schemas"]["TaskResponse"];
             /**
              * Token
-             * Format: password
              * @description Bearer token scoped to this task and attempt.
              */
             token: string;
+        };
+        /**
+         * TeardownCommandHook
+         * @description Teardown command hook.
+         */
+        TeardownCommandHook: {
+            /**
+             * Command
+             * @description Shell command to run.
+             */
+            command: string;
+            /**
+             * On
+             * @description Task process outcome the command runs on.
+             * @default success
+             * @enum {string}
+             */
+            on: "success" | "failure" | "always";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "teardown_command";
+        };
+        /**
+         * TextInsightData
+         * @description Text insight data.
+         */
+        TextInsightData: {
+            /**
+             * Content
+             * @description Markdown content.
+             */
+            content: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "text";
         };
         /**
          * TokenErrorCode
@@ -7811,6 +10128,11 @@ export interface components {
          */
         TokenUsage: {
             /**
+             * Cache Write Input Tokens
+             * @description Input tokens written to the provider's prompt cache, as the source reports them. Whether `input_tokens` also counts them follows the source.
+             */
+            cache_write_input_tokens?: number | null;
+            /**
              * Cached Input Tokens
              * @description Cached input tokens.
              */
@@ -7830,6 +10152,24 @@ export interface components {
              * @description Reasoning tokens.
              */
             reasoning_tokens?: number | null;
+        };
+        /**
+         * ToolLookupMatch
+         * @description Tool lookup match.
+         */
+        ToolLookupMatch: {
+            /**
+             * Error
+             * @description Error from a failed tool call.
+             */
+            error?: string | null;
+            /**
+             * Result
+             * @description Cached tool result.
+             */
+            result: unknown;
+            /** @description Tool call status. */
+            status: components["schemas"]["NodeStatus"];
         };
         /**
          * ToolLookupRequest
@@ -7857,16 +10197,14 @@ export interface components {
          * @description Tool lookup response.
          */
         ToolLookupResponse: {
+            /** @description Matching recorded tool call. */
+            match?: components["schemas"]["ToolLookupMatch"] | null;
             /**
-             * Found
-             * @description Whether a cached result was found.
+             * Rejected Candidate
+             * @description Selected history candidate has incomplete payload.
+             * @default false
              */
-            found: boolean;
-            /**
-             * Result
-             * @description Cached tool result.
-             */
-            result: unknown;
+            rejected_candidate: boolean;
         };
         /**
          * ToolPolicy
@@ -8024,17 +10362,48 @@ export interface components {
              */
             password?: string | null;
         };
-        /** ValidationError */
-        ValidationError: {
-            /** Context */
-            ctx?: Record<string, never>;
-            /** Input */
+        /**
+         * ValidationErrorBody
+         * @description Validation error body.
+         */
+        ValidationErrorBody: {
+            /**
+             * Detail
+             * @description Error detail.
+             */
+            detail: string | components["schemas"]["ValidationErrorItem"][];
+        };
+        /**
+         * ValidationErrorItem
+         * @description Validation error item.
+         */
+        ValidationErrorItem: {
+            /**
+             * Ctx
+             * @description Error context.
+             */
+            ctx?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Input
+             * @description Invalid input value.
+             */
             input?: unknown;
-            /** Location */
+            /**
+             * Loc
+             * @description Path to the invalid input.
+             */
             loc: (string | number)[];
-            /** Message */
+            /**
+             * Msg
+             * @description Error message.
+             */
             msg: string;
-            /** Error Type */
+            /**
+             * Type
+             * @description Error type identifier.
+             */
             type: string;
         };
         /**
@@ -8101,7 +10470,6 @@ export interface components {
         WorkerRegistrationResponse: {
             /**
              * Token
-             * Format: password
              * @description Bearer token scoped to this worker.
              */
             token: string;
@@ -8238,6 +10606,23 @@ export interface components {
              */
             selectors?: components["schemas"]["LabelSelector"][] | null;
         };
+        /**
+         * WorkerTokenResponse
+         * @description Worker token response.
+         */
+        WorkerTokenResponse: {
+            /**
+             * Token
+             * @description Bearer token scoped to this worker.
+             */
+            token: string;
+            /**
+             * Token Expires At
+             * Format: date-time
+             * @description Time the token expires.
+             */
+            token_expires_at: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -8274,13 +10659,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_AccountResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8301,6 +10713,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8325,13 +10773,49 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8356,13 +10840,49 @@ export interface operations {
                     "application/json": components["schemas"]["AgentVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8385,13 +10905,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8420,13 +10985,49 @@ export interface operations {
                     "application/json": components["schemas"]["AgentVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8458,13 +11059,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_AgentResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8472,7 +11100,9 @@ export interface operations {
     create_agent_api_v1_agents_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -8491,13 +11121,58 @@ export interface operations {
                     "application/json": components["schemas"]["AgentResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8522,13 +11197,49 @@ export interface operations {
                     "application/json": components["schemas"]["AgentResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8551,13 +11262,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8586,13 +11333,58 @@ export interface operations {
                     "application/json": components["schemas"]["AgentResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8626,13 +11418,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_AgentVersionResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8640,7 +11459,9 @@ export interface operations {
     create_agent_version_api_v1_agents__agent_id__versions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 agent_id: string;
             };
@@ -8661,13 +11482,809 @@ export interface operations {
                     "application/json": components["schemas"]["AgentVersionResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_analyses_api_v1_analyses_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalysisCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_analyzers_api_v1_analyzers_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AnalyzerResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_analyzer_api_v1_analyzers_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyzerCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_analyzer_api_v1_analyzers__analyzer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analyzer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_analyzer_api_v1_analyzers__analyzer_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analyzer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_analyzer_api_v1_analyzers__analyzer_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analyzer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyzerUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_analyzer_versions_api_v1_analyzers__analyzer_id__versions_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+            };
+            header?: never;
+            path: {
+                analyzer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AnalyzerVersionResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_analyzer_version_api_v1_analyzers__analyzer_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                analyzer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyzerVersionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerVersionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_analyzer_version_api_v1_analyzers__analyzer_id__versions__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analyzer_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_analyzer_version_api_v1_analyzers__analyzer_id__versions__version__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analyzer_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyzerVersionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzerVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8699,13 +12316,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_AnnotationResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8713,7 +12357,9 @@ export interface operations {
     create_annotation_api_v1_annotations_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -8732,13 +12378,67 @@ export interface operations {
                     "application/json": components["schemas"]["AnnotationResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8763,13 +12463,49 @@ export interface operations {
                     "application/json": components["schemas"]["AnnotationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8792,13 +12528,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8827,13 +12599,49 @@ export interface operations {
                     "application/json": components["schemas"]["AnnotationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8865,13 +12673,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ApiKeyResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8879,7 +12714,9 @@ export interface operations {
     create_api_key_api_v1_api_keys_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -8898,13 +12735,58 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyIssuedResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8929,13 +12811,49 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8958,13 +12876,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8993,13 +12947,49 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9007,7 +12997,9 @@ export interface operations {
     rotate_api_key_api_v1_api_keys__api_key_id__rotate_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 api_key_id: string;
             };
@@ -9028,13 +13020,67 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyIssuedResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9061,13 +13107,49 @@ export interface operations {
                     "application/json": components["schemas"]["BlobResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9092,13 +13174,49 @@ export interface operations {
                     "application/json": components["schemas"]["BlobResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9121,13 +13239,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9152,13 +13315,49 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9183,13 +13382,49 @@ export interface operations {
                     "application/json": components["schemas"]["CohortVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9212,13 +13447,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9247,13 +13527,49 @@ export interface operations {
                     "application/json": components["schemas"]["CohortVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9285,13 +13601,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_CohortResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9299,7 +13642,9 @@ export interface operations {
     create_cohort_api_v1_cohorts_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -9318,13 +13663,67 @@ export interface operations {
                     "application/json": components["schemas"]["CohortResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9349,13 +13748,49 @@ export interface operations {
                     "application/json": components["schemas"]["CohortResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9378,13 +13813,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9413,13 +13893,58 @@ export interface operations {
                     "application/json": components["schemas"]["CohortResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9453,13 +13978,49 @@ export interface operations {
                     "application/json": components["schemas"]["Page_CohortVersionResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9467,7 +14028,9 @@ export interface operations {
     create_cohort_version_api_v1_cohorts__cohort_id__versions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 cohort_id: string;
             };
@@ -9488,13 +14051,415 @@ export interface operations {
                     "application/json": components["schemas"]["CohortVersionResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_connections_api_v1_connections_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ConnectionResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_connection_api_v1_connections_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_connection_api_v1_connections__connection_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_connection_api_v1_connections__connection_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_connection_api_v1_connections__connection_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9521,13 +14486,31 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceAuthorizationResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9559,13 +14542,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_DeviceResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9592,13 +14602,49 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9621,13 +14667,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9656,13 +14738,49 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9691,13 +14809,49 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9729,13 +14883,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_EvaluationResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9743,7 +14924,9 @@ export interface operations {
     create_evaluations_api_v1_evaluations_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -9762,13 +14945,67 @@ export interface operations {
                     "application/json": components["schemas"]["JobResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9793,13 +15030,49 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9831,13 +15104,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_EvaluatorResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9845,7 +15145,9 @@ export interface operations {
     create_evaluator_api_v1_evaluators_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -9864,13 +15166,67 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9895,13 +15251,49 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9924,13 +15316,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9959,13 +15387,49 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9997,13 +15461,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_EvaluatorVersionResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10011,7 +15502,9 @@ export interface operations {
     create_evaluator_version_api_v1_evaluators__evaluator_id__versions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 evaluator_id: string;
             };
@@ -10032,13 +15525,67 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorVersionResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10064,13 +15611,49 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10100,13 +15683,49 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluatorVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10138,13 +15757,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ExperimentRunResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10169,13 +15815,49 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentRunResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10198,13 +15880,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10229,13 +15947,125 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentRunResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_experiment_run_evaluation_aggregates_api_v1_experiment_runs__experiment_run_id__evaluation_aggregates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                experiment_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationAggregateResponse"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10269,13 +16099,49 @@ export interface operations {
                     "application/json": components["schemas"]["Page_JobResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10307,13 +16173,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ExperimentResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10321,7 +16214,9 @@ export interface operations {
     create_experiment_api_v1_experiments_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -10340,13 +16235,67 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10371,13 +16320,49 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10400,13 +16385,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10435,13 +16456,58 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10449,7 +16515,9 @@ export interface operations {
     start_run_api_v1_experiments__experiment_id__runs_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 experiment_id: string;
             };
@@ -10470,13 +16538,67 @@ export interface operations {
                     "application/json": components["schemas"]["ExperimentRunResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10508,13 +16630,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ImporterResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10522,7 +16671,9 @@ export interface operations {
     create_importer_api_v1_importers_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -10541,13 +16692,58 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10572,13 +16768,49 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10601,13 +16833,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10636,13 +16904,49 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10674,13 +16978,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ImporterVersionResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10688,7 +17019,9 @@ export interface operations {
     create_importer_version_api_v1_importers__importer_id__versions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 importer_id: string;
             };
@@ -10709,13 +17042,67 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterVersionResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10741,13 +17128,49 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10777,13 +17200,114 @@ export interface operations {
                     "application/json": components["schemas"]["ImporterVersionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_imports_api_v1_imports_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ImportResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10791,7 +17315,9 @@ export interface operations {
     create_import_api_v1_imports_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -10807,7 +17333,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobResponse"];
+                    "application/json": components["schemas"]["ImportResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -10816,7 +17387,174 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_import_api_v1_imports__import_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    analyze_import_api_v1_imports__import_id__analyze_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportAnalyzeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10837,6 +17575,354 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServerInfoResponse"];
+                };
+            };
+        };
+    };
+    list_insights_api_v1_insights_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_InsightResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_insights_api_v1_insights_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InsightBatchCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsightResponse"][];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_insight_api_v1_insights__insight_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                insight_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsightResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_insight_api_v1_insights__insight_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                insight_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_insight_api_v1_insights__insight_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                insight_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InsightUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsightResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10868,13 +17954,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_InvestigationResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10882,7 +17995,9 @@ export interface operations {
     create_investigation_api_v1_investigations_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -10901,13 +18016,67 @@ export interface operations {
                     "application/json": components["schemas"]["InvestigationResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10932,13 +18101,49 @@ export interface operations {
                     "application/json": components["schemas"]["InvestigationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10961,13 +18166,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -10996,13 +18237,58 @@ export interface operations {
                     "application/json": components["schemas"]["InvestigationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11032,13 +18318,49 @@ export interface operations {
                     "application/json": components["schemas"]["Page_InvestigationSessionResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11068,13 +18390,49 @@ export interface operations {
                     "application/json": components["schemas"]["InvestigationSessionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11106,13 +18464,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_JobResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11137,13 +18522,49 @@ export interface operations {
                     "application/json": components["schemas"]["JobResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11166,13 +18587,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11197,13 +18663,58 @@ export interface operations {
                     "application/json": components["schemas"]["JobResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11237,13 +18748,49 @@ export interface operations {
                     "application/json": components["schemas"]["Page_TaskResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11279,13 +18826,31 @@ export interface operations {
                     "application/json": components["schemas"]["TokenErrorResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11335,13 +18900,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_ReplayResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11349,7 +18941,9 @@ export interface operations {
     create_replay_api_v1_replays_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11368,13 +18962,67 @@ export interface operations {
                     "application/json": components["schemas"]["ReplayResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11399,13 +19047,123 @@ export interface operations {
                     "application/json": components["schemas"]["ReplayResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_replay_api_v1_replays__replay_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                replay_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11434,13 +19192,49 @@ export interface operations {
                     "application/json": components["schemas"]["ToolLookupResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11472,13 +19266,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_SecretResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11486,7 +19307,9 @@ export interface operations {
     create_secret_api_v1_secrets_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11505,13 +19328,58 @@ export interface operations {
                     "application/json": components["schemas"]["SecretResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11538,13 +19406,49 @@ export interface operations {
                     "application/json": components["schemas"]["SecretResponse"] | components["schemas"]["SecretWithValuesResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11567,13 +19471,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11602,13 +19551,49 @@ export interface operations {
                     "application/json": components["schemas"]["SecretResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11616,7 +19601,9 @@ export interface operations {
     create_service_account_api_v1_service_accounts_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11635,13 +19622,58 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11670,13 +19702,49 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11684,7 +19752,9 @@ export interface operations {
     create_session_run_api_v1_session_runs_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11703,13 +19773,67 @@ export interface operations {
                     "application/json": components["schemas"]["JobResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11725,6 +19849,8 @@ export interface operations {
                 sort?: string;
                 /** @description Filter expression, JSON-encoded in the query string. */
                 filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+                /** @description Include inputs and outputs. */
+                include_payloads?: boolean;
             };
             header?: never;
             path?: never;
@@ -11738,7 +19864,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_SessionResponse_"];
+                    "application/json": components["schemas"]["Page_SessionDetailResponse_"] | components["schemas"]["Page_SessionResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -11747,7 +19891,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11755,7 +19908,9 @@ export interface operations {
     create_session_api_v1_sessions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11774,13 +19929,156 @@ export interface operations {
                     "application/json": components["schemas"]["SessionResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    ingest_session_api_v1_sessions_ingest_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionIngestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11802,7 +20100,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionResponse"];
+                    "application/json": components["schemas"]["SessionDetailResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -11811,7 +20136,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11834,13 +20168,58 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11869,18 +20248,63 @@ export interface operations {
                     "application/json": components["schemas"]["SessionResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
     };
-    merge_session_evaluations_api_v1_sessions__session_id__evaluations_post: {
+    create_session_evaluations_api_v1_sessions__session_id__evaluations_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -11904,13 +20328,58 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluationResponse"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11935,13 +20404,49 @@ export interface operations {
                     "application/json": components["schemas"]["SessionWithNodesResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -11953,7 +20458,11 @@ export interface operations {
                 cursor?: string | null;
                 /** @description Items per page. */
                 size?: number;
-                /** @description Include reasoning, inputs, outputs, and attributes. */
+                /** @description Nodes are ordered by start time, then insertion. */
+                sort?: "position:asc";
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+                /** @description Include inputs, outputs, and attributes. */
                 include_payloads?: boolean;
             };
             header?: never;
@@ -11973,13 +20482,49 @@ export interface operations {
                     "application/json": components["schemas"]["Page_SessionNodeResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12008,13 +20553,58 @@ export interface operations {
                     "application/json": components["schemas"]["SessionNodeResponse"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12046,13 +20636,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_TagResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12060,7 +20677,9 @@ export interface operations {
     create_tag_api_v1_tags_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12079,13 +20698,58 @@ export interface operations {
                     "application/json": components["schemas"]["TagResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12108,13 +20772,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12143,13 +20843,58 @@ export interface operations {
                     "application/json": components["schemas"]["TagResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12178,13 +20923,58 @@ export interface operations {
                     "application/json": components["schemas"]["TagLinkResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12209,13 +20999,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12247,13 +21073,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_TaskResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12280,13 +21133,117 @@ export interface operations {
                     "application/json": components["schemas"]["TaskClaimResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_task_diagnostics_api_v1_tasks_diagnostics_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+                experiment_run_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDiagnosticsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12311,13 +21268,49 @@ export interface operations {
                     "application/json": components["schemas"]["TaskResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12346,13 +21339,67 @@ export interface operations {
                     "application/json": components["schemas"]["TaskResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12377,13 +21424,58 @@ export interface operations {
                     "application/json": components["schemas"]["TaskSpecResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12408,13 +21500,118 @@ export interface operations {
                     "application/json": components["schemas"]["EvaluationAggregateResponse"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_sample_data_api_v1_ui_sample_data_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SampleDataCreateRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SampleDataResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12430,6 +21627,8 @@ export interface operations {
                 sort?: string;
                 /** @description Filter expression, JSON-encoded in the query string. */
                 filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+                /** @description Include inputs and outputs. */
+                include_payloads?: boolean;
             };
             header?: never;
             path?: never;
@@ -12446,13 +21645,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_SessionWithEvaluationsResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12474,7 +21700,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionWithEvaluationsResponse"];
+                    "application/json": components["schemas"]["SessionDetailWithEvaluationsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -12483,7 +21736,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12491,7 +21753,9 @@ export interface operations {
     create_user_api_v1_users_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12510,13 +21774,58 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"] | components["schemas"]["UserActivationTokenResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12545,13 +21854,49 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12580,13 +21925,49 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12611,13 +21992,49 @@ export interface operations {
                     "application/json": components["schemas"]["UserActivationTokenResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12633,6 +22050,8 @@ export interface operations {
                 sort?: string;
                 /** @description Filter expression, JSON-encoded in the query string. */
                 filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+                /** @description Include workers past the liveness window. */
+                include_stale?: boolean;
             };
             header?: never;
             path?: never;
@@ -12649,13 +22068,40 @@ export interface operations {
                     "application/json": components["schemas"]["Page_WorkerResponse_"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12663,7 +22109,9 @@ export interface operations {
     register_worker_api_v1_workers_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Kitaru-Client"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12682,13 +22130,49 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerRegistrationResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12713,13 +22197,49 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12742,13 +22262,49 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12777,13 +22333,116 @@ export interface operations {
                     "application/json": components["schemas"]["WorkerHeartbeatResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    renew_worker_token_api_v1_workers__worker_id__token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerTokenResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -12806,6 +22465,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

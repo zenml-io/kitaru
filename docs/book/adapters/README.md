@@ -7,7 +7,7 @@ icon: puzzle-piece
 
 Adapters are the first of two ways into Kitaru: wrap the agent you already have, and every run is recorded natively. (The second, [importing the traces you already collect](../getting-started/import-your-traces.md), needs no adapter at all.)
 
-An adapter leaves your framework in charge of the agent loop while recording the model and tool activity that the integration exposes. The same adapter makes [replay](../concepts/replay.md) work: it applies supported overrides at the model boundary and answers tool calls per the [tool policy](../guides/tool-policies.md). Capabilities differ by integration. The current TypeScript adapters record non-streaming calls only; the Vercel adapter also preserves Agent `stream()` outside replay as a native, recording-free passthrough. Each adapter page states its exact boundary.
+An adapter leaves your framework in charge of the agent loop while recording the model and tool activity that the integration exposes. The same adapter makes [replay](../concepts/replay.md) work: it applies supported overrides at the model boundary and answers tool calls per the [tool policy](../guides/tool-policies.md). Capabilities differ by integration. The Mastra adapter records `generate()` and supported 1.67.x streams, while streaming replay remains unsupported. The Vercel adapter preserves Agent `stream()` outside replay as a native, recording-free passthrough. Each adapter page states its exact boundary.
 
 ## Available adapters
 
@@ -20,6 +20,8 @@ Each adapter ships as its own distribution, installed alongside Kitaru in the ag
 | [PydanticAI](pydantic-ai.md) | `kitaru-pydantic-ai` | `kitaru_pydantic_ai.KitaruAgent` | Yes | Yes |
 | [LangGraph](langgraph.md) | `kitaru-langgraph` | `kitaru_langgraph.KitaruGraphRunner` | Yes | Depends on construction |
 | [OpenAI Agents SDK](openai-agents.md) | `kitaru-openai-agents` | `kitaru_openai_agents.KitaruRunner` | Yes | Yes |
+| [Claude Agent SDK](claude-agent-sdk.md) | `kitaru-claude-agent-sdk` | `kitaru_claude_agent_sdk.KitaruClaudeRunner` | Yes | SDK MCP tools only |
+| [Importer-backed](importer-backed.md) | `kitaru-<provider>-importer[adapter]` | `<Provider>Adapter` in the package's `adapter` module | Yes, through the provider trace | Passthrough only |
 
 LangChain agents and Deep Agents use the LangGraph adapter, since their public factories return LangGraph runnables. What the LangGraph adapter can replay depends on how the graph was constructed; its [capability matrix](langgraph.md) is the reference.
 
@@ -34,9 +36,9 @@ Both build on [`@zenml-io/kitaru`](../deploy/sdks.md), the framework-neutral Typ
 
 If your framework isn't covered, see [No adapter for your framework](custom.md) for three options available today:
 
-- **Import.** Your framework already emits traces to Langfuse, LangSmith, Braintrust, Logfire, or Arize Phoenix? [Import them](../getting-started/import-your-traces.md); sessions from imports can be replayed and evaluated like any other. Convert any other format to [Kitaru JSONL](../guides/importing-sessions.md).
+- **Import.** Your framework already emits traces to Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, or MLflow? [Import them](../getting-started/import-your-traces.md); sessions from imports can be replayed and evaluated like any other. Convert any other format to [Kitaru JSONL](../guides/importing-sessions.md).
 - **Record directly.** Create a session and ingest its nodes with the Python or TypeScript client. The `kitaru-adapter-builder` [agent skill](../agent-native/setup.md) will write that integration with you.
 
 ## Why the wrapper is enough
 
-"One wrapper, no rewrite" means you keep the framework's agent loop and native result types. The Python adapters expose framework-shaped runner or agent objects. Mastra adds a `KitaruAgent(existingAgent, options)` with `generate(...)`; the Vercel AI SDK adapter returns either a public AI SDK Agent or a native-signature `generateText(...)` function. Under a [worker](../concepts/workers.md), the same entrypoint reads the replay task environment, substitutes the recorded inputs, and applies the supported replay configuration. Your application does not need a separate replay branch.
+"One wrapper, no rewrite" means you keep the framework's agent loop and native result types. The Python adapters expose framework-shaped runner or agent objects. Mastra adds a `KitaruAgent(existingAgent, options)` with `generate(...)` and a native-typed `stream(...)` on supported agents; the Vercel AI SDK adapter returns either a public AI SDK Agent or a native-signature `generateText(...)` function. Under a [worker](../concepts/workers.md), the same generate entrypoint reads the replay task environment, substitutes the recorded inputs, and applies the supported replay configuration. Your application does not need a separate replay branch.

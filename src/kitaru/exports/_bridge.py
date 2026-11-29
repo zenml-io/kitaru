@@ -12,6 +12,8 @@ _SOURCE_FILES = (
     ("evaluators.py", "evaluators.py"),
     ("models.py", "models.py"),
     ("trace.py", "trace.py"),
+    ("_trace_common.py", "_trace_common.py"),
+    ("_trace_atif.py", "_trace_atif.py"),
     ("_bridge_runtime.py", "runtime.py"),
 )
 

@@ -19,14 +19,17 @@
 
 import hashlib
 import json
+import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any
+
+from pydantic_core import PydanticSerializationError
 
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
@@ -36,7 +39,7 @@ from kitaru.task.importer import (
     ImportedSession,
 )
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_MAX_NESTED_DEPTH = 64
 _SESSION_FIELDS = (
     "session_id",
     "sessionId",
@@ -296,16 +299,16 @@ def _system_prompt_match(value: Any) -> _TextMatch | None:
     return found[-1] if found else None
 
 
-def _reasoning(value: Any) -> str | None:
-    """Return visible reasoning from a provider payload."""
+def _reasoning_selectors(value: Any) -> list[str]:
+    """Return the JSON Pointers selecting visible reasoning in a provider payload."""
     found: list[str] = []
 
-    def _collect(item: Any, depth: int = 0) -> None:
+    def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
         if depth > 12:
             return
         if isinstance(item, list):
-            for child in item:
-                _collect(child, depth + 1)
+            for index, child in enumerate(item):
+                _collect(child, _child_selector(selector, index), depth + 1)
             return
         if not isinstance(item, dict):
             return
@@ -314,17 +317,23 @@ def _reasoning(value: Any) -> str | None:
         if kind in {"reasoning", "reasoning-content", "thinking", "thought"}:
             for key in ("text", "content", "summary"):
                 if key in item and (
-                    match := _content_match(item[key], depth=depth + 1)
+                    match := _content_match(
+                        item[key], _child_selector(selector, key), depth + 1
+                    )
                 ):
-                    found.append(match.text)
+                    found.append(match.selector)
         for key in ("reasoning", "reasoning_content", "thinking", "thought"):
-            if key in item and (match := _content_match(item[key], depth=depth + 1)):
-                found.append(match.text)
-        for child in item.values():
-            _collect(child, depth + 1)
+            if key in item and (
+                match := _content_match(
+                    item[key], _child_selector(selector, key), depth + 1
+                )
+            ):
+                found.append(match.selector)
+        for key, child in item.items():
+            _collect(child, _child_selector(selector, key), depth + 1)
 
     _collect(value)
-    return found[-1] if found else None
+    return found
 
 
 def _detect_framework(value: Any) -> str | None:
@@ -364,11 +373,16 @@ def _populate_node_fields(nodes: list[ImportedNode]) -> None:
             node.system_prompt_selector = (
                 system_prompt.selector if system_prompt is not None else None
             )
-            node.reasoning = _reasoning(node.outputs) or _reasoning(node.inputs)
+            node.reasoning_selectors = _reasoning_selectors(node.outputs)
 
 
 class InvalidImport(ValueError):
     """Raised when a Braintrust payload cannot be parsed."""
+
+
+def _safe_failure_text(value: str) -> str:
+    """Escape lone surrogates so failure diagnostics remain JSON serializable."""
+    return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,9 +398,12 @@ class _Turn:
 
 def _digest(value: Any) -> str:
     """Return a stable digest for normalized JSON-compatible data."""
-    encoded = json.dumps(
-        value, sort_keys=True, separators=(",", ":"), default=str
-    ).encode()
+    try:
+        encoded = json.dumps(
+            value, sort_keys=True, separators=(",", ":"), default=str
+        ).encode()
+    except RecursionError as exc:
+        raise InvalidImport("Record exceeds the supported JSON nesting depth") from exc
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -404,8 +421,14 @@ def _decode_json(value: Any) -> Any:
         return value
     try:
         return json.loads(candidate)
+    except RecursionError as exc:
+        raise InvalidImport(
+            "Embedded JSON exceeds the supported nesting depth"
+        ) from exc
     except json.JSONDecodeError:
         return value
+    except ValueError as exc:
+        raise InvalidImport("Embedded JSON contains an invalid value") from exc
 
 
 def _path_value(value: Any, path: str) -> Any:
@@ -440,23 +463,28 @@ def _path_value(value: Any, path: str) -> Any:
 
 
 def _decimal(value: Any) -> Decimal | None:
-    """Parse one provider decimal."""
+    """Parse a finite, nonnegative cost."""
     if value is None or value == "":
         return None
     try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise InvalidImport("Cost must be a finite, nonnegative number") from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise InvalidImport("Cost must be a finite, nonnegative number")
+    return parsed
 
 
-def _contains_tool_activity(value: Any) -> bool:
-    """Detect model output that references tool calls without explicit spans."""
+def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
+    """Detect tool activity within a bounded container and decoding depth."""
+    if depth > _MAX_NESTED_DEPTH:
+        raise InvalidImport("Tool payload exceeds the supported nesting depth of 64")
     if isinstance(value, dict):
         if any(key in value for key in ("tool_calls", "toolCalls")):
             return True
-        return any(_contains_tool_activity(item) for item in value.values())
+        return any(_contains_tool_activity(item, depth + 1) for item in value.values())
     if isinstance(value, list):
-        return any(_contains_tool_activity(item) for item in value)
+        return any(_contains_tool_activity(item, depth + 1) for item in value)
     return False
 
 
@@ -480,8 +508,6 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 def _parse_records(content: bytes) -> tuple[list[dict[str, Any]], bool]:
     """Parse Braintrust JSON, JSONL, or API fetch output."""
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise InvalidImport("Braintrust import exceeds the 50 MiB upload limit")
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -492,14 +518,16 @@ def _parse_records(content: bytes) -> tuple[list[dict[str, Any]], bool]:
     value: Any
     try:
         value = json.loads(text)
-    except json.JSONDecodeError:
+    except RecursionError as exc:
+        raise InvalidImport("JSON exceeds the supported nesting depth") from exc
+    except ValueError:
         records: list[dict[str, Any]] = []
         for line_number, line in enumerate(text.splitlines(), start=1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise InvalidImport(f"Line {line_number} is not valid JSON") from exc
             if not isinstance(row, dict):
                 raise InvalidImport(
@@ -540,7 +568,7 @@ def _metadata(record: dict[str, Any]) -> dict[str, Any]:
     return {key: metadata[key] for key in _ALLOWED_METADATA if key in metadata}
 
 
-def _session_id(record: dict[str, Any]) -> str | None:
+def get_session_id(record: dict[str, Any]) -> str | None:
     """Extract the configured Braintrust session identifier."""
     metadata = _dict(record.get("metadata"))
     for field in _SESSION_FIELDS:
@@ -554,7 +582,7 @@ def _join_value(record: dict[str, Any], params: dict[str, Any], trace_id: str) -
     """Resolve the session grouping value for one trace root."""
     selected = params.get("join_on")
     if selected is None:
-        return _session_id(record) or trace_id
+        return get_session_id(record) or trace_id
     if not isinstance(selected, str):
         raise InvalidImport("join_on must be a dotted path or JSON pointer")
     value = _path_value(record, selected)
@@ -569,20 +597,36 @@ def _join_value(record: dict[str, Any], params: dict[str, Any], trace_id: str) -
     return str(value)
 
 
-def _source_instance(record: dict[str, Any], params: dict[str, Any]) -> str:
-    """Resolve project identity with a stable filename fallback."""
-    project_id = record.get("project_id")
-    if project_id not in (None, ""):
-        return str(project_id)
-    selected_source = params.get("source_instance")
-    if selected_source not in (None, ""):
-        return str(selected_source)
-    filename = params.get("filename")
-    if isinstance(filename, str):
-        stem = Path(filename).stem.strip()
-        if stem:
-            return stem
-    raise InvalidImport("Braintrust export has no project id; provide source_instance")
+def _normalize_identity(value: Any, field: str) -> str | None:
+    """Validate and trim a project identity without coercing other types."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidImport(f"{field} must be a string")
+    return value.strip() or None
+
+
+def _get_project_identities(records: list[dict[str, Any]]) -> set[str]:
+    """Read embedded identity before applying import parameter overrides."""
+    identities: set[str] = set()
+    for record in records:
+        if identity := _normalize_identity(record.get("project_id"), "project_id"):
+            identities.add(identity)
+    return identities
+
+
+def _get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
+    """Resolve explicit identity, its provider alias, then embedded identity."""
+    selected = _normalize_identity(params.get("source_instance"), "source_instance")
+    alias = _normalize_identity(params.get("project_id"), "project_id")
+    source = selected or alias or next(iter(projects), None)
+    if source is None:
+        raise InvalidImport(
+            "Braintrust export has no project identity; provide source_instance "
+            "or project_id in import params, for example "
+            '--params \'{"source_instance":"my-project"}\'.'
+        )
+    return source
 
 
 def _metrics(record: dict[str, Any]) -> dict[str, Any]:
@@ -624,29 +668,32 @@ def _node_type(record: dict[str, Any], *, full_export: bool) -> NodeType:
 
 
 def _token_usage(record: dict[str, Any]) -> TokenUsage | None:
-    """Map Braintrust token metrics."""
+    """Map Braintrust token metrics, summing cache-write TTL splits without a total."""
     metrics = _metrics(record)
     fields = ("prompt_tokens", "completion_tokens", "prompt_cached_tokens")
+    fields += tuple(f"prompt_cache_creation{ttl}_tokens" for ttl in ("", "_5m", "_1h"))
     values: list[int | None] = []
     for field in fields:
         value = metrics.get(field)
-        if value is None:
-            values.append(None)
-            continue
         try:
-            values.append(int(value))
-        except (TypeError, ValueError) as exc:
+            parsed = None if value is None else int(value)
+        except (TypeError, ValueError, OverflowError) as exc:
             raise InvalidImport(
                 f"Braintrust metric '{field}' must be an integer"
             ) from exc
+        if (parsed or 0) < 0 or (isinstance(value, float) and value < 0):
+            raise InvalidImport(f"Braintrust metric '{field}' must be nonnegative")
+        values.append(parsed)
     if all(value is None for value in values):
         return None
+    if values[3] is None and any(value is not None for value in values[4:]):
+        values[3] = sum(value or 0 for value in values[4:])
     try:
         return TokenUsage(
             input_tokens=values[0],
             output_tokens=values[1],
             cached_input_tokens=values[2],
-            reasoning_tokens=None,
+            cache_write_input_tokens=values[3],
         )
     except ValueError as exc:
         raise InvalidImport("Braintrust token metrics are invalid") from exc
@@ -676,19 +723,26 @@ def _trace_id(record: dict[str, Any]) -> str:
 
 def _root_record(records: list[dict[str, Any]], trace_id: str) -> dict[str, Any]:
     """Choose the root record for one trace."""
-    for record in records:
-        if str(record.get("span_id") or "") == trace_id:
-            return record
+    matches = [
+        record for record in records if str(record.get("span_id") or "") == trace_id
+    ]
+    if matches:
+        return min(matches, key=_digest)
 
     def duration(record: dict[str, Any]) -> float:
         metrics = _metrics(record)
         start = metrics.get("start")
         end = metrics.get("end")
         if isinstance(start, (int, float)) and isinstance(end, (int, float)):
-            return end - start
+            duration = end - start
+            try:
+                if math.isfinite(duration):
+                    return duration
+            except OverflowError:
+                pass
         return -1
 
-    return max(records, key=duration)
+    return max(records, key=lambda record: (duration(record), _digest(record)))
 
 
 def _build_node_tree(
@@ -710,14 +764,29 @@ def _build_node_tree(
         for node, parent_external_id in nodes_with_parents
         if node.external_id is not None and parent_external_id in converted
     }
-    for external_id in external_ids:
+    depths: dict[str, int] = {}
+    for external_id in converted:
+        chain: list[str] = []
         seen: set[str] = set()
-        current = external_id
-        while current in parents:
+        current: str | None = external_id
+        while current is not None and current not in depths:
             if current in seen:
                 raise InvalidImport("The imported node graph contains a parent cycle")
             seen.add(current)
-            current = parents[current]
+            chain.append(current)
+            if len(chain) > _MAX_NESTED_DEPTH:
+                raise InvalidImport(
+                    "The imported node graph exceeds the maximum depth of 64"
+                )
+            current = parents.get(current)
+        depth = depths[current] if current is not None else 0
+        for node_id in reversed(chain):
+            depth += 1
+            if depth > _MAX_NESTED_DEPTH:
+                raise InvalidImport(
+                    "The imported node graph exceeds the maximum depth of 64"
+                )
+            depths[node_id] = depth
     roots: list[ImportedNode] = []
     for node, parent_external_id in nodes_with_parents:
         if parent_external_id in converted:
@@ -748,50 +817,67 @@ class BraintrustProjectLogImporter:
             ]
         )
         trace_records: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for record in records:
-            trace_records[_trace_id(record)].append(record)
+        failures: list[ImportFailure] = []
+        for line, record in enumerate(records, start=1):
+            try:
+                trace_records[_trace_id(record)].append(record)
+            except InvalidImport as exc:
+                failures.append(
+                    ImportFailure(line=line, error=_safe_failure_text(str(exc)))
+                )
 
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         sessions: list[ImportedSession] = []
-        failures: list[ImportFailure] = []
         for trace_id, rows in trace_records.items():
-            root = _root_record(rows, trace_id)
             try:
-                source_instance = _source_instance(root, params)
+                root = _root_record(rows, trace_id)
+                projects = _get_project_identities(rows)
+                if len(projects) > 1:
+                    raise InvalidImport(
+                        f"Trace '{trace_id}' contains conflicting project identities"
+                    )
+                source_instance = _get_source_instance(projects, params)
                 session_id = _join_value(root, params, trace_id)
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
                         line=len(failures) + 1,
-                        external_id=trace_id,
-                        error=str(exc),
+                        external_id=_safe_failure_text(trace_id),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
                 continue
             grouped[(source_instance, session_id)].extend(rows)
 
-        for (source_instance, source_id), session_records in sorted(grouped.items()):
+        for (source_instance, source_id), session_records in grouped.items():
             try:
-                sessions.append(
-                    self._parse_session(
-                        source_instance,
-                        source_id,
-                        session_records,
-                        full_export=full_export,
-                        file_framework=file_framework,
-                        join_on=(
-                            params.get("join_on")
-                            if isinstance(params.get("join_on"), str)
-                            else None
-                        ),
+                if len(_get_project_identities(session_records)) > 1:
+                    raise InvalidImport(
+                        f"Session '{source_id}' contains conflicting project identities"
                     )
+                session = self._parse_session(
+                    source_instance,
+                    source_id,
+                    session_records,
+                    full_export=full_export,
+                    file_framework=file_framework,
+                    join_on=(
+                        params.get("join_on")
+                        if isinstance(params.get("join_on"), str)
+                        else None
+                    ),
                 )
+                try:
+                    session.model_dump_json()
+                except PydanticSerializationError as exc:
+                    raise InvalidImport(f"Session cannot be serialized: {exc}") from exc
+                sessions.append(session)
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
                         line=len(failures) + 1,
-                        external_id=source_id,
-                        error=str(exc),
+                        external_id=_safe_failure_text(source_id),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
         return [*sessions, *failures]
@@ -863,7 +949,12 @@ class BraintrustProjectLogImporter:
             }
             for row in ordered:
                 span_id = str(row.get("span_id") or row.get("id") or _digest(row)[:16])
-                parents = [str(value) for value in (row.get("span_parents") or [])]
+                raw_parents = row.get("span_parents")
+                if raw_parents is not None and not isinstance(raw_parents, list):
+                    raise InvalidImport(
+                        "Braintrust span_parents must be a list or null"
+                    )
+                parents = [str(value) for value in (raw_parents or [])]
                 parent_span_id = parents[-1] if parents else None
                 if parent_span_id and parent_span_id not in span_ids:
                     missing_parent = True
@@ -876,6 +967,19 @@ class BraintrustProjectLogImporter:
                 status = _node_status(row)
                 attributes = _dict(row.get("span_attributes"))
                 metadata = _dict(row.get("metadata"))
+                for field in (
+                    "model",
+                    "provider",
+                    "gen_ai.request.model",
+                    "gen_ai.response.model",
+                    "gen_ai.provider.name",
+                ):
+                    if metadata.get(field) is not None and not isinstance(
+                        metadata[field], str
+                    ):
+                        raise InvalidImport(
+                            f"Braintrust metadata '{field}' must be a string or null"
+                        )
                 nodes_with_parents.append(
                     (
                         ImportedNode(
@@ -1051,6 +1155,17 @@ class BraintrustProjectLogImporter:
             framework=framework,
             nodes=_build_node_tree(nodes_with_parents),
         )
+
+    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
+        """Fetch parser payloads from the Braintrust API."""
+        from .api import fetch
+
+        async with aclosing(fetch(query)) as payloads:
+            async for payload in payloads:
+                yield payload
+
+
+importer = BraintrustProjectLogImporter()
 
 
 def parse(

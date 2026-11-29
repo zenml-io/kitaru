@@ -15,7 +15,6 @@
 
 import asyncio
 import json
-import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -31,6 +30,8 @@ from fakes import (
     make_task,
 )
 
+from kitaru.api_models.v1.base import Page
+from kitaru.api_models.v1.hook import CopyWorkdirHook, TeardownCommandHook
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.task import PackagePluginSpec, TaskKind, TaskStatus
 from kitaru.client.exceptions import (
@@ -378,6 +379,84 @@ async def test_prepare_failure_fails_the_task_with_the_label_and_exception(
     assert request.error.startswith("Failed to prepare the Agent process:")
 
 
+async def test_failing_setup_hook_fails_the_task(tmp_path: Path) -> None:
+    """A setup hook failure fails the task with the hook type in the error."""
+    client = FakeKitaruAPIClient()
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
+    # The run spec has no working directory, so the copy_workdir setup raises.
+    spec = make_agent_spec(task.id, hooks=[CopyWorkdirHook()])
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    failed_task = running_task.model_copy(update={"status": TaskStatus.FAILED})
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(failed_task)
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(
+        make_claimed(task, spec), asyncio.Event()
+    )
+
+    _, request = client.tasks.update_calls[-1]
+    assert request.status == TaskStatus.FAILED
+    assert request.error.startswith("Hook copy_workdir failed:")
+
+
+async def test_failing_teardown_command_fails_a_successful_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A teardown command failure fails a task whose process succeeded."""
+    _patch_run_task_process(monkeypatch, _fake_run_task_process(0))
+    client = FakeKitaruAPIClient()
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
+    working_dir = tmp_path / "work"
+    working_dir.mkdir()
+    spec = make_agent_spec(
+        task.id,
+        working_dir=str(working_dir),
+        hooks=[TeardownCommandHook(command="exit 3")],
+    )
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    failed_task = running_task.model_copy(update={"status": TaskStatus.FAILED})
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(failed_task)
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(
+        make_claimed(task, spec), asyncio.Event()
+    )
+
+    _, request = client.tasks.update_calls[-1]
+    assert request.status == TaskStatus.FAILED
+    assert "Hook teardown_command failed:" in request.error
+
+
+async def test_copy_workdir_hook_runs_the_process_in_the_copied_directory(
+    tmp_path: Path,
+) -> None:
+    """A copy_workdir hook runs the task process in the copy, not the original."""
+    client = FakeKitaruAPIClient()
+    original = tmp_path / "original"
+    original.mkdir()
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
+    command = 'touch marker.txt && printf \'"%s"\' "$PWD" > "$KITARU_TASK_RESULT_PATH"'
+    spec = make_agent_spec(
+        task.id,
+        command=command,
+        working_dir=str(original),
+        hooks=[CopyWorkdirHook()],
+    )
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    completed_task = running_task.model_copy(update={"status": TaskStatus.COMPLETED})
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(completed_task)
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(
+        make_claimed(task, spec), asyncio.Event()
+    )
+
+    _, request = client.tasks.update_calls[-1]
+    assert request.status == TaskStatus.COMPLETED
+    assert request.result.endswith("hook-0-workdir")
+    assert not (original / "marker.txt").exists()
+
+
 async def test_running_transition_conflict_abandons_without_running_the_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -490,12 +569,13 @@ async def test_completion_conflict_agent_without_result_session(
     """An agent completion conflict with no linked session names that fact."""
     _patch_run_task_process(monkeypatch, _fake_run_task_process(0))
     client = FakeKitaruAPIClient()
-    task = make_task(kind=TaskKind.AGENT, attempt=1, result_session_id=None)
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
     spec = make_agent_spec(task.id)
     running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
     client.tasks.update_responses.append(running_task)
     client.tasks.update_responses.append(APIError(409, "conflict"))
     client.tasks.get_responses.append(running_task)
+    client.sessions.list_responses.append(Page(items=[], next_cursor=None))
     client.tasks.update_responses.append(
         running_task.model_copy(update={"status": TaskStatus.FAILED})
     )
@@ -517,16 +597,14 @@ async def test_completion_conflict_agent_with_incomplete_session(
     """An agent completion conflict with a non-completed session names its status."""
     _patch_run_task_process(monkeypatch, _fake_run_task_process(0))
     client = FakeKitaruAPIClient()
-    session_id = uuid.uuid4()
-    task = make_task(kind=TaskKind.AGENT, attempt=1, result_session_id=session_id)
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
     spec = make_agent_spec(task.id)
     running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
     client.tasks.update_responses.append(running_task)
     client.tasks.update_responses.append(APIError(409, "conflict"))
     client.tasks.get_responses.append(running_task)
-    client.sessions.responses[session_id] = make_session_response(
-        id=session_id, status=SessionStatus.FAILED
-    )
+    session = make_session_response(status=SessionStatus.FAILED)
+    client.sessions.list_responses.append(Page(items=[session], next_cursor=None))
     client.tasks.update_responses.append(
         running_task.model_copy(update={"status": TaskStatus.FAILED})
     )
@@ -536,7 +614,38 @@ async def test_completion_conflict_agent_with_incomplete_session(
     )
 
     _, request = client.tasks.update_calls[-1]
-    assert request.error == f"Result session {session_id} is failed, not completed."
+    assert request.error == f"Result session {session.id} is failed, not completed."
+
+
+async def test_completion_conflict_agent_with_failed_session_names_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent completion conflict carries the failed result session's error."""
+    _patch_run_task_process(monkeypatch, _fake_run_task_process(0))
+    client = FakeKitaruAPIClient()
+    task = make_task(kind=TaskKind.AGENT, attempt=1)
+    spec = make_agent_spec(task.id)
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(APIError(409, "conflict"))
+    client.tasks.get_responses.append(running_task)
+    session = make_session_response(
+        status=SessionStatus.FAILED, error="No history result for tool lookup"
+    )
+    client.sessions.list_responses.append(Page(items=[session], next_cursor=None))
+    client.tasks.update_responses.append(
+        running_task.model_copy(update={"status": TaskStatus.FAILED})
+    )
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(
+        make_claimed(task, spec), asyncio.Event()
+    )
+
+    _, request = client.tasks.update_calls[-1]
+    assert request.error == (
+        f"Result session {session.id} is failed, not completed. "
+        "No history result for tool lookup"
+    )
 
 
 async def test_completion_conflict_non_agent_missing_result(

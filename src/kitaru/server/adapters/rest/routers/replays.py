@@ -37,6 +37,7 @@ from kitaru.server.adapters.rest.mapping.replays import (
     replay_to_response,
     tool_lookup_result_to_response,
 )
+from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.replay_service import ReplayService
@@ -44,7 +45,9 @@ from kitaru.server.application.services.replay_service import ReplayService
 router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
 @idempotent
 async def create_replay(
     body: ReplayCreateRequest,
@@ -54,10 +57,13 @@ async def create_replay(
     """Create a standalone replay of a recorded or imported session.
 
     Clients observe HTTP 201 on success, 404 when the baseline session or
-    the resolved agent version or an evaluator config does not exist, and
-    422 when the baseline session carries no agent version and none was
-    given, the resolved agent version has no run spec, the tool policy uses
-    cohort-version-scoped history, or an evaluator version repeats.
+    the resolved agent version or an evaluator config does not exist, 409
+    when the baseline evaluation mode is not none and the baseline session
+    is not finished, and 422 when the baseline session carries no agent
+    version and none was given, the resolved agent version has no run spec,
+    the tool policy uses cohort-version-scoped history, the config carries
+    an override or tool policy the agent version's runtime capabilities do
+    not declare, or an evaluator version repeats.
 
     Args:
         body: Replay create request.
@@ -69,7 +75,7 @@ async def create_replay(
     """
     command = replay_create_to_command(body)
     bundle = await service.create_replay(command, actor=actor)
-    return replay_to_response(bundle.replay, bundle.config, bundle.result_session_id)
+    return replay_to_response(bundle.replay, bundle.config)
 
 
 @router.get("")
@@ -94,15 +100,12 @@ async def list_replays(
     replay_filter = replay_list_params_to_filter(params)
     bundles, next_cursor = await service.list_replays(replay_filter, actor=actor)
     return Page[ReplayResponse](
-        items=[
-            replay_to_response(bundle.replay, bundle.config, bundle.result_session_id)
-            for bundle in bundles
-        ],
+        items=[replay_to_response(bundle.replay, bundle.config) for bundle in bundles],
         next_cursor=next_cursor,
     )
 
 
-@router.get("/{replay_id}")
+@router.get("/{replay_id}", responses=error_responses(404))
 async def get_replay(
     replay_id: uuid.UUID,
     service: Annotated[ReplayService, Depends(get_replay_service)],
@@ -122,10 +125,33 @@ async def get_replay(
         Stored replay.
     """
     bundle = await service.get_replay(replay_id, actor=actor)
-    return replay_to_response(bundle.replay, bundle.config, bundle.result_session_id)
+    return replay_to_response(bundle.replay, bundle.config)
 
 
-@router.post("/{replay_id}/tool-lookup")
+@router.delete(
+    "/{replay_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+)
+async def delete_replay(
+    replay_id: uuid.UUID,
+    service: Annotated[ReplayService, Depends(get_replay_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> None:
+    """Delete a replay.
+
+    Clients observe HTTP 204 on success, 404 when no replay has this id, and
+    409 when the replay belongs to an experiment run.
+
+    Args:
+        replay_id: Id of the replay.
+        service: Replay service.
+        actor: Caller context.
+    """
+    await service.delete_replay(replay_id, actor=actor)
+
+
+@router.post("/{replay_id}/tool-lookup", responses=error_responses(404))
 async def tool_lookup(
     replay_id: uuid.UUID,
     body: ToolLookupRequest,
@@ -146,7 +172,7 @@ async def tool_lookup(
         actor: Caller context.
 
     Returns:
-        Whether a cached result was found, and the result if so.
+        Matching recorded tool call, unset on a miss.
     """
     result = await service.tool_lookup(
         replay_id, body.tool_name, body.cache_key, body.occurrence, actor=actor

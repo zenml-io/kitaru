@@ -89,6 +89,8 @@ Define `remember_session` with `async def` when it needs to await other work. Th
 
 Before OpenAI executes the agent, Kitaru creates one session and an in-progress root node. As the run proceeds, it records structured observations for supported model calls, direct function-tool calls, provider-hosted tools, handoffs, token usage, final output, and failures. It completes the session only after all observations have been persisted.
 
+Each model-call node names its model and provider and carries an estimated cost from the bundled [`genai-prices`](https://github.com/pydantic/genai-prices) catalog. The OpenAI Agents SDK does not pass the model name the provider reports back to the adapter, so Kitaru records the name the run configured, in the SDK's own order: `RunConfig.model`, then the agent's `model`, then the SDK default. Names without a prefix, names prefixed with `openai/`, and `OpenAIResponsesModel` or `OpenAIChatCompletionsModel` instances are recorded with provider `openai`. Other prefixed names and custom model providers keep the configured name as `requested_model` but have no provider, served model, or cost, because Kitaru cannot tell which backend served them. A reasoning model's returned summary and reasoning text is stored in its model-call node's outputs and selected as that node's visible reasoning.
+
 These nodes are observations of what the OpenAI SDK run did. They are not independently replayable units, and they do not change how the SDK runs the agent.
 
 ## Replay behavior
@@ -97,12 +99,17 @@ Replay selection is worker-managed through `KITARU_REPLAY_ID`. `KitaruRunner.run
 
 For the selected replay, the adapter can replace the root input, starting-agent instructions, run-level model, and model settings without mutating the caller's objects.
 
-Direct `FunctionTool` replay supports two policies:
+Direct `FunctionTool` replay supports three named policies:
 
 - **Passthrough:** call the original tool. This is the default.
 - **Static:** return the recorded or configured static value without calling the original tool.
+- **History:** return a recorded result with matching canonical JSON arguments without calling the original tool.
 
-Static substitution must match one ordinary, direct, enabled, non-approval `FunctionTool` on the starting agent. Unsupported, ambiguous, duplicate, or unmatched tool policies fail before Kitaru creates a session or OpenAI calls the model. History, LLM, hosted, MCP, programmatic, agent-as-tool, handoff-target, and unknown tool substitutions are rejected.
+The default policy must remain passthrough, so configure history for each named tool you want to replay. A named static or history substitution must match one ordinary, direct, enabled, non-approval `FunctionTool` on the starting agent. Unsupported, ambiguous, duplicate, or unmatched tool policies fail before Kitaru creates a session or OpenAI calls the model. LLM, hosted, MCP, programmatic, agent-as-tool, handoff-target, and unknown tool substitutions are rejected.
+
+With baseline history scope, repeated calls with identical arguments consume matching recorded results in invocation order. Concurrent identical calls receive distinct occurrences, but the adapter does not promise that callback scheduling reproduces the model response's source order. Cohort-version and agent history scopes use the newest matching result for every call.
+
+Completed history matches replay their result, including `null`. A matched recorded failure raises `ToolPolicyError` inside the tool callback and does not execute the live tool. During a normal `KitaruRunner` run, the OpenAI Agents SDK exposes this as `agents.exceptions.UserError` with the `ToolPolicyError` in `__cause__`. History also fails closed when arguments are not strict canonical JSON, when a completed result contains Kitaru truncation metadata, when the target tool has an SDK timeout, or when the server predates the explicit match contract introduced in Kitaru 0.22.3. Sessions recorded by `kitaru-openai-agents` 0.1.x stored function arguments in a different shape and may not match calls made by 0.2.0; record a new baseline when you need history replay.
 
 ## Deliberate exclusions
 
@@ -128,7 +135,7 @@ The adapter exposes two public exceptions in `kitaru_openai_agents` for failures
 
 Kitaru recording is independent of OpenAI tracing. Disabling OpenAI tracing does not disable Kitaru session and node recording.
 
-The adapter excludes caller context, clients, credentials, environment state, callbacks, OpenAI SDK session objects, private SDK fields, provider-internal reasoning, and unknown-object serialization. Recorded values use deterministic size, depth, and collection limits with truncation metadata.
+The adapter excludes caller context, clients, credentials, environment state, callbacks, OpenAI SDK session objects, private SDK fields, encrypted reasoning content, and unknown-object serialization. Recorded values use deterministic size, depth, and collection limits with truncation metadata.
 
 Effective prompts, tool arguments, tool results, and exception summaries can still contain sensitive application data. Review what your application sends to models and tools, and apply the same access controls and retention policy to Kitaru data that you apply to the original application payloads.
 
@@ -145,4 +152,4 @@ uv run --project plugins python -m examples.python.openai_agents_v2.agent \
   "Use the tool to check order ORD-1007"
 ```
 
-See [`examples/python/openai_agents_v2/README.md`](https://github.com/zenml-io/kitaru/tree/develop/examples/python/openai_agents_v2) for setup details.
+See [`examples/python/openai_agents_v2/README.md`](https://github.com/zenml-io/kitaru/tree/main/examples/python/openai_agents_v2) for setup details.

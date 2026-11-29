@@ -18,16 +18,11 @@ import os
 import zlib
 from collections.abc import AsyncIterable
 from types import TracebackType
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
-from kitaru.analytics.source import (
-    CLIENT_HEADER,
-    SKILL_HEADER,
-    AnalyticsSource,
-    format_client_header,
-)
+from kitaru.analytics.source import AnalyticsSource
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.client.auth import (
     CredentialStoreTokenSource,
@@ -35,9 +30,10 @@ from kitaru.client.auth import (
     StaticTokenAuth,
     TokenAuth,
 )
-from kitaru.client.config import get_server_url
+from kitaru.client.config import get_analytics_id, get_server_url
 from kitaru.client.credential_store import CredentialStore
 from kitaru.client.exceptions import (
+    APIError,
     InvalidServerResponseError,
     ResponseTooLargeError,
     raise_for_response,
@@ -45,12 +41,15 @@ from kitaru.client.exceptions import (
 from kitaru.client.resources.accounts import AccountsResource
 from kitaru.client.resources.agent_versions import AgentVersionsResource
 from kitaru.client.resources.agents import AgentsResource
+from kitaru.client.resources.analyses import AnalysesResource
+from kitaru.client.resources.analyzers import AnalyzersResource
 from kitaru.client.resources.annotations import AnnotationsResource
 from kitaru.client.resources.api_keys import ApiKeysResource
 from kitaru.client.resources.auth import AuthResource
 from kitaru.client.resources.blobs import BlobsResource
 from kitaru.client.resources.cohort_versions import CohortVersionsResource
 from kitaru.client.resources.cohorts import CohortsResource
+from kitaru.client.resources.connections import ConnectionsResource
 from kitaru.client.resources.devices import DevicesResource
 from kitaru.client.resources.evaluations import EvaluationsResource
 from kitaru.client.resources.evaluators import EvaluatorsResource
@@ -59,6 +58,7 @@ from kitaru.client.resources.experiments import ExperimentsResource
 from kitaru.client.resources.importers import ImportersResource
 from kitaru.client.resources.imports import ImportsResource
 from kitaru.client.resources.info import InfoResource
+from kitaru.client.resources.insights import InsightsResource
 from kitaru.client.resources.investigations import InvestigationsResource
 from kitaru.client.resources.jobs import JobsResource
 from kitaru.client.resources.replays import ReplaysResource
@@ -70,7 +70,38 @@ from kitaru.client.resources.tags import TagsResource
 from kitaru.client.resources.tasks import TasksResource
 from kitaru.client.resources.users import UsersResource
 from kitaru.client.resources.workers import WorkersResource
-from kitaru.transport import build_async_client
+from kitaru.headers import CLIENT_HEADER, SKILL_HEADER, format_client_header
+from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client
+
+_MAX_IDEMPOTENCY_KEY_LENGTH = 255
+
+
+def validate_idempotency_key(key: str | None, parameter: str) -> str | None:
+    """Validate and normalize an idempotency key.
+
+    Args:
+        key: Idempotency key, or None to use the default behavior.
+        parameter: Public parameter name used in validation errors.
+
+    Raises:
+        APIError: The key is empty, non-ASCII, too long, or contains non-printable
+            characters.
+
+    Returns:
+        Normalized key, or None when no key was supplied.
+    """
+    if key is None:
+        return None
+    normalized = key.strip()
+    if (
+        not normalized
+        or len(normalized) > _MAX_IDEMPOTENCY_KEY_LENGTH
+        or not normalized.isascii()
+        or not normalized.isprintable()
+    ):
+        raise APIError(400, f"Invalid {parameter}.")
+    return normalized
+
 
 _RAW_RESPONSE_CHUNK_BYTES = 64 * 1024
 _SUPPORTED_CONTENT_ENCODINGS = frozenset({"deflate", "gzip", "x-gzip"})
@@ -236,8 +267,13 @@ class KitaruAPIClient:
 
         self._base_url = base_url
         self._owns_transport = True
+        self._owns_auth = True
+        self._request_headers: dict[str, str] = {}
         identification = format_client_header(analytics_source)
-        headers = {"User-Agent": identification, CLIENT_HEADER: identification}
+        client_identification = format_client_header(
+            analytics_source, get_analytics_id()
+        )
+        headers = {"User-Agent": identification, CLIENT_HEADER: client_identification}
         if skill := os.environ.get("KITARU_ACTIVE_SKILL"):
             headers[SKILL_HEADER] = skill
         self._http = build_async_client(
@@ -275,12 +311,15 @@ class KitaruAPIClient:
         self.accounts = AccountsResource(self)
         self.agents = AgentsResource(self)
         self.agent_versions = AgentVersionsResource(self)
+        self.analyses = AnalysesResource(self)
+        self.analyzers = AnalyzersResource(self)
         self.annotations = AnnotationsResource(self)
         self.api_keys = ApiKeysResource(self)
         self.auth = AuthResource(self)
         self.blobs = BlobsResource(self)
         self.cohorts = CohortsResource(self)
         self.cohort_versions = CohortVersionsResource(self)
+        self.connections = ConnectionsResource(self)
         self.devices = DevicesResource(self)
         self.evaluations = EvaluationsResource(self)
         self.evaluators = EvaluatorsResource(self)
@@ -289,6 +328,7 @@ class KitaruAPIClient:
         self.importers = ImportersResource(self)
         self.imports = ImportsResource(self)
         self.info = InfoResource(self)
+        self.insights = InsightsResource(self)
         self.investigations = InvestigationsResource(self)
         self.jobs = JobsResource(self)
         self.replays = ReplaysResource(self)
@@ -335,9 +375,37 @@ class KitaruAPIClient:
         Returns:
             Client view authenticating with the given auth flow.
         """
-        view = copy.copy(self)
+        view: KitaruAPIClient = copy.copy(self)
         view._auth = auth
         view._owns_transport = False
+        view._owns_auth = True
+        view._bind_resources()
+        return view
+
+    def with_options(
+        self, consistency: Literal["strong"] | None = None
+    ) -> "KitaruAPIClient":
+        """Return a view of this client with request options applied.
+
+        The view shares this client's HTTP transport and auth flow, and
+        closing it leaves both open.
+
+        Args:
+            consistency: ``strong`` sends ``Prefer: consistency=strong`` on
+                every request, so endpoints that serve reads from a replica
+                serve the view from the primary database.
+
+        Returns:
+            Client view with the options applied.
+        """
+        view: KitaruAPIClient = copy.copy(self)
+        if consistency == "strong":
+            view._request_headers = {
+                **self._request_headers,
+                "Prefer": "consistency=strong",
+            }
+        view._owns_transport = False
+        view._owns_auth = False
         view._bind_resources()
         return view
 
@@ -351,6 +419,7 @@ class KitaruAPIClient:
         files: dict[str, tuple[str | None, bytes, str]] | None = None,
         content: bytes | AsyncIterable[bytes] | None = None,
         headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
         authenticate: bool = True,
         max_response_bytes: int | None = None,
     ) -> httpx.Response:
@@ -366,6 +435,8 @@ class KitaruAPIClient:
                 field.
             content: Raw or streaming request body.
             headers: Additional request headers.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
             authenticate: Whether to send the request through this client's
                 auth flow. The login endpoints send their own credential.
             max_response_bytes: Maximum decoded response bytes to read. When
@@ -374,7 +445,8 @@ class KitaruAPIClient:
                 as its decoded body crosses the limit.
 
         Raises:
-            APIError: The response has an error status code.
+            APIError: The explicit idempotency key is invalid or the response
+                has an error status code.
             InvalidServerResponseError: The response is not an API response.
             ResponseTooLargeError: The response exceeds max_response_bytes.
             ValueError: max_response_bytes is not positive.
@@ -386,6 +458,16 @@ class KitaruAPIClient:
             # httpx renders None query values as empty strings, which the
             # server rejects for typed filters.
             params = {key: value for key, value in params.items() if value is not None}
+        normalized_idempotency_key = validate_idempotency_key(
+            idempotency_key, "idempotency_key"
+        )
+        if normalized_idempotency_key is not None:
+            headers = {
+                **(headers or {}),
+                IDEMPOTENCY_KEY_HEADER: normalized_idempotency_key,
+            }
+        if self._request_headers:
+            headers = {**self._request_headers, **(headers or {})}
         request_kwargs: dict[str, Any] = {
             "params": params,
             "json": json,
@@ -459,8 +541,8 @@ class KitaruAPIClient:
         return response
 
     async def close(self) -> None:
-        """Close the auth flow, and the HTTP transport when this client owns it."""
-        if self._auth is not None:
+        """Close the auth flow and HTTP transport this client owns."""
+        if self._auth is not None and self._owns_auth:
             await self._auth.close()
         if self._owns_transport:
             await self._http.aclose()

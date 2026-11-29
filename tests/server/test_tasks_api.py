@@ -21,7 +21,18 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from conftest import (
+from conftest import local_settings, stub_auth_session
+from kitaru.server.adapters.auth.auth_service import AuthService
+from kitaru.server.adapters.rest.dependencies import (
+    get_auth_service,
+    get_auth_session,
+    get_task_service,
+)
+from kitaru.server.api.app import create_app
+from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.domain.account import Account
+from kitaru.server.domain.agent_version import RunSpec
+from kitaru_test_support import (
     JobAndTaskServices,
     build_job_and_task_services,
     create_agent,
@@ -29,15 +40,8 @@ from conftest import (
     create_agent_version,
     create_job,
     create_worker,
-    local_settings,
     mint_worker_token,
 )
-from kitaru.server.adapters.auth.auth_service import AuthService
-from kitaru.server.adapters.rest.dependencies import get_auth_service, get_task_service
-from kitaru.server.api.app import create_app
-from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.domain.account import Account
-from kitaru.server.domain.agent_version import RunSpec
 
 
 @pytest.fixture
@@ -62,6 +66,7 @@ async def client(
     app = create_app(local_settings())
     app.dependency_overrides[get_task_service] = lambda: services.task_service
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport,
@@ -357,3 +362,26 @@ async def test_update_task_requires_a_status(
         headers={"Authorization": f"Bearer {task_token}"},
     )
     assert response.status_code == 422
+
+
+async def test_diagnostics_route(
+    client: httpx.AsyncClient, services: JobAndTaskServices, account: Account
+) -> None:
+    job = await create_job(services.jobs, account.id)
+    task = await create_agent_task(services.tasks, job.id)
+    response = await client.get(
+        "/api/v1/tasks/diagnostics", params={"job_id": str(job.id)}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["pending_task_count"] == 1
+    assert data["groups"][0]["task_ids"] == [str(task.id)]
+    assert data["groups"][0]["reasons"] == ["no_live_workers"]
+    assert (
+        await client.get(
+            "/api/v1/tasks/diagnostics", params={"job_id": str(uuid.uuid4())}
+        )
+    ).status_code == 404
+    assert (
+        await client.get("/api/v1/tasks/diagnostics", headers={"Authorization": ""})
+    ).status_code == 401

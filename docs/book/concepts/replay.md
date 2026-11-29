@@ -19,7 +19,7 @@ For a one-off replay, the CLI exposes the same create, list, and get flow:
 kitaru replay create <baseline-session-id> \
   --evaluator refund-check@1 \
   --tool-policy '{"default":{"type":"history","scope":"baseline","on_miss":"fail"}}' \
-  --evaluate-baselines --output json
+  --baseline-evaluation-mode if_missing --output json
 kitaru replay list --output json
 kitaru replay get <replay-id> --output json
 ```
@@ -28,15 +28,18 @@ Creation returns immediately with the replay and its job. Use `kitaru job watch 
 
 {% hint style="warning" %} `kitaru replay create` is not idempotent. If the command fails after the server accepted it, retrying can create another replay and job. Run `kitaru replay list` and check for the first replay before retrying. Omitting `--tool-policy` uses the server default, which may execute live tools. {% endhint %}
 
+{% hint style="info" %} The OpenAI Agents adapter does not support a `history` default. Keep its default as `passthrough` and add a named `history` override for each direct function tool you want to replay. See the [OpenAI Agents adapter page](../adapters/openai-agents.md). {% endhint %}
+
 ```python
 import asyncio
 from kitaru.client import KitaruAPIClient
-from kitaru.api_models.v1.replay import ReplayCreateRequest
+from kitaru.api_models.v1.plugin import EvaluatorConfig
+from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayCreateRequest
 from kitaru.api_models.v1.replay_config import (
-    EvaluatorConfig,
     HistoryConfig,
     ToolPolicy,
 )
+
 
 async def main() -> None:
     client = KitaruAPIClient()
@@ -47,15 +50,16 @@ async def main() -> None:
             tool_policy=ToolPolicy(
                 default=HistoryConfig(scope="baseline", on_miss="fail")
             ),
-            evaluate_baselines=True,
+            baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
         )
     )
     print(replay.id, replay.job_id, replay.status)
 
+
 asyncio.run(main())
 ```
 
-`evaluate_baselines=True` evaluates the baseline session with the same evaluators, so the comparison you want, baseline evaluations next to replay evaluations, exists as soon as the replay settles. Watch the job with `kitaru job watch <job-id>`, then read `result_session_id` off the replay.
+`baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING` reuses the latest baseline evaluation with the same evaluator version and parameters, or schedules one if no match exists. Result sessions receive fresh evaluations, so baseline and replay measurements are available when the replay completes. Use `FORCE` to rerun baseline evaluations or `NONE` to skip them. Watch the job with `kitaru job watch <job-id>`, then read `result_session_id` off the replay.
 
 A replay moves `pending → evaluating → completed` (or `failed` / `canceled`). Its output is intentionally plain: the result session plus its evaluation rows. You compare baseline and result by reading both sessions' evaluations, cost, and tokens. See [Replay a failure and fork it](../guides/replay-and-overrides.md) for the full loop.
 
@@ -94,6 +98,8 @@ The tool policy decides what happens when the re-running agent calls a tool. The
 | `llm` | A model answers the tool call in-distribution. The API accepts it, but adapter support varies; PydanticAI, Mastra, and Vercel AI SDK currently reject it. |
 
 For the "nothing touches real systems" guarantee, set `default=HistoryConfig(scope="baseline", on_miss="fail")`. Recorded calls are answered from the recording and anything novel stops the replay instead of hitting production. The full matrix, including per-tool overrides and history scopes, is in [Tool policies](../guides/tool-policies.md).
+
+Overrides and non-passthrough tool policies both depend on the agent version's declared [runtime capabilities](agents-and-sessions.md). Creating a replay whose config carries one the version cannot apply is rejected with 422.
 
 ## Scale: cohorts and experiments
 

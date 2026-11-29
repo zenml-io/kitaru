@@ -14,78 +14,40 @@
 """SQL replay repository."""
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import NotNullable, func, select
 
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import ReplayStatus
-from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.adapters.db.filtering import (
     FilterBinding,
-    compile_column_condition,
     compile_filter_expression,
 )
 from kitaru.server.adapters.db.orm.replay import (
+    REPLAY_BASELINE_SESSION_ID_FOREIGN_KEY,
+    REPLAY_EXPERIMENT_RUN_ID_FOREIGN_KEY,
     REPLAY_JOB_ID_UNIQUE_CONSTRAINT,
     REPLAY_RUN_BASELINE_UNIQUE_CONSTRAINT,
     ReplayORM,
 )
-from kitaru.server.adapters.db.orm.task import TaskORM
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.replay import ReplayFilter, ReplayStatusCounts
-from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.base import DomainError, NotFoundError
+from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.replay import (
     DuplicateReplayForBaseline,
     Replay,
     ReplayAlreadyExistsForJob,
     ReplayNotFound,
 )
-from kitaru.server.filtering import FilterCondition
-
-
-def _compile_result_session_condition(
-    condition: FilterCondition,
-) -> ColumnElement[bool]:
-    """Compile a result session condition into an agent task predicate.
-
-    Args:
-        condition: Validated result session condition.
-
-    Returns:
-        SQL predicate.
-    """
-    # The result session belongs to the replay's agent task, not to the replay
-    # row, so this resolves through the job the two share.
-    if condition.op is FilterOp.IS_NULL:
-        # A replay whose agent task has not produced a session yet, which
-        # includes one that never will because the task failed. Written as a
-        # correlated NOT EXISTS so Postgres can plan it as an anti-join: NOT IN
-        # is not anti-join convertible, so it degrades to a subplan over every
-        # agent task holding a result session.
-        linked = (
-            select(TaskORM.id)
-            .where(
-                TaskORM.job_id == ReplayORM.job_id,
-                TaskORM.kind == TaskKind.AGENT.value,
-                TaskORM.result_session_id.is_not(None),
-            )
-            .correlate(ReplayORM)
-        )
-        return ~linked.exists()
-    agent_tasks = select(TaskORM.job_id).where(
-        TaskORM.kind == TaskKind.AGENT.value,
-        compile_column_condition(TaskORM.result_session_id, condition),
-    )
-    return ReplayORM.job_id.in_(agent_tasks)
-
+from kitaru.server.domain.session import SessionNotFound
 
 REPLAY_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": ReplayORM.id,
     "experiment_run_id": ReplayORM.experiment_run_id,
     "baseline_session_id": ReplayORM.baseline_session_id,
-    "result_session_id": _compile_result_session_condition,
+    "result_session_id": ReplayORM.result_session_id,
     "status": ReplayORM.status,
 }
 
@@ -116,33 +78,40 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             DuplicateReplayForBaseline: The run already holds a replay for
                 this baseline session.
             ReplayAlreadyExistsForJob: The job already has a replay.
+            SessionNotFound: No session has the baseline session id.
+            ExperimentRunNotFound: No experiment run has the replay's run id.
 
         Returns:
             Stored replay with timestamps set.
         """
         row = ReplayORM.from_domain(replay)
-        await self._add(
-            row,
-            {
-                REPLAY_RUN_BASELINE_UNIQUE_CONSTRAINT: lambda: (
-                    DuplicateReplayForBaseline(
-                        replay.experiment_run_id, replay.baseline_session_id
-                    )
-                ),
-                REPLAY_JOB_ID_UNIQUE_CONSTRAINT: lambda: ReplayAlreadyExistsForJob(
-                    replay.job_id
-                ),
-            },
-        )
+        constraints: dict[str, Callable[[], DomainError]] = {
+            REPLAY_RUN_BASELINE_UNIQUE_CONSTRAINT: lambda: DuplicateReplayForBaseline(
+                replay.experiment_run_id, replay.baseline_session_id
+            ),
+            REPLAY_BASELINE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(
+                replay.baseline_session_id
+            ),
+        }
+        if (job_id := replay.job_id) is not None:
+            constraints[REPLAY_JOB_ID_UNIQUE_CONSTRAINT] = lambda: (
+                ReplayAlreadyExistsForJob(job_id)
+            )
+        if (experiment_run_id := replay.experiment_run_id) is not None:
+            constraints[REPLAY_EXPERIMENT_RUN_ID_FOREIGN_KEY] = lambda: (
+                ExperimentRunNotFound(experiment_run_id)
+            )
+        await self._add(row, constraints)
         return row.to_domain()
 
     async def create_many(self, replays: list[Replay]) -> list[Replay]:
-        """Persist many new replays in one round trip, skipping constraint translation.
+        """Persist many new replays in one round trip.
 
         Args:
             replays: Replays to store.
 
         Raises:
+            SessionNotFound: No session has one of the baseline session ids.
             IntegrityError: The batch collides on (job_id) or
                 (experiment_run_id, baseline_session_id).
 
@@ -153,7 +122,12 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             return []
         rows = [ReplayORM.from_domain(replay) for replay in replays]
         self._session.add_all(rows)
-        await self._flush()
+        # The service resolves the baseline session before this insert, so a
+        # baseline session foreign key violation means it was deleted
+        # concurrently.
+        await self._flush(
+            {REPLAY_BASELINE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound()}
+        )
         return [row.to_domain() for row in rows]
 
     async def get(self, replay_id: uuid.UUID) -> Replay:
@@ -184,6 +158,19 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         row = (await self._session.scalars(statement)).one_or_none()
         return row.to_domain() if row is not None else None
 
+    async def get_by_result_session_id(self, session_id: uuid.UUID) -> Replay | None:
+        """Load the replay that produced a session, if any.
+
+        Args:
+            session_id: Id of the produced session.
+
+        Returns:
+            Stored replay, or ``None`` when no replay produced the session.
+        """
+        statement = select(ReplayORM).where(ReplayORM.result_session_id == session_id)
+        row = (await self._session.scalars(statement)).one_or_none()
+        return row.to_domain() if row is not None else None
+
     async def get_many_by_job_ids(
         self, job_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, Replay]:
@@ -199,7 +186,7 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             return {}
         statement = select(ReplayORM).where(ReplayORM.job_id.in_(list(job_ids)))
         rows = (await self._session.scalars(statement)).all()
-        return {row.job_id: row.to_domain() for row in rows}
+        return {row.job_id: row.to_domain() for row in rows if row.job_id is not None}
 
     async def query(
         self, replay_filter: ReplayFilter
@@ -220,7 +207,10 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, replay_filter, id_column=ReplayORM.id
+            self._session,
+            statement,
+            replay_filter,
+            IdOrder(ReplayORM.id, replay_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -286,6 +276,17 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         await self._flush()
         return [row.to_domain() for row in rows]
 
+    async def delete(self, replay_id: uuid.UUID) -> None:
+        """Delete a replay by id.
+
+        Args:
+            replay_id: Id of the replay.
+
+        Raises:
+            ReplayNotFound: No replay has this id.
+        """
+        await self._delete_row(replay_id)
+
     async def count_by_status(self, experiment_run_id: uuid.UUID) -> ReplayStatusCounts:
         """Count an experiment run's replays by status.
 
@@ -314,7 +315,9 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             return {}
         statement = (
             select(
-                ReplayORM.experiment_run_id, ReplayORM.status, func.count(ReplayORM.id)
+                NotNullable(ReplayORM.experiment_run_id),
+                ReplayORM.status,
+                func.count(ReplayORM.id),
             )
             .where(ReplayORM.experiment_run_id.in_(experiment_run_ids))
             .group_by(ReplayORM.experiment_run_id, ReplayORM.status)

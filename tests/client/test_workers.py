@@ -19,27 +19,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from conftest import (
-    UNSCOPED_WORKER_SCOPE,
-    FakeAccountRepository,
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeApiKeyRepository,
-    FakeBlobRepository,
-    FakeJobRepository,
-    FakePasswordHasher,
-    FakePluginRepository,
-    FakeReplayRepository,
-    FakeSecretRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    FakeWorkerRepository,
-    asgi_api_client,
-    create_agent_task,
-    create_job,
-    local_settings,
-    mint_worker_token,
-)
+from conftest import asgi_api_client, local_settings, stub_auth_session
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import (
@@ -56,6 +36,7 @@ from kitaru.client.exceptions import NotFoundError
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     get_auth_service,
+    get_auth_session,
     get_task_service,
     get_worker_service,
 )
@@ -68,6 +49,27 @@ from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeAccountRepository,
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeApiKeyRepository,
+    FakeBlobRepository,
+    FakeConnectionRepository,
+    FakeImportRepository,
+    FakeJobRepository,
+    FakePasswordHasher,
+    FakePluginRepository,
+    FakeReplayRepository,
+    FakeSecretRepository,
+    FakeSessionRepository,
+    FakeTaskRepository,
+    FakeWorkerRepository,
+    create_agent_task,
+    create_job,
+    mint_worker_token,
+)
 
 RUNTIME = WorkerRuntime(platform="bare")
 
@@ -129,7 +131,10 @@ async def api_client(
 ) -> AsyncGenerator[KitaruAPIClient, None]:
     """Provide an API client authenticated as the fixture account by default."""
     app = create_app(local_settings())
-    service = WorkerService(repository=worker_repository)
+    service = WorkerService(
+        repository=worker_repository,
+        liveness_timeout_seconds=local_settings().WORKER_LIVENESS_TIMEOUT_SECONDS,
+    )
     agents = FakeAgentRepository()
     transitions = TaskTransitions(
         task_repository=task_repository,
@@ -137,19 +142,24 @@ async def api_client(
         dispatcher=EventDispatcher(),
     )
     task_policy = TaskPolicy()
+    sessions = FakeSessionRepository()
     spec_builder = TaskSpecBuilder(
         agent_version_repository=FakeAgentVersionRepository(agents),
         plugin_repository=FakePluginRepository(),
         blob_repository=FakeBlobRepository(),
         secret_repository=FakeSecretRepository(),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        connection_repository=FakeConnectionRepository(),
+        session_repository=sessions,
         policy=task_policy,
     )
     task_service = TaskService(
         repository=task_repository,
         worker_repository=worker_repository,
-        session_repository=FakeSessionRepository(),
+        session_repository=sessions,
         job_repository=job_repository,
+        replay_repository=FakeReplayRepository(),
         spec_builder=spec_builder,
         transitions=transitions,
         policy=task_policy,
@@ -157,6 +167,7 @@ async def api_client(
     app.dependency_overrides[get_worker_service] = lambda: service
     app.dependency_overrides[get_task_service] = lambda: task_service
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     client = asgi_api_client(app, api_key=account_token)
     async with client:
         yield client
@@ -175,8 +186,8 @@ async def test_create(api_client: KitaruAPIClient, account: Account) -> None:
     assert registered.token.get_secret_value()
 
 
-async def test_create_upsert(api_client: KitaruAPIClient) -> None:
-    """Re-registering under the same name keeps the id through the SDK."""
+async def test_create_same_name(api_client: KitaruAPIClient) -> None:
+    """Registering under an existing name creates a second worker through the SDK."""
     first = await api_client.workers.create(
         WorkerCreateRequest(
             name="worker-1",
@@ -193,10 +204,28 @@ async def test_create_upsert(api_client: KitaruAPIClient) -> None:
             metadata={},
         )
     )
-    assert second.worker.id == first.worker.id
-    assert second.worker.scope == WorkerScope(
-        claims=[WorkerClaim(kind=TaskKind.IMPORTER)]
+    assert second.worker.id != first.worker.id
+    assert (await api_client.workers.get(first.worker.id)).scope == WorkerScope(
+        claims=[WorkerClaim(kind=TaskKind.AGENT)]
     )
+
+
+async def test_renew_token(api_client: KitaruAPIClient) -> None:
+    """Renew a worker token through the SDK."""
+    registered = await api_client.workers.create(
+        WorkerCreateRequest(
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
+        )
+    )
+    renewed = await api_client.workers.renew_token(registered.worker.id)
+    assert renewed.token.get_secret_value()
+    assert renewed.token_expires_at
+
+
+async def test_renew_token_not_found(api_client: KitaruAPIClient) -> None:
+    """Observe NotFoundError when renewing an unknown worker."""
+    with pytest.raises(NotFoundError):
+        await api_client.workers.renew_token(uuid.uuid4())
 
 
 async def test_get(api_client: KitaruAPIClient) -> None:

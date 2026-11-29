@@ -22,15 +22,9 @@ from typing import Any, NamedTuple
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from worker_coverage_cases import COVERAGE_CASES, CoverageCase, CoverageIds
 
-from conftest import (
-    UNSCOPED_WORKER_SCOPE,
-    FakeJobRepository,
-    FakeTaskRepository,
-    create_job,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind
 from kitaru.api_models.v1.task import TaskKind, TaskStatus
@@ -66,12 +60,13 @@ from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.agent_version import AgentVersion
-from kitaru.server.domain.blob import Blob
+from kitaru.server.domain.blob import Blob, BlobStorageBackend
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.task import (
     AgentTask,
+    AnalysisTask,
     DuplicateEvaluationTask,
     EvaluationTask,
     ImportTask,
@@ -80,6 +75,12 @@ from kitaru.server.domain.task import (
 )
 from kitaru.server.domain.worker import Worker
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeJobRepository,
+    FakeTaskRepository,
+    create_job,
+)
 
 
 class Setup(NamedTuple):
@@ -93,7 +94,6 @@ class Setup(NamedTuple):
     agent_version_id: uuid.UUID
     agent_version_id_2: uuid.UUID
     plugin_version_id: uuid.UUID
-    payload_blob_id: uuid.UUID
     session_id: uuid.UUID
     worker_id: uuid.UUID
     worker_id_2: uuid.UUID
@@ -121,7 +121,7 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
             sha256="1" * 64,
             size=4,
             media_type="text/x-python",
-            data=b"code",
+            stored_in=BlobStorageBackend.DATABASE,
         )
     )
     plugin = await SQLPluginRepository(session).create(
@@ -131,15 +131,6 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         plugin.id,
         ScriptPluginSource(blob_id=code_blob.id, entrypoint="score"),
         display_version=None,
-    )
-    payload, _ = await SQLBlobRepository(session).create(
-        Blob(
-            owner_id=owner.id,
-            sha256="0" * 64,
-            size=4,
-            media_type="text/csv",
-            data=b"data",
-        )
     )
     stored_session = await SQLSessionRepository(session, engine).create(
         Session(owner_id=owner.id, agent_id=agent.id, number=1, origin="recorded")
@@ -174,7 +165,6 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         agent_version_id=agent_version.id,
         agent_version_id_2=agent_version_2.id,
         plugin_version_id=plugin_version.id,
-        payload_blob_id=payload.id,
         session_id=stored_session.id,
         worker_id=worker.id,
         worker_id_2=worker_2.id,
@@ -199,7 +189,6 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
             agent_version_id=uuid.uuid4(),
             agent_version_id_2=uuid.uuid4(),
             plugin_version_id=uuid.uuid4(),
-            payload_blob_id=uuid.uuid4(),
             session_id=uuid.uuid4(),
             worker_id=uuid.uuid4(),
             worker_id_2=uuid.uuid4(),
@@ -245,6 +234,24 @@ async def test_create_many_empty(setup: Setup) -> None:
     assert await setup.tasks.create_many([]) == []
 
 
+async def test_create_many_rejects_a_repeated_evaluator_pair(setup: Setup) -> None:
+    """The (job_id, input_session_id, plugin_version_id) key backstops a batch."""
+    tasks: list[Task] = [
+        EvaluationTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            input_session_id=setup.session_id,
+        )
+        for _ in range(2)
+    ]
+    with pytest.raises(
+        DuplicateEvaluationTask,
+        match=f"session {setup.session_id} and evaluator version "
+        f"{setup.plugin_version_id}",
+    ):
+        await setup.tasks.create_many(tasks)
+
+
 async def test_get_not_found(setup: Setup) -> None:
     """Raise for an unknown task id."""
     missing_id = uuid.uuid4()
@@ -277,44 +284,69 @@ async def test_evaluator_pair_uniqueness(setup: Setup) -> None:
         await setup.tasks.create(duplicate)
 
 
-async def test_get_scored_evaluator_version_ids_many(setup: Setup) -> None:
-    """Group completed evaluator tasks by session id, other ids omitted."""
-    completed = EvaluationTask(
+async def test_evaluation_task_round_trips_its_connection_id(setup: Setup) -> None:
+    """An evaluation task round-trips its connection id."""
+    task = EvaluationTask(
         job_id=setup.job_id,
         plugin_version_id=setup.plugin_version_id,
         input_session_id=setup.session_id,
+        connection_id=uuid.uuid4(),
     )
-    completed.claim(setup.worker_id, datetime.now(UTC))
-    completed.start(datetime.now(UTC))
-    completed.complete([{"name": "exact_match", "score": 1.0}], datetime.now(UTC))
-    await setup.tasks.create(completed)
+    created = await setup.tasks.create(task)
+    assert isinstance(created, EvaluationTask)
+    assert created.connection_id == task.connection_id
 
-    other_session_id = uuid.uuid4()
-    scored = await setup.tasks.get_scored_evaluator_version_ids_many(
-        [setup.session_id, other_session_id]
-    )
-    assert scored == {setup.session_id: {setup.plugin_version_id}}
-
-
-async def test_get_scored_evaluator_version_ids_many_empty(setup: Setup) -> None:
-    """An empty id list needs no lookup and returns no matches."""
-    assert await setup.tasks.get_scored_evaluator_version_ids_many([]) == {}
+    loaded = await setup.tasks.get(created.id)
+    assert loaded == created
 
 
 async def test_import_task_round_trips_its_fields(setup: Setup) -> None:
-    """An importer task round-trips its plugin, payload, and agent references."""
-    task = ImportTask(
-        job_id=setup.job_id,
-        plugin_version_id=setup.plugin_version_id,
-        payload_blob_id=setup.payload_blob_id,
-        agent_id=setup.agent_id,
-        params={"delimiter": ","},
-    )
+    """An importer task round-trips its import reference."""
+    import_id = uuid.uuid4()
+    task = ImportTask(job_id=setup.job_id, import_id=import_id)
     created = await setup.tasks.create(task)
     assert isinstance(created, ImportTask)
+    assert created.import_id == import_id
+
+
+async def test_analysis_task_round_trips_its_fields(setup: Setup) -> None:
+    """An analysis task round-trips its agent id, import id, and params."""
+    import_id = uuid.uuid4()
+    task = AnalysisTask(
+        job_id=setup.job_id,
+        plugin_version_id=setup.plugin_version_id,
+        agent_id=setup.agent_id,
+        import_id=import_id,
+        connection_id=uuid.uuid4(),
+        params={"threshold": 0.5},
+    )
+    created = await setup.tasks.create(task)
+    assert isinstance(created, AnalysisTask)
     assert created.plugin_version_id == setup.plugin_version_id
-    assert created.payload_blob_id == setup.payload_blob_id
-    assert created.params == {"delimiter": ","}
+    assert created.agent_id == setup.agent_id
+    assert created.import_id == import_id
+    assert created.connection_id == task.connection_id
+    assert created.params == {"threshold": 0.5}
+
+    loaded = await setup.tasks.get(created.id)
+    assert loaded == created
+
+
+async def test_analysis_task_round_trips_its_session_group(setup: Setup) -> None:
+    """A session-group analysis task round-trips its group without an import."""
+    session_group_id = uuid.uuid4()
+    created = await setup.tasks.create(
+        AnalysisTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            agent_id=setup.agent_id,
+            session_group_id=session_group_id,
+        )
+    )
+    assert isinstance(created, AnalysisTask)
+    assert created.import_id is None
+    assert created.session_group_id == session_group_id
+    assert await setup.tasks.get(created.id) == created
 
 
 async def test_list_by_job_orders_by_id(setup: Setup) -> None:
@@ -424,12 +456,7 @@ async def test_claim_pending_kind_filter(setup: Setup) -> None:
     """Claim respects a kind-scoped worker."""
     agent_task = await setup.tasks.create(_agent_task(setup))
     import_task = await setup.tasks.create(
-        ImportTask(
-            job_id=setup.job_id,
-            plugin_version_id=setup.plugin_version_id,
-            payload_blob_id=setup.payload_blob_id,
-            agent_id=setup.agent_id,
-        )
+        ImportTask(job_id=setup.job_id, import_id=uuid.uuid4())
     )
     claimed = await setup.tasks.claim_pending(
         WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
@@ -599,14 +626,7 @@ async def test_claim_pending_kind_isolation_across_claims(setup: Setup) -> None:
             input_session_id=setup.session_id,
         )
     )
-    await setup.tasks.create(
-        ImportTask(
-            job_id=setup.job_id,
-            plugin_version_id=setup.plugin_version_id,
-            payload_blob_id=setup.payload_blob_id,
-            agent_id=setup.agent_id,
-        )
-    )
+    await setup.tasks.create(ImportTask(job_id=setup.job_id, import_id=uuid.uuid4()))
 
     claimed_by_agent_scope = await setup.tasks.claim_pending(
         WorkerScope(
@@ -681,6 +701,30 @@ async def test_claim_pending_full_scope_takes_an_older_task_of_any_kind(
     assert [task.id for task in claimed] == [evaluation_task.id]
 
 
+@pytest.mark.parametrize(
+    "case", COVERAGE_CASES, ids=[case.name for case in COVERAGE_CASES]
+)
+async def test_claim_pending_matches_coverage_cases(
+    setup: Setup, case: CoverageCase
+) -> None:
+    """Claim agrees with the shared worker coverage cases."""
+    ids = CoverageIds(
+        job_id=setup.job_id,
+        other_job_id=uuid.uuid4(),
+        agent_version_id=setup.agent_version_id,
+        agent_version_id_2=setup.agent_version_id_2,
+        plugin_version_id=setup.plugin_version_id,
+        import_id=uuid.uuid4(),
+        session_id=setup.session_id,
+    )
+    task = await setup.tasks.create(case.task(ids))
+    claimed = await setup.tasks.claim_pending(
+        case.scope(ids), setup.worker_id, 10, datetime.now(UTC)
+    )
+    expected = [task.id] if case.covered else []
+    assert [claimed_task.id for claimed_task in claimed] == expected
+
+
 async def test_claim_stale(setup: Setup) -> None:
     """Lock one in-flight task whose last heartbeat predates the cutoff."""
     task = await setup.tasks.create(_agent_task(setup))
@@ -734,7 +778,6 @@ async def test_stamp_cancel_requested_skips_terminal_tasks(setup: Setup) -> None
     completed = _agent_task(setup)
     completed.claim(setup.worker_id, datetime.now(UTC))
     completed.start(datetime.now(UTC))
-    completed.link_result_session(setup.session_id)
     completed.complete(None, datetime.now(UTC))
     stored_completed = await setup.tasks.create(completed)
 
@@ -756,7 +799,6 @@ async def test_stamp_heartbeats_writes_only_the_heartbeat_column(
     held = _agent_task(setup)
     held.claim(setup.worker_id, start)
     held.start(start)
-    held.link_result_session(setup.session_id)
     stored_held = await setup.tasks.create(held)
 
     canceling = _agent_task(setup)
@@ -795,7 +837,6 @@ async def test_stamp_heartbeats_writes_only_the_heartbeat_column(
     assert isinstance(reloaded_held, AgentTask)
     assert reloaded_held.heartbeat_at == now
     assert reloaded_held.status is TaskStatus.RUNNING
-    assert reloaded_held.result_session_id == setup.session_id
 
     reloaded_completed = await setup.tasks.get(stored_completed.id)
     assert reloaded_completed.heartbeat_at != now
@@ -917,3 +958,16 @@ async def test_stamp_heartbeats_skips_a_task_row_locked_elsewhere() -> None:
         assert stamped == {stored_free.id: None}
         assert reloaded_locked.heartbeat_at is None
         assert reloaded_free.heartbeat_at == now
+
+
+async def test_query_filters_by_job_ids(setup: Setup) -> None:
+    """Scope a diagnostic scan to multiple jobs, including the empty set."""
+    matching = await setup.tasks.create(_agent_task(setup))
+    other_job = await setup.jobs.create(
+        Job(owner_id=setup.owner_id, kind=JobKind.SESSION_RUN)
+    )
+    await setup.tasks.create(_agent_task(setup, job_id=other_job.id))
+    tasks, cursor = await setup.tasks.query(TaskFilter(job_ids=[setup.job_id]))
+    assert cursor is None
+    assert [task.id for task in tasks] == [matching.id]
+    assert await setup.tasks.query(TaskFilter(job_ids=[])) == ([], None)

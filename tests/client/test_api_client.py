@@ -25,6 +25,7 @@ import pytest
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
 from kitaru.client.exceptions import (
+    APIError,
     InvalidServerResponseError,
     NotFoundError,
     ResponseTooLargeError,
@@ -402,6 +403,45 @@ async def test_fresh_idempotency_key_per_request() -> None:
     assert len(keys) == 2
 
 
+async def test_normalizes_explicit_idempotency_key() -> None:
+    """Normalize an explicit idempotency key before sending it."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    client = mock_api_client(handler)
+    await client.request(
+        "POST",
+        "/api/v1/users",
+        json={"name": "alice"},
+        idempotency_key=" caller-key ",
+    )
+    assert requests[0].headers[IDEMPOTENCY_KEY_HEADER] == "caller-key"
+
+
+@pytest.mark.parametrize("key", [" ", "line\nbreak", "clé", "a" * 256])
+async def test_rejects_invalid_explicit_idempotency_key(key: str) -> None:
+    """Reject an invalid explicit idempotency key before sending a request."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    client = mock_api_client(handler)
+    with pytest.raises(APIError, match="Invalid idempotency_key") as exc_info:
+        await client.request(
+            "POST",
+            "/api/v1/users",
+            json={"name": "alice"},
+            idempotency_key=key,
+        )
+    assert exc_info.value.status_code == 400
+    assert requests == []
+
+
 async def test_idempotency_key_stamped_only_for_post() -> None:
     """Stamp the idempotency key for POST, not other methods."""
     requests: list[httpx.Request] = []
@@ -542,3 +582,38 @@ async def test_streaming_response_is_not_consumed() -> None:
     ):
         collected = [chunk async for chunk in response.aiter_bytes()]
     assert collected == [b"first", b"second"]
+
+
+async def test_with_options_view_sends_the_prefer_header() -> None:
+    """Send the strong consistency preference only through the view."""
+    prefers: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prefers.append(request.headers.get("Prefer"))
+        return httpx.Response(200, json={})
+
+    client = mock_api_client(handler)
+    view = client.with_options(consistency="strong")
+
+    await client.request("GET", "/api/v1/accounts")
+    await view.request("GET", "/api/v1/accounts")
+
+    assert prefers == [None, "consistency=strong"]
+    await client.close()
+
+
+async def test_closing_a_with_options_view_keeps_the_parent_usable() -> None:
+    """Close a strong consistency view without closing what it shares."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    client = mock_api_client(handler)
+    view = client.with_token("view-token").with_options(consistency="strong")
+
+    async with view:
+        pass
+    response = await client.request("GET", "/api/v1/accounts")
+
+    assert response.status_code == 200
+    await client.close()

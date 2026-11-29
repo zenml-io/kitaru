@@ -14,7 +14,11 @@ import pytest
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator import EvaluatorVersionResponse
 from kitaru.api_models.v1.plugin import PackagePluginSource, ScriptPluginSource
-from kitaru.api_models.v1.session import SessionOrigin, SessionResponse, SessionStatus
+from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
+    SessionOrigin,
+    SessionStatus,
+)
 from kitaru.exports.evaluators import (
     evaluate_session,
     load_evaluator,
@@ -60,7 +64,7 @@ def _materialized_script() -> MaterializedEvaluator:
 def _session(output: str = "42") -> SessionView:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     return SessionView(
-        session=SessionResponse(
+        session=SessionDetailResponse(
             id=uuid.uuid4(),
             owner_id=uuid.uuid4(),
             agent_id=uuid.uuid4(),
@@ -79,13 +83,15 @@ def _session(output: str = "42") -> SessionView:
     )
 
 
-def test_load_script_and_evaluate_with_configured_parameters(tmp_path: Path) -> None:
+async def test_load_script_and_evaluate_with_configured_parameters(
+    tmp_path: Path,
+) -> None:
     materialized = _materialized_script()
     script_path = tmp_path / "evaluator.py"
     script_path.write_bytes(materialized.script or b"")
 
     evaluator = load_evaluator(materialized, script_path=script_path)
-    outcome = evaluate_session(
+    outcome = await evaluate_session(
         [(materialized, evaluator)],
         RewardSelector.parse("quality:correctness:score"),
         _session(),
@@ -127,10 +133,10 @@ def test_load_package_evaluator_uses_existing_loader(
     assert seen == [("fixture_evaluator:evaluate", "Evaluator")]
 
 
-def test_boolean_passed_maps_to_reward() -> None:
+async def test_boolean_passed_maps_to_reward() -> None:
     materialized = _materialized_script()
 
-    outcome = evaluate_session(
+    outcome = await evaluate_session(
         [(materialized, lambda session, **params: _passed_result())],
         RewardSelector.parse("quality:correctness:passed"),
         _session(),
@@ -154,7 +160,7 @@ def _passed_result() -> EvaluationResult:
         ),
     ],
 )
-def test_evaluate_session_rejects_missing_or_string_selected_results(
+async def test_evaluate_session_rejects_missing_or_string_selected_results(
     selector: str, result: EvaluationResult | None, code: str
 ) -> None:
     materialized = _materialized_script()
@@ -162,7 +168,7 @@ def test_evaluate_session_rejects_missing_or_string_selected_results(
         result = EvaluationResult(name="correctness", value="looks good")
 
     with pytest.raises(ExportError) as raised:
-        evaluate_session(
+        await evaluate_session(
             [(materialized, lambda session, **params: result)],
             RewardSelector.parse(selector),
             _session(),
@@ -171,14 +177,14 @@ def test_evaluate_session_rejects_missing_or_string_selected_results(
     assert raised.value.code == code
 
 
-def test_evaluate_session_turns_evaluator_exception_into_task_failure() -> None:
+async def test_evaluate_session_turns_evaluator_exception_into_task_failure() -> None:
     materialized = _materialized_script()
 
     def fail(session: SessionView, **params: object) -> Never:
         raise RuntimeError("judge unavailable")
 
     with pytest.raises(ExportError) as raised:
-        evaluate_session(
+        await evaluate_session(
             [(materialized, fail)],
             RewardSelector.parse("quality:correctness:score"),
             _session(),
@@ -188,7 +194,7 @@ def test_evaluate_session_turns_evaluator_exception_into_task_failure() -> None:
     assert "judge unavailable" in raised.value.message
 
 
-def test_evaluate_session_redacts_results() -> None:
+async def test_evaluate_session_redacts_results() -> None:
     materialized = _materialized_script()
     result = EvaluationResult(
         name="correctness",
@@ -196,7 +202,7 @@ def test_evaluate_session_redacts_results() -> None:
         explanation="used token secret-value",
     )
 
-    outcome = evaluate_session(
+    outcome = await evaluate_session(
         [(materialized, lambda session, **params: result)],
         RewardSelector.parse("quality:correctness:score"),
         _session(),
@@ -206,11 +212,11 @@ def test_evaluate_session_redacts_results() -> None:
     assert outcome.results["quality"][0].explanation == "used token [REDACTED]"
 
 
-def test_evaluate_session_rejects_short_secret_values() -> None:
+async def test_evaluate_session_rejects_short_secret_values() -> None:
     materialized = _materialized_script()
 
     with pytest.raises(ExportError) as raised:
-        evaluate_session(
+        await evaluate_session(
             [(materialized, lambda session, **params: _passed_result())],
             RewardSelector.parse("quality:correctness:score"),
             _session(),

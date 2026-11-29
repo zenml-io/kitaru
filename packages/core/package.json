@@ -1,6 +1,6 @@
 {
   "name": "@zenml-io/kitaru",
-  "version": "0.1.1",
+  "version": "0.9.0",
   "description": "TypeScript SDK and adapter foundation for Kitaru agent tracing and replay",
   "license": "Apache-2.0",
   "repository": {
@@ -18,7 +18,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.22.0 <23"
+    "node": ">=22.22.0 <23 || >=24 <25 || >=26 <27"
   },
   "exports": {
     ".": {
@@ -40,6 +40,10 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./evaluator": {
+      "types": "./dist/evaluator/index.d.ts",
+      "import": "./dist/evaluator/index.js"
     },
     "./adapter": {
       "types": "./dist/adapter/index.d.ts",

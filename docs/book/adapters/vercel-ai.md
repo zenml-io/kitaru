@@ -13,7 +13,7 @@ Version `0.1.0` is the initial stable package release. Kitaru records non-stream
 
 ## Install
 
-Use Node 22.22 or later in the Node 22 release line. Install the adapter with AI SDK 7 and the provider package used by your agent. This OpenAI example uses the versions verified in the repository:
+Use Node `>=22.22.0 <23 || >=26 <27`. Install the adapter with AI SDK 7 and the provider package used by your agent. This OpenAI example uses the versions verified in the repository:
 
 ```bash
 pnpm add @zenml-io/kitaru-vercel-ai@0.1.0 ai@7.0.65 @ai-sdk/openai@4.0.20 zod@4.4.3
@@ -155,7 +155,9 @@ Replay supports local executable tools under these policies:
 
 The `llm` tool policy is not supported. A replay that configures it fails with a tool-policy error.
 
-History compatibility is guaranteed only when both the baseline and replay use this Vercel AI SDK adapter. Frameworks can validate, default, or serialize the same logical arguments differently, so history recorded through another adapter is not a compatibility promise. If a baseline calls the same tool more than once with identical arguments, replay resolves every matching call to the last recorded result for that pair and warns once that the trajectory may differ.
+History compatibility is guaranteed only when both the baseline and replay use this Vercel AI SDK adapter. Frameworks can validate, default, or serialize the same logical arguments differently, so history recorded through another adapter is not a compatibility promise. If a baseline calls the same tool more than once with identical arguments, replay consumes those calls in baseline order. Agent- and cohort-version-scoped history use the newest completed matching call.
+
+A matched recorded failure throws `ToolPolicyError` with the stored error text and aborts `generateText` unless application code catches it. Kitaru does not recreate the original exception class or convert the failure into a native `tool-error` result.
 
 Static and history results are validated against the tool's `outputSchema` when one is declared. A schema created with `jsonSchema()` must include its optional runtime `validate` callback for replay to enforce it; otherwise replay fails closed. A configured `error_result` is an error sentinel rather than a successful tool value, so it bypasses output-schema validation and records a failed tool node.
 
@@ -186,7 +188,7 @@ kitaru agent version register support-agent \
   --env KITARU_AGENT_ID="$KITARU_AGENT_ID"
 ```
 
-Start a worker with access to the compiled program, its Node dependencies, model credentials, and any systems used by passthrough tools:
+Start a worker with access to the compiled program, its Node dependencies, model credentials, and any systems used by passthrough tools. Model credentials can instead be attached to the version as a [secret](../deploy/secrets.md) with `--secret-id`, so they do not need to live in every worker's environment:
 
 ```bash
 kitaru worker start
@@ -214,5 +216,5 @@ Manual approval is a two-call workflow in AI SDK, but Kitaru cannot persist a wa
 
 ## Runnable examples
 
-- [Vercel AI SDK support triage](https://github.com/zenml-io/kitaru/tree/develop/examples/typescript/vercel_ai_support_triage) is the smaller adapter-focused example. It shows a support agent, local tools, model replacement, and optional cost calculation.
-- [Vercel AI SDK ticket resolver](https://github.com/zenml-io/kitaru/tree/develop/examples/typescript/vercel_ai_ticket_resolver) is the full end-to-end walkthrough. It records a deterministic ten-ticket baseline, reviews failures, creates an evaluator and cohorts, and runs target and control replays through a worker. Its synthetic tools make passthrough safe within that example only.
+- [Vercel AI SDK support triage](https://github.com/zenml-io/kitaru/tree/main/examples/typescript/vercel_ai_support_triage) is the smaller adapter-focused example. It shows a support agent, local tools, model replacement, and optional cost calculation.
+- [Vercel AI SDK ticket resolver](https://github.com/zenml-io/kitaru/tree/main/examples/typescript/vercel_ai_ticket_resolver) is the full end-to-end walkthrough. It records a deterministic ten-ticket baseline, reviews failures, creates an evaluator and cohorts, and runs target and control replays through a worker. Its synthetic tools make passthrough safe within that example only.

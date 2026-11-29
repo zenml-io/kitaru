@@ -17,31 +17,12 @@ import json
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeCohortRepository,
-    FakeCohortVersionRepository,
-    FakeEvaluationRepository,
-    FakeIdempotencyKeyRepository,
-    FakeReplayRepository,
-    FakeSessionNodeRepository,
-    FakeSessionRepository,
-    FakeTagRepository,
-    FakeTaskRepository,
-    create_agent,
-    create_agent_task,
-    create_agent_version,
-    create_cohort,
-    create_cohort_version,
-    create_session,
-    local_settings,
-    override_idempotency,
-)
+from conftest import local_settings, stub_auth_session
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.jwt import TaskSubject
@@ -49,6 +30,7 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
     get_auth_service,
+    get_auth_session,
     get_evaluation_service,
     get_idempotency_key_repository,
     get_session_node_service,
@@ -65,6 +47,28 @@ from kitaru.server.application.services.session_node_service import (
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeCohortRepository,
+    FakeCohortVersionRepository,
+    FakeEvaluationRepository,
+    FakeIdempotencyKeyRepository,
+    FakeImportRepository,
+    FakeReplayRepository,
+    FakeSessionNodeRepository,
+    FakeSessionRepository,
+    FakeTagRepository,
+    FakeTaskRepository,
+    build_payload_store,
+    create_agent,
+    create_agent_task,
+    create_agent_version,
+    create_cohort,
+    create_cohort_version,
+    create_session,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -153,16 +157,20 @@ async def client(
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
         )
     )
+    payload_store = build_payload_store().store
     session_service = SessionService(
         repository=session_repository,
         task_repository=task_repository,
         agent_version_repository=agent_version_repository,
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=payload_store,
     )
     node_service = SessionNodeService(
         repository=node_repository,
         session_repository=session_repository,
         task_repository=task_repository,
+        payload_store=payload_store,
     )
     tag_service = TagService(repository=tag_repository)
     evaluation_service = EvaluationService(
@@ -206,6 +214,25 @@ async def test_create_session_duplicate_external_id(
     client: httpx.AsyncClient,
 ) -> None:
     """Observe HTTP 409 for a duplicated imported_from and external id pair."""
+    agent_id = str(uuid.uuid4())
+    body = _session_body(
+        agent_id=agent_id,
+        origin="imported",
+        imported_from="langsmith",
+        external_id="run-1",
+    )
+    created = await client.post("/api/v1/sessions", json=body)
+    assert created.status_code == 201
+
+    response = await client.post("/api/v1/sessions", json=body)
+
+    assert response.status_code == 409
+
+
+async def test_create_session_same_external_id_different_agent(
+    client: httpx.AsyncClient,
+) -> None:
+    """Accept the same imported_from and external id pair under another agent."""
     await client.post(
         "/api/v1/sessions",
         json=_session_body(
@@ -218,7 +245,7 @@ async def test_create_session_duplicate_external_id(
             origin="imported", imported_from="langsmith", external_id="run-1"
         ),
     )
-    assert response.status_code == 409
+    assert response.status_code == 201
 
 
 async def test_get_session(client: httpx.AsyncClient) -> None:
@@ -226,7 +253,23 @@ async def test_get_session(client: httpx.AsyncClient) -> None:
     created = (await client.post("/api/v1/sessions", json=_session_body())).json()
     response = await client.get(f"/api/v1/sessions/{created['id']}")
     assert response.status_code == 200
-    assert response.json() == created
+    assert response.json() == {
+        **created,
+        "input_text_selector": None,
+        "output_text_selector": None,
+        "inputs": {"prompt": "hi"},
+        "outputs": None,
+    }
+
+
+async def test_list_sessions_include_payloads(client: httpx.AsyncClient) -> None:
+    """Include inputs and outputs in the list when requested."""
+    await client.post("/api/v1/sessions", json=_session_body())
+    response = await client.get("/api/v1/sessions", params={"include_payloads": "true"})
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert items[0]["inputs"] == {"prompt": "hi"}
+    assert items[0]["outputs"] is None
 
 
 async def test_get_session_not_found(client: httpx.AsyncClient) -> None:
@@ -398,7 +441,7 @@ async def test_list_sessions_filters_by_cost_bounds(
         json={
             "nodes": [
                 {
-                    "index": 0,
+                    "external_id": "n0",
                     "node_type": "llm_call",
                     "name": "call",
                     "status": "completed",
@@ -415,7 +458,7 @@ async def test_list_sessions_filters_by_cost_bounds(
         json={
             "nodes": [
                 {
-                    "index": 0,
+                    "external_id": "n0",
                     "node_type": "llm_call",
                     "name": "call",
                     "status": "completed",
@@ -449,7 +492,9 @@ async def test_list_sessions_filters_by_has_evaluation(
     client: httpx.AsyncClient,
 ) -> None:
     """Filter sessions by whether they have a stored evaluation."""
-    scored = (await client.post("/api/v1/sessions", json=_session_body())).json()
+    scored = (
+        await client.post("/api/v1/sessions", json=_session_body(status="completed"))
+    ).json()
     unscored = (await client.post("/api/v1/sessions", json=_session_body())).json()
     await client.post(
         f"/api/v1/sessions/{scored['id']}/evaluations",
@@ -477,9 +522,11 @@ async def test_list_sessions_filters_by_has_evaluation(
     assert [item["id"] for item in response.json()["items"]] == [unscored["id"]]
 
 
-async def test_merge_session_evaluations(client: httpx.AsyncClient) -> None:
-    """Merge manual evaluations into a session."""
-    created = (await client.post("/api/v1/sessions", json=_session_body())).json()
+async def test_create_session_evaluations(client: httpx.AsyncClient) -> None:
+    """Create manual evaluations on a session."""
+    created = (
+        await client.post("/api/v1/sessions", json=_session_body(status="completed"))
+    ).json()
     response = await client.post(
         f"/api/v1/sessions/{created['id']}/evaluations",
         json={
@@ -498,11 +545,13 @@ async def test_merge_session_evaluations(client: httpx.AsyncClient) -> None:
     assert body[1]["value"] == "good"
 
 
-async def test_merge_session_evaluations_carries_passed(
+async def test_create_session_evaluations_carries_passed(
     client: httpx.AsyncClient,
 ) -> None:
-    """Merge the optional pass flag, leaving it null when omitted."""
-    created = (await client.post("/api/v1/sessions", json=_session_body())).json()
+    """Create the optional pass flag, leaving it null when omitted."""
+    created = (
+        await client.post("/api/v1/sessions", json=_session_body(status="completed"))
+    ).json()
     response = await client.post(
         f"/api/v1/sessions/{created['id']}/evaluations",
         json={
@@ -517,29 +566,37 @@ async def test_merge_session_evaluations_carries_passed(
     assert [item["passed"] for item in response.json()] == [True, False, None]
 
 
-async def test_merge_session_evaluations_overwrites_matching_name(
+async def test_create_session_evaluations_rejects_an_existing_name(
     client: httpx.AsyncClient,
 ) -> None:
-    """Resending a name overwrites its score, value, and data type."""
+    """Observe HTTP 409 when resending a name already stored for the session."""
+    created = (
+        await client.post("/api/v1/sessions", json=_session_body(status="completed"))
+    ).json()
+    await client.post(
+        f"/api/v1/sessions/{created['id']}/evaluations",
+        json={"evaluations": [{"name": "accuracy", "score": 0.5}]},
+    )
+    response = await client.post(
+        f"/api/v1/sessions/{created['id']}/evaluations",
+        json={"evaluations": [{"name": "accuracy", "value": "high"}]},
+    )
+    assert response.status_code == 409
+
+
+async def test_create_session_evaluations_rejects_in_progress_session(
+    client: httpx.AsyncClient,
+) -> None:
+    """Observe HTTP 409 when the session is not finished."""
     created = (await client.post("/api/v1/sessions", json=_session_body())).json()
-    first = (
-        await client.post(
-            f"/api/v1/sessions/{created['id']}/evaluations",
-            json={"evaluations": [{"name": "accuracy", "score": 0.5}]},
-        )
-    ).json()
-    second = (
-        await client.post(
-            f"/api/v1/sessions/{created['id']}/evaluations",
-            json={"evaluations": [{"name": "accuracy", "value": "high"}]},
-        )
-    ).json()
-    assert second[0]["id"] == first[0]["id"]
-    assert second[0]["value"] == "high"
-    assert second[0]["score"] is None
+    response = await client.post(
+        f"/api/v1/sessions/{created['id']}/evaluations",
+        json={"evaluations": [{"name": "accuracy", "score": 0.9}]},
+    )
+    assert response.status_code == 409
 
 
-async def test_merge_session_evaluations_not_found(client: httpx.AsyncClient) -> None:
+async def test_create_session_evaluations_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing session."""
     response = await client.post(
         f"/api/v1/sessions/{uuid.uuid4()}/evaluations",
@@ -548,11 +605,13 @@ async def test_merge_session_evaluations_not_found(client: httpx.AsyncClient) ->
     assert response.status_code == 404
 
 
-async def test_merge_session_evaluations_rejects_duplicate_name(
+async def test_create_session_evaluations_rejects_duplicate_name_in_batch(
     client: httpx.AsyncClient,
 ) -> None:
     """Observe HTTP 422 when the request names the same evaluation twice."""
-    created = (await client.post("/api/v1/sessions", json=_session_body())).json()
+    created = (
+        await client.post("/api/v1/sessions", json=_session_body(status="completed"))
+    ).json()
     response = await client.post(
         f"/api/v1/sessions/{created['id']}/evaluations",
         json={
@@ -579,9 +638,75 @@ async def test_update_session_clears_outputs_with_explicit_null(
         json={"status": "completed", "outputs": None},
     )
     assert response.status_code == 200
-    body = response.json()
-    assert body["outputs"] is None
-    assert body["status"] == "completed"
+    assert response.json()["status"] == "completed"
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["outputs"] is None
+
+
+async def test_finalize_mastra_inputs_through_session_patch(
+    client: httpx.AsyncClient,
+    complete_mastra_memory_replay_inputs: dict[str, Any],
+) -> None:
+    """Expose the final replay input and eligibility through one REST update."""
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(
+                framework="mastra",
+                inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
+                metadata={"mastra_replay_state": "pending"},
+            ),
+        )
+    ).json()
+    final_inputs = complete_mastra_memory_replay_inputs
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={
+            "status": "completed",
+            "inputs": final_inputs,
+            "metadata": {"mastra_replay_state": "eligible"},
+        },
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["inputs"] == final_inputs
+    assert fetched["status"] == "completed"
+    assert fetched["metadata"]["mastra_replay_state"] == "eligible"
+    repeat = await client.patch(
+        f"/api/v1/sessions/{created['id']}", json={"inputs": final_inputs}
+    )
+    assert repeat.status_code == 409
+
+
+async def test_plain_failed_patch_closes_pending_mastra_session(
+    client: httpx.AsyncClient,
+) -> None:
+    """Close a recording whose process died before it decided replay eligibility."""
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(
+                framework="mastra",
+                inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
+                metadata={
+                    "mastra_replay_state": "pending",
+                    "mastra_native_state": "pending",
+                },
+            ),
+        )
+    ).json()
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={"status": "failed", "error": "worker died"},
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["status"] == "failed"
+    assert fetched["metadata"] == {
+        "mastra_replay_state": "ineligible",
+        "mastra_replay_reason": "abandoned",
+        "mastra_native_state": "pending",
+    }
 
 
 async def test_update_session_omitted_outputs_unchanged(
@@ -597,9 +722,55 @@ async def test_update_session_omitted_outputs_unchanged(
         f"/api/v1/sessions/{created['id']}", json={"name": "renamed"}
     )
     assert response.status_code == 200
-    body = response.json()
-    assert body["outputs"] == {"answer": 42}
-    assert body["name"] == "renamed"
+    assert response.json()["name"] == "renamed"
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["outputs"] == {"answer": 42}
+
+
+async def test_session_text_selectors(client: httpx.AsyncClient) -> None:
+    """Store the text selectors at create and change the output one at finish."""
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(
+                input_text_selector="/prompt", output_text_selector="/answer"
+            ),
+        )
+    ).json()
+    assert "input_text_selector" not in created
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["input_text_selector"] == "/prompt"
+    assert fetched["output_text_selector"] == "/answer"
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={
+            "status": "completed",
+            "outputs": {"text": "hello"},
+            "output_text_selector": "/text",
+        },
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["output_text_selector"] == "/text"
+    assert fetched["input_text_selector"] == "/prompt"
+
+
+async def test_update_session_omitted_output_selector_unchanged(
+    client: httpx.AsyncClient,
+) -> None:
+    """Leave the output text selector unchanged when the update omits it."""
+    created = (
+        await client.post(
+            "/api/v1/sessions", json=_session_body(output_text_selector="/answer")
+        )
+    ).json()
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={"status": "completed", "outputs": {"answer": "hello"}},
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["output_text_selector"] == "/answer"
 
 
 async def test_update_session_rejects_system_prompt(
@@ -727,8 +898,7 @@ async def test_create_session_links_the_agent_task_result_session(
     assert response.status_code == 201
     body = response.json()
 
-    stored_task = await task_repository.get(task.id)
-    assert str(stored_task.result_session_id) == body["id"]
+    assert body["task_id"] == str(task.id)
     assert body["agent_id"] == str(agent.id)
     assert body["agent_version_id"] == str(version.id)
 
@@ -743,7 +913,7 @@ async def test_list_sessions_filters_by_filter_query_param(
         json={
             "nodes": [
                 {
-                    "index": 0,
+                    "external_id": "n0",
                     "node_type": "llm_call",
                     "name": "call",
                     "status": "completed",
@@ -849,20 +1019,23 @@ async def test_list_sessions_filter_nested_too_deep(client: httpx.AsyncClient) -
     assert response.status_code == 422
 
 
-async def test_list_sessions_rejects_worker_and_task_credentials(
+async def test_list_sessions_rejects_a_worker_credential(
     session_repository: FakeSessionRepository,
     account: Account,
     auth_service: AuthService,
 ) -> None:
-    """Observe HTTP 403 for a worker or task credential on an account-only route."""
+    """Observe HTTP 403 for a worker credential."""
     app = create_app(local_settings())
     app.dependency_overrides[get_session_service] = lambda: SessionService(
         repository=session_repository,
         task_repository=FakeTaskRepository(),
         agent_version_repository=FakeAgentVersionRepository(FakeAgentRepository()),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=build_payload_store().store,
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         worker_token = auth_service.issue_worker_token(
@@ -870,21 +1043,6 @@ async def test_list_sessions_rejects_worker_and_task_credentials(
         ).token
         response = await client.get(
             "/api/v1/sessions", headers={"Authorization": f"Bearer {worker_token}"}
-        )
-        assert response.status_code == 403
-
-        task_token = auth_service.issue_task_token(
-            TaskSubject(
-                task_id=uuid.uuid4(),
-                attempt=1,
-                worker_id=uuid.uuid4(),
-                account_id=account.id,
-                job_id=uuid.uuid4(),
-            ),
-            timeout_seconds=3600,
-        ).token
-        response = await client.get(
-            "/api/v1/sessions", headers={"Authorization": f"Bearer {task_token}"}
         )
         assert response.status_code == 403
 
@@ -912,6 +1070,7 @@ def _build_task_scoped_app(
         HTTP client routed to the app.
     """
     app = create_app(local_settings())
+    payload_store = build_payload_store().store
     app.dependency_overrides[get_session_service] = lambda: SessionService(
         repository=session_repository,
         task_repository=task_repository,
@@ -919,11 +1078,14 @@ def _build_task_scoped_app(
         if agent_version_repository is not None
         else FakeAgentVersionRepository(FakeAgentRepository()),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=payload_store,
     )
     app.dependency_overrides[get_session_node_service] = lambda: SessionNodeService(
         repository=node_repository,
         session_repository=session_repository,
         task_repository=task_repository,
+        payload_store=payload_store,
     )
     app.dependency_overrides[get_evaluation_service] = lambda: EvaluationService(
         repository=evaluation_repository, session_repository=session_repository
@@ -932,6 +1094,7 @@ def _build_task_scoped_app(
     app.dependency_overrides[get_idempotency_key_repository] = lambda: (
         FakeIdempotencyKeyRepository()
     )
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     transport = httpx.ASGITransport(app=app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
 
@@ -940,12 +1103,15 @@ def _task_token(
     auth_service: AuthService,
     account: Account,
     granted_session_id: uuid.UUID | None = None,
+    granted_import_id: uuid.UUID | None = None,
     task_id: uuid.UUID | None = None,
 ) -> str:
     """Mint a task token scoped to the given account for the task route tests."""
     grants: dict[GrantKind, frozenset[uuid.UUID]] = {}
     if granted_session_id is not None:
         grants[GrantKind.SESSION] = frozenset({granted_session_id})
+    if granted_import_id is not None:
+        grants[GrantKind.IMPORT] = frozenset({granted_import_id})
     return auth_service.issue_task_token(
         TaskSubject(
             task_id=task_id if task_id is not None else uuid.uuid4(),
@@ -957,6 +1123,132 @@ def _task_token(
         ),
         timeout_seconds=3600,
     ).token
+
+
+async def test_list_sessions_scopes_a_task_token_to_its_granted_import(
+    session_repository: FakeSessionRepository,
+    node_repository: FakeSessionNodeRepository,
+    evaluation_repository: FakeEvaluationRepository,
+    task_repository: FakeTaskRepository,
+    account: Account,
+    auth_service: AuthService,
+) -> None:
+    """List only the granted import's sessions for a task token."""
+    import_id = uuid.uuid4()
+    other_import_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    granted = await create_session(
+        session_repository, account.id, agent_id=agent_id, import_id=import_id
+    )
+    await create_session(
+        session_repository, account.id, agent_id=agent_id, import_id=other_import_id
+    )
+    await create_session(session_repository, account.id, agent_id=agent_id)
+    client = _build_task_scoped_app(
+        session_repository,
+        node_repository,
+        task_repository,
+        evaluation_repository,
+        auth_service,
+    )
+    async with client:
+        token = _task_token(auth_service, account, granted_import_id=import_id)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = await client.get("/api/v1/sessions", headers=headers)
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == [str(granted.id)]
+
+        other_filter = {"field": "import_id", "op": "eq", "value": str(other_import_id)}
+        response = await client.get(
+            "/api/v1/sessions",
+            params={"filter": json.dumps(other_filter)},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["items"] == []
+
+
+async def test_list_sessions_shows_a_task_token_its_own_result_session(
+    session_repository: FakeSessionRepository,
+    node_repository: FakeSessionNodeRepository,
+    evaluation_repository: FakeEvaluationRepository,
+    task_repository: FakeTaskRepository,
+    account: Account,
+    auth_service: AuthService,
+) -> None:
+    """List a failed result session, with its error, to the task that produced it."""
+    task_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    own = await create_session(
+        session_repository,
+        account.id,
+        agent_id=agent_id,
+        task_id=task_id,
+        status=SessionStatus.FAILED,
+        error="No history result for tool lookup",
+    )
+    await create_session(
+        session_repository, account.id, agent_id=agent_id, task_id=uuid.uuid4()
+    )
+    await create_session(session_repository, account.id, agent_id=agent_id)
+    client = _build_task_scoped_app(
+        session_repository,
+        node_repository,
+        task_repository,
+        evaluation_repository,
+        auth_service,
+    )
+    async with client:
+        token = _task_token(auth_service, account, task_id=task_id)
+        headers = {"Authorization": f"Bearer {token}"}
+        own_filter = {"field": "task_id", "op": "eq", "value": str(task_id)}
+        response = await client.get(
+            "/api/v1/sessions",
+            params={"filter": json.dumps(own_filter)},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        items = response.json()["items"]
+        assert [item["id"] for item in items] == [str(own.id)]
+        assert items[0]["error"] == "No history result for tool lookup"
+
+        response = await client.get("/api/v1/sessions", headers=headers)
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == [str(own.id)]
+
+
+async def test_get_session_allows_a_task_token_granted_its_import(
+    session_repository: FakeSessionRepository,
+    node_repository: FakeSessionNodeRepository,
+    evaluation_repository: FakeEvaluationRepository,
+    task_repository: FakeTaskRepository,
+    account: Account,
+    auth_service: AuthService,
+) -> None:
+    """Read a session through an import grant instead of a session grant."""
+    import_id = uuid.uuid4()
+    session = await create_session(
+        session_repository, account.id, agent_id=uuid.uuid4(), import_id=import_id
+    )
+    client = _build_task_scoped_app(
+        session_repository,
+        node_repository,
+        task_repository,
+        evaluation_repository,
+        auth_service,
+    )
+    async with client:
+        token = _task_token(auth_service, account, granted_import_id=import_id)
+        response = await client.get(
+            f"/api/v1/sessions/{session.id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200
+        response = await client.get(
+            f"/api/v1/sessions/{session.id}",
+            headers={"Authorization": f"Bearer {_task_token(auth_service, account)}"},
+        )
+        assert response.status_code == 403
 
 
 async def test_get_session_denies_a_task_token_for_another_tasks_session(
@@ -1049,7 +1341,7 @@ async def test_ingest_session_nodes_denies_a_task_token_for_another_tasks_sessio
             json={
                 "nodes": [
                     {
-                        "index": 0,
+                        "external_id": "n0",
                         "node_type": "llm_call",
                         "name": "call",
                         "status": "completed",

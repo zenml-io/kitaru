@@ -14,30 +14,39 @@
 """SQL session node repository."""
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import defer
 
-from kitaru.api_models.v1.session import SessionOrigin
+from kitaru.api_models.v1.session import SessionOrigin, TokenUsage
+from kitaru.api_models.v1.session_node import NodeStatus, NodeType
+from kitaru.server.adapters.db.filtering import compile_filter_expression
 from kitaru.server.adapters.db.orm.cohort_version_session import (
     CohortVersionSessionORM,
 )
 from kitaru.server.adapters.db.orm.session import SessionORM
-from kitaru.server.adapters.db.orm.session_node import SessionNodeORM
-from kitaru.server.adapters.db.pagination import paginate_by_index
+from kitaru.server.adapters.db.orm.session_node import (
+    SESSION_NODE_SESSION_ID_FOREIGN_KEY,
+    SessionNodeORM,
+)
+from kitaru.server.adapters.db.pagination import StartOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.session_node import SessionNodeFilter
+from kitaru.server.domain.session import SessionNotFound, SessionUsage
 from kitaru.server.domain.session_node import SessionNode
 
 RECORDED_HISTORY_ORIGINS = [SessionOrigin.RECORDED.value, SessionOrigin.IMPORTED.value]
+FINISHED_NODE_STATUSES = [NodeStatus.COMPLETED.value, NodeStatus.FAILED.value]
 
 PAYLOAD_COLUMNS = (
-    SessionNodeORM.reasoning,
     SessionNodeORM.inputs,
     SessionNodeORM.outputs,
     SessionNodeORM.attributes,
 )
+
+# Tool lookups read result and fidelity attributes, but never arguments.
+TOOL_LOOKUP_DEFERRED_COLUMNS = (SessionNodeORM.inputs,)
 
 
 class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
@@ -45,39 +54,88 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
 
     orm_class = SessionNodeORM
 
-    async def get_by_indexes(
-        self, session_id: uuid.UUID, indexes: Sequence[int], include_payloads: bool
-    ) -> dict[int, SessionNode]:
-        """Bulk-load the stored nodes of a session at the given indexes.
+    async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
+        """Sum recorded usage, preserving incomplete LLM measurements.
 
         Args:
             session_id: Id of the owning session.
-            indexes: Indexes to load.
-            include_payloads: Whether to read reasoning, inputs, outputs,
-                and attributes.
 
         Returns:
-            Stored nodes keyed by index, missing indexes omitted.
+            Cost and per-field token totals, with incomplete measurements unknown.
         """
-        if not indexes:
+        unpriced_llm_calls = func.count().filter(
+            SessionNodeORM.node_type == NodeType.LLM_CALL.value,
+            SessionNodeORM.cost.is_(None),
+        )
+        statement = select(
+            case(
+                (unpriced_llm_calls > 0, None), else_=func.sum(SessionNodeORM.cost)
+            ).label("cost"),
+            *(
+                case(
+                    (
+                        func.count().filter(
+                            SessionNodeORM.node_type == NodeType.LLM_CALL.value,
+                            column.is_(None),
+                        )
+                        > 0,
+                        None,
+                    ),
+                    else_=func.sum(column),
+                ).label(column.key)
+                for column in (
+                    SessionNodeORM.input_tokens,
+                    SessionNodeORM.output_tokens,
+                    SessionNodeORM.cached_input_tokens,
+                    SessionNodeORM.cache_write_input_tokens,
+                    SessionNodeORM.reasoning_tokens,
+                )
+            ),
+        ).where(SessionNodeORM.session_id == session_id)
+        row = (await self._session.execute(statement)).one()
+        return SessionUsage(
+            cost=row.cost,
+            tokens=TokenUsage(
+                input_tokens=row.input_tokens,
+                output_tokens=row.output_tokens,
+                cached_input_tokens=row.cached_input_tokens,
+                cache_write_input_tokens=row.cache_write_input_tokens,
+                reasoning_tokens=row.reasoning_tokens,
+            ),
+        )
+
+    async def get_by_external_ids(
+        self,
+        session_id: uuid.UUID,
+        external_ids: Sequence[str],
+        include_payloads: bool,
+    ) -> dict[str, SessionNode]:
+        """Bulk-load the stored nodes of a session under the given external ids.
+
+        Args:
+            session_id: Id of the owning session.
+            external_ids: External ids to load.
+            include_payloads: Whether to read inputs, outputs, and attributes.
+
+        Returns:
+            Stored nodes keyed by external id, missing ids omitted.
+        """
+        if not external_ids:
             return {}
+        deferred = () if include_payloads else PAYLOAD_COLUMNS
         statement = select(SessionNodeORM).where(
             SessionNodeORM.session_id == session_id,
-            SessionNodeORM.index.in_(indexes),
+            SessionNodeORM.external_id.in_(external_ids),
         )
-        if not include_payloads:
-            statement = statement.options(
-                *(defer(column) for column in PAYLOAD_COLUMNS)
-            )
+        statement = statement.options(*(defer(column) for column in deferred))
         rows = (await self._session.scalars(statement)).all()
-        return {
-            row.index: row.to_domain(include_payloads=include_payloads) for row in rows
-        }
+        exclude = {column.key for column in deferred}
+        return {row.external_id: row.to_domain(exclude=exclude) for row in rows}
 
     async def upsert_batch(
         self, session_id: uuid.UUID, nodes: list[SessionNode]
     ) -> list[SessionNode]:
-        """Insert or replace nodes upserted on (session, index).
+        """Insert or replace nodes upserted on (session, external id).
 
         The rows already stored under a batch's ids are found through one
         bulk id lookup, so an insert or a whole-row replace never issues a
@@ -87,10 +145,12 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             session_id: Id of the owning session.
             nodes: Fully resolved nodes to store, in batch order.
 
+        Raises:
+            SessionNotFound: No session has this id.
+
         Returns:
-            Stored nodes in batch order.
+            Stored nodes in batch order, without payloads.
         """
-        _ = session_id
         if not nodes:
             return []
         # Defer the payload columns because apply_domain replaces them below
@@ -107,13 +167,16 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             else:
                 row.apply_domain(node)
             stored_rows.append(row)
-        await self._flush()
-        return [row.to_domain(include_payloads=True) for row in stored_rows]
+        await self._flush(
+            {SESSION_NODE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(session_id)}
+        )
+        exclude = {column.key for column in PAYLOAD_COLUMNS}
+        return [row.to_domain(exclude=exclude) for row in stored_rows]
 
     async def query(
         self, session_node_filter: SessionNodeFilter
     ) -> tuple[list[SessionNode], str | None]:
-        """Query the nodes of a session, ordered by index ascending.
+        """Query the nodes of a session, ordered by position ascending.
 
         Args:
             session_node_filter: Filter and pagination parameters.
@@ -121,72 +184,76 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
         Returns:
             Page of matching nodes and the next cursor.
         """
+        deferred = () if session_node_filter.include_payloads else PAYLOAD_COLUMNS
         statement = select(SessionNodeORM).where(
             SessionNodeORM.session_id == session_node_filter.session_id
         )
-        if not session_node_filter.include_payloads:
-            statement = statement.options(
-                *(defer(column) for column in PAYLOAD_COLUMNS)
+        if session_node_filter.expression is not None:
+            statement = statement.where(
+                compile_filter_expression(
+                    session_node_filter.expression,
+                    {"node_type": SessionNodeORM.node_type},
+                )
             )
-        rows, next_cursor = await paginate_by_index(
+        statement = statement.options(*(defer(column) for column in deferred))
+        rows, next_cursor = await paginate(
             self._session,
             statement,
             session_node_filter,
-            index_column=SessionNodeORM.index,
+            StartOrder(SessionNodeORM.started_at, SessionNodeORM.id),
         )
-        return [
-            row.to_domain(include_payloads=session_node_filter.include_payloads)
-            for row in rows
-        ], next_cursor
+        exclude = {column.key for column in deferred}
+        return [row.to_domain(exclude=exclude) for row in rows], next_cursor
 
     async def list_all(
         self, session_id: uuid.UUID, include_payloads: bool
     ) -> list[SessionNode]:
-        """Read every node of a session, ordered by index ascending.
+        """Read every node of a session, ordered by position ascending.
 
         Args:
             session_id: Id of the owning session.
-            include_payloads: Whether to read reasoning, inputs, outputs,
-                and attributes.
+            include_payloads: Whether to read inputs, outputs, and attributes.
 
         Returns:
             Every node of the session.
         """
+        deferred = () if include_payloads else PAYLOAD_COLUMNS
         statement = (
             select(SessionNodeORM)
             .where(SessionNodeORM.session_id == session_id)
-            .order_by(SessionNodeORM.index)
-        )
-        if not include_payloads:
-            statement = statement.options(
-                *(defer(column) for column in PAYLOAD_COLUMNS)
+            .order_by(
+                SessionNodeORM.started_at.asc().nulls_last(), SessionNodeORM.id.asc()
             )
+            .options(*(defer(column) for column in deferred))
+        )
         rows = (await self._session.scalars(statement)).all()
-        return [row.to_domain(include_payloads=include_payloads) for row in rows]
+        exclude = {column.key for column in deferred}
+        return [row.to_domain(exclude=exclude) for row in rows]
 
-    async def get_indexes_by_ids(
-        self, session_id: uuid.UUID, node_ids: Collection[uuid.UUID]
-    ) -> dict[uuid.UUID, int]:
-        """Bulk-load the index of the named nodes of a session, keyed by node id.
+    async def exists_in_session(
+        self, session_id: uuid.UUID, node_id: uuid.UUID
+    ) -> bool:
+        """Report whether a node belongs to a session.
 
         Args:
             session_id: Id of the owning session.
-            node_ids: Ids to look up.
+            node_id: Id of the node.
 
         Returns:
-            Each requested node id mapped to its index, missing ids omitted.
+            Whether the node belongs to the session.
         """
-        if not node_ids:
-            return {}
-        statement = select(SessionNodeORM.id, SessionNodeORM.index).where(
-            SessionNodeORM.session_id == session_id,
-            SessionNodeORM.id.in_(node_ids),
+        statement = select(
+            select(SessionNodeORM.id)
+            .where(
+                SessionNodeORM.id == node_id,
+                SessionNodeORM.session_id == session_id,
+            )
+            .exists()
         )
-        rows = (await self._session.execute(statement)).all()
-        return {node_id: index for node_id, index in rows}
+        return bool(await self._session.scalar(statement))
 
     async def _latest_match(
-        self, statement: Select[tuple[SessionNodeORM]]
+        self, statement: Select[SessionNodeORM]
     ) -> SessionNode | None:
         """Run a cache-key search statement and return its newest match.
 
@@ -194,40 +261,56 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             statement: Filtered select, ordering and limit not yet applied.
 
         Returns:
-            Highest-id matching node, or ``None`` on a miss.
+            Last matching node in position order, or ``None`` on a miss.
         """
-        statement = statement.order_by(SessionNodeORM.id.desc()).limit(1)
+        # Reverse of the ascending position order, where a node without a
+        # start time sorts last, so the nulls lead the descending scan.
+        statement = (
+            statement.options(
+                *(defer(column) for column in TOOL_LOOKUP_DEFERRED_COLUMNS)
+            )
+            .order_by(
+                SessionNodeORM.started_at.desc().nulls_first(),
+                SessionNodeORM.id.desc(),
+            )
+            .limit(1)
+        )
         row = (await self._session.scalars(statement)).one_or_none()
-        return row.to_domain(include_payloads=True) if row is not None else None
+        exclude = {column.key for column in TOOL_LOOKUP_DEFERRED_COLUMNS}
+        return row.to_domain(exclude=exclude) if row is not None else None
 
     async def find_latest_by_cache_key_in_session(
         self, session_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:
-        """Find the newest node with a cache key within one session.
+        """Find the newest completed node with a cache key within one session.
 
         Args:
             session_id: Id of the session to search.
             cache_key: Tool call cache key to match.
 
         Returns:
-            Highest-id matching node, or ``None`` on a miss.
+            Last matching node in position order, or ``None`` on a miss.
         """
         return await self._latest_match(
             select(SessionNodeORM).where(
                 SessionNodeORM.session_id == session_id,
                 SessionNodeORM.cache_key == cache_key,
+                SessionNodeORM.status == NodeStatus.COMPLETED.value,
             )
         )
 
     async def find_nth_by_cache_key_in_session(
         self, session_id: uuid.UUID, cache_key: str, occurrence: int
     ) -> SessionNode | None:
-        """Find the nth node with a cache key within one session, in index order.
+        """Find the nth finished node of a session with a cache key, in position order.
+
+        Only completed and failed tool calls are candidates, so the
+        occurrence offset counts finished calls only.
 
         Args:
             session_id: Id of the session to search.
             cache_key: Tool call cache key to match.
-            occurrence: Zero-based match position in index order.
+            occurrence: Zero-based match position in position order.
 
         Returns:
             Matching node at the position, or ``None`` on a miss.
@@ -237,18 +320,23 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             .where(
                 SessionNodeORM.session_id == session_id,
                 SessionNodeORM.cache_key == cache_key,
+                SessionNodeORM.status.in_(FINISHED_NODE_STATUSES),
             )
-            .order_by(SessionNodeORM.index)
+            .options(*(defer(column) for column in TOOL_LOOKUP_DEFERRED_COLUMNS))
+            .order_by(
+                SessionNodeORM.started_at.asc().nulls_last(), SessionNodeORM.id.asc()
+            )
             .offset(occurrence)
             .limit(1)
         )
         row = (await self._session.scalars(statement)).one_or_none()
-        return row.to_domain(include_payloads=True) if row is not None else None
+        exclude = {column.key for column in TOOL_LOOKUP_DEFERRED_COLUMNS}
+        return row.to_domain(exclude=exclude) if row is not None else None
 
     async def find_latest_by_cache_key_in_agent(
         self, agent_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:
-        """Find the newest node with a cache key across an agent's recorded history.
+        """Find the newest completed node with a cache key in an agent's history.
 
         Only sessions with a recorded or imported origin are searched, so a
         replay's own result session is never a match.
@@ -258,7 +346,7 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             cache_key: Tool call cache key to match.
 
         Returns:
-            Highest-id matching node, or ``None`` on a miss.
+            Last matching node in position order, or ``None`` on a miss.
         """
         return await self._latest_match(
             select(SessionNodeORM)
@@ -267,20 +355,21 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
                 SessionORM.agent_id == agent_id,
                 SessionORM.origin.in_(RECORDED_HISTORY_ORIGINS),
                 SessionNodeORM.cache_key == cache_key,
+                SessionNodeORM.status == NodeStatus.COMPLETED.value,
             )
         )
 
     async def find_latest_by_cache_key_in_cohort_version(
         self, cohort_version_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:
-        """Find the newest node with a cache key across a cohort version's sessions.
+        """Find the newest completed node with a cache key in a cohort version.
 
         Args:
             cohort_version_id: Id of the cohort version to search.
             cache_key: Tool call cache key to match.
 
         Returns:
-            Highest-id matching node, or ``None`` on a miss.
+            Last matching node in position order, or ``None`` on a miss.
         """
         return await self._latest_match(
             select(SessionNodeORM)
@@ -291,5 +380,6 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             .where(
                 CohortVersionSessionORM.cohort_version_id == cohort_version_id,
                 SessionNodeORM.cache_key == cache_key,
+                SessionNodeORM.status == NodeStatus.COMPLETED.value,
             )
         )

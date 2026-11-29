@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,14 +25,13 @@ from kitaru.api_models.v1.evaluator import (
 )
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.job import JobResponse, JobStatus
-from kitaru.api_models.v1.plugin import ScriptPluginSource
+from kitaru.api_models.v1.plugin import EvaluatorConfig, ScriptPluginSource
 from kitaru.api_models.v1.replay import (
     ReplayCreateRequest,
     ReplayResponse,
     ReplayStatus,
 )
 from kitaru.api_models.v1.replay_config import (
-    EvaluatorConfig,
     HistoryConfig,
     HistoryScope,
     PassthroughConfig,
@@ -40,7 +39,11 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicy,
     ToolPolicyOnMiss,
 )
-from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
+from kitaru.api_models.v1.session import (
+    SessionListParams,
+    SessionOrigin,
+    SessionStatus,
+)
 from kitaru.api_models.v1.session_node import (
     NodeType,
     SessionNodeListParams,
@@ -117,7 +120,7 @@ def _assert_recorded_shape(nodes: list[SessionNodeResponse]) -> None:
     roots = [
         node
         for node in nodes
-        if node.node_type is NodeType.SPAN and node.parent_index is None
+        if node.node_type is NodeType.SPAN and node.parent_external_id is None
     ]
     llm_nodes = [node for node in nodes if node.node_type is NodeType.LLM_CALL]
     tool_names = {
@@ -129,7 +132,7 @@ def _assert_recorded_shape(nodes: list[SessionNodeResponse]) -> None:
 
 
 @contextmanager
-def _worker_environment(api_url: str, api_key: str) -> Iterator[None]:
+def _worker_environment(api_url: str, api_key: str) -> Generator[None]:
     names = ("KITARU_API_URL", "KITARU_API_KEY")
     original = {name: os.environ.get(name) for name in names}
     os.environ["KITARU_API_URL"] = api_url
@@ -178,9 +181,16 @@ async def _run_job(
 
 async def _result_session_id(client: KitaruAPIClient, job: JobResponse) -> str:
     tasks = await client.jobs.list_tasks(job.id)
-    result_ids = [
-        str(task.result_session_id) for task in tasks.items if task.result_session_id
-    ]
+    sessions = await client.sessions.list(
+        SessionListParams(
+            filter=FilterCondition(
+                field="task_id",
+                op=FilterOp.IN,
+                value=[str(task.id) for task in tasks.items],
+            )
+        )
+    )
+    result_ids = [str(session.id) for session in sessions.items]
     if len(result_ids) != 1:
         raise RuntimeError(
             f"Kitaru job {job.id} produced {len(result_ids)} result sessions"
@@ -309,6 +319,7 @@ async def run_demo(
             )
         )
 
+    assert replay.job_id is not None
     await _run_job(
         replay.job_id,
         api_url=api_url,

@@ -1,0 +1,185 @@
+---
+name: Fuzz nightly
+on:
+  schedule:
+    - cron: 0 3 * * *
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    # Stateless properties use the 2000-example nightly profile. Database-backed
+    # state machines use bounded recipe defaults; the limit only catches a wedged run.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: importers
+            sync-command: uv sync --project plugins --frozen --all-packages
+            recipe: fuzz-importers
+          - name: evaluators
+            sync-command: uv sync --project plugins --frozen --all-packages
+            recipe: fuzz-evaluators
+          - name: api-models
+            sync-command: uv sync --frozen --extra server
+            recipe: fuzz-api-models
+          - name: mcp-boundary
+            sync-command: uv sync --frozen --extra server --extra cli --extra mcp
+            recipe: fuzz-mcp-boundary
+            pytest-addopts: -n 4
+          - name: mcp-redaction
+            sync-command: uv sync --frozen --extra server --extra cli --extra mcp
+            recipe: fuzz-mcp-redaction
+            pytest-addopts: -n 4
+          - name: adapters
+            sync-command: uv sync --project plugins --frozen --all-packages
+            recipe: fuzz-adapters
+          - name: filters
+            sync-command: uv sync --frozen --extra server
+            recipe: fuzz-filters
+          - name: filters-pg
+            sync-command: uv sync --frozen --extra server
+            recipe: fuzz-filters-pg
+            needs-db: true
+          - name: api
+            sync-command: uv sync --frozen --extra server --group fuzz
+            recipe: fuzz-api
+            needs-db: true
+          - name: api-sequences
+            sync-command: uv sync --frozen --extra server --group fuzz
+            recipe: fuzz-api-sequences
+            needs-db: true
+          - name: task-lifecycle
+            sync-command: uv sync --frozen --extra server --group fuzz
+            recipe: fuzz-task-lifecycle
+            needs-db: true
+    name: fuzz (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: '3.12'
+      - name: Sync dependencies
+        timeout-minutes: 10
+        env:
+          SYNC_COMMAND: ${{ matrix.sync-command }}
+        run: $SYNC_COMMAND
+      # Database-backed fuzz runs use the PostgreSQL service expected on port
+      # 5433. Compose owns that port mapping.
+      - name: Start PostgreSQL
+        if: matrix.needs-db
+        run: |-
+          docker compose up -d db
+          for _ in $(seq 1 60); do
+            if docker compose exec -T db pg_isready -U postgres; then exit 0; fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready" >&2
+          exit 1
+      - name: Restore Hypothesis database
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .hypothesis/
+          key: hypothesis-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt
+            }}
+          restore-keys: hypothesis-${{ matrix.name }}-
+      - name: Run fuzz recipe
+        id: fuzz
+        timeout-minutes: 115
+        env:
+          HYPOTHESIS_PROFILE: nightly
+          KITARU_FUZZ_RANDOM: '1'
+          PYTHONUNBUFFERED: '1'
+          # Serial MCP runs exceed the process limit on the 4-vCPU runner.
+          PYTEST_ADDOPTS: ${{ matrix.pytest-addopts }}
+          RECIPE: ${{ matrix.recipe }}
+        shell: bash
+        run: |-
+          set -o pipefail
+          set +e
+          timeout --signal=TERM --kill-after=60s 110m uvx --from rust-just just "$RECIPE" 2>&1 | tee fuzz.log
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          status="${statuses[0]}"
+          if [ "$status" -eq 0 ]; then
+            status="${statuses[1]}"
+          fi
+          case "$status" in
+            0) outcome=passed ;;
+            124|137) outcome=timed_out ;;
+            *) outcome=failed ;;
+          esac
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          printf '### %s\n\nResult: **%s** (exit %s). Process limit: 110 minutes, with a 60-second termination grace period.\n' \
+            "$RECIPE" "$outcome" "$status" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Save Hypothesis database
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .hypothesis/
+          key: hypothesis-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt
+            }}
+      - name: Upload fuzz diagnostics
+        if: always() && (failure() || cancelled())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: hypothesis-examples-${{ matrix.name }}
+          path: |-
+            fuzz.log
+            .hypothesis/examples
+          include-hidden-files: true
+          if-no-files-found: warn
+  report:
+    name: Report scheduled fuzz failures
+    needs: fuzz
+    if: always() && github.event_name == 'schedule' && (needs.fuzz.result == 'failure'
+      || needs.fuzz.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open issues for failed or incomplete jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |-
+          run_url="${REPO_URL}/actions/runs/${RUN_ID}"
+          jobs=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs" --paginate \
+            --jq '.jobs[] | select(.name | startswith("fuzz (")) | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | [.name, .conclusion] | @tsv')
+          while IFS=$'\t' read -r job_name conclusion; do
+            if [ -z "$job_name" ]; then continue; fi
+            surface="${job_name#fuzz (}"
+            surface="${surface%)}"
+            expected_title="Nightly fuzz run failed (${surface})"
+            issue_titles=$(gh issue list --repo "$GH_REPO" --label fuzz-nightly --state open \
+              --search "in:title ${surface}" --limit 100 --json title --jq '.[].title')
+            existing=0
+            while IFS= read -r issue_title; do
+              if [ "$issue_title" = "$expected_title" ]; then
+                existing=1
+                break
+              fi
+            done <<< "$issue_titles"
+            if [ "$existing" = "1" ]; then continue; fi
+            case "$conclusion" in
+              cancelled) result="cancelled/incomplete (job timeout or intentional cancellation)" ;;
+              timed_out) result="timed out" ;;
+              *) result="failed (see the step summary for process timeouts)" ;;
+            esac
+            printf '%s\n' "Run: ${run_url}" '' "Job result: ${result}." '' \
+              "Inspect the job summary and the hypothesis-examples-${surface} artifact for fuzz.log and any saved examples. A timeout may produce no examples." '' \
+              "To replay saved examples, extract the artifact into the repository root so that .hypothesis/examples is restored, then rerun \`just fuzz-${surface}\`." > issue-body.md
+            gh issue create --repo "$GH_REPO" --label fuzz-nightly \
+              --title "$expected_title" --body-file issue-body.md
+          done <<< "$jobs"

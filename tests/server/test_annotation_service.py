@@ -18,15 +18,6 @@ from typing import Any
 
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAnnotationRepository,
-    FakeInvestigationRepository,
-    FakeSessionNodeRepository,
-    FakeSessionRepository,
-    create_agent,
-    create_session,
-)
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.annotation import AnnotationSelector
 from kitaru.api_models.v1.filter import FilterOp
@@ -52,8 +43,17 @@ from kitaru.server.domain.investigation import (
     InvestigationSessionNotFound,
 )
 from kitaru.server.domain.session import SessionNotFound
-from kitaru.server.domain.session_node import SessionNode
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAnnotationRepository,
+    FakeInvestigationRepository,
+    FakeSessionNodeRepository,
+    FakeSessionRepository,
+    build_session_node,
+    create_agent,
+    create_session,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 QUESTION_KEY = "cause"
@@ -247,9 +247,9 @@ async def test_create_manual_annotation_valid_selector_node(
     session_id: uuid.UUID,
 ) -> None:
     """Accept a selector naming a node that belongs to the session."""
-    node = SessionNode(
-        session_id=session_id,
-        index=0,
+    node = build_session_node(
+        session_id,
+        "call-0",
         node_type=NodeType.LLM_CALL,
         name="call",
         status=NodeStatus.COMPLETED,

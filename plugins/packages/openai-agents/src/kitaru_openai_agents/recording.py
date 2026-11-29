@@ -17,11 +17,13 @@ import asyncio
 import contextlib
 import inspect
 import json
+import math
 import os
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from itertools import islice
 from typing import Any, Generic, TypeVar
 
@@ -31,6 +33,12 @@ from agents import (
     HandoffOutputItem,
     MessageOutputItem,
     ModelResponse,
+    MultiProvider,
+    OpenAIChatCompletionsModel,
+    OpenAIProvider,
+    OpenAIResponsesModel,
+    ReasoningItem,
+    RunConfig,
     RunContextWrapper,
     RunErrorDetails,
     RunHooks,
@@ -40,10 +48,13 @@ from agents import (
     ToolCallOutputItem,
     TResponseInputItem,
 )
+from agents.models import get_default_model
 from openai.types.responses import (
+    ResponseFunctionToolCall,
     ResponseOutputMessage,
     ResponseOutputRefusal,
     ResponseOutputText,
+    ResponseReasoningItem,
 )
 
 from kitaru.api_models.v1.replay import ReplayResponse
@@ -64,17 +75,28 @@ from kitaru.api_models.v1.session_node import (
 from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.client import KitaruAPIClient
 
-from .inputs import normalize_openai_input
+from .inputs import (
+    contains_capture_marker,
+    normalize_openai_input,
+    parse_tool_arguments,
+)
+from .pricing import estimate_cost
 
 TContext = TypeVar("TContext")
 SessionObserver = Callable[[SessionResponse], Awaitable[None] | None]
 
 FRAMEWORK = "openai-agents"
 ADAPTER_VERSION = "0.19"
+ROOT_EXTERNAL_ID = "root"
 MAX_STRING_BYTES = 16 * 1024
 MAX_DEPTH = 8
 MAX_COLLECTION_ITEMS = 100
 FINALIZATION_TIMEOUT_SECONDS = 2.0
+
+
+def _mint_external_id() -> str:
+    """Return a synthetic external id for a node with no provider identity."""
+    return str(uuid.uuid4())
 
 
 class KitaruRecordingError(RuntimeError):
@@ -150,11 +172,48 @@ async def resolve_run_input(
     )
 
 
+@dataclass(frozen=True)
+class _ModelIdentity:
+    requested_model: str | None = None
+    model: str | None = None
+    provider: str | None = None
+
+
+def _resolve_model_identity(
+    agent: Agent[Any], run_config: RunConfig | None
+) -> _ModelIdentity:
+    """Name the model one call uses, following the Agents SDK resolution order.
+
+    The SDK drops the served model name from its model responses, so the
+    configured name is the most specific name available.
+    """
+    configured = run_config.model if run_config is not None else None
+    if configured is None:
+        configured = agent.model
+    if isinstance(configured, OpenAIResponsesModel | OpenAIChatCompletionsModel):
+        name = str(configured.model)
+        return _ModelIdentity(requested_model=name, model=name, provider="openai")
+    if configured is None:
+        configured = get_default_model()
+    if not isinstance(configured, str):
+        return _ModelIdentity()
+    model_provider = run_config.model_provider if run_config is not None else None
+    # Only the stock providers are known to route these names to OpenAI; a
+    # prefixed or custom-routed name may reach any backend. A missing run
+    # config means the SDK's default MultiProvider.
+    stock = model_provider is None or isinstance(model_provider, MultiProvider)
+    name = configured.removeprefix("openai/") if stock else configured
+    if isinstance(model_provider, OpenAIProvider) or (stock and "/" not in name):
+        return _ModelIdentity(requested_model=configured, model=name, provider="openai")
+    return _ModelIdentity(requested_model=configured)
+
+
 @dataclass
 class _ModelObservation:
     started_at: datetime
     system_prompt: str | None
     input_items: list[TResponseInputItem]
+    identity: _ModelIdentity
     ended_at: datetime | None = None
 
 
@@ -168,7 +227,6 @@ class RunRecorder:
     session: SessionResponse | None = None
     started_at: datetime | None = None
     root_inputs: Any = None
-    next_index: int = 1
     buffer: list[SessionNodeCreateRequest] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     model_observations: list[_ModelObservation] = field(default_factory=list)
@@ -209,8 +267,8 @@ class RunRecorder:
             SessionNodeBatchRequest(
                 nodes=[
                     SessionNodeCreateRequest(
-                        index=0,
-                        parent_index=None,
+                        external_id=ROOT_EXTERNAL_ID,
+                        parent_external_id=None,
                         node_type=NodeType.SPAN,
                         name="run",
                         status=NodeStatus.IN_PROGRESS,
@@ -229,16 +287,22 @@ class RunRecorder:
         return session
 
     def compose_hooks(
-        self, caller: RunHooks[TContext] | None
+        self, caller: RunHooks[TContext] | None, run_config: RunConfig | None = None
     ) -> "RecordingRunHooks[TContext]":
         """Compose recorder bookkeeping with caller-owned run hooks."""
-        return RecordingRunHooks(self, caller)
+        return RecordingRunHooks(self, caller, run_config)
 
     async def reconcile(self, result: RunResult | RunErrorDetails) -> None:
         """Translate public result objects into stable buffered nodes."""
+        if self.started_at is None:
+            raise RuntimeError("Recorder session was not started")
+        run_started_at = self.started_at
         raw_responses = result.raw_responses[:MAX_COLLECTION_ITEMS]
         new_items = result.new_items[:MAX_COLLECTION_ITEMS]
-        tool_parent_indexes: dict[str, int] = {}
+        tool_parent_external_ids: dict[str, str] = {}
+        # Result items carry no timing, so a node takes the start of the
+        # model call that produced it, or of the run.
+        model_started_at: dict[str, datetime] = {}
         for position, response in enumerate(raw_responses):
             identity = response.response_id or f"model-{position}"
             if ("model", identity) in self._seen:
@@ -249,12 +313,23 @@ class RunRecorder:
                 if position < len(self.model_observations)
                 else None
             )
-            model_index = await self._append_node(
+            model_started_at[identity] = (
+                observation.started_at if observation else run_started_at
+            )
+            model = observation.identity if observation else _ModelIdentity()
+            tokens = _capture_usage(response)
+            cost, cost_attributes = estimate_cost(
+                tokens, model.model, model.provider, model_started_at[identity]
+            )
+            outputs, output_text_selector, reasoning_selectors = (
+                _capture_model_response(response)
+            )
+            await self._append_node(
                 node_type=NodeType.LLM_CALL,
                 name="model",
-                parent_index=0,
-                external_id=response.response_id,
-                started_at=observation.started_at if observation else None,
+                parent_external_id=ROOT_EXTERNAL_ID,
+                external_id=identity,
+                started_at=model_started_at[identity],
                 ended_at=observation.ended_at if observation else None,
                 inputs=(
                     {
@@ -264,13 +339,20 @@ class RunRecorder:
                     if observation
                     else None
                 ),
-                outputs=_capture_model_response(response),
-                tokens=_capture_usage(response),
+                outputs=outputs,
+                output_text_selector=output_text_selector,
+                reasoning_selectors=reasoning_selectors,
+                requested_model=model.requested_model,
+                model=model.model,
+                model_provider=model.provider,
+                tokens=tokens,
+                cost=cost,
+                attributes=cost_attributes,
             )
             for output_item in response.output[:MAX_COLLECTION_ITEMS]:
                 output_id = _raw_id(output_item)
                 if output_id is not None:
-                    tool_parent_indexes[output_id] = model_index
+                    tool_parent_external_ids[output_id] = identity
 
         calls: list[ToolCallItem] = [
             item for item in new_items if isinstance(item, ToolCallItem)
@@ -286,16 +368,19 @@ class RunRecorder:
                 continue
             self._seen.add(("tool", call_id))
             output = outputs.get(call.call_id)
+            tool_inputs, tool_attributes = _capture_tool_input(call)
+            parent_external_id = tool_parent_external_ids.get(call_id, ROOT_EXTERNAL_ID)
             await self._append_node(
                 node_type=NodeType.TOOL_CALL,
                 name=call.tool_name or _raw_type(call.raw_item) or "hosted_tool",
-                parent_index=tool_parent_indexes.get(call_id, 0),
-                external_id=call.call_id or _raw_id(call.raw_item),
-                started_at=None,
+                parent_external_id=parent_external_id,
+                external_id=call.call_id or _raw_id(call.raw_item) or call_id,
+                started_at=model_started_at.get(parent_external_id, run_started_at),
                 ended_at=None,
-                inputs=_capture_tool_input(call),
+                inputs=tool_inputs,
                 outputs=_capture(output.output) if output is not None else None,
                 tool_name=call.tool_name,
+                attributes=tool_attributes,
             )
 
         for position, item in enumerate(new_items):
@@ -309,16 +394,24 @@ class RunRecorder:
             await self._append_node(
                 node_type=NodeType.SUBAGENT_CALL,
                 name="handoff",
-                parent_index=0,
-                external_id=_raw_id(item.raw_item),
-                started_at=None,
+                parent_external_id=ROOT_EXTERNAL_ID,
+                external_id=identity,
+                started_at=run_started_at,
                 ended_at=None,
                 inputs={"source_agent": item.source_agent.name},
                 outputs={"target_agent": target_name},
                 subagent_id=target_name,
             )
 
-        known = (MessageOutputItem, ToolCallItem, ToolCallOutputItem, HandoffOutputItem)
+        # Reasoning belongs to the model call that produced it and is stored in
+        # that call's outputs, not as a separate step.
+        known = (
+            MessageOutputItem,
+            ReasoningItem,
+            ToolCallItem,
+            ToolCallOutputItem,
+            HandoffOutputItem,
+        )
         for position, item in enumerate(new_items):
             if isinstance(item, known):
                 continue
@@ -329,9 +422,9 @@ class RunRecorder:
             await self._append_node(
                 node_type=NodeType.SPAN,
                 name="unsupported_openai_item",
-                parent_index=0,
-                external_id=None,
-                started_at=None,
+                parent_external_id=ROOT_EXTERNAL_ID,
+                external_id=identity,
+                started_at=run_started_at,
                 ended_at=None,
                 inputs=None,
                 outputs=None,
@@ -344,9 +437,9 @@ class RunRecorder:
             await self._append_node(
                 node_type=NodeType.SPAN,
                 name="openai_capture_truncated",
-                parent_index=0,
+                parent_external_id=ROOT_EXTERNAL_ID,
                 external_id=None,
-                started_at=None,
+                started_at=run_started_at,
                 ended_at=None,
                 inputs=None,
                 outputs=None,
@@ -369,8 +462,8 @@ class RunRecorder:
             SessionNodeBatchRequest(
                 nodes=[
                     SessionNodeCreateRequest(
-                        index=0,
-                        parent_index=None,
+                        external_id=ROOT_EXTERNAL_ID,
+                        parent_external_id=None,
                         node_type=NodeType.SPAN,
                         name="run",
                         status=NodeStatus.COMPLETED,
@@ -405,8 +498,8 @@ class RunRecorder:
                 SessionNodeBatchRequest(
                     nodes=[
                         SessionNodeCreateRequest(
-                            index=0,
-                            parent_index=None,
+                            external_id=ROOT_EXTERNAL_ID,
+                            parent_external_id=None,
                             node_type=NodeType.SPAN,
                             name="run",
                             status=NodeStatus.FAILED,
@@ -472,25 +565,28 @@ class RunRecorder:
         *,
         node_type: NodeType,
         name: str,
-        parent_index: int,
+        parent_external_id: str,
         external_id: str | None,
-        started_at: datetime | None,
+        started_at: datetime,
         ended_at: datetime | None,
         inputs: Any,
         outputs: Any,
+        output_text_selector: str | None = None,
+        reasoning_selectors: list[str] | None = None,
+        requested_model: str | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
         tokens: TokenUsage | None = None,
+        cost: Decimal | None = None,
         tool_name: str | None = None,
         subagent_id: str | None = None,
         attributes: Any = None,
-    ) -> int:
+    ) -> None:
         async with self.lock:
-            index = self.next_index
-            self.next_index += 1
             self.buffer.append(
                 SessionNodeCreateRequest(
-                    index=index,
-                    parent_index=parent_index,
-                    external_id=external_id,
+                    external_id=external_id or _mint_external_id(),
+                    parent_external_id=parent_external_id,
                     node_type=node_type,
                     name=name,
                     status=NodeStatus.COMPLETED,
@@ -498,23 +594,32 @@ class RunRecorder:
                     ended_at=ended_at,
                     inputs=inputs,
                     outputs=outputs,
+                    output_text_selector=output_text_selector,
+                    reasoning_selectors=reasoning_selectors or [],
+                    requested_model=requested_model,
+                    model=model,
+                    model_provider=model_provider,
                     tokens=tokens,
+                    cost=cost,
                     tool_name=tool_name,
                     subagent_id=subagent_id,
                     attributes=attributes or {},
                 )
             )
-        return index
 
 
 class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
     """Record narrow hook timing and forward caller hooks exactly once."""
 
     def __init__(
-        self, recorder: RunRecorder, caller: RunHooks[TContext] | None
+        self,
+        recorder: RunRecorder,
+        caller: RunHooks[TContext] | None,
+        run_config: RunConfig | None = None,
     ) -> None:
         self._recorder = recorder
         self._caller = caller
+        self._run_config = run_config
 
     async def on_agent_start(
         self, context: AgentHookContext[TContext], agent: Agent[TContext]
@@ -553,6 +658,7 @@ class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
                     started_at=datetime.now(UTC),
                     system_prompt=system_prompt,
                     input_items=input_items,
+                    identity=_resolve_model_identity(agent, self._run_config),
                 )
             )
         if self._caller is not None:
@@ -636,6 +742,8 @@ def _consume_task_exception(task: asyncio.Task[None]) -> None:
 
 
 def _capture(value: Any, *, depth: int = 0) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"_kitaru_unsupported_type": "non_finite_float"}
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, str):
@@ -706,20 +814,58 @@ def _capture_error(error: BaseException) -> str:
     return captured["value"]
 
 
-def _capture_model_response(response: ModelResponse) -> Any:
+def _get_text_pointer(pointer: str, captured: Any) -> str:
+    """Point at a captured string, inside its truncation wrapper when it has one."""
+    return f"{pointer}/value" if isinstance(captured, dict) else pointer
+
+
+def _capture_model_response(
+    response: ModelResponse,
+) -> tuple[Any, str | None, list[str]]:
+    """Capture model output items and pointers to their reply and reasoning text.
+
+    One pointer selects one string, so a response whose reply is spread over
+    several text or refusal parts gets no reply pointer rather than a pointer
+    to only part of it.
+    """
     output: list[Any] = []
+    text_selectors: list[str] = []
+    reasoning_selectors: list[str] = []
     for item in response.output[:MAX_COLLECTION_ITEMS]:
+        if isinstance(item, ResponseReasoningItem):
+            # Encrypted reasoning is opaque to readers and can be large.
+            summary = [_capture(part.text) for part in item.summary]
+            content = [_capture(part.text) for part in item.content or []]
+            index = len(output)
+            reasoning_selectors.extend(
+                _get_text_pointer(f"/{index}/{key}/{position}", text)
+                for key, texts in (("summary", summary), ("content", content))
+                for position, text in enumerate(texts)
+            )
+            output.append(
+                {
+                    "id": item.id,
+                    "type": "reasoning",
+                    "summary": summary,
+                    "content": content,
+                }
+            )
+            continue
         if not isinstance(item, ResponseOutputMessage):
             output.append({"type": _raw_type(item) or type(item).__name__})
             continue
         content: list[Any] = []
         for part in item.content[:MAX_COLLECTION_ITEMS]:
             if isinstance(part, ResponseOutputText):
-                content.append({"type": "output_text", "text": _capture(part.text)})
+                key, text = "text", _capture(part.text)
             elif isinstance(part, ResponseOutputRefusal):
-                content.append({"type": "refusal", "refusal": _capture(part.refusal)})
+                key, text = "refusal", _capture(part.refusal)
             else:
                 content.append({"type": type(part).__name__})
+                continue
+            pointer = f"/{len(output)}/content/{len(content)}/{key}"
+            text_selectors.append(_get_text_pointer(pointer, text))
+            content.append({"type": part.type, key: text})
         output.append(
             {
                 "id": item.id,
@@ -747,7 +893,8 @@ def _capture_model_response(response: ModelResponse) -> Any:
                 }
             }
         )
-    return output
+    text_selector = text_selectors[0] if len(text_selectors) == 1 else None
+    return output, text_selector, reasoning_selectors
 
 
 def _capture_usage(response: ModelResponse) -> TokenUsage:
@@ -756,20 +903,45 @@ def _capture_usage(response: ModelResponse) -> TokenUsage:
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached_input_tokens=usage.input_tokens_details.cached_tokens,
+        # OpenAI Python before 2.45 has no `cache_write_tokens` attribute, so a
+        # dump reads the count wherever the installed version keeps it.
+        cache_write_input_tokens=usage.input_tokens_details.model_dump().get(
+            "cache_write_tokens"
+        ),
         reasoning_tokens=usage.output_tokens_details.reasoning_tokens,
     )
 
 
-def _capture_tool_input(item: ToolCallItem) -> Any:
+def _capture_tool_input(item: ToolCallItem) -> tuple[Any, dict[str, str]]:
     raw = item.raw_item
+    if isinstance(raw, ResponseFunctionToolCall):
+        try:
+            arguments = parse_tool_arguments(raw.arguments)
+        except RecursionError:
+            return None, {"kitaru.tool_arguments": "capture_loss"}
+        except (ValueError, TypeError):
+            return None, {"kitaru.tool_arguments": "invalid_json"}
+        try:
+            captured = _capture(arguments)
+        except UnicodeEncodeError:
+            return None, {"kitaru.tool_arguments": "capture_loss"}
+        if contains_capture_marker(captured):
+            return None, {"kitaru.tool_arguments": "capture_loss"}
+        return captured, {}
     if isinstance(raw, dict):
-        return {
-            key: _capture(raw[key])
-            for key in ("arguments", "action", "query")
-            if key in raw
-        }
+        return (
+            {
+                key: _capture(raw[key])
+                for key in ("arguments", "action", "query")
+                if key in raw
+            },
+            {},
+        )
     arguments = getattr(raw, "arguments", None)
-    return {"arguments": _capture(arguments)} if arguments is not None else None
+    return (
+        ({"arguments": _capture(arguments)} if arguments is not None else None),
+        {},
+    )
 
 
 def _raw_id(value: Any) -> str | None:

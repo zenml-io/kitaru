@@ -82,6 +82,8 @@ export type ReplaySpec = ReplayResponse;
 export type ServerInfoResponse = components["schemas"]["ServerInfoResponse"];
 export type SessionCreateRequest =
   components["schemas"]["SessionCreateRequest"];
+export type SessionDetailResponse =
+  components["schemas"]["SessionDetailResponse"];
 export type SessionNodeBatchRequest =
   components["schemas"]["SessionNodeBatchRequest"];
 export type SessionNodeResponse = components["schemas"]["SessionNodeResponse"];
@@ -126,8 +128,15 @@ export interface InvestigationSessionListParams {
   size?: number;
 }
 
-export interface SessionNodeListParams {
+export interface SessionListParams {
   cursor?: string | null;
   size?: number;
+  sort?: string;
+  filter?: Filter | null;
+  includePayloads?: boolean;
+}
+
+export interface SessionNodeListParams extends ListParams {
+  sort?: "position:asc";
   includePayloads?: boolean;
 }

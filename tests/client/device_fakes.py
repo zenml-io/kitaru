@@ -23,12 +23,13 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from conftest import FakeAccountRepository, FakeApiKeyRepository, FakePasswordHasher
 from conftest import local_settings as base_local_settings
+from conftest import stub_auth_session
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     get_auth_service,
+    get_auth_session,
     get_device_service,
 )
 from kitaru.server.api.app import create_app
@@ -43,6 +44,11 @@ from kitaru.server.filtering import (
     FilterExpression,
     NotExpression,
     OrExpression,
+)
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeApiKeyRepository,
+    FakePasswordHasher,
 )
 
 
@@ -286,5 +292,6 @@ def build_device_auth_app(
         device_service=device_service,
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     app.dependency_overrides[get_device_service] = lambda: device_service
     return app

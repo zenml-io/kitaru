@@ -3,7 +3,11 @@ import { ToolPolicyError, ToolPolicyMissError } from "../errors.js";
 import { recorderError, toRecorderJson } from "../json.js";
 import type { JsonValue, ToolLookupRequest, ToolPolicy } from "../types.js";
 import { isRecord } from "../validation.js";
-import { recordedToolPayloadJson } from "./recorded-json.js";
+import {
+  boundedRecorderConversion,
+  type RecordedConversion,
+  type RecordingLimits,
+} from "./recorded-json.js";
 import type { AdapterRunState } from "./run-state.js";
 
 type ToolLedgerEntry = NonNullable<ReturnType<AdapterRunState["getToolCall"]>>;
@@ -23,6 +27,9 @@ export interface ToolCallInput {
   // The untouched arguments supplied by the framework. Static policies match
   // these instead of the bounded/redacted ledger value.
   originalInputs?: unknown;
+  // Convert a served result for the ledger. Defaults to the recorder's
+  // conversion, whose item ceiling a larger recording budget can exceed.
+  recordOutput?: (value: unknown) => JsonValue;
   toolName: string;
 }
 
@@ -205,7 +212,9 @@ export async function decideToolCall(
       if (matchingCase) {
         entry.mocked = true;
         entry.outcome = "completed";
-        entry.output = toRecorderJson(matchingCase.result);
+        entry.output = (input.recordOutput ?? toRecorderJson)(
+          matchingCase.result,
+        );
         entry.policy = "static";
         return { output: matchingCase.result, type: "mocked_result" };
       }
@@ -249,25 +258,35 @@ export async function decideToolCall(
       request.occurrence = occurrence;
     }
     const lookup = await state.client.lookupToolResult(state.replayId, request);
-    // Any hit consumes its recorded occurrence, even one the ambiguity guard
-    // below rejects, matching the Python adapters; a miss keeps the counter
-    // still so a later identical call can retry the same recorded position.
-    if (lookup.found && occurrence !== undefined) {
+    if (lookup.match == null) {
+      if (occurrence !== undefined && lookup.rejected_candidate === true) {
+        state.advanceHistoryOccurrence(cacheKey, occurrence);
+      }
+      return policyMiss(entry, "history", policy.on_miss);
+    }
+    // Any recorded match consumes its occurrence before its outcome is
+    // applied. A miss keeps the counter still so a later identical call can
+    // retry the same recorded position.
+    if (occurrence !== undefined) {
       state.advanceHistoryOccurrence(cacheKey, occurrence);
     }
-    if (lookup.found && lookup.result === null) {
+    entry.mocked = true;
+    if (lookup.match.status === "completed") {
+      entry.outcome = "completed";
+      entry.output = (input.recordOutput ?? toRecorderJson)(
+        lookup.match.result,
+      );
+      return { output: lookup.match.result, type: "mocked_result" };
+    }
+    if (lookup.match.status === "failed") {
       throw new ToolPolicyError(
-        `History lookup for tool '${input.toolName}' cannot distinguish a ` +
-          "failed recording from a null result; refusing to execute or mock it",
+        lookup.match.error ?? `Recorded tool call '${input.toolName}' failed`,
       );
     }
-    if (lookup.found) {
-      entry.mocked = true;
-      entry.outcome = "completed";
-      entry.output = toRecorderJson(lookup.result);
-      return { output: lookup.result, type: "mocked_result" };
-    }
-    return policyMiss(entry, "history", policy.on_miss);
+    throw new ToolPolicyError(
+      `History lookup for tool '${input.toolName}' returned unexpected status ` +
+        `'${lookup.match.status}'`,
+    );
   } catch (error) {
     if (entry.outcome !== "failed") {
       stateFailure(entry, error);
@@ -292,6 +311,12 @@ export function completeToolCall(
   state: AdapterRunState,
   callId: string,
   output: unknown,
+  limits?: RecordingLimits,
+  convertPayload: (
+    value: unknown,
+    path: string,
+    limits?: RecordingLimits,
+  ) => RecordedConversion = boundedRecorderConversion,
 ): void {
   const entry = requiredEntry(state, callId);
   if (entry.mocked) {
@@ -300,10 +325,13 @@ export function completeToolCall(
   // A passthrough tool during a replay has already fired its side effect by
   // the time its result is recorded, so an oversized or circular result is
   // bounded rather than thrown: crashing here would strand a sent email.
-  entry.output = recordedToolPayloadJson(
+  const conversion = convertPayload(
     output,
     `tool '${entry.toolName}' output`,
+    limits,
   );
+  entry.output = conversion.value;
+  entry.outputLossy = conversion.lossy;
   entry.outcome = "completed";
 }
 

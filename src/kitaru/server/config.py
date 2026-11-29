@@ -18,8 +18,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from kitaru.server.blob_storage_settings import BlobStorageSettings
+from kitaru.server.ephemeral_worker_settings import EphemeralWorkerSettings
 
 
 class DatabaseSSLMode(StrEnum):
@@ -48,6 +51,7 @@ class Settings(BaseSettings):
         env_prefix="KITARU_SERVER_",
         env_file=".env",
         env_file_encoding="utf-8",
+        env_nested_delimiter="__",
         extra="ignore",
     )
 
@@ -55,7 +59,10 @@ class Settings(BaseSettings):
     SKIP_DB_MIGRATION: bool = False
 
     WORKER_LIVENESS_TIMEOUT_SECONDS: int = 60
-    MAX_BLOB_SIZE_BYTES: int = 100 * 1024 * 1024
+    MAX_BLOB_SIZE_BYTES: int = Field(default=100 * 1024 * 1024, ge=0)
+    BLOB_STORAGE: BlobStorageSettings = BlobStorageSettings()
+    EPHEMERAL_WORKER: EphemeralWorkerSettings = EphemeralWorkerSettings()
+    PAYLOAD_OFFLOAD_THRESHOLD_BYTES: int = 20 * 1024
 
     LIST_QUERY_TIMEOUT_SECONDS: int = 10
 
@@ -63,11 +70,14 @@ class Settings(BaseSettings):
     TASK_RETRY_LIMIT: int = 3
     TASK_SWEEP_BATCH_LIMIT: int = 100
     TASK_SWEEP_INTERVAL_SECONDS: int = 15
+    JOB_PENDING_TIMEOUT_SECONDS: int = 3600
     IDEMPOTENCY_KEY_RETENTION_SECONDS: int = 900
     EVALUATOR_TASK_TIMEOUT_SECONDS: int = 300
-    IMPORTER_TASK_TIMEOUT_SECONDS: int = 600
+    IMPORTER_TASK_TIMEOUT_SECONDS: int = 1200
+    ANALYZER_TASK_TIMEOUT_SECONDS: int = 900
     MAX_TASK_RESULT_BYTES: int = 1024 * 1024
-    EVALUATION_PAIR_LIMIT: int = 100
+    EVALUATION_PAIR_LIMIT: int = Field(default=100, ge=1)
+    ANALYSIS_SESSION_LIMIT: int = 1000
 
     DB_HOST: str | None = None
     DB_PORT: int = 5432
@@ -75,6 +85,8 @@ class Settings(BaseSettings):
     DB_PWD: str = "password"
     DB_NAME: str = "kitaru"
     DATABASE_URL: str | None = None
+    DB_READ_HOST: str | None = None
+    READ_DATABASE_URL: str | None = None
     DB_SSL_MODE: DatabaseSSLMode = DatabaseSSLMode.DISABLE
     DB_SSL_CA: str | None = None
     DB_SSL_CERT: str | None = None

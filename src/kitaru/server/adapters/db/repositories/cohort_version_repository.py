@@ -27,12 +27,13 @@ from kitaru.server.adapters.db.filtering import (
 from kitaru.server.adapters.db.orm.cohort import CohortORM
 from kitaru.server.adapters.db.orm.cohort_version import CohortVersionORM
 from kitaru.server.adapters.db.orm.cohort_version_session import (
+    COHORT_VERSION_SESSION_SESSION_ID_FOREIGN_KEY,
     CohortVersionSessionORM,
 )
 from kitaru.server.adapters.db.orm.experiment_run import (
     EXPERIMENT_RUN_COHORT_VERSION_ID_FOREIGN_KEY,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.cohort import CohortVersionFilter
 from kitaru.server.domain.base import NotFoundError
@@ -43,6 +44,7 @@ from kitaru.server.domain.cohort_version import (
     CohortVersionInUse,
     CohortVersionNotFound,
 )
+from kitaru.server.domain.session import SessionNotFound
 
 COHORT_VERSION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": CohortVersionORM.id,
@@ -79,6 +81,7 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
 
         Raises:
             CohortNotFound: No cohort has the version's cohort id.
+            SessionNotFound: No session has one of the member session ids.
 
         Returns:
             Stored cohort version with its assigned version number and
@@ -102,7 +105,11 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
                     cohort_version_id=row.id, session_id=session_id, index=index
                 )
             )
-        await self._flush()
+        # The service validates the sessions before this insert, so a session
+        # foreign key violation means one was deleted concurrently.
+        await self._flush(
+            {COHORT_VERSION_SESSION_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound()}
+        )
         return row.to_domain()
 
     async def get(
@@ -142,7 +149,7 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
             .where(CohortVersionORM.id == cohort_version_id)
         )
         result = await self._session.execute(statement)
-        row = result.first()
+        row = result.one_or_none()
         if row is None:
             raise CohortVersionIdNotFound(cohort_version_id)
         return row[0]
@@ -169,6 +176,24 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
             raise CohortVersionNotFound(cohort_id, version)
         return row.to_domain()
 
+    async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
+        """Find the highest-numbered surviving version of a cohort.
+
+        Args:
+            cohort_id: Id of the cohort.
+
+        Returns:
+            Highest-numbered stored version, or None when none remain.
+        """
+        statement = (
+            select(CohortVersionORM)
+            .where(CohortVersionORM.cohort_id == cohort_id)
+            .order_by(CohortVersionORM.version.desc())
+            .limit(1)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        return row.to_domain() if row is not None else None
+
     async def query(
         self, version_filter: CohortVersionFilter
     ) -> tuple[list[CohortVersion], str | None]:
@@ -190,7 +215,10 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, version_filter, id_column=CohortVersionORM.id
+            self._session,
+            statement,
+            version_filter,
+            IdOrder(CohortVersionORM.id, version_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 

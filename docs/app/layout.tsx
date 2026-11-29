@@ -1,11 +1,17 @@
 import type { Metadata } from "next";
-import { DM_Sans } from "next/font/google";
+import { JetBrains_Mono, Rethink_Sans } from "next/font/google";
 import { Provider } from "@/components/provider";
 import "./global.css";
 
-const dmSans = DM_Sans({
+const rethinkSans = Rethink_Sans({
   subsets: ["latin"],
-  variable: "--font-dm-sans",
+  variable: "--font-rethink-sans",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-jetbrains-mono",
   display: "swap",
 });
 
@@ -33,7 +39,7 @@ export default function Layout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={dmSans.variable}
+      className={`${rethinkSans.variable} ${jetbrainsMono.variable}`}
       suppressHydrationWarning
     >
       <head>
@@ -42,12 +48,14 @@ export default function Layout({ children }: LayoutProps<"/">) {
           src="https://plausible.io/js/pa-ndWEQcsUsU-PbMUClN4jg.js"
         />
         <script
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: static Plausible bootstrap, no user-controlled input
           dangerouslySetInnerHTML={{
             __html:
               "window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)};plausible.init=plausible.init||function(i){plausible.o=i||{}};plausible.init()",
           }}
         />
         <script
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: static reb2b loader, no user-controlled input
           dangerouslySetInnerHTML={{
             __html:
               '!function(key){if(window.reb2b)return;window.reb2b={loaded:true};var s=document.createElement("script");s.async=true;s.src="https://b2bjsstore.s3.us-west-2.amazonaws.com/b/"+key+"/"+key+".js.gz";document.getElementsByTagName("script")[0].parentNode.insertBefore(s,document.getElementsByTagName("script")[0])}("Z6PVLHP07Q6R")',
@@ -55,6 +63,7 @@ export default function Layout({ children }: LayoutProps<"/">) {
         />
       </head>
       <body className="flex flex-col min-h-screen">
+        {/* biome-ignore lint/performance/noImgElement: 1px tracking pixel; image optimization does not apply */}
         <img
           referrerPolicy="no-referrer-when-downgrade"
           src="https://static.scarf.sh/a.png?x-pxid=ce7012ba-8b28-4529-8614-c7bafaf20f72"

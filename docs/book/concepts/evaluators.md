@@ -9,6 +9,8 @@ Replay tells you what a change _did_; evaluators tell you whether it _helped_. A
 
 Because evaluators run against recorded sessions, they evaluate baselines, replays, and imported traces identically. The same evaluator you run over today's production traffic runs over the fork you're thinking about shipping.
 
+An evaluator that calls a model or another external service can declare its provider and a connection schema, the environment variables its SDK reads, so a [connection](../guides/provider-connections.md) supplies the credentials at run time.
+
 ## The evaluator contract
 
 An evaluator is a callable (a single Python file or an installable package) that receives the full session and returns results:
@@ -21,7 +23,8 @@ from kitaru.task.evaluator import EvaluationResult, SessionView
 
 def evaluate(session: SessionView, **params) -> EvaluationResult:
     refund_calls = [
-        node for node in session.nodes
+        node
+        for node in session.nodes
         if node.node_type == "tool_call" and node.tool_name == "refund_payment"
     ]
     return EvaluationResult(
@@ -34,7 +37,7 @@ def evaluate(session: SessionView, **params) -> EvaluationResult:
 
 `SessionView` gives you the session and all its nodes with payloads. Return one `EvaluationResult` or a list; each becomes one stored evaluation row. `params` are per-run knobs you pass when you attach the evaluator to a replay or experiment.
 
-Scaffold, exercise, and register it with the CLI:
+Scaffold, check that it loads, and register it with the CLI:
 
 ```bash
 kitaru evaluator scaffold refund-check          # writes refund_check_evaluator.py
@@ -42,6 +45,8 @@ kitaru evaluator test refund_check_evaluator.py --entrypoint evaluate
 kitaru evaluator register refund-check \
   --script refund_check_evaluator.py --entrypoint evaluate
 ```
+
+`kitaru evaluator test` only verifies that the script imports cleanly and matches the callable signature (`invoked: false`); it does not call `evaluate`. After registering, run `kitaru session evaluate <session-id> --evaluator refund-check@1 --wait` on a real session to test your evaluation logic end to end.
 
 Evaluators are versioned like agents: registering again with `kitaru evaluator version register` creates version 2, and every stored evaluation remembers exactly which evaluator version wrote it. An LLM judge follows the same contract by calling a model inside `evaluate`. The walkthrough is in [Write an evaluator](../guides/write-an-evaluator.md).
 
@@ -68,18 +73,21 @@ There is no separate labeling system. A human verdict is an evaluation written d
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.session import SessionEvaluationsRequest
 
-await client.sessions.merge_evaluations(
+await client.sessions.create_evaluations(
     session_id,
     SessionEvaluationsRequest(
         evaluations=[
-            EvaluationResult(name="human_quality", score=True,
-                             explanation="Correct refund, good tone"),
+            EvaluationResult(
+                name="human_quality",
+                score=True,
+                explanation="Correct refund, good tone",
+            ),
         ]
     ),
 )
 ```
 
-Manual evaluations upsert by name: re-sending `human_quality` overwrites the earlier verdict. Rows written by evaluator runs carry their evaluator version and task; manual rows carry neither, which is how you tell them apart. Comparing your evaluator's column against the human column on the same sessions is how you calibrate the evaluator before you let it gate anything. The human column usually comes out of [the interview](investigations.md): your coding assistant authors the investigation, and your answers land as annotations to calibrate against.
+Manual evaluation names are unique per session: sending `human_quality` again fails rather than overwriting the earlier verdict. Rows written by evaluator runs carry the evaluator version that produced them, forever, even after that evaluator is deleted; manual rows carry none, which is how you tell them apart. Comparing your evaluator's column against the human column on the same sessions is how you calibrate the evaluator before you let it gate anything. The human column usually comes out of [the interview](investigations.md): your coding assistant authors the investigation, and your answers land as annotations to calibrate against.
 
 ## Running evaluators in batch
 
@@ -95,7 +103,7 @@ Exactly one selection is required: explicit session IDs (arguments or `--session
 
 ```python
 from kitaru.api_models.v1.evaluation import EvaluationBatchCreateRequest
-from kitaru.api_models.v1.replay_config import EvaluatorConfig
+from kitaru.api_models.v1.plugin import EvaluatorConfig
 
 job = await client.evaluations.create(
     EvaluationBatchCreateRequest(

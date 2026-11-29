@@ -14,43 +14,69 @@
 """Job use cases and the job-and-task composition the command endpoints run."""
 
 import uuid
+from datetime import datetime
 
+from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind
+from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.task import TaskOnFailure
-from kitaru.server.application.interfaces.agent_repository import AgentRepository
 from kitaru.server.application.interfaces.agent_version_repository import (
     AgentVersionRepository,
 )
-from kitaru.server.application.interfaces.blob_repository import BlobRepository
+from kitaru.server.application.interfaces.connection_repository import (
+    ConnectionRepository,
+)
 from kitaru.server.application.interfaces.job_repository import JobRepository
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.job import (
+    AnalysisCreate,
     EvaluationBatchCreate,
-    ImportCreate,
     JobFilter,
     SessionRunCreate,
 )
+from kitaru.server.application.models.session import SessionFilter
 from kitaru.server.application.models.task import TaskFilter, TaskPolicy
 from kitaru.server.application.services.agent_version_resolution import (
-    resolve_agent_id,
     resolve_runnable_agent_version,
 )
+from kitaru.server.application.services.analyzer_resolution import validate_analyzers
 from kitaru.server.application.services.evaluator_resolution import validate_evaluators
-from kitaru.server.application.services.plugin_resolution import (
-    resolve_plugin,
-    resolve_plugin_version,
-)
+from kitaru.server.application.services.import_pipeline import build_analysis_task
+from kitaru.server.application.services.plugin_resolution import get_plugin_task_labels
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.base import ValidationError
-from kitaru.server.domain.job import Job, JobAlreadySettled
-from kitaru.server.domain.plugin import PluginKind
-from kitaru.server.domain.task import AgentTask, EvaluationTask, ImportTask, Task
+from kitaru.server.domain.job import Job, JobAlreadySettled, JobNotSettled
+from kitaru.server.domain.session import Session
+from kitaru.server.domain.task import (
+    RESERVED_LABEL_PREFIX,
+    AgentTask,
+    EvaluationTask,
+    Task,
+)
+from kitaru.server.filtering import (
+    AndExpression,
+    FilterCondition,
+)
 
-AGENT_VERSION_LABEL = "agent_version"
+AGENT_VERSION_LABEL = f"{RESERVED_LABEL_PREFIX}agent_version"
+LEGACY_AGENT_VERSION_LABEL = "agent_version"
 SESSION_NAME_ENV = "KITARU_SESSION_NAME"
+
+
+def get_agent_task_labels(agent_version_id: uuid.UUID) -> dict[str, str]:
+    """Build the labels stamped on a task running an agent version.
+
+    Args:
+        agent_version_id: Id of the agent version.
+
+    Returns:
+        Labels.
+    """
+    value = str(agent_version_id)
+    return {AGENT_VERSION_LABEL: value, LEGACY_AGENT_VERSION_LABEL: value}
 
 
 async def add_tasks(
@@ -112,10 +138,9 @@ class JobService:
         repository: JobRepository,
         task_repository: TaskRepository,
         session_repository: SessionRepository,
-        agent_repository: AgentRepository,
         agent_version_repository: AgentVersionRepository,
         plugin_repository: PluginRepository,
-        blob_repository: BlobRepository,
+        connection_repository: ConnectionRepository,
         transitions: TaskTransitions,
         policy: TaskPolicy,
     ) -> None:
@@ -125,20 +150,19 @@ class JobService:
             repository: Job repository.
             task_repository: Task repository.
             session_repository: Session repository.
-            agent_repository: Agent repository.
             agent_version_repository: Agent version repository.
-            plugin_repository: Plugin repository.
-            blob_repository: Blob repository.
+            plugin_repository: Plugin repository, for evaluator resolution.
+            connection_repository: Connection repository, for evaluator
+                resolution.
             transitions: Task transition dispatch.
             policy: Task execution policy.
         """
         self._repository = repository
         self._tasks = task_repository
         self._sessions = session_repository
-        self._agents = agent_repository
         self._agent_versions = agent_version_repository
         self._plugins = plugin_repository
-        self._blobs = blob_repository
+        self._connections = connection_repository
         self._transitions = transitions
         self._policy = policy
 
@@ -218,8 +242,42 @@ class JobService:
             raise JobAlreadySettled(job_id)
         return await self._transitions.cancel_job(job_id)
 
+    async def list_expired_pending_job_ids(self, cutoff: datetime) -> list[uuid.UUID]:
+        """Read the ids of pending jobs created before a cutoff.
+
+        Takes no lock.
+
+        Args:
+            cutoff: Bound the job's creation must be older than.
+
+        Returns:
+            Ids of the expired pending jobs in ascending order.
+        """
+        return await self._repository.list_expired_pending_ids(
+            cutoff, self._policy.sweep_batch_limit
+        )
+
+    async def expire_pending_job(
+        self, job_id: uuid.UUID, cutoff: datetime, error: str, now: datetime
+    ) -> None:
+        """Cancel one pending job's tasks and settle it if still unclaimed.
+
+        Locks the job's live task rows, then its job row. A job a worker
+        claimed, or one created after the cutoff, is left alone.
+
+        Args:
+            job_id: Id of the candidate job.
+            cutoff: Bound the job's creation must be older than.
+            error: Error the job settles with.
+            now: Current time.
+
+        Raises:
+            DBAPIError: Another transaction holds one of the task rows.
+        """
+        await self._transitions.expire_pending_job(job_id, cutoff, error, now)
+
     async def delete_job(self, job_id: uuid.UUID, actor: AuthContext) -> None:
-        """Delete a job, cascading its tasks.
+        """Delete a settled job, cascading its tasks.
 
         Args:
             job_id: Id of the job.
@@ -227,8 +285,12 @@ class JobService:
 
         Raises:
             JobNotFound: No job has this id.
+            JobNotSettled: The job has not reached a terminal status.
         """
         _ = actor
+        job = await self._repository.get(job_id)
+        if not job.settled:
+            raise JobNotSettled(job_id)
         await self._repository.delete(job_id)
 
     async def create_job(self, kind: JobKind, actor: AuthContext) -> Job:
@@ -284,57 +346,8 @@ class JobService:
                 job_id=job.id,
                 agent_version_id=agent_version.id,
                 inputs=command.inputs,
-                labels={AGENT_VERSION_LABEL: str(agent_version.id)},
+                labels=get_agent_task_labels(agent_version.id),
                 env=env,
-            )
-        )
-        return job
-
-    async def create_import(self, command: ImportCreate, actor: AuthContext) -> Job:
-        """Create a job running one importer task on a payload blob.
-
-        An omitted importer version resolves to the importer's latest. An
-        agent version is stamped on every session the import creates, and
-        the sessions carry none when the command names none.
-
-        Args:
-            command: Fields for the import.
-            actor: Caller context.
-
-        Raises:
-            PluginNotFound: No importer has this name.
-            PluginVersionNotFound: The importer has no version with this
-                number.
-            BlobNotFound: No blob has the payload id.
-            AgentNotFound: No agent has this id.
-            AgentVersionNotFound: No agent version has this id.
-            AgentVersionAgentMismatch: The agent version belongs to another
-                agent.
-
-        Returns:
-            Created job.
-        """
-        plugin = await resolve_plugin(
-            command.importer, PluginKind.IMPORTER, self._plugins
-        )
-        plugin_version = await resolve_plugin_version(
-            plugin, command.version, self._plugins
-        )
-        payload = await self._blobs.get_metadata(command.payload_blob_id)
-        agent = await self._agents.get(command.agent_id)
-        if command.agent_version_id is not None:
-            await resolve_agent_id(
-                command.agent_version_id, agent.id, self._agent_versions
-            )
-        job = await self.create_job(JobKind.IMPORT, actor)
-        await self.add_task(
-            ImportTask(
-                job_id=job.id,
-                plugin_version_id=plugin_version.id,
-                payload_blob_id=payload.id,
-                agent_id=agent.id,
-                agent_version_id=command.agent_version_id,
-                params=command.params,
             )
         )
         return job
@@ -352,8 +365,10 @@ class JobService:
             actor: Caller context.
 
         Raises:
-            ValidationError: The pair count exceeds the cap, or an input
-                session does not exist.
+            ValidationError: The pair count exceeds the cap, an input
+                session does not exist, the input sessions do not all belong
+                to one agent, or a config is scoped to another agent.
+            SessionNotEvaluatable: An input session is in progress.
             PluginNotFound: A config names an unknown evaluator.
             PluginVersionNotFound: A config names an unknown version.
 
@@ -366,23 +381,140 @@ class JobService:
                 f"Evaluation request holds {pairs} pairs, the cap is "
                 f"{self._policy.evaluation_pair_limit}"
             )
-        evaluators = await validate_evaluators(command.evaluators, self._plugins, actor)
-        stored = await self._sessions.get_many(command.input_session_ids)
+        stored = await self._sessions.get_many(
+            command.input_session_ids, include_payloads=False
+        )
         for session_id in command.input_session_ids:
-            if session_id not in stored:
+            session = stored.get(session_id)
+            if session is None:
                 raise ValidationError(f"Session {session_id} was not found")
+            session.check_evaluate()
+        agent_ids = {session.agent_id for session in stored.values()}
+        if len(agent_ids) > 1:
+            raise ValidationError("Input sessions must belong to a single agent")
+        evaluators = await validate_evaluators(
+            command.evaluators,
+            self._plugins,
+            self._connections,
+            next(iter(agent_ids)),
+            actor,
+        )
         job = await self.create_job(JobKind.EVALUATION, actor)
         # The job was just created in this call and cannot have settled yet, so
-        # each pair skips add_task's redundant per-iteration settled check.
-        for session_id in command.input_session_ids:
-            for evaluator in evaluators:
-                await self._tasks.create(
-                    EvaluationTask(
-                        job_id=job.id,
-                        plugin_version_id=evaluator.evaluator_version_id,
-                        input_session_id=session_id,
-                        params=evaluator.params,
-                        on_failure=TaskOnFailure.CONTINUE,
-                    )
-                )
+        # the pair tasks skip add_task's redundant settled check.
+        tasks: list[Task] = [
+            EvaluationTask(
+                job_id=job.id,
+                plugin_version_id=evaluator.evaluator_version_id,
+                input_session_id=session_id,
+                connection_id=evaluator.connection_id,
+                labels=get_plugin_task_labels(
+                    evaluator.evaluator,
+                    evaluator.provider,
+                    evaluator.requires_credentials,
+                ),
+                params=evaluator.params,
+                on_failure=TaskOnFailure.CONTINUE,
+            )
+            for session_id in command.input_session_ids
+            for evaluator in evaluators
+        ]
+        await self._tasks.create_many(tasks)
         return job
+
+    async def create_analyses(self, command: AnalysisCreate, actor: AuthContext) -> Job:
+        """Create a job running every analyzer over one agent's selected sessions.
+
+        The selection is resolved once, here, into a session group every task
+        reads, so a job that waits in the queue still reads the sessions that
+        matched when it was created. Sessions still in progress are left out.
+
+        Args:
+            command: Agent, session filter, and analyzers to run.
+            actor: Caller context.
+
+        Raises:
+            ValidationError: No finished session of the agent matches the
+                filter, more sessions match than the cap allows, or two
+                analyzer configs resolve to the same plugin version.
+            PluginNotFound: An analyzer config names an unknown plugin.
+            PluginVersionNotFound: An analyzer config names an unknown
+                version.
+            ConnectionNotFound: An analyzer config names an unknown
+                connection.
+
+        Returns:
+            Created job.
+        """
+        analyzers = await validate_analyzers(
+            command.analyzers, self._plugins, self._connections, actor
+        )
+        expression = AndExpression(
+            operands=(
+                FilterCondition(
+                    field="agent_id", op=FilterOp.EQ, value=command.agent_id
+                ),
+                FilterCondition(
+                    field="status", op=FilterOp.NE, value=SessionStatus.IN_PROGRESS
+                ),
+                *(() if command.filter is None else (command.filter,)),
+            )
+        )
+        sessions = await self._get_capped_sessions(
+            expression, self._policy.analysis_session_limit
+        )
+        if not sessions:
+            raise ValidationError(
+                f"No finished session of agent {command.agent_id} matches the filter"
+            )
+        job = await self.create_job(JobKind.ANALYSIS, actor)
+        session_group_id = await self._sessions.create_group(
+            job.id, [session.id for session in sessions]
+        )
+        # The job was just created in this call and cannot have settled yet, so
+        # the tasks skip add_tasks' settled check.
+        tasks: list[Task] = [
+            await build_analysis_task(
+                analyzer,
+                job.id,
+                len(sessions),
+                agent_id=command.agent_id,
+                import_id=None,
+                session_group_id=session_group_id,
+            )
+            for analyzer in analyzers
+        ]
+        await self._tasks.create_many(tasks)
+        if all(task.terminal for task in tasks):
+            return await self._transitions.advance_job(job.id)
+        return job
+
+    async def _get_capped_sessions(
+        self, expression: AndExpression, limit: int
+    ) -> list[Session]:
+        """List the sessions matching a filter, refusing more than a cap.
+
+        Args:
+            expression: Session filter expression.
+            limit: Most sessions the caller may select.
+
+        Raises:
+            ValidationError: More sessions match than the cap allows.
+
+        Returns:
+            Matching sessions, without payloads.
+        """
+        sessions: list[Session] = []
+        cursor: str | None = None
+        while True:
+            page, cursor = await self._sessions.query(
+                SessionFilter(expression=expression, cursor=cursor, size=1000),
+                include_payloads=False,
+            )
+            sessions.extend(page)
+            if len(sessions) > limit:
+                raise ValidationError(
+                    f"The filter matches more than {limit} sessions, the cap is {limit}"
+                )
+            if not page or cursor is None:
+                return sessions

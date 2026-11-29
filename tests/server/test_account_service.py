@@ -18,7 +18,6 @@ from typing import Any
 
 import pytest
 
-from conftest import FakeAccountRepository, FakePasswordHasher
 from kitaru.analytics.events import FINISHED_ONBOARDING_SURVEY_KEY, AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
@@ -35,6 +34,7 @@ from kitaru.server.domain.account import (
 from kitaru.server.domain.base import ForbiddenError
 from kitaru.server.domain.keys import hash_secret
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import FakeAccountRepository, FakePasswordHasher
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True))
 NON_ADMIN_ACTOR = AuthContext(
@@ -716,6 +716,24 @@ async def test_ensure_account_promotes_existing_non_admin(
     assert account.is_admin is True
 
 
+async def test_ensure_account_reactivates_a_deactivated_account(
+    service_and_repository: tuple[AccountService, FakeAccountRepository],
+) -> None:
+    """Reactivate an existing deactivated account of the same name."""
+    service, repository = service_and_repository
+    await repository.create(
+        Account(
+            name="admin",
+            is_admin=True,
+            active=False,
+            activation_token_hash="hashed-token",
+        )
+    )
+    account = await service.ensure_account("admin", "secret")
+    assert account.active is True
+    assert account.activation_token_hash is None
+
+
 async def test_ensure_account_identifies_the_account() -> None:
     """Identify the ensured account with the bootstrap origin."""
     analytics = _RecordingAnalytics()
@@ -741,8 +759,8 @@ async def test_ensure_account_identifies_the_account() -> None:
     ]
 
 
-async def test_ensure_account_identifies_an_existing_account() -> None:
-    """Identify the default account again when it already exists."""
+async def test_ensure_account_does_not_identify_an_existing_account() -> None:
+    """Leave the default account unidentified when it already exists."""
     analytics = _RecordingAnalytics()
     repository = FakeAccountRepository()
     await repository.create(Account(name="admin", is_admin=True))
@@ -753,12 +771,9 @@ async def test_ensure_account_identifies_an_existing_account() -> None:
         analytics=analytics,
     )
 
-    account = await service.ensure_account("admin", "secret")
+    await service.ensure_account("admin", "secret")
 
-    assert len(analytics.identified) == 1
-    user_id, traits = analytics.identified[0]
-    assert user_id == account.id
-    assert traits["account_origin"] == "bootstrap"
+    assert analytics.identified == []
     assert analytics.tracked == []
 
 

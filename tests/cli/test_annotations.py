@@ -28,7 +28,7 @@ from kitaru.api_models.v1.annotation import (
     InvestigationAnswerCreateRequest,
     ManualAnnotationCreateRequest,
 )
-from kitaru.cli import annotations
+from kitaru.cli import annotations, invocation_context
 from kitaru.cli import app as app_module
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
@@ -62,6 +62,7 @@ class StubAnnotationClient:
         self.create_calls: list[
             ManualAnnotationCreateRequest | InvestigationAnswerCreateRequest
         ] = []
+        self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[AnnotationListParams] = []
         self.get_calls: list[uuid.UUID] = []
         self.update_calls: list[tuple[uuid.UUID, AnnotationUpdateRequest]] = []
@@ -75,8 +76,10 @@ class StubAnnotationClient:
         async def create(
             self,
             request: ManualAnnotationCreateRequest | InvestigationAnswerCreateRequest,
+            idempotency_key: str | None = None,
         ) -> StubModel:
             self.owner.create_calls.append(request)
+            self.owner.create_idempotency_keys.append(idempotency_key)
             return self.owner.annotation
 
         async def list(self, params: AnnotationListParams) -> Any:
@@ -255,7 +258,7 @@ def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubAnnotationClient:
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 

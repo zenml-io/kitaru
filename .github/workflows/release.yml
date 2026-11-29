@@ -21,6 +21,7 @@ jobs:
     outputs:
       bundle-version: ${{ steps.metadata.outputs.bundle-version }}
       is-prerelease: ${{ steps.metadata.outputs.is-prerelease }}
+      maintenance-branch: ${{ steps.metadata.outputs.maintenance-branch }}
       package-tag: ${{ steps.metadata.outputs.package-tag }}
       version: ${{ steps.metadata.outputs.version }}
     steps:
@@ -28,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
           enable-cache: false
@@ -47,6 +48,7 @@ jobs:
           fi
           unit=$(uv run --no-project --with packaging==26.2 python scripts/release_units.py resolve --tag "$package_tag" --format json)
           distribution=$(jq -r '.unit.distribution' <<<"$unit")
+          maintenance_branch=$(jq -r '.unit.maintenance_branch' <<<"$unit")
           version=$(jq -r '.unit.version' <<<"$unit")
           if [ "$distribution" != kitaru ]; then
             echo "::error::Plugin releases belong in release-plugins.yml."
@@ -65,24 +67,33 @@ jobs:
           {
             printf 'BUNDLE_VERSION=%s\n' "$bundle_version"
             printf 'IS_PRERELEASE=%s\n' "$is_prerelease"
+            printf 'MAINTENANCE_BRANCH=%s\n' "$maintenance_branch"
             printf 'PACKAGE_TAG=%s\n' "$package_tag"
             printf 'VERSION=%s\n' "$version"
           } >> "$GITHUB_ENV"
           {
             printf 'bundle-version=%s\n' "$bundle_version"
             printf 'is-prerelease=%s\n' "$is_prerelease"
+            printf 'maintenance-branch=%s\n' "$maintenance_branch"
             printf 'package-tag=%s\n' "$package_tag"
             printf 'version=%s\n' "$version"
           } >> "$GITHUB_OUTPUT"
       - name: Validate release source
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch origin develop
           release_sha=$(git rev-parse HEAD)
-          if ! git merge-base --is-ancestor "$release_sha" origin/main; then
-            echo "::error::$PACKAGE_TAG points to $release_sha, which is not on main."
-            exit 1
+          if git merge-base --is-ancestor "$release_sha" origin/develop; then
+            exit 0
           fi
+          if git ls-remote --exit-code --heads origin "$MAINTENANCE_BRANCH" >/dev/null; then
+            git fetch origin "refs/heads/$MAINTENANCE_BRANCH:refs/remotes/origin/$MAINTENANCE_BRANCH"
+            if git merge-base --is-ancestor "$release_sha" "origin/$MAINTENANCE_BRANCH"; then
+              exit 0
+            fi
+          fi
+          echo "::error::$PACKAGE_TAG points to $release_sha, which is on neither develop nor $MAINTENANCE_BRANCH."
+          exit 1
       - name: Resolve exact frontend artifact
         run: |
           set -euo pipefail
@@ -96,6 +107,12 @@ jobs:
         env:
           KITARU_UI_RELEASE_TOKEN: ${{ secrets.KITARU_UI_RELEASE_TOKEN }}
         run: bash scripts/download-ui.sh
+      - name: Compress the sample data
+        run: |
+          sample_data=src/kitaru/server/application/services/sample_data.json
+          gzip -9 -n -c "$sample_data" > "$sample_data.gz"
+      - name: Verify bundled MCP docs index
+        run: uv run --no-project python scripts/build_mcp_docs_index.py --check
       - name: Build Kitaru Python distribution
         run: |
           uv build --out-dir package-dist
@@ -119,7 +136,7 @@ jobs:
           mkdir evidence
           sha256sum -- package-dist/*.whl package-dist/*.tar.gz > evidence/SHA256SUMS
           cat evidence/SHA256SUMS
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-distribution
           path: |
@@ -136,15 +153,28 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: python-distribution
           path: .
       - name: Publish distribution to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           packages-dir: package-dist
           skip-existing: true
+  installer-smoke:
+    # After the package is on PyPI, fetch the installer the way users do
+    # (https://kitaru.ai/install, served from main by the docs worker) and
+    # prove it installs the version just published. This alerts (fails the
+    # workflow) but does not gate the rest of the release: a runner or PyPI
+    # propagation flake must not leave a half-published release.
+    needs: [build, publish-python]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/installer.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
+      source: url
   publish-deployables:
     needs: [build, publish-python]
     runs-on: ubuntu-latest
@@ -161,32 +191,41 @@ jobs:
         env:
           KITARU_VERSION: ${{ needs.build.outputs.version }}
         run: curl -fsS "https://pypi.org/pypi/kitaru/$KITARU_VERSION/json" >/dev/null
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c  # v4.2.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003  # v4.4.0
       - name: Build and test client image
         env:
           KITARU_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          docker build --load -f docker/release-client.Dockerfile \
-            --target client --build-arg KITARU_VERSION="$KITARU_VERSION" \
-            -t kitaru-bundle-client:test .
-          docker run --rm kitaru-bundle-client:test python -c "import kitaru"
+          for platform in linux/amd64 linux/arm64; do
+            docker buildx build --load --platform "$platform" -f docker/release-client.Dockerfile \
+              --target client --build-arg KITARU_VERSION="$KITARU_VERSION" \
+              -t kitaru-bundle-client:test .
+            docker run --rm --platform "$platform" kitaru-bundle-client:test python -c "import kitaru"
+          done
       - name: Build and test server image
         env:
           KITARU_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          docker build --load -f docker/release-server.Dockerfile \
-            --target server --build-arg KITARU_VERSION="$KITARU_VERSION" \
-            -t kitaru-bundle-server:test .
-          docker run --rm kitaru-bundle-server:test python -c "import kitaru"
+          for platform in linux/amd64 linux/arm64; do
+            docker buildx build --load --platform "$platform" -f docker/release-server.Dockerfile \
+              --target server --build-arg KITARU_VERSION="$KITARU_VERSION" \
+              -t kitaru-bundle-server:test .
+            docker run --rm --platform "$platform" kitaru-bundle-server:test python -c "import kitaru"
+          done
       - name: Build and test worker image
         env:
           KITARU_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          docker build --load -f docker/release-worker.Dockerfile \
-            --target worker --build-arg KITARU_VERSION="$KITARU_VERSION" \
-            -t kitaru-bundle-worker:test .
-          docker run --rm kitaru-bundle-worker:test python -c "import kitaru"
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310  # v5.0.1
+          for platform in linux/amd64 linux/arm64; do
+            docker buildx build --load --platform "$platform" -f docker/release-worker.Dockerfile \
+              --target worker --build-arg KITARU_VERSION="$KITARU_VERSION" \
+              -t kitaru-bundle-worker:test .
+            docker run --rm --platform "$platform" kitaru-bundle-worker:test python -c "import kitaru"
+          done
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
         with:
           version: v3.9.2
       - name: Build Helm chart
@@ -196,34 +235,37 @@ jobs:
           sed -i "s/^version: .*/version: \"$BUNDLE_VERSION\"/" helm/Chart.yaml
           helm lint ./helm
           helm package ./helm --destination bundle-dist
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Publish client image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: docker/release-client.Dockerfile
           target: client
+          platforms: linux/amd64,linux/arm64
           push: true
           build-args: KITARU_VERSION=${{ needs.build.outputs.version }}
           tags: zenmldocker/kitaru:${{ needs.build.outputs.bundle-version }}
       - name: Publish worker image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: docker/release-worker.Dockerfile
           target: worker
+          platforms: linux/amd64,linux/arm64
           push: true
           build-args: KITARU_VERSION=${{ needs.build.outputs.version }}
           tags: zenmldocker/kitaru-worker:${{ needs.build.outputs.bundle-version }}
       - name: Publish server image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: docker/release-server.Dockerfile
           target: server
+          platforms: linux/amd64,linux/arm64
           push: true
           build-args: KITARU_VERSION=${{ needs.build.outputs.version }}
           tags: zenmldocker/kitaru-server:${{ needs.build.outputs.bundle-version }}
@@ -240,15 +282,15 @@ jobs:
         run: |
           echo "::warning::Managed image publication failed; continuing with the public release artifacts."
           echo "### Managed image publication failed" >> "$GITHUB_STEP_SUMMARY"
-          echo "The private ECR image is unavailable for this release. Public Docker Hub images and the Helm chart continue publishing." >> "$GITHUB_STEP_SUMMARY"
+          echo "The private ECR images are unavailable for this release. Public Docker Hub images and the Helm chart continue publishing." >> "$GITHUB_STEP_SUMMARY"
       - name: Configure AWS credentials for Helm
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c  # v6.2.3
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
         with:
           role-to-assume: arn:aws:iam::715803424590:role/gh-action-role-zenml-helm
           aws-region: us-east-1
       - name: Login to Amazon ECR Public
         id: login-ecr-public
-        uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64  # v2.1.6
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2.1.7
         with:
           mask-password: 'true'
           registry-type: public
@@ -263,8 +305,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c  # v4.2.0
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003  # v4.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -288,7 +330,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: python-distribution
           path: .
@@ -318,3 +360,137 @@ jobs:
             "${latest[@]}" \
             --title "kitaru $VERSION" \
             --generate-notes
+  advance-maintenance-branch:
+    if: >-
+      github.event_name == 'push' &&
+      needs.build.outputs.is-prerelease == 'false'
+    needs: [build, create-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Advance stable maintenance branch
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          MAINTENANCE_BRANCH: ${{ needs.build.outputs.maintenance-branch }}
+        run: |-
+          set -euo pipefail
+          release_sha=$(git rev-parse HEAD)
+          if git ls-remote --exit-code --heads origin "$MAINTENANCE_BRANCH" >/dev/null; then
+            git fetch origin "refs/heads/$MAINTENANCE_BRANCH:refs/remotes/origin/$MAINTENANCE_BRANCH"
+            if git merge-base --is-ancestor "origin/$MAINTENANCE_BRANCH" "$release_sha"; then
+              gh api --method PATCH "repos/$GH_REPO/git/refs/heads/$MAINTENANCE_BRANCH" \
+                -f sha="$release_sha" -F force=false >/dev/null
+            elif git merge-base --is-ancestor "$release_sha" "origin/$MAINTENANCE_BRANCH"; then
+              echo "$MAINTENANCE_BRANCH is already ahead of this release; leaving it unchanged."
+            else
+              echo "::error::$MAINTENANCE_BRANCH cannot advance to $release_sha without diverging."
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/heads/$MAINTENANCE_BRANCH" \
+              -f sha="$release_sha" >/dev/null
+          fi
+  create-development-reset-pr:
+    if: >-
+      github.event_name == 'push' &&
+      needs.build.outputs.is-prerelease == 'false'
+    needs: [build, create-release, advance-maintenance-branch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: '3.12'
+          enable-cache: false
+      - name: Resolve development reset state
+        id: reset
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GIT_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          branch="automation/kitaru-$VERSION-development"
+          if gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" \
+            --state all --json number --jq 'length > 0' | grep -qx true; then
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "action=open" >> "$GITHUB_OUTPUT"
+          else
+            echo "action=create" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare development reset
+        if: steps.reset.outputs.action == 'create'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |-
+          uv run --no-project --with packaging==26.2 \
+            python scripts/release_units.py prepare-core-development-reset \
+            --release-version "$VERSION"
+          uv lock --check
+          uv lock --project plugins --check
+          git diff --check
+      - name: Push development reset branch
+        if: steps.reset.outputs.action == 'create'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GIT_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          branch="automation/kitaru-$VERSION-development"
+          git config user.name "kitaru-release[bot]"
+          git config user.email "kitaru-release[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add pyproject.toml uv.lock plugins/uv.lock openapi/openapi.json
+          git commit -m "Start Kitaru $VERSION development"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+      - name: Open draft development reset PR
+        if: steps.reset.outputs.action != 'skip'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GIT_TOKEN }}
+          RELEASE_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          branch="automation/kitaru-$VERSION-development"
+          # shellcheck disable=SC2016  # Markdown backticks are intentional.
+          printf -v body '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n' "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA"
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base develop \
+            --head "$branch" \
+            --draft \
+            --title "Start Kitaru $VERSION development" \
+            --body "$body"
+  notify-failure:
+    # Any failed job in the release chain, including the non-gating installer
+    # smoke, pings the SRE Discord channel.
+    needs:
+      - build
+      - publish-python
+      - installer-smoke
+      - publish-deployables
+      - promote-latest
+      - create-release
+      - advance-maintenance-branch
+      - create-development-reset-pr
+    if: failure()
+    permissions: {}
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: Release ${{ github.ref_name }}
+    secrets:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_SRE }}

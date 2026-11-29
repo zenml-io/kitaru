@@ -9,7 +9,9 @@ helm/Chart.lock
 # Root TypeScript workspace
 /node_modules/
 /packages/*/node_modules/
+/packages/mastra-compat/*/node_modules/
 /examples/typescript/mastra_support_triage/node_modules/
+/examples/typescript/mastra_adaptive_conversation/node_modules/
 /examples/typescript/vercel_ai_support_triage/node_modules/
 /packages/*/dist/
 /typescript-dist/
@@ -309,3 +311,7 @@ replay-verify-reports/
 
 # OpenAPI baseline build output
 openapi/.build/
+src/kitaru/server/application/services/sample_data.json.gz
+
+# Per-user publish settings, see devtools/publish.env.example
+devtools/publish.env

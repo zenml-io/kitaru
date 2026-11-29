@@ -3,7 +3,6 @@
 
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -15,7 +14,6 @@ from kitaru.exports.plugin import ExporterMetadata, LoadedExporter
 from kitaru.mcp import registry
 from kitaru.mcp.errors import MCPToolError, map_exception
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.common import ToolResult
 from kitaru.mcp.models.exports import ExperimentExportRequest
 from kitaru.mcp.settings import MCPSettings
 from kitaru.mcp.tools import exports
@@ -183,14 +181,11 @@ async def test_export_registry_maps_malformed_receipt_to_internal_error(
         async def execute_export(self, operation: Any) -> object:
             return await operation(ExportOperationStateMachine())
 
-    state = RoutingState()
-    context = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=state))
-    result = await registry._invoke(
-        cast(Any, context),
-        _request(source, root / "bundle"),
-        registry.ExperimentExportResult,
-        exports.handle_experiment_export,
-        export_operation=True,
+    spec = next(
+        spec for spec in registry.TOOL_SPECS if spec.name == "kitaru_experiment_export"
+    )
+    result = await registry.invoke_tool(
+        spec, cast(Any, RoutingState()), _request(source, root / "bundle")
     )
 
     assert result.is_error is True
@@ -226,7 +221,9 @@ async def test_export_maps_missing_plugin_before_local_path_access(
     assert "restart" in raised.value.recovery
 
 
-async def test_export_registry_path_does_not_use_generic_execution() -> None:
+async def test_export_registry_path_does_not_use_generic_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls: list[str] = []
 
     class RoutingState:
@@ -239,23 +236,22 @@ async def test_export_registry_path_does_not_use_generic_execution() -> None:
 
     async def handler(
         _state: Any,
-        _request: object,
+        _request: ExperimentExportRequest,
         *,
         operation: ExportOperationStateMachine,
-    ) -> dict[str, str]:
+    ) -> None:
         assert operation.state.value == "staging"
-        return {"result": "ok"}
+        raise MCPToolError("invalid_configuration", "missing roots")
 
-    context = SimpleNamespace(
-        request_context=SimpleNamespace(lifespan_context=RoutingState())
+    monkeypatch.setattr(registry, "handle_experiment_export", handler)
+    spec = next(
+        spec for spec in registry.TOOL_SPECS if spec.name == "kitaru_experiment_export"
     )
-    result = await registry._invoke(
-        cast(Any, context),
-        object(),
-        ToolResult,
-        cast(Any, handler),
-        export_operation=True,
+    result = await registry.invoke_tool(
+        spec, cast(Any, RoutingState()), _request(tmp_path, tmp_path / "bundle")
     )
 
     assert calls == ["export"]
-    assert result.is_error is False
+    assert result.is_error is True
+    assert result.structured_content is not None
+    assert result.structured_content["error"]["code"] == "invalid_configuration"

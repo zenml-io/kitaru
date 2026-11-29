@@ -18,7 +18,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from kitaru.api_models.v1.base import DiscriminatedRequestModel, JsonValue, RequestModel
+from kitaru.api_models.v1.base import (
+    DiscriminatedRequestModel,
+    JsonValue,
+    RequestModel,
+)
 
 
 class HistoryScope(StrEnum):
@@ -54,19 +58,6 @@ class ReplayOverride(RequestModel):
     prompt: str | None = Field(default=None, description="New prompt.")
     model_params: dict[str, JsonValue] | None = Field(
         default=None, description="New model parameters."
-    )
-
-
-class EvaluatorConfig(RequestModel):
-    """Evaluator config."""
-
-    evaluator: str = Field(description="Evaluator name.")
-    version: int | None = Field(
-        default=None,
-        description="Evaluator version, an omitted value resolves to latest.",
-    )
-    params: dict[str, JsonValue] = Field(
-        default_factory=dict, description="Parameters passed to the evaluator."
     )
 
 

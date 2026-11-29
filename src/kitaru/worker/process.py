@@ -18,11 +18,18 @@ import contextlib
 import logging
 import os
 import re
+import subprocess
 import sys
 import tomllib
 import uuid
+from collections.abc import Collection
+from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from kitaru.worker.platforms import WorkerPlatform, current_platform
 
@@ -60,6 +67,67 @@ _CONTRACT_ENV_VARIABLES = frozenset(
 _PEP723_BLOCK_REGEX = (
     r"^# /// (?P<type>[A-Za-z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$"
 )
+
+
+# Extra an importer package declares for its API import dependencies.
+API_EXTRA = "api"
+
+# Published first-party distributions. Keep this list in sync with the PyPI
+# units in release/release-units.toml; the worker cannot read that source file.
+_FIRST_PARTY_KITARU_PACKAGES = frozenset(
+    {
+        "kitaru-braintrust-importer",
+        "kitaru-claude-agent-sdk",
+        "kitaru-elevenlabs-importer",
+        "kitaru-evaluator",
+        "kitaru-harbor-exporter",
+        "kitaru-jsonl-importer",
+        "kitaru-langfuse-importer",
+        "kitaru-langgraph",
+        "kitaru-langsmith-importer",
+        "kitaru-logfire-importer",
+        "kitaru-mastra-importer",
+        "kitaru-mlflow-importer",
+        "kitaru-openai-agents",
+        "kitaru-phoenix-importer",
+        "kitaru-post-import-insights",
+        "kitaru-pydantic-ai",
+        "kitaru-typesafe-evaluator",
+        "kitaru-verifiers-exporter",
+    }
+)
+
+
+@cache
+def _uv_supports_package_age_exceptions() -> bool:
+    """Check whether uv accepts package-specific exclude-newer overrides."""
+    try:
+        result = subprocess.run(
+            ["uv", "run", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        supported = (
+            result.returncode == 0 and "--exclude-newer-package" in result.stdout
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        supported = False
+    if not supported:
+        logger.warning(
+            "Installed uv does not support --exclude-newer-package; upgrade uv "
+            "to 0.8.4 or newer to resolve newly published Kitaru packages "
+            "under an exclude-newer cutoff"
+        )
+    return supported
+
+
+def _get_package_age_cutoff() -> str:
+    """Return the current UTC time as an RFC 3339 exclude-newer cutoff."""
+    # uv accepts relative durations such as "0 days" only from 0.9.17, while
+    # --exclude-newer-package itself exists from 0.8.4 and accepts timestamps.
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class TaskProcess(NamedTuple):
@@ -263,14 +331,16 @@ def build_process_env(
     extra_env: dict[str, str],
     secret_env: dict[str, str],
     token: str,
+    unset_env: Collection[str] = (),
 ) -> dict[str, str]:
     """Build a task process environment from the inherited and spec layers.
 
-    Layers the inherited environment, the run spec env, the creator-set
-    extras, and the secret env, then clears any inherited contract variable
-    and resets KITARU_API_URL, KITARU_API_TOKEN, and KITARU_TASK_ID from the
-    worker's own state. An inherited KITARU_API_KEY is cleared and never
-    reset, since the task process authenticates with its own task token.
+    Layers the inherited environment without the unset variables, the run
+    spec env, the creator-set extras, and the secret env, then clears any
+    inherited contract variable and resets KITARU_API_URL, KITARU_API_TOKEN,
+    and KITARU_TASK_ID from the worker's own state. An inherited
+    KITARU_API_KEY is cleared and never reset, since the task process
+    authenticates with its own task token.
 
     Args:
         task_id: Id of the task the process runs.
@@ -278,11 +348,12 @@ def build_process_env(
         extra_env: Creator-set environment extras from the spec.
         secret_env: Secrets merged into the process environment.
         token: Bearer token scoped to this task and attempt.
+        unset_env: Inherited variables left out of the process environment.
 
     Returns:
         Process environment ready to launch the task process with.
     """
-    env = dict(os.environ)
+    env = {name: value for name, value in os.environ.items() if name not in unset_env}
     env.update(run_env)
     env.update(extra_env)
     env.update(secret_env)
@@ -325,6 +396,21 @@ def parse_inline_dependencies(path: Path) -> list[str]:
     return list(dependencies)
 
 
+def with_extra(requirement: str, extra: str) -> str:
+    """Return a requirement with an extra added.
+
+    Args:
+        requirement: PEP 508 requirement.
+        extra: Extra to add.
+
+    Returns:
+        Requirement naming the extra.
+    """
+    parsed = Requirement(requirement)
+    parsed.extras.add(extra)
+    return str(parsed)
+
+
 def get_python_run_argv(
     module: str, args: list[str], dependencies: list[str]
 ) -> list[str]:
@@ -352,7 +438,31 @@ def get_python_run_argv(
         sys.executable,
         "--prerelease=allow",
     ]
+    # The worker may run inside a checkout whose exclude-newer cutoff predates
+    # a pinned Kitaru plugin and the core release required by that plugin.
+    allows_fresh_kitaru = False
+    supports_package_age_exceptions: bool | None = None
+    # Read the clock per call so a long-running worker still accepts releases
+    # published after it started.
+    cutoff = _get_package_age_cutoff()
     for dependency in dependencies:
+        requirement = Requirement(dependency)
+        package = canonicalize_name(requirement.name)
+        specifiers = list(requirement.specifier)
+        if (
+            (package == "kitaru" or package in _FIRST_PARTY_KITARU_PACKAGES)
+            and len(specifiers) == 1
+            and specifiers[0].operator == "=="
+            and "*" not in specifiers[0].version
+        ):
+            if supports_package_age_exceptions is None:
+                supports_package_age_exceptions = _uv_supports_package_age_exceptions()
+            if supports_package_age_exceptions:
+                if not allows_fresh_kitaru:
+                    parts.extend(["--exclude-newer-package", f"kitaru={cutoff}"])
+                    allows_fresh_kitaru = True
+                if package != "kitaru":
+                    parts.extend(["--exclude-newer-package", f"{package}={cutoff}"])
         parts.extend(["--with", dependency])
     parts.extend(["python", "-m", module, *args])
     return parts

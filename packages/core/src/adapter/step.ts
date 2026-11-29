@@ -1,7 +1,9 @@
 import { toRecorderJson } from "../json.js";
 import type { JsonValue, SessionNodeCreateRequest } from "../types.js";
+import { isRecord } from "../validation.js";
 import { providerFamily } from "./provider.js";
 import type { AdapterRunState } from "./run-state.js";
+import { ROOT_NODE_EXTERNAL_ID } from "./run-state.js";
 
 type ToolLedgerEntry = NonNullable<ReturnType<AdapterRunState["getToolCall"]>>;
 
@@ -9,6 +11,7 @@ export interface NormalizedToolResult {
   error?: string;
   failed: boolean;
   output: JsonValue;
+  outputLossy?: boolean;
 }
 
 export interface NormalizedToolCall {
@@ -32,7 +35,9 @@ export interface NormalizedModelStep {
   model?: string;
   modelSettings?: Record<string, JsonValue>;
   outputs: JsonValue;
+  outputTextSelector?: string;
   provider?: string;
+  reasoningSelectors?: string[];
   startedAt?: string;
   tokens?: SessionNodeCreateRequest["tokens"];
   tools: NormalizedToolCall[];
@@ -51,10 +56,13 @@ export interface NormalizedModelStep {
 function toolCallAttributes(
   policyAttributes: Record<string, JsonValue>,
   inputsBounded: boolean,
+  outputsBounded: boolean,
 ): Record<string, JsonValue> {
-  return inputsBounded
-    ? { ...policyAttributes, inputs_bounded: true }
-    : policyAttributes;
+  return {
+    ...policyAttributes,
+    ...(inputsBounded ? { inputs_bounded: true } : {}),
+    ...(outputsBounded ? { outputs_bounded: true } : {}),
+  };
 }
 
 function policyAttributesFromLedger(
@@ -69,7 +77,7 @@ function policyAttributesFromLedger(
 function toolNode(
   state: AdapterRunState,
   call: NormalizedToolCall,
-  parentIndex: number,
+  parentExternalId: string,
   endedAt: string,
 ): SessionNodeCreateRequest {
   const ledgerEntry = state.getToolCall(call.callId);
@@ -81,10 +89,12 @@ function toolNode(
       ledgerEntry !== undefined &&
       ledgerEntry.outcome !== "completed");
   return {
-    ...state.allocateNode(),
     attributes: toolCallAttributes(
       policyAttributesFromLedger(ledgerEntry),
       call.inputsLossy === true || ledgerEntry?.inputsLossy === true,
+      call.result === undefined
+        ? ledgerEntry?.outputLossy === true
+        : call.result.outputLossy === true,
     ),
     ended_at: endedAt,
     error: failed
@@ -97,12 +107,29 @@ function toolNode(
     inputs: call.inputs,
     name: call.toolName,
     node_type: "tool_call",
-    outputs: call.result?.output ?? ledgerEntry?.output ?? null,
-    parent_index: parentIndex,
+    outputs:
+      call.result === undefined
+        ? (ledgerEntry?.output ?? null)
+        : call.result.output,
+    parent_external_id: parentExternalId,
     started_at: call.startedAt ?? ledgerEntry?.startedAt,
     status: failed ? "failed" : "completed",
     tool_name: call.toolName,
   };
+}
+
+/**
+ * Point at the reply text of recorded model outputs that keep it under `text`.
+ *
+ * Size bounding can replace the whole outputs object, so the pointer is only
+ * returned when it resolves to a non-empty string in what is actually stored.
+ */
+export function replyTextSelector(outputs: JsonValue): string | undefined {
+  return isRecord(outputs) &&
+    typeof outputs.text === "string" &&
+    outputs.text.length > 0
+    ? "/text"
+    : undefined;
 }
 
 export async function recordNormalizedStep(
@@ -112,10 +139,11 @@ export async function recordNormalizedStep(
   await state.enqueueStep(async () => {
     const endedAt = step.endedAt ?? new Date().toISOString();
     const startedAt = step.startedAt ?? state.takeStepStart(endedAt);
-    const llmAllocation = state.allocateNode();
+    // Not every framework reports a provider response id (Mastra's response
+    // is optional), and the wire identity still has to be unique per session.
+    const externalId = step.externalId ?? globalThis.crypto.randomUUID();
     const provider = step.provider;
     const llmNode: SessionNodeCreateRequest = {
-      ...llmAllocation,
       attributes:
         provider === undefined
           ? step.attributes
@@ -123,16 +151,18 @@ export async function recordNormalizedStep(
       cost: step.cost ?? null,
       ended_at: endedAt,
       error: step.failed ? (step.error ?? "Model step failed") : null,
-      external_id: step.externalId,
+      external_id: externalId,
       inputs: step.inputs,
       model: step.model,
       model_params: step.modelSettings ?? state.effectiveModelSettings,
       name: "model_request",
       node_type: "llm_call",
       outputs: step.outputs,
-      parent_index: state.rootIndex,
+      output_text_selector: step.outputTextSelector ?? null,
+      parent_external_id: ROOT_NODE_EXTERNAL_ID,
       model_provider:
         provider === undefined ? undefined : providerFamily(provider),
+      reasoning_selectors: step.reasoningSelectors ?? [],
       requested_model: state.requestedModelId,
       started_at: startedAt,
       status: step.failed ? "failed" : "completed",
@@ -143,9 +173,7 @@ export async function recordNormalizedStep(
     );
     const nodes = [
       llmNode,
-      ...step.tools.map((call) =>
-        toolNode(state, call, llmAllocation.index, endedAt),
-      ),
+      ...step.tools.map((call) => toolNode(state, call, externalId, endedAt)),
     ];
 
     await state.client.upsertSessionNodes(state.sessionId, { nodes });
@@ -162,12 +190,12 @@ export async function flushFailedPolicyOutcomes(
   }
   const endedAt = new Date().toISOString();
   const nodes: SessionNodeCreateRequest[] = failedEntries.map((entry) => ({
-    ...state.allocateNode(),
     attributes: toolCallAttributes(
       entry.policy === undefined
         ? {}
         : { mocked: entry.mocked, policy: entry.policy },
       entry.inputsLossy === true,
+      entry.outputLossy === true,
     ),
     ended_at: endedAt,
     error: entry.error?.message ?? "Tool policy failed",
@@ -176,7 +204,7 @@ export async function flushFailedPolicyOutcomes(
     name: entry.toolName,
     node_type: "tool_call",
     outputs: entry.output ?? null,
-    parent_index: state.rootIndex,
+    parent_external_id: ROOT_NODE_EXTERNAL_ID,
     started_at: entry.startedAt,
     status: "failed",
     tool_name: entry.toolName,

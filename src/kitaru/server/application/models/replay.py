@@ -17,9 +17,10 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, ClassVar, NamedTuple
 
-from kitaru.api_models.v1.replay import ReplayStatus
+from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayStatus
+from kitaru.api_models.v1.session_node import NodeStatus
 from kitaru.base import FrozenModel
-from kitaru.server.application.models.replay_config import EvaluatorConfigInput
+from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.base import ListFilter
 from kitaru.server.domain.replay import Replay
 from kitaru.server.domain.replay_config import ReplayConfig, ReplayOverride, ToolPolicy
@@ -55,22 +56,23 @@ class ReplayCreate(FrozenModel):
     override: ReplayOverride | None = None
     tool_policy: ToolPolicy | None = None
     evaluators: list[EvaluatorConfigInput]
-    evaluate_baselines: bool = False
+    baseline_evaluation_mode: BaselineEvaluationMode = BaselineEvaluationMode.IF_MISSING
 
 
 class ToolLookupResult(NamedTuple):
     """Tool lookup result."""
 
-    found: bool
     result: Any
+    status: NodeStatus
+    error: str | None
+    rejected_candidate: bool = False
 
 
 class ReplayWithDetails(NamedTuple):
-    """Replay paired with its config and result session id."""
+    """Replay paired with its config."""
 
     replay: Replay
     config: ReplayConfig
-    result_session_id: uuid.UUID | None
 
 
 class ReplayStatusCounts(FrozenModel):

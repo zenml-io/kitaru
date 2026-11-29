@@ -23,12 +23,54 @@ async with KitaruAPIClient() as client:
 
 The client reaches everything, including single-session replay creation and blob upload, which the MCP server deliberately leaves out. The concept pages show it in context: [replay a session](../concepts/replay.md), [build a cohort](../concepts/cohorts.md), [start an experiment run](../concepts/experiments.md).
 
+### Register an agent from Python
+
+Use the higher-level `KitaruClient` when you want to create an agent and its initial version together:
+
+```python
+from kitaru.api_models.v1.agent_version import RunSpec, RuntimeCapabilities
+from kitaru.client import AgentRegistrationError, KitaruClient
+
+async with KitaruClient() as client:
+    try:
+        registration = await client.register_agent(
+            "support-agent",
+            RunSpec(
+                command="python -m support_agent.replay",
+                working_dir="/srv/support-agent",
+                runtime_capabilities=RuntimeCapabilities(
+                    overrides=False,
+                    tool_policies=False,
+                ),
+            ),
+        )
+    except AgentRegistrationError as error:
+        version = await client.api.agents.create_version(
+            error.agent.id,
+            error.version_request,
+            idempotency_key=error.version_idempotency_key,
+        )
+        print(error.agent.id)
+        print(version.id)
+    else:
+        print(registration.agent.id)
+        print(registration.version.id)
+```
+
+The two `false` flags are deliberate: a generic replay command should not claim that it can apply replay overrides or non-passthrough tool policies unless its runtime implements those contracts. Kitaru stores the execution specification, not your source code, dependencies, or environment, so `/srv/support-agent`, the project files, and its dependencies must exist on the worker that claims the task.
+
+Registration is not atomic. Kitaru creates the agent first and then sends the initial-version request; it does not roll back the agent or start a fresh version request with a different idempotency key. The transport may retry either POST with its existing key after a transient failure. If the second request raises an ordinary exception after those retries, the server may have committed the version. `AgentRegistrationError` therefore retains the created `agent`, the exact `version_request`, and the `version_idempotency_key`. Retry that identical request and key, as shown above, instead of creating a new request that could add another version.
+
+Task cancellation still propagates as `asyncio.CancelledError`. If cancellation arrives after the agent is created, the exception includes a note with the agent id and version idempotency key so you can reconcile the version request without losing cancellation semantics. A process exit cannot preserve that note, so durable callers should supply and persist both idempotency keys before calling `register_agent`.
+
+Idempotency keys are unique across an account, not scoped to one endpoint. If you supply both `agent_idempotency_key` and `version_idempotency_key`, they must be distinct. Stored idempotency responses expire after the server's configured retention period, which defaults to 15 minutes; a retry after expiry can create another version, so durable workflows should reconcile promptly and persist the returned resource IDs. See [Under the hood](../concepts/under-the-hood.md) for the full retry contract.
+
 ## The TypeScript SDK
 
 `@zenml-io/kitaru` creates and inspects Kitaru resources, records sessions, submits evaluations and experiments, and waits for exact jobs. The [Mastra](../adapters/mastra.md) and [Vercel AI SDK](../adapters/vercel-ai.md) adapters build on it.
 
 {% hint style="info" %}
-The TypeScript packages require Node `>=22.22.0 <23` and are versioned and released together. Install with `pnpm add @zenml-io/kitaru`; see [Installation](../getting-started/installation.md).
+The TypeScript packages require Node `>=22.22.0 <23 || >=26 <27` and are versioned and released together. Install with `pnpm add @zenml-io/kitaru`; see [Installation](../getting-started/installation.md).
 {% endhint %}
 
 ### Reuse a developer login
@@ -106,3 +148,63 @@ kitaru worker start --job-id "$JOB_ID" --concurrency 1 --timeout 1800
 An exact-job worker will not claim unrelated work. This is claim filtering, not a global reservation: another already-running broad worker can still claim the job first. On a shared server, stop broad workers or give them an appropriate server-side scope before submitting a workflow that requires a particular runtime or working directory.
 
 The canonical TypeScript and Mastra examples keep a local manifest, commit remote IDs before handing them to a worker, and distinguish `awaiting_worker`, failed, and ambiguous recovery states. Those manifests are example workflow code, not automatic behavior in the client.
+
+## Filtering lists
+
+List endpoints in the CLI (`--filter`), Python SDK, TypeScript SDK, and REST API accept a JSON filter expression. Each expression is either a leaf condition or a boolean combinator:
+
+- **Condition:** `{"field": "<name>", "op": "<operator>", "value": <json>}`. Field names must match `^[a-z][a-z0-9_]*$`. Omit `value` (or set it to `null`) when `op` is `is_null`.
+- **Combinators:** `{"and": [<filter>, ...]}`, `{"or": [<filter>, ...]}`, and `{"not": <filter>}`. `and` and `or` require at least one operand. Expressions may nest up to 5 levels deep and hold at most 30 conditions, and `in` accepts 1 to 100 items.
+
+Supported operators across filterable fields:
+
+| Operator | Meaning |
+| --- | --- |
+| `eq`, `ne` | Equal / not equal |
+| `lt`, `le`, `gt`, `ge` | Less than, less than or equal, greater than, greater than or equal (ordered fields) |
+| `in` | Matches any value in a JSON array of 1–100 items |
+| `is_null` | Field is null (takes no `value`; wrap in `{"not": ...}` for non-null) |
+| `startswith`, `endswith`, `contains` | Substring matching on string fields |
+
+```bash
+kitaru session list --filter '{"and":[{"field":"status","op":"eq","value":"failed"},{"field":"cost","op":"ge","value":"0.05"}]}'
+```
+
+### Session filterable fields
+
+| Field | Value type | Supported operators |
+| --- | --- | --- |
+| `id`, `agent_id` | UUID | `eq`, `ne`, `in` |
+| `agent_version_id`, `task_id`, `import_id` | UUID | `eq`, `ne`, `in`, `is_null` |
+| `origin` | `recorded`, `imported`, `replay` | `eq`, `ne`, `in` |
+| `status` | `in_progress`, `completed`, `failed` | `eq`, `ne`, `in` |
+| `imported_from`, `framework`, `external_id`, `name` | string | `eq`, `ne`, `in`, `startswith`, `endswith`, `contains`, `is_null` |
+| `tag` | string | `eq`, `in` |
+| `cohort_version_id`, `session_group_id`, `experiment_run_id` | UUID | `eq`, `in` |
+| `has_evaluation` | boolean | `eq`, `ne` |
+| `started_at`, `ended_at` | ISO 8601 timestamp with timezone | `eq`, `ne`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` |
+| `cost` | decimal | `eq`, `ne`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` |
+| `llm_call_count`, `tool_call_count` | integer | `eq`, `ne`, `in`, `lt`, `le`, `gt`, `ge` |
+| `created` | ISO 8601 timestamp with timezone | `eq`, `ne`, `in`, `lt`, `le`, `gt`, `ge` |
+
+## Paging through lists
+
+Every list operation returns opaque cursor-based pages, and the cursor field lives in a different place in the CLI JSON envelope than in the raw REST response:
+
+- **CLI JSON (`--output json`):** list responses wrap pagination metadata under `page`, so the next cursor is at `page.next_cursor` (alongside `page.limit` and `page.truncated`). Pass that value back with `--cursor` until `page.next_cursor` is `null`.
+- **REST API:** list responses return `items` and `next_cursor` at the top level of the JSON object. Pass `next_cursor` as the `cursor` query parameter until it is `null`.
+- **Python SDK (recommended for scripts):** prefer `async for item in client.<resource>.iter(params):` instead of managing cursors manually. `iter()` (plus `iter_versions()` and `iter_nodes()`) follows `next_cursor` automatically without mutating your parameter object.
+
+```bash
+# CLI JSON pagination: read page.next_cursor
+cursor=$(kitaru session list --size 50 --output json | jq -r '.page.next_cursor // empty')
+if [ -n "$cursor" ]; then
+  kitaru session list --size 50 --cursor "$cursor" --output json
+fi
+```
+
+```python
+# Python SDK: prefer iter() over manual cursor loops
+async for session in client.sessions.iter(SessionListParams(size=50)):
+    print(session.id, session.status)
+```

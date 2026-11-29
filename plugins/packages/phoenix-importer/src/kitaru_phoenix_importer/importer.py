@@ -19,21 +19,29 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from pydantic_core import PydanticSerializationError
 
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_PARENT_DEPTH = 64
 
 
 class InvalidImport(ValueError):
     """Raised when a Phoenix payload cannot be parsed."""
+
+
+def _escape_failure_text(value: str) -> str:
+    """Escape unencodable characters in failure diagnostics only."""
+    return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def _decode_json(value: Any) -> Any:
@@ -47,6 +55,8 @@ def _decode_json(value: Any) -> Any:
         return json.loads(stripped)
     except json.JSONDecodeError:
         return value
+    except (RecursionError, ValueError) as exc:
+        raise InvalidImport("Embedded JSON exceeds decoding limits") from exc
 
 
 def _datetime(value: Any) -> datetime | None:
@@ -60,14 +70,17 @@ def _datetime(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def _integer(value: Any) -> int | None:
-    """Parse an integer attribute."""
+def _parse_token_count(value: Any) -> int | None:
+    """Parse a nonnegative token count."""
     if value in (None, ""):
         return None
     try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InvalidImport("Token count must be a nonnegative integer") from exc
+    if parsed < 0 or (isinstance(value, float) and value < 0):
+        raise InvalidImport("Token count must be a nonnegative integer")
+    return parsed
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -75,9 +88,12 @@ def _decimal(value: Any) -> Decimal | None:
     if value in (None, ""):
         return None
     try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise InvalidImport("Cost must be finite and nonnegative") from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise InvalidImport("Cost must be finite and nonnegative")
+    return parsed
 
 
 def _attributes(span: dict[str, Any]) -> dict[str, Any]:
@@ -95,19 +111,68 @@ def _attribute(attributes: dict[str, Any], *keys: str) -> Any:
     return None
 
 
-def _indexed_messages(
-    attributes: dict[str, Any], key: str
-) -> list[dict[str, Any]] | None:
-    """Collect Phoenix's indexed OpenInference message attributes."""
+def _get_indexed_fields(attributes: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """Collect indexed attributes in numeric order without decoding field values."""
     messages: dict[int, dict[str, Any]] = defaultdict(dict)
     prefix = f"{key}."
     for attribute_key, value in attributes.items():
         if not attribute_key.startswith(prefix):
             continue
         index, separator, field = attribute_key.removeprefix(prefix).partition(".")
-        if separator and index.isdigit():
-            messages[int(index)][field] = _decode_json(value)
-    return [messages[index] for index in sorted(messages)] or None
+        if separator and index.isascii() and index.isdigit():
+            try:
+                message_index = int(index)
+            except ValueError:
+                continue
+            messages[message_index][field] = value
+    return [messages[index] for index in sorted(messages)]
+
+
+def _normalize_message_fields(fields: dict[str, Any], namespace: str) -> dict[str, Any]:
+    """Remove OpenInference namespaces and reconstruct known nested fields."""
+    normalized = {
+        key.removeprefix(f"{namespace}."): value for key, value in fields.items()
+    }
+    for key in ("function", "image", "audio", "video"):
+        prefix = f"{key}."
+        nested = {
+            field.removeprefix(prefix).removeprefix(prefix): value
+            for field, value in normalized.items()
+            if field.startswith(prefix)
+        }
+        if nested:
+            normalized = {
+                field: value
+                for field, value in normalized.items()
+                if not field.startswith(prefix)
+            }
+            normalized[key] = nested
+    return normalized
+
+
+def _indexed_messages(
+    attributes: dict[str, Any], key: str
+) -> list[dict[str, Any]] | None:
+    """Normalize flattened OpenInference messages and their indexed parts."""
+    messages = []
+    for fields in _get_indexed_fields(attributes, key):
+        message = _normalize_message_fields(fields, "message")
+        for field, namespace in (
+            ("tool_calls", "tool_call"),
+            ("contents", "message_content"),
+        ):
+            parts = _get_indexed_fields(message, field)
+            if parts:
+                message = {
+                    name: value
+                    for name, value in message.items()
+                    if not name.startswith(f"{field}.")
+                }
+                message[field] = [
+                    _normalize_message_fields(part, namespace) for part in parts
+                ]
+        messages.append(message)
+    return messages or None
 
 
 def _llm_messages(attributes: dict[str, Any], direction: str) -> Any:
@@ -118,12 +183,81 @@ def _llm_messages(attributes: dict[str, Any], direction: str) -> Any:
     return _indexed_messages(attributes, f"llm.{direction}_messages")
 
 
+def _get_part_text_selector(
+    part: Any, selector: str, *, reasoning: bool = False
+) -> str | None:
+    """Select visible text from a typed message content part."""
+    if not isinstance(part, dict):
+        return None
+    kinds = (
+        ("reasoning", "thinking")
+        if reasoning
+        else ("text", "input_text", "output_text")
+    )
+    if part.get("type") not in kinds:
+        return None
+    for field in ("text", "content", "thinking"):
+        value = part.get(field)
+        if isinstance(value, str) and value.strip():
+            return f"{selector}/{field}"
+    return None
+
+
+def _get_message_text_selector(message: dict[str, Any], selector: str) -> str | None:
+    """Select plain text or the first visible text part of a message."""
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return f"{selector}/content"
+    for field in ("content", "contents", "parts"):
+        parts = message.get(field)
+        if isinstance(parts, list):
+            for index, part in enumerate(parts):
+                match = _get_part_text_selector(part, f"{selector}/{field}/{index}")
+                if match is not None:
+                    return match
+    return None
+
+
+def _get_message_selector(value: Any, role: str, *, latest: bool = False) -> str | None:
+    """Select text from the first or latest message of a particular role."""
+    if isinstance(value, str):
+        return "" if role != "system" and value.strip() else None
+    if not isinstance(value, list):
+        return None
+    indexes = range(len(value) - 1, -1, -1) if latest else range(len(value))
+    for index in indexes:
+        message = value[index]
+        if isinstance(message, dict) and message.get("role") == role:
+            return _get_message_text_selector(message, f"/{index}")
+    return None
+
+
+def _get_reasoning_selectors(value: Any) -> list[str]:
+    """Select visible reasoning from the first assistant output's content parts."""
+    selectors: list[str] = []
+    if not isinstance(value, list):
+        return selectors
+    for message_index, message in enumerate(value):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for field in ("content", "contents", "parts"):
+            parts = message.get(field)
+            if not isinstance(parts, list):
+                continue
+            for index, part in enumerate(parts):
+                selector = _get_part_text_selector(
+                    part, f"/{message_index}/{field}/{index}", reasoning=True
+                )
+                if selector is not None:
+                    selectors.append(selector)
+        return selectors
+    return selectors
+
+
 def _parse_values(
     content: bytes,
 ) -> tuple[list[tuple[int, dict[str, Any]]], list[ImportFailure]]:
     """Parse Phoenix UI or CLI JSON and JSONL values."""
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise InvalidImport("Phoenix import exceeds the 50 MiB upload limit")
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -133,7 +267,7 @@ def _parse_values(
 
     try:
         decoded = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         values: list[tuple[int, dict[str, Any]]] = []
         failures: list[ImportFailure] = []
         for line_number, line in enumerate(text.splitlines(), start=1):
@@ -141,7 +275,7 @@ def _parse_values(
                 continue
             try:
                 value = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 failures.append(
                     ImportFailure(
                         line=line_number,
@@ -201,6 +335,43 @@ def _parent_id(span: dict[str, Any]) -> str | None:
     return str(value) if value not in (None, "") else None
 
 
+def _normalize_project(value: Any, field: str) -> str | None:
+    """Normalize a project identity without coercing other data types."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidImport(f"Phoenix {field} must be a string or null")
+    return value.strip() or None
+
+
+def _get_source_instance(
+    spans: list[dict[str, Any]],
+    trace_metadata: dict[str, Any],
+    params: dict[str, Any],
+) -> str:
+    """Resolve and validate one trace's project namespace."""
+    source = _normalize_project(params.get("source_instance"), "source_instance")
+    alias = _normalize_project(params.get("project"), "project parameter")
+    projects = {
+        project
+        for value in [
+            *trace_metadata.get("_projects", []),
+            *(span.get("project") for span in spans),
+        ]
+        if (project := _normalize_project(value, "embedded project")) is not None
+    }
+    if len(projects) > 1:
+        raise InvalidImport("Phoenix trace contains conflicting project identities")
+    selected = source or alias or next(iter(projects), None)
+    if selected is None:
+        raise InvalidImport(
+            "Phoenix export has no project identity; provide source_instance or "
+            "project in import params, for example "
+            '--params \'{"source_instance":"my-project"}\'.'
+        )
+    return selected
+
+
 def _expand_values(
     values: list[tuple[int, dict[str, Any]]],
 ) -> tuple[
@@ -225,7 +396,9 @@ def _expand_values(
                     ImportFailure(
                         line=line_number,
                         external_id=(
-                            str(envelope_trace_id) if envelope_trace_id else None
+                            _escape_failure_text(str(envelope_trace_id))
+                            if envelope_trace_id
+                            else None
                         ),
                         error="Phoenix trace envelope has a non-object spans value",
                     )
@@ -248,6 +421,7 @@ def _expand_values(
             traces[trace_id].extend(spans)
             trace_lines.setdefault(trace_id, line_number)
             metadata = trace_metadata.setdefault(trace_id, {})
+            metadata.setdefault("_projects", []).append(value.get("project"))
             for key in ("annotations", "notes"):
                 new_value = value.get(key)
                 if new_value in (None, [], ""):
@@ -266,7 +440,9 @@ def _expand_values(
             failures.append(
                 ImportFailure(
                     line=line_number,
-                    external_id=trace_id,
+                    external_id=_escape_failure_text(trace_id)
+                    if trace_id is not None
+                    else None,
                     error="Phoenix span lacks trace_id or span_id",
                 )
             )
@@ -323,7 +499,7 @@ def _error(span: dict[str, Any], attributes: dict[str, Any]) -> str | None:
 def _tokens(attributes: dict[str, Any]) -> TokenUsage | None:
     """Map OpenTelemetry GenAI token attributes."""
     values = (
-        _integer(
+        _parse_token_count(
             _attribute(
                 attributes,
                 "gen_ai.usage.input_tokens",
@@ -332,7 +508,7 @@ def _tokens(attributes: dict[str, Any]) -> TokenUsage | None:
                 "llm.usage.prompt_tokens",
             )
         ),
-        _integer(
+        _parse_token_count(
             _attribute(
                 attributes,
                 "gen_ai.usage.output_tokens",
@@ -341,18 +517,25 @@ def _tokens(attributes: dict[str, Any]) -> TokenUsage | None:
                 "llm.usage.completion_tokens",
             )
         ),
-        _integer(
+        _parse_token_count(
             _attribute(
                 attributes,
                 "gen_ai.usage.details.cache_read_tokens",
                 "llm.token_count.prompt_details.cache_read",
             )
         ),
-        _integer(
+        _parse_token_count(
             _attribute(
                 attributes,
                 "gen_ai.usage.details.reasoning_tokens",
                 "llm.token_count.completion_details.reasoning",
+            )
+        ),
+        _parse_token_count(
+            _attribute(
+                attributes,
+                "gen_ai.usage.details.cache_write_tokens",
+                "llm.token_count.prompt_details.cache_write",
             )
         ),
     )
@@ -363,6 +546,7 @@ def _tokens(attributes: dict[str, Any]) -> TokenUsage | None:
         output_tokens=values[1],
         cached_input_tokens=values[2],
         reasoning_tokens=values[3],
+        cache_write_input_tokens=values[4],
     )
 
 
@@ -390,20 +574,25 @@ def _build_tree(
         for node, parent in nodes_with_parents
         if node.external_id is not None and parent in by_id
     }
-    complete: set[str] = set()
+    depths: dict[str, int] = {}
     for node_id in parents:
-        if node_id in complete:
-            continue
         path: list[str] = []
         seen: set[str] = set()
         current: str | None = node_id
-        while current in parents and current not in complete:
+        while current in parents and current not in depths:
             if current in seen:
                 raise InvalidImport("The imported span graph contains a parent cycle")
             seen.add(current)
             path.append(current)
+            if len(path) >= MAX_PARENT_DEPTH:
+                raise InvalidImport("The imported span graph exceeds 64 parent levels")
             current = parents[current]
-        complete.update(path)
+        depth = depths.get(current, 1) if current is not None else 1
+        for ancestor in reversed(path):
+            depth += 1
+            if depth > MAX_PARENT_DEPTH:
+                raise InvalidImport("The imported span graph exceeds 64 parent levels")
+            depths[ancestor] = depth
 
     roots: list[ImportedNode] = []
     for node, parent in nodes_with_parents:
@@ -431,6 +620,31 @@ def _node(span: dict[str, Any], trace_id: str) -> tuple[ImportedNode, str | None
         output_messages = _llm_messages(raw_attributes, "output")
     else:
         input_messages = output_messages = None
+    inputs = (
+        input_messages
+        if input_messages is not None
+        else _attribute(
+            raw_attributes,
+            "input.value",
+            "gen_ai.prompt",
+            "gen_ai.tool.call.arguments",
+            "gcp.vertex.agent.tool_call_args",
+            "gcp.vertex.agent.llm_request",
+        )
+    )
+    outputs = (
+        output_messages
+        if output_messages is not None
+        else _attribute(
+            raw_attributes,
+            "output.value",
+            "gen_ai.completion",
+            "gen_ai.tool.call.result",
+            "tool.result",
+            "gcp.vertex.agent.tool_response",
+            "gcp.vertex.agent.llm_response",
+        )
+    )
     attributes: dict[str, Any] = {"phoenix.attributes": raw_attributes}
     if span.get("events") not in (None, []):
         attributes["phoenix.events"] = span["events"]
@@ -453,30 +667,27 @@ def _node(span: dict[str, Any], trace_id: str) -> tuple[ImportedNode, str | None
             ),
             started_at=_datetime(span.get("start_time")),
             ended_at=_datetime(span.get("end_time")),
-            inputs=(
-                input_messages
-                if node_type is NodeType.LLM_CALL and input_messages is not None
-                else _attribute(
-                    raw_attributes,
-                    "input.value",
-                    "gen_ai.prompt",
-                    "gen_ai.tool.call.arguments",
-                    "gcp.vertex.agent.tool_call_args",
-                    "gcp.vertex.agent.llm_request",
-                )
+            inputs=inputs,
+            outputs=outputs,
+            input_text_selector=(
+                _get_message_selector(inputs, "user", latest=True)
+                if node_type is NodeType.LLM_CALL
+                else None
             ),
-            outputs=(
-                output_messages
-                if node_type is NodeType.LLM_CALL and output_messages is not None
-                else _attribute(
-                    raw_attributes,
-                    "output.value",
-                    "gen_ai.completion",
-                    "gen_ai.tool.call.result",
-                    "tool.result",
-                    "gcp.vertex.agent.tool_response",
-                    "gcp.vertex.agent.llm_response",
-                )
+            output_text_selector=(
+                _get_message_selector(outputs, "assistant")
+                if node_type is NodeType.LLM_CALL
+                else None
+            ),
+            system_prompt_selector=(
+                _get_message_selector(inputs, "system")
+                if node_type is NodeType.LLM_CALL
+                else None
+            ),
+            reasoning_selectors=(
+                _get_reasoning_selectors(outputs)
+                if node_type is NodeType.LLM_CALL
+                else []
             ),
             requested_model=(
                 str(value)
@@ -550,20 +761,23 @@ class PhoenixTraceImporter:
         self, content: bytes, params: dict[str, Any]
     ) -> Iterator[ImportedSession | ImportFailure]:
         """Parse Phoenix traces into one Kitaru session per trace."""
-        del params
         values, failures = _parse_values(content)
         traces, trace_metadata, trace_lines, expansion_failures = _expand_values(values)
         failures.extend(expansion_failures)
-        for trace_id, spans in sorted(traces.items()):
+        # traces preserves the payload's span order, so iterating it
+        # directly emits sessions in first-appearance order.
+        for trace_id, spans in traces.items():
             try:
-                yield self._parse_trace(
-                    trace_id, spans, trace_metadata.get(trace_id, {})
+                session = self._parse_trace(
+                    trace_id, spans, trace_metadata.get(trace_id, {}), params
                 )
-            except InvalidImport as exc:
+                session.model_dump_json()
+                yield session
+            except (InvalidImport, PydanticSerializationError) as exc:
                 yield ImportFailure(
                     line=trace_lines[trace_id],
-                    external_id=trace_id,
-                    error=str(exc),
+                    external_id=_escape_failure_text(trace_id),
+                    error=_escape_failure_text(str(exc)),
                 )
         yield from failures
 
@@ -572,6 +786,7 @@ class PhoenixTraceImporter:
         trace_id: str,
         spans: list[dict[str, Any]],
         trace_metadata: dict[str, Any],
+        params: dict[str, Any],
     ) -> ImportedSession:
         """Normalize one Phoenix trace."""
         if not spans:
@@ -586,6 +801,7 @@ class PhoenixTraceImporter:
             if not _span_id(span):
                 raise InvalidImport("Phoenix span lacks trace_id or span_id")
 
+        source_instance = _get_source_instance(spans, trace_metadata, params)
         ordered = sorted(
             spans,
             key=lambda span: (
@@ -619,14 +835,16 @@ class PhoenixTraceImporter:
         )
         metadata: dict[str, Any] = {
             "phoenix.trace_id": trace_id,
+            "phoenix.source_instance": source_instance,
             "source_trace_count": 1,
             "source_completeness": "full" if not warnings else "partial",
             "normalization_warnings": warnings,
         }
         for key, value in trace_metadata.items():
-            metadata[f"phoenix.{key}"] = value
+            if key != "_projects":
+                metadata[f"phoenix.{key}"] = value
         return ImportedSession(
-            external_id=trace_id,
+            external_id=f"{source_instance}:{trace_id}",
             name=str(root.get("name") or trace_id),
             status=session_status,
             inputs=(
@@ -666,6 +884,17 @@ class PhoenixTraceImporter:
             framework=_framework(ordered),
             nodes=nodes,
         )
+
+    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
+        """Fetch parser payloads from the Phoenix API."""
+        from .api import fetch
+
+        async with aclosing(fetch(query)) as payloads:
+            async for payload in payloads:
+                yield payload
+
+
+importer = PhoenixTraceImporter()
 
 
 def parse(

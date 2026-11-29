@@ -16,9 +16,11 @@
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from functools import partial
 
 from sqlalchemy import (
     ColumnElement,
+    exists,
     func,
     not_,
     or_,
@@ -28,7 +30,7 @@ from sqlalchemy import (
     update,
 )
 
-from kitaru.api_models.v1.task import TaskKind, TaskStatus
+from kitaru.api_models.v1.task import TaskStatus
 from kitaru.api_models.v1.worker import WorkerScope
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.job import JobORM
@@ -37,11 +39,15 @@ from kitaru.server.adapters.db.orm.task import (
     TERMINAL_STATUS_VALUES,
     TaskORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
-from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
+from kitaru.server.adapters.db.repositories.base import (
+    BaseSQLRepository,
+    ConstraintErrors,
+)
 from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.task import DuplicateEvaluationTask, Task, TaskNotFound
+from kitaru.server.domain.worker import get_effective_selectors
 
 IN_FLIGHT_STATUS_VALUES = [TaskStatus.CLAIMED.value, TaskStatus.RUNNING.value]
 
@@ -91,7 +97,7 @@ def _residual_conditions(scope: WorkerScope) -> list[ColumnElement[bool]]:
     conditions: list[ColumnElement[bool]] = []
     if scope.job_id is not None:
         conditions.append(TaskORM.job_id == scope.job_id)
-    for selector in scope.selectors or []:
+    for selector in get_effective_selectors(scope):
         matches_value = TaskORM.labels[selector.key].astext.in_(selector.values)
         if selector.required:
             conditions.append(matches_value)
@@ -100,6 +106,31 @@ def _residual_conditions(scope: WorkerScope) -> list[ColumnElement[bool]]:
                 or_(not_(TaskORM.labels.has_key(selector.key)), matches_value)
             )
     return conditions
+
+
+def _find_repeated_evaluator_pair(
+    rows: Sequence[TaskORM],
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Find the first (job_id, input_session_id, plugin_version_id) rows repeat.
+
+    A row with no input session or plugin version is skipped, since the
+    unique key treats a NULL as distinct from every other value.
+
+    Args:
+        rows: Rows of one insert.
+
+    Returns:
+        First repeated key, None when no two rows share one.
+    """
+    seen: set[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = set()
+    for row in rows:
+        if row.input_session_id is None or row.plugin_version_id is None:
+            continue
+        key = (row.job_id, row.input_session_id, row.plugin_version_id)
+        if key in seen:
+            return key
+        seen.add(key)
+    return None
 
 
 class SQLTaskRepository(BaseSQLRepository[TaskORM]):
@@ -148,14 +179,27 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         Args:
             tasks: Tasks to store.
 
+        Raises:
+            DuplicateEvaluationTask: Two of the tasks are evaluator tasks of
+                one job for the same input session and plugin version.
+
         Returns:
             Stored tasks with timestamps set, in the same order.
         """
         if not tasks:
             return []
         rows = [TaskORM.from_domain(task) for task in tasks]
-        self._session.add_all(rows)
-        await self._flush()
+        pair = _find_repeated_evaluator_pair(rows)
+        # A clash with a stored task leaves no pair in the batch to name, so it
+        # propagates untranslated rather than naming the wrong pair.
+        constraints: ConstraintErrors | None = None
+        if pair is not None:
+            constraints = {
+                TASK_EVALUATOR_PAIR_UNIQUE_CONSTRAINT: partial(
+                    DuplicateEvaluationTask, *pair
+                )
+            }
+        await self._add_all(rows, constraints)
         return [row.to_domain() for row in rows]
 
     async def get(self, task_id: uuid.UUID, exclusive: bool = False) -> Task:
@@ -200,6 +244,8 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             Page of matching tasks and the next cursor.
         """
         statement = select(TaskORM)
+        if task_filter.job_ids is not None:
+            statement = statement.where(TaskORM.job_id.in_(task_filter.job_ids))
         if task_filter.job_id is not None:
             statement = statement.where(TaskORM.job_id == task_filter.job_id)
         if task_filter.stale_before is not None:
@@ -212,7 +258,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 compile_filter_expression(task_filter.expression, TASK_FILTER_BINDINGS)
             )
         rows, next_cursor = await paginate(
-            self._session, statement, task_filter, id_column=TaskORM.id
+            self._session, statement, task_filter, IdOrder(TaskORM.id, task_filter.sort)
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -386,6 +432,15 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         )
         return list((await self._session.scalars(statement)).all())
 
+    async def has_in_flight(self) -> bool:
+        """Report whether any task is claimed or running.
+
+        Returns:
+            Whether at least one task is in flight.
+        """
+        statement = select(exists().where(TaskORM.status.in_(IN_FLIGHT_STATUS_VALUES)))
+        return bool(await self._session.scalar(statement))
+
     async def stamp_heartbeats(
         self, task_ids: Sequence[uuid.UUID], worker_id: uuid.UUID, now: datetime
     ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:
@@ -447,9 +502,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         )
         rows = (await self._session.execute(statement)).all()
         await self._session.flush()
-        stamped = {
-            task_id: cancel_requested_at for task_id, cancel_requested_at in rows
-        }
+        stamped: dict[uuid.UUID, datetime | None] = {row[0]: row[1] for row in rows}
         return stamped, candidate_ids - stamped.keys()
 
     async def lock_by_jobs(
@@ -577,47 +630,3 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         )
         rows = (await self._session.scalars(statement)).all()
         return {row for row in rows if row is not None}
-
-    async def get_scored_evaluator_version_ids_many(
-        self, input_session_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, set[uuid.UUID]]:
-        """Read the evaluator versions that already completed against each session.
-
-        Args:
-            input_session_ids: Ids of the scored sessions.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session, keyed by session id, sessions without one omitted.
-        """
-        if not input_session_ids:
-            return {}
-        statement = select(TaskORM.input_session_id, TaskORM.plugin_version_id).where(
-            TaskORM.input_session_id.in_(input_session_ids),
-            TaskORM.status == TaskStatus.COMPLETED.value,
-            TaskORM.plugin_version_id.is_not(None),
-        )
-        rows = (await self._session.execute(statement)).all()
-        scored: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for session_id, plugin_version_id in rows:
-            scored.setdefault(session_id, set()).add(plugin_version_id)
-        return scored
-
-    async def get_agent_tasks_by_job_ids(
-        self, job_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, Task]:
-        """Bulk-load the agent task of each job, keyed by job id.
-
-        Args:
-            job_ids: Ids of the jobs.
-
-        Returns:
-            Agent tasks keyed by job id, jobs without an agent task omitted.
-        """
-        if not job_ids:
-            return {}
-        statement = select(TaskORM).where(
-            TaskORM.job_id.in_(job_ids), TaskORM.kind == TaskKind.AGENT.value
-        )
-        rows = (await self._session.scalars(statement)).all()
-        return {row.job_id: row.to_domain() for row in rows}

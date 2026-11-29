@@ -25,6 +25,7 @@ from kitaru.api_models.v1.task import TaskKind, TaskOnFailure, TaskStatus
 from kitaru.server.domain.job import IllegalJobStatusTransition, Job
 from kitaru.server.domain.task import (
     AgentTask,
+    AnalysisTask,
     EvaluationTask,
     IllegalTaskStatusTransition,
     ImportTask,
@@ -33,8 +34,6 @@ from kitaru.server.domain.task import (
     Task,
     TaskAttemptMismatch,
     TaskNotRunning,
-    TaskResultSessionAlreadyLinked,
-    TaskResultSessionMissing,
 )
 
 NOW = datetime(2026, 7, 29, 12, 0, tzinfo=UTC)
@@ -69,7 +68,7 @@ TERMINAL_STATUSES = [
 
 # Every status reached by some legal transition, used to probe that a
 # terminal task rejects every one of them.
-TRANSITION_TARGETS = {target for (_, target) in TRANSITIONS}
+TRANSITION_TARGETS = sorted({target for (_, target) in TRANSITIONS})
 
 ILLEGAL_TRANSITIONS = [
     (TaskStatus.PENDING, TaskStatus.RUNNING),
@@ -102,9 +101,7 @@ def _task(status: TaskStatus = TaskStatus.PENDING, **overrides: Any) -> ImportTa
     """
     return ImportTask(
         job_id=uuid.uuid4(),
-        plugin_version_id=uuid.uuid4(),
-        payload_blob_id=uuid.uuid4(),
-        agent_id=uuid.uuid4(),
+        import_id=uuid.uuid4(),
         status=status,
         **overrides,
     )
@@ -118,9 +115,38 @@ def test_kinds() -> None:
         plugin_version_id=uuid.uuid4(),
         input_session_id=uuid.uuid4(),
     )
+    analyzer = AnalysisTask(
+        job_id=uuid.uuid4(),
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        import_id=uuid.uuid4(),
+    )
     assert agent.kind is TaskKind.AGENT
     assert evaluator.kind is TaskKind.EVALUATOR
+    assert analyzer.kind is TaskKind.ANALYZER
     assert _task().kind is TaskKind.IMPORTER
+
+
+def test_analysis_task_requires_exactly_one_of_import_and_session_group() -> None:
+    """Reject an analysis task naming neither or both of an import and a group."""
+    for import_id, session_group_id in ((None, None), (uuid.uuid4(), uuid.uuid4())):
+        with pytest.raises(
+            ValueError, match="needs either an import or a session group"
+        ):
+            AnalysisTask(
+                job_id=uuid.uuid4(),
+                plugin_version_id=uuid.uuid4(),
+                agent_id=uuid.uuid4(),
+                import_id=import_id,
+                session_group_id=session_group_id,
+            )
+    task = AnalysisTask(
+        job_id=uuid.uuid4(),
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        session_group_id=uuid.uuid4(),
+    )
+    assert task.import_id is None
 
 
 @pytest.mark.parametrize(("origin", "target"), list(TRANSITIONS))
@@ -161,14 +187,12 @@ def test_requeue_drops_the_attempt_state() -> None:
     task.claimed_at = NOW
     task.heartbeat_at = NOW
     task.started_at = NOW
-    task.result_session_id = uuid.uuid4()
     task.requeue()
     assert task.attempt == 1
     assert task.worker_id is None
     assert task.claimed_at is None
     assert task.heartbeat_at is None
     assert task.started_at is None
-    assert task.result_session_id is None
 
 
 def test_request_cancel_leaves_an_in_flight_status_alone() -> None:
@@ -216,38 +240,6 @@ def test_creator_env_extras_pass() -> None:
     assert task.env == {"KITARU_SESSION_NAME": "run-1"}
 
 
-def test_agent_completion_requires_a_result_session() -> None:
-    """An agent task without a linked session cannot complete."""
-    task = AgentTask(
-        job_id=uuid.uuid4(),
-        agent_version_id=uuid.uuid4(),
-        status=TaskStatus.RUNNING,
-    )
-    with pytest.raises(TaskResultSessionMissing):
-        task.complete(None, NOW)
-    assert task.status is TaskStatus.RUNNING
-
-
-def test_agent_completion_needs_no_result_payload() -> None:
-    """A linked result session is the agent task's outcome, not its result."""
-    task = AgentTask(
-        job_id=uuid.uuid4(),
-        agent_version_id=uuid.uuid4(),
-        status=TaskStatus.RUNNING,
-    )
-    task.link_result_session(uuid.uuid4())
-    task.complete(None, NOW)
-    assert task.status is TaskStatus.COMPLETED
-
-
-def test_result_session_links_once() -> None:
-    """A second session cannot link to the same task."""
-    task = AgentTask(job_id=uuid.uuid4(), agent_version_id=uuid.uuid4())
-    task.link_result_session(uuid.uuid4())
-    with pytest.raises(TaskResultSessionAlreadyLinked):
-        task.link_result_session(uuid.uuid4())
-
-
 @pytest.mark.parametrize(
     "result",
     [
@@ -281,6 +273,65 @@ def test_evaluator_result_accepted() -> None:
         input_session_id=uuid.uuid4(),
         status=TaskStatus.RUNNING,
     )
+    task.complete(result, NOW)
+    assert task.status is TaskStatus.COMPLETED
+    assert task.result == result
+
+
+_INSIGHT = {"name": "trend", "title": "Trend", "data": {"type": "text", "content": "x"}}
+
+
+def _analysis_task(**overrides: Any) -> AnalysisTask:
+    """Build an analysis task in the running status.
+
+    Args:
+        overrides: Extra field values.
+
+    Returns:
+        Analysis task.
+    """
+    return AnalysisTask(
+        job_id=uuid.uuid4(),
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        import_id=uuid.uuid4(),
+        status=TaskStatus.RUNNING,
+        **overrides,
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        "not-a-list",
+        [{"title": "Trend", "data": {"type": "text", "content": "x"}}],
+        [{"name": "trend", "data": {"type": "text", "content": "x"}}],
+        [_INSIGHT, _INSIGHT],
+    ],
+)
+def test_analyzer_result_validation(result: object) -> None:
+    """An analyzer result must be a list of uniquely named results."""
+    task = _analysis_task()
+    with pytest.raises(InvalidTaskResult):
+        task.complete(result, NOW)
+    assert task.status is TaskStatus.RUNNING
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_analyzer_result_accepted(empty: bool) -> None:
+    """A valid analyzer result completes the task and is stored."""
+    result = [
+        _INSIGHT,
+        {
+            "name": "outliers",
+            "title": "Outliers",
+            "data": {"type": "text", "content": "y"},
+        },
+    ]
+    if empty:
+        result = []
+    task = _analysis_task()
     task.complete(result, NOW)
     assert task.status is TaskStatus.COMPLETED
     assert task.result == result

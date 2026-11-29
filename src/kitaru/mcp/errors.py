@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.base import JsonValue
-from kitaru.client.exceptions import APIError
+from kitaru.client.exceptions import APIError, parse_mastra_replay_refusal
 from kitaru.mcp.connection import ConnectionConfigurationError
 from kitaru.mcp.models.common import ToolError, ToolResult
 from kitaru.mcp.redaction import redact, redact_data
@@ -79,15 +79,54 @@ def error_result(result_type: type[ToolResult], error: BaseException) -> ToolRes
     )
 
 
-def protocol_result(envelope: ToolResult) -> CallToolResult:
-    """Render identical redacted canonical JSON as structured and text content."""
-    dumped = envelope.model_dump(mode="json")
-    structured = cast(dict[str, JsonValue], redact_data(dumped))
-    text = json.dumps(structured, sort_keys=True, separators=(",", ":"))
+def protocol_result(
+    envelope: ToolResult, text: str | None = None, *, mask_credentials: bool = True
+) -> CallToolResult:
+    """Render redacted canonical JSON as structured content and as text.
+
+    Args:
+        envelope: The result envelope.
+        text: Summary to send as the text content of a successful result in
+            place of the JSON, for tools whose view renders the structured data.
+        mask_credentials: Mask credential-shaped strings in the result's
+            data; off only for a successful result whose data comes from the
+            user's own files. Everything else in the envelope, error results,
+            and the text summary are always masked.
+
+    Returns:
+        The protocol result.
+    """
+    if mask_credentials or not envelope.ok:
+        structured = redact_data(envelope)
+    else:
+        # Only the data comes from the user's own files; the rest of the
+        # envelope comes from Kitaru and is masked as always.
+        structured = redact_data(envelope.model_copy(update={"data": None}))
+        if isinstance(structured, dict):
+            structured["data"] = envelope.model_dump(mode="json")["data"]
+    if not isinstance(structured, dict):
+        # Whole-model normalization can fail before yielding any safe fields.
+        structured = {
+            "schema_version": "1",
+            "ok": False,
+            "data": None,
+            "warnings": [],
+            "error": {
+                "code": "internal_error",
+                "message": "The MCP result could not be serialized.",
+                "retryable": False,
+                "details": None,
+                "recovery": None,
+            },
+        }
+    if text is None or not structured["ok"]:
+        text = json.dumps(structured, sort_keys=True, separators=(",", ":"))
+    else:
+        text = redact(text)
     return CallToolResult(
         content=[TextContent(type="text", text=text)],
         structured_content=structured,
-        is_error=not envelope.ok,
+        is_error=not structured["ok"],
     )
 
 
@@ -142,7 +181,13 @@ def map_exception(error: BaseException) -> MCPToolError:
             "rate_limited": "The Kitaru server rate limited the request.",
             "remote_failed": "The Kitaru server failed the request.",
         }
-        return MCPToolError(code, messages[code], retryable=retryable)
+        refusal = parse_mastra_replay_refusal(error.detail) if status == 409 else None
+        return MCPToolError(
+            code,
+            messages[code],
+            retryable=retryable,
+            details=dict(refusal) if refusal is not None else None,
+        )
     if isinstance(error, httpx.TimeoutException):
         return MCPToolError("timeout", "The Kitaru request timed out.", retryable=True)
     if isinstance(error, httpx.TransportError):

@@ -15,10 +15,11 @@
 
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from conftest import FakeJobRepository, pg_session, postgres_available
+from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.server.adapters.db.repositories.account_repository import (
@@ -30,6 +31,7 @@ from kitaru.server.application.models.job import JobFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.job import Job, JobNotFound
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import FakeJobRepository
 
 Setup = tuple[JobRepository, uuid.UUID]
 
@@ -211,6 +213,26 @@ async def test_query_walks_pages(setup: Setup) -> None:
     assert len({job.id for job in collected}) == 5
 
 
+async def test_list_expired_pending_ids(setup: Setup) -> None:
+    """Read the ids of pending jobs older than the cutoff, ascending, limited."""
+    repository, owner_id = setup
+    first = await repository.create(_job(owner_id))
+    second = await repository.create(_job(owner_id))
+    await repository.create(_job(owner_id, status=JobStatus.RUNNING))
+
+    assert await repository.list_expired_pending_ids(datetime.now(UTC), 10) == [
+        first.id,
+        second.id,
+    ]
+    assert await repository.list_expired_pending_ids(datetime.now(UTC), 1) == [first.id]
+    assert (
+        await repository.list_expired_pending_ids(
+            datetime.now(UTC) - timedelta(hours=2), 10
+        )
+        == []
+    )
+
+
 async def test_delete(setup: Setup) -> None:
     """Delete a stored job."""
     repository, owner_id = setup
@@ -226,29 +248,3 @@ async def test_delete_not_found(setup: Setup) -> None:
     missing_id = uuid.uuid4()
     with pytest.raises(JobNotFound, match=f"Job {missing_id} was not found"):
         await repository.delete(missing_id)
-
-
-async def test_delete_many(setup: Setup) -> None:
-    """Delete many stored jobs."""
-    repository, owner_id = setup
-    first = await repository.create(_job(owner_id))
-    second = await repository.create(_job(owner_id))
-    await repository.delete_many([second.id, first.id])
-    for job_id in (first.id, second.id):
-        with pytest.raises(JobNotFound):
-            await repository.get(job_id)
-
-
-async def test_delete_many_empty(setup: Setup) -> None:
-    """Bulk-delete with no jobs is a no-op."""
-    repository, _ = setup
-    await repository.delete_many([])
-
-
-async def test_delete_many_not_found(setup: Setup) -> None:
-    """Raise when bulk-deleting a job that does not exist."""
-    repository, owner_id = setup
-    created = await repository.create(_job(owner_id))
-    missing_id = uuid.uuid4()
-    with pytest.raises(JobNotFound):
-        await repository.delete_many([created.id, missing_id])

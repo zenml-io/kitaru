@@ -25,11 +25,13 @@ from kitaru.base import FrozenModel
 from kitaru.server.domain.base import (
     ConflictError,
     DomainModel,
+    ForbiddenError,
     NotFoundError,
     ValidationError,
 )
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import (
+    NAMESPACE_SEPARATOR,
     RESERVED_NAMESPACE,
     NamespacedName,
     VersionName,
@@ -44,6 +46,7 @@ class PluginKind(StrEnum):
 
     EVALUATOR = "evaluator"
     IMPORTER = "importer"
+    ANALYZER = "analyzer"
 
 
 class PluginNotFound(NotFoundError):
@@ -87,6 +90,14 @@ class ReservedPluginName(ValidationError):
         )
 
 
+class DefaultPluginReadOnly(ForbiddenError):
+    """Modification of a server-managed default plugin is forbidden."""
+
+    def __init__(self, name: str) -> None:
+        """Initialize the error for the default plugin name."""
+        super().__init__(f"Default plugin '{name}' is read-only")
+
+
 class DuplicatePluginVersion(ConflictError):
     """Raised when a plugin version number is already registered."""
 
@@ -100,18 +111,6 @@ class DuplicatePluginVersion(ConflictError):
         super().__init__(
             f"Version {version} of plugin {plugin_id} is already registered"
         )
-
-
-class PluginInUse(ConflictError):
-    """Raised when a plugin version is referenced by a stored evaluation."""
-
-    def __init__(self, plugin_id: uuid.UUID) -> None:
-        """Initialize the error.
-
-        Args:
-            plugin_id: Id of the plugin in use.
-        """
-        super().__init__(f"Plugin {plugin_id} is in use by a stored evaluation")
 
 
 class PluginVersionNotFound(NotFoundError):
@@ -139,12 +138,16 @@ class PluginVersionIdNotFound(NotFoundError):
         super().__init__(f"Plugin version {plugin_version_id} was not found")
 
 
-class InvalidPluginProvider(ValidationError):
-    """Raised when an evaluator plugin carries a provider."""
+class InvalidPluginAgentScope(ValidationError):
+    """Raised when a plugin kind that does not carry an agent id has one set."""
 
-    def __init__(self) -> None:
-        """Initialize the error."""
-        super().__init__("Evaluator plugins do not carry a provider")
+    def __init__(self, kind: PluginKind) -> None:
+        """Initialize the error.
+
+        Args:
+            kind: Kind that does not carry an agent id.
+        """
+        super().__init__(f"{kind.value.capitalize()} plugins do not carry an agent id")
 
 
 class InvalidPluginRequirement(ValidationError):
@@ -278,22 +281,37 @@ class Plugin(DomainModel):
     provider: str | None = None
     logo_url: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    connection_schema: dict[str, Any] | None = None
     latest_version: int = 0
+    agent_id: uuid.UUID | None = None
     created: datetime | None = None
     updated: datetime | None = None
 
-    @model_validator(mode="after")
-    def _check_provider(self) -> "Plugin":
-        """Reject a provider on an evaluator plugin.
+    def check_modify(self) -> None:
+        """Reject changes to plugins provided by server bootstrap.
 
         Raises:
-            InvalidPluginProvider: The kind is evaluator and provider is set.
+            DefaultPluginReadOnly: The plugin uses the reserved namespace.
+        """
+        if self.name.startswith(RESERVED_NAMESPACE + NAMESPACE_SEPARATOR):
+            raise DefaultPluginReadOnly(self.name)
+
+    @model_validator(mode="after")
+    def _check_agent_id(self) -> "Plugin":
+        """Reject an agent id on an importer or analyzer plugin.
+
+        Raises:
+            InvalidPluginAgentScope: The kind is importer or analyzer and
+                agent_id is set.
 
         Returns:
             The validated plugin.
         """
-        if self.kind is PluginKind.EVALUATOR and self.provider is not None:
-            raise InvalidPluginProvider
+        if (
+            self.kind in (PluginKind.IMPORTER, PluginKind.ANALYZER)
+            and self.agent_id is not None
+        ):
+            raise InvalidPluginAgentScope(self.kind)
         return self
 
     def update_description(self, description: str | None) -> None:
@@ -320,6 +338,25 @@ class Plugin(DomainModel):
         """
         self.metadata = metadata
 
+    def update_connection_schema(
+        self, connection_schema: dict[str, Any] | None
+    ) -> None:
+        """Set a new plugin connection schema.
+
+        Args:
+            connection_schema: New connection schema.
+        """
+        self.connection_schema = connection_schema
+
+    def get_connection_keys(self) -> set[str]:
+        """Get the property names of the connection schema.
+
+        Returns:
+            Property names, empty without a schema.
+        """
+        properties = (self.connection_schema or {}).get("properties")
+        return set(properties) if isinstance(properties, dict) else set()
+
 
 class PluginVersion(DomainModel):
     """Plugin version."""
@@ -339,3 +376,54 @@ class PluginVersion(DomainModel):
             display_version: New display version.
         """
         self.display_version = display_version
+
+
+class PluginConfig(FrozenModel):
+    """Plugin config."""
+
+    version: int
+    params: dict[str, Any] = Field(default_factory=dict)
+    provider: str | None = None
+    connection_id: uuid.UUID | None = None
+    requires_credentials: bool = False
+
+    @property
+    def plugin_version_id(self) -> uuid.UUID:
+        """Id of the resolved plugin version."""
+        raise NotImplementedError
+
+
+class EvaluatorConfig(PluginConfig):
+    """Evaluator config."""
+
+    evaluator: NamespacedName
+    evaluator_version_id: uuid.UUID
+
+    @property
+    def plugin_version_id(self) -> uuid.UUID:
+        """Id of the resolved plugin version."""
+        return self.evaluator_version_id
+
+
+class AnalyzerConfig(PluginConfig):
+    """Analyzer config."""
+
+    analyzer: NamespacedName
+    min_sessions: int | None = Field(default=None, ge=1)
+    analyzer_version_id: uuid.UUID
+
+    @property
+    def plugin_version_id(self) -> uuid.UUID:
+        """Id of the resolved plugin version."""
+        return self.analyzer_version_id
+
+    def get_min_sessions(self) -> int:
+        """Return the explicit minimum or the analyzer's default."""
+        if self.min_sessions is not None:
+            return self.min_sessions
+        if self.analyzer in {
+            "kitaru/post-import-insights",
+            "kitaru/openai-post-import-insights",
+        }:
+            return 5
+        return 1

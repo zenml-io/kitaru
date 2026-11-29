@@ -9,19 +9,30 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
+from kitaru.api_models.v1.filter import Filter
+from kitaru.api_models.v1.imports import ImportSource
+from kitaru.api_models.v1.plugin import AnalyzerConfig, EvaluatorConfig
+from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.api_models.v1.tag import TagResourceType
-from kitaru.mcp.models.common import DeleteKind, MCPModel
+from kitaru.mcp.models.common import IDEMPOTENCY_KEY_DESCRIPTION, DeleteKind, MCPModel
 from kitaru.mcp.models.management import EvaluatorSelection
 
 
 class SessionImportRequest(MCPModel):
-    """Import sessions from an existing payload blob."""
+    """Import sessions from an existing payload blob or a provider API selection."""
 
-    payload_blob_id: uuid.UUID
+    source: ImportSource
     importer_id: uuid.UUID
     importer_version: int = Field(ge=1)
     agent_version_id: uuid.UUID
     params: dict[str, JsonValue] = Field(default_factory=dict)
+    evaluators: list[EvaluatorConfig] = Field(default_factory=list)
+    analyzers: list[AnalyzerConfig] = Field(default_factory=list)
+    max_sessions: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(
+        default=None,
+        description=IDEMPOTENCY_KEY_DESCRIPTION,
+    )
 
 
 class EvaluationStart(MCPModel):
@@ -30,6 +41,10 @@ class EvaluationStart(MCPModel):
     operation: Literal["evaluation"]
     session_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
     evaluators: list[EvaluatorSelection] = Field(min_length=1, max_length=100)
+    idempotency_key: str | None = Field(
+        default=None,
+        description=IDEMPOTENCY_KEY_DESCRIPTION,
+    )
 
     @model_validator(mode="after")
     def _validate_batch(self) -> "EvaluationStart":
@@ -42,6 +57,27 @@ class EvaluationStart(MCPModel):
         return self
 
 
+class AnalysisStart(MCPModel):
+    """Run analyzers once over one agent's finished sessions matching a filter.
+
+    Without a filter, every finished session of the agent is analyzed. The
+    server fixes the matching sessions when it creates the job.
+    """
+
+    operation: Literal["analysis"]
+    agent_id: uuid.UUID
+    analyzers: list[AnalyzerConfig] = Field(min_length=1, max_length=20)
+    filter: Filter | None = Field(
+        default=None,
+        description="Session filter selecting the sessions, e.g. id in a list, "
+        "tag, cohort_version_id, import_id, or a started_at range.",
+    )
+    idempotency_key: str | None = Field(
+        default=None,
+        description=IDEMPOTENCY_KEY_DESCRIPTION,
+    )
+
+
 class ExperimentRunStart(MCPModel):
     """Start one exact experiment run."""
 
@@ -49,11 +85,15 @@ class ExperimentRunStart(MCPModel):
     experiment_id: uuid.UUID
     cohort_version_id: uuid.UUID
     agent_version_id: uuid.UUID
-    evaluate_baselines: bool = False
+    baseline_evaluation_mode: BaselineEvaluationMode = BaselineEvaluationMode.IF_MISSING
+    idempotency_key: str | None = Field(
+        default=None,
+        description=IDEMPOTENCY_KEY_DESCRIPTION,
+    )
 
 
 WorkflowStartRequest = Annotated[
-    EvaluationStart | ExperimentRunStart,
+    EvaluationStart | AnalysisStart | ExperimentRunStart,
     Field(discriminator="operation"),
 ]
 

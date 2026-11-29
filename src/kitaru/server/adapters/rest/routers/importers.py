@@ -21,7 +21,7 @@ importers are both plugin resources.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.importer import (
@@ -34,6 +34,7 @@ from kitaru.api_models.v1.importer import (
     ImporterVersionUpdateRequest,
 )
 from kitaru.server.adapters.rest.dependencies import authorize, get_importer_service
+from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.models.auth import AuthContext
@@ -42,7 +43,9 @@ from kitaru.server.application.services.plugin_service import PluginService
 router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 409)
+)
 @idempotent
 async def create_importer(
     body: ImporterCreateRequest,
@@ -89,7 +92,7 @@ async def list_importers(
     )
 
 
-@router.get("/{importer_id}")
+@router.get("/{importer_id}", responses=error_responses(404))
 async def get_importer(
     importer_id: uuid.UUID,
     service: Annotated[PluginService, Depends(get_importer_service)],
@@ -111,7 +114,7 @@ async def get_importer(
     return await plugins.get_plugin(service, importer_id, ImporterResponse, actor=actor)
 
 
-@router.patch("/{importer_id}")
+@router.patch("/{importer_id}", responses=error_responses(403, 404))
 async def update_importer(
     importer_id: uuid.UUID,
     body: ImporterUpdateRequest,
@@ -120,8 +123,8 @@ async def update_importer(
 ) -> ImporterResponse:
     """Update an importer.
 
-    Clients observe HTTP 200 on success, 404 when no importer has this id,
-    and 422 on invalid input.
+    Clients observe HTTP 200 on success, 403 when the importer is
+    server-managed, 404 when no importer has this id, and 422 on invalid input.
 
     Args:
         importer_id: Id of the importer.
@@ -137,7 +140,11 @@ async def update_importer(
     )
 
 
-@router.delete("/{importer_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{importer_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(403, 404),
+)
 async def delete_importer(
     importer_id: uuid.UUID,
     service: Annotated[PluginService, Depends(get_importer_service)],
@@ -145,8 +152,8 @@ async def delete_importer(
 ) -> None:
     """Delete an importer, cascading its versions.
 
-    Clients observe HTTP 204 on success and 404 when no importer has this
-    id.
+    Clients observe HTTP 204 on success, 403 when the importer is
+    server-managed, and 404 when no importer has this id.
 
     Args:
         importer_id: Id of the importer.
@@ -156,7 +163,12 @@ async def delete_importer(
     await plugins.delete_plugin(service, importer_id, actor=actor)
 
 
-@router.post("/{importer_id}/versions", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{importer_id}/versions",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 403, 404, 409),
+)
+@idempotent
 async def create_importer_version(
     importer_id: uuid.UUID,
     body: ImporterVersionCreateRequest,
@@ -165,8 +177,9 @@ async def create_importer_version(
 ) -> ImporterVersionResponse:
     """Create an importer version.
 
-    Clients observe HTTP 201 on success, 404 when no importer has this id
-    or a script source names an unknown blob, and 422 on invalid input.
+    Clients observe HTTP 201 on success, 403 when the importer is
+    server-managed, 404 when no importer has this id or a script source names
+    an unknown blob, and 422 on invalid input.
 
     Args:
         importer_id: Id of the importer.
@@ -213,10 +226,10 @@ async def list_importer_versions(
     )
 
 
-@router.get("/{importer_id}/versions/{version}")
+@router.get("/{importer_id}/versions/{version}", responses=error_responses(404))
 async def get_importer_version(
     importer_id: uuid.UUID,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     service: Annotated[PluginService, Depends(get_importer_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> ImporterVersionResponse:
@@ -239,18 +252,19 @@ async def get_importer_version(
     )
 
 
-@router.patch("/{importer_id}/versions/{version}")
+@router.patch("/{importer_id}/versions/{version}", responses=error_responses(403, 404))
 async def update_importer_version(
     importer_id: uuid.UUID,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     body: ImporterVersionUpdateRequest,
     service: Annotated[PluginService, Depends(get_importer_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> ImporterVersionResponse:
     """Update an importer version's display version.
 
-    Clients observe HTTP 200 on success and 404 when no version with this
-    number exists for this importer.
+    Clients observe HTTP 200 on success, 403 when the importer is
+    server-managed, and 404 when no version with this number exists for this
+    importer.
 
     Args:
         importer_id: Id of the importer.
@@ -266,7 +280,7 @@ async def update_importer_version(
         service,
         importer_id,
         version,
-        body.display_version,
+        body,
         ImporterVersionResponse,
         actor=actor,
     )

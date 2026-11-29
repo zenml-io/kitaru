@@ -19,13 +19,6 @@ from collections.abc import AsyncGenerator
 import httpx
 import pytest
 
-from conftest import (
-    JobAndTaskServices,
-    build_job_and_task_services,
-    create_agent,
-    create_agent_version,
-    override_idempotency,
-)
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_job_service,
@@ -37,6 +30,13 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import RunSpec
+from kitaru_test_support import (
+    JobAndTaskServices,
+    build_job_and_task_services,
+    create_agent,
+    create_agent_version,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -96,7 +96,10 @@ async def test_create_session_run(
         TaskFilter(job_id=uuid.UUID(job["id"])), actor=AuthContext(account=ACCOUNT)
     )
     assert len(tasks) == 1
-    assert tasks[0].labels == {"agent_version": str(version.id)}
+    assert tasks[0].labels == {
+        "kitaru/agent_version": str(version.id),
+        "agent_version": str(version.id),
+    }
     assert tasks[0].env == {"KITARU_SESSION_NAME": "run-1"}
 
 

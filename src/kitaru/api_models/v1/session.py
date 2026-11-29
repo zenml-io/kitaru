@@ -28,6 +28,7 @@ from kitaru.api_models.v1.base import (
 )
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.filter import FilterableListParams
+from kitaru.api_models.v1.tag import TagResponse
 
 
 class SessionOrigin(StrEnum):
@@ -54,6 +55,12 @@ class TokenUsage(RequestModel):
     cached_input_tokens: int | None = Field(
         default=None, description="Cached input tokens."
     )
+    cache_write_input_tokens: int | None = Field(
+        default=None,
+        description="Input tokens written to the provider's prompt cache, as the "
+        "source reports them. Whether `input_tokens` also counts them follows "
+        "the source.",
+    )
     reasoning_tokens: int | None = Field(default=None, description="Reasoning tokens.")
 
 
@@ -75,6 +82,18 @@ class SessionCreateRequest(RequestModel):
         default=None, description="Initial session status."
     )
     name: str | None = Field(default=None, description="Session name.")
+    input_text_selector: str | None = Field(
+        default=None,
+        description=(
+            "RFC 6901 JSON Pointer selecting display text from session inputs."
+        ),
+    )
+    output_text_selector: str | None = Field(
+        default=None,
+        description=(
+            "RFC 6901 JSON Pointer selecting display text from session outputs."
+        ),
+    )
     inputs: Any = Field(description="Session inputs.")
     outputs: Any = Field(description="Session outputs.")
     error: str | None = Field(default=None, description="Error from a failed session.")
@@ -106,6 +125,12 @@ class SessionUpdateRequest(RequestModel):
         default=None, description="New session status."
     )
     outputs: Any = Field(default=None, description="New session outputs.")
+    inputs: Any = Field(
+        default=None, description="Final replay inputs for a pending Mastra recording."
+    )
+    output_text_selector: str | None = Field(
+        default=None, description="New output text selector."
+    )
     error: str | None = Field(default=None, description="New error.")
     ended_at: AwareDatetime | None = Field(default=None, description="New end time.")
     name: str | None = Field(default=None, description="New session name.")
@@ -125,6 +150,11 @@ class SessionEvaluationsRequest(RequestModel):
 class SessionListParams(FilterableListParams):
     """Session list params."""
 
+    include_payloads: bool = Field(
+        default=False,
+        description="Include inputs and outputs.",
+    )
+
 
 class SessionResponse(OwnedResponseModel):
     """Session response."""
@@ -138,11 +168,12 @@ class SessionResponse(OwnedResponseModel):
     task_id: uuid.UUID | None = Field(
         default=None, description="Task the session was produced by."
     )
+    import_id: uuid.UUID | None = Field(
+        default=None, description="Import the session was created by."
+    )
     origin: SessionOrigin = Field(description="How the session came to exist.")
     status: SessionStatus = Field(description="Session status.")
     name: str | None = Field(default=None, description="Session name.")
-    inputs: Any = Field(description="Session inputs.")
-    outputs: Any = Field(description="Session outputs.")
     error: str | None = Field(default=None, description="Error from a failed session.")
     started_at: datetime | None = Field(
         default=None, description="Time the session started."
@@ -165,3 +196,23 @@ class SessionResponse(OwnedResponseModel):
     tokens: TokenUsage | None = Field(default=None, description="Total token usage.")
     llm_call_count: int = Field(description="Number of LLM call nodes.")
     tool_call_count: int = Field(description="Number of tool call nodes.")
+    tags: list[TagResponse] = Field(default_factory=list, description="Linked tags.")
+
+
+class SessionDetailResponse(SessionResponse):
+    """Session detail response."""
+
+    input_text_selector: str | None = Field(
+        default=None,
+        description=(
+            "RFC 6901 JSON Pointer selecting display text from session inputs."
+        ),
+    )
+    output_text_selector: str | None = Field(
+        default=None,
+        description=(
+            "RFC 6901 JSON Pointer selecting display text from session outputs."
+        ),
+    )
+    inputs: Any = Field(description="Session inputs.")
+    outputs: Any = Field(description="Session outputs.")

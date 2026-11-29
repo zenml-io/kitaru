@@ -13,32 +13,44 @@
 #  permissions and limitations under the License.
 """Authentication command orchestration over the existing SDK flows."""
 
+import asyncio
 import getpass
+import uuid
 from collections.abc import Callable
-from typing import TextIO
+from typing import TextIO, cast
 
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.api_models.v1.auth import DeviceAuthorizationResponse
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.cli import local_runtime
 from kitaru.cli.config import validate_server_url
+from kitaru.cli.diagnostics import get_server_info
 from kitaru.cli.output import CLIError, CommandResult, write_interaction
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.config import set_server_url
-from kitaru.client.control_plane import ControlPlaneDeviceAuthorization
-from kitaru.client.control_plane_auth import control_plane_login
+from kitaru.client.control_plane import (
+    MANAGED_CLOUD_API_URL,
+    ControlPlaneDeviceAuthorization,
+    ControlPlaneSession,
+    ControlPlaneWorkspace,
+)
+from kitaru.client.control_plane_auth import (
+    control_plane_login,
+    exchange_control_plane_credential,
+)
 from kitaru.client.credential_store import CredentialStore
 from kitaru.client.credentials import ApiToken
 from kitaru.client.device_auth import device_login
-from kitaru.client.exceptions import NotFoundError
 
-LOCAL_SERVER_URL = "http://localhost:8000"
+_WORKSPACE_POLL_INTERVAL_SECONDS = 5
+_WORKSPACE_POLL_ATTEMPTS = 36
 
 
 async def login(
     *,
     server: str | None,
     local: bool,
+    port: int | None = None,
     username: str | None,
     password_stdin: bool,
     api_key_stdin: bool,
@@ -57,6 +69,7 @@ async def login(
     Args:
         server: Full managed or self-hosted server URL.
         local: Provision and target the local server.
+        port: Host port for the local server.
         upgrade: Replace an existing local server with the requested image.
         refresh: Skip stored control plane credentials and force a new device
             login flow.
@@ -76,17 +89,24 @@ async def login(
     """
     if local and server:
         raise CLIError("invalid_arguments", "Pass either SERVER or --local, not both.")
-    if not local and not server:
-        raise CLIError(
-            "invalid_arguments",
-            "Login requires a SERVER argument or --local.",
-        )
     if upgrade and not local:
         raise CLIError("invalid_arguments", "--upgrade requires --local.")
+    if port is not None and not local:
+        raise CLIError("invalid_arguments", "--port requires --local.")
     if password_stdin and api_key_stdin:
         raise CLIError(
             "invalid_arguments",
             "--password-stdin and --api-key-stdin cannot be combined.",
+        )
+    if not local and server is None:
+        return await _login_managed_cloud(
+            credential_store=credential_store,
+            timeout=timeout,
+            non_interactive=non_interactive,
+            no_browser=no_browser,
+            username=username,
+            password_stdin=password_stdin,
+            api_key_stdin=api_key_stdin,
         )
     if local:
         _reject_auth_inputs(
@@ -99,10 +119,12 @@ async def login(
             package_version=package_version,
             upgrade=upgrade,
             timeout=timeout,
+            port=port,
             progress=None if non_interactive else write_interaction,
         )
+        server_url = cast(str, item["server_url"])
         client = KitaruAPIClient(
-            base_url=local_runtime.LOCAL_SERVER_URL,
+            base_url=server_url,
             timeout=timeout,
             analytics_source=AnalyticsSource.CLI,
         )
@@ -115,7 +137,7 @@ async def login(
                     "authentication.",
                     hint="Run `kitaru local logs` to inspect its configuration.",
                 )
-            set_server_url(local_runtime.LOCAL_SERVER_URL)
+            set_server_url(server_url)
         except OSError as error:
             raise CLIError(
                 "invalid_configuration",
@@ -126,37 +148,25 @@ async def login(
         item["auth_scheme"] = info.auth_scheme.value
         item["server_version"] = info.version
         if not no_browser and not non_interactive:
-            opened = await local_runtime.open_local_dashboard()
+            opened = await local_runtime.open_local_dashboard(server_url)
             if not opened:
                 warnings.append(
-                    "The dashboard could not be opened. Visit "
-                    f"{local_runtime.LOCAL_DASHBOARD_URL}."
+                    f"The dashboard could not be opened. Visit {server_url}."
                 )
         return CommandResult(
             item=item,
             warnings=warnings,
-            links={"dashboard": local_runtime.LOCAL_DASHBOARD_URL},
+            links={"dashboard": server_url},
             next_actions=["Run `kitaru status` to inspect the local server."],
         )
-    server_url = validate_server_url(LOCAL_SERVER_URL if local else str(server))
+    server_url = validate_server_url(str(server))
     client = KitaruAPIClient(
         base_url=server_url, timeout=timeout, analytics_source=AnalyticsSource.CLI
     )
     credential_stored = False
     credential_kind = "none"
     try:
-        try:
-            info = await client.info.get()
-        except NotFoundError as error:
-            raise CLIError(
-                "invalid_configuration",
-                f"Kitaru is not available at {server_url}. "
-                "Check the URL or deployment.",
-                details={
-                    "status_code": error.status_code,
-                    "server_url": server_url,
-                },
-            ) from error
+        info = await get_server_info(client, server_url)
         if info.auth_scheme is AuthScheme.NONE:
             _reject_auth_inputs(
                 username=username,
@@ -220,12 +230,174 @@ async def login(
     )
 
 
+async def _login_managed_cloud(
+    *,
+    credential_store: CredentialStore,
+    timeout: float,
+    non_interactive: bool,
+    no_browser: bool,
+    username: str | None,
+    password_stdin: bool,
+    api_key_stdin: bool,
+) -> CommandResult:
+    """Authorize with managed cloud and connect to the selected workspace."""
+    _reject_control_plane_password(username, password_stdin)
+    if api_key_stdin:
+        raise CLIError(
+            "invalid_arguments",
+            "Bare managed-cloud login does not accept --api-key-stdin.",
+            hint="Pass the workspace URL when logging in with an API key.",
+        )
+    if non_interactive:
+        raise CLIError(
+            "interaction_required",
+            "Managed-cloud device login requires interaction.",
+            hint="Run `kitaru login` in an interactive terminal.",
+        )
+
+    session = ControlPlaneSession(
+        MANAGED_CLOUD_API_URL,
+        credential_store,
+        timeout=timeout,
+    )
+    try:
+        device_login = await session.device_login_with_metadata(
+            open_browser=not no_browser,
+            prompt=_show_device_prompt,
+        )
+        workspace_id = _get_selected_workspace_id(device_login.device_metadata or {})
+        workspace = await _wait_for_managed_workspace(
+            session,
+            workspace_id,
+            device_login.access_token,
+        )
+    finally:
+        await session.close()
+
+    server_url = _validate_managed_server_url(cast(str, workspace.server_url))
+    client = KitaruAPIClient(
+        base_url=server_url,
+        timeout=timeout,
+        analytics_source=AnalyticsSource.CLI,
+    )
+    try:
+        info = await client.info.get()
+        if (
+            info.auth_scheme is not AuthScheme.CONTROL_PLANE
+            or info.id != workspace_id
+            or info.control_plane_api_url != MANAGED_CLOUD_API_URL
+        ):
+            raise CLIError(
+                "invalid_configuration",
+                f"Managed workspace {workspace.name!r} returned inconsistent "
+                "Kitaru connection details.",
+            )
+        await exchange_control_plane_credential(
+            client,
+            server_url,
+            credential_store,
+            MANAGED_CLOUD_API_URL,
+            device_login.access_token,
+        )
+        set_server_url(server_url)
+    except OSError as error:
+        raise CLIError(
+            "invalid_configuration",
+            "Authentication succeeded but local connection state could not be "
+            f"stored: {error}",
+        ) from error
+    finally:
+        await client.close()
+
+    return CommandResult(
+        item={
+            "server_url": server_url,
+            "workspace_id": str(workspace.id),
+            "workspace_name": workspace.name,
+            "auth_scheme": info.auth_scheme.value,
+            "authentication": "authenticated",
+            "credential_kind": "device",
+            "credential_stored": True,
+        },
+        next_actions=["Run `kitaru status` to inspect the managed workspace."],
+    )
+
+
+def _get_selected_workspace_id(device_metadata: dict[str, str]) -> uuid.UUID:
+    """Read the workspace selected in the browser device flow."""
+    value = device_metadata.get("tenant_id")
+    if value is None:
+        raise CLIError(
+            "invalid_configuration",
+            "Managed-cloud login completed without a selected Kitaru workspace.",
+            hint="Run `kitaru login` again and select or create a workspace.",
+        )
+    try:
+        return uuid.UUID(value)
+    except ValueError as error:
+        raise CLIError(
+            "invalid_configuration",
+            "Managed-cloud login returned an invalid workspace ID.",
+        ) from error
+
+
+def _validate_managed_server_url(server_url: str) -> str:
+    """Validate a managed server URL before forwarding a bearer token."""
+    server_url = validate_server_url(server_url, configuration=True)
+    if not server_url.startswith("https://"):
+        raise CLIError(
+            "invalid_configuration",
+            "Managed workspace server URLs must use HTTPS.",
+        )
+    return server_url
+
+
+async def _wait_for_managed_workspace(
+    session: ControlPlaneSession,
+    workspace_id: uuid.UUID,
+    access_token: str,
+) -> ControlPlaneWorkspace:
+    """Wait for the selected managed workspace to expose its server URL."""
+    waiting = False
+    for attempt in range(_WORKSPACE_POLL_ATTEMPTS):
+        workspace = await session.get_workspace(workspace_id, access_token)
+        if workspace.workspace_type != "kitaru":
+            raise CLIError(
+                "invalid_configuration",
+                "The workspace selected during login is not a Kitaru workspace.",
+            )
+        if workspace.status == "available" and workspace.server_url:
+            return workspace
+        if workspace.status not in {"not_initialized", "pending", "available"}:
+            raise CLIError(
+                "invalid_configuration",
+                f"Managed workspace {workspace.name!r} is {workspace.status}.",
+                hint="Open https://cloud.kitaru.ai to inspect the workspace.",
+            )
+        if attempt == _WORKSPACE_POLL_ATTEMPTS - 1:
+            break
+        if not waiting:
+            write_interaction(
+                f"Waiting for managed workspace {workspace.name!r} to be ready."
+            )
+            waiting = True
+        await asyncio.sleep(_WORKSPACE_POLL_INTERVAL_SECONDS)
+    raise CLIError(
+        "timeout",
+        "The managed workspace is taking longer than expected to become ready.",
+        hint=(
+            "Open https://cloud.kitaru.ai to inspect it, then run `kitaru login` again."
+        ),
+    )
+
+
 async def logout(
     *,
     server_url: str | None,
     all_servers: bool,
     credential_store: CredentialStore,
     delete_volumes: bool = False,
+    allow_orphan_cleanup: bool = False,
 ) -> CommandResult:
     """Remove local credentials without changing server state.
 
@@ -233,6 +405,8 @@ async def logout(
         server_url: Resolved server whose credential should be removed.
         all_servers: Whether to clear the complete credential store.
         delete_volumes: Whether to delete CLI-owned local deployment data.
+        allow_orphan_cleanup: Whether a targetless volume deletion may remove
+            labeled resources when ownership state is missing.
         credential_store: Existing secret credential store.
 
     Returns:
@@ -251,20 +425,22 @@ async def logout(
             raise CLIError(
                 "invalid_configuration", "No server was resolved for logout."
             )
-        if server_url == local_runtime.LOCAL_SERVER_URL:
-            if delete_volumes or local_runtime.is_local_runtime_owned():
-                item = await local_runtime.stop_local_runtime(
-                    delete_volumes=delete_volumes
-                )
-                credential_store.clear(server_url)
-                set_server_url(None)
-                warnings = (
-                    ["The local Kitaru database and its stored data were deleted."]
-                    if delete_volumes
-                    else []
-                )
-                return CommandResult(item=item, warnings=warnings)
-        elif delete_volumes:
+        orphan_cleanup = (
+            allow_orphan_cleanup
+            and delete_volumes
+            and not local_runtime.has_local_runtime_state()
+        )
+        if local_runtime.is_local_runtime_url(server_url) or orphan_cleanup:
+            item = await local_runtime.stop_local_runtime(delete_volumes=delete_volumes)
+            credential_store.clear(server_url)
+            set_server_url(None)
+            warnings = (
+                ["The local Kitaru database and its stored data were deleted."]
+                if delete_volumes
+                else []
+            )
+            return CommandResult(item=item, warnings=warnings)
+        if delete_volumes:
             raise CLIError(
                 "invalid_arguments",
                 "--volumes is only valid for the CLI-owned local deployment.",
@@ -357,7 +533,7 @@ def _show_device_prompt(
         uri = authorization.verification_uri_complete or authorization.verification_uri
     else:
         uri = authorization.verification_uri_complete
-    message = f"Open {uri} and confirm code {authorization.user_code}."
+    message = f"Open {uri} to continue."
     write_interaction(message)
 
 

@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from kitaru.server.application.models.job import JobFilter
@@ -88,6 +89,22 @@ class JobRepository(Protocol):
         """
         ...
 
+    async def list_expired_pending_ids(
+        self, cutoff: datetime, limit: int
+    ) -> list[uuid.UUID]:
+        """Read the ids of pending jobs older than the cutoff.
+
+        Rows are read without locking.
+
+        Args:
+            cutoff: Jobs created before this are read.
+            limit: Maximum number of ids to read.
+
+        Returns:
+            Ids of the pending jobs in ascending order.
+        """
+        ...
+
     async def list_unpropagated_cancel_ids(self, limit: int) -> list[uuid.UUID]:
         """Read the ids of canceling jobs whose live tasks still owe the stamp.
 
@@ -150,19 +167,5 @@ class JobRepository(Protocol):
 
         Raises:
             JobNotFound: No job has this id.
-        """
-        ...
-
-    async def delete_many(self, job_ids: Sequence[uuid.UUID]) -> None:
-        """Delete many jobs by id, cascading their tasks.
-
-        The jobs' task rows are locked in id order across all jobs before
-        the job rows, which are deleted in ascending id order.
-
-        Args:
-            job_ids: Ids of the jobs.
-
-        Raises:
-            JobNotFound: A job id matches no job.
         """
         ...

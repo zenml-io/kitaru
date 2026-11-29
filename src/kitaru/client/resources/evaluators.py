@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING
 
 from kitaru.api_models.v1.base import ListParams, Page
@@ -44,11 +45,15 @@ class EvaluatorsResource:
         """
         self._client = client
 
-    async def create(self, request: EvaluatorCreateRequest) -> EvaluatorResponse:
+    async def create(
+        self, request: EvaluatorCreateRequest, idempotency_key: str | None = None
+    ) -> EvaluatorResponse:
         """Create an evaluator.
 
         Args:
             request: Evaluator create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 409 for a duplicate name.
@@ -60,6 +65,7 @@ class EvaluatorsResource:
             "POST",
             "/api/v1/evaluators",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return EvaluatorResponse.model_validate(response.json())
 
@@ -126,10 +132,10 @@ class EvaluatorsResource:
         Returns:
             Async iterator over every evaluator.
         """
-        async for item in iterate_pages(
-            params or EvaluatorListParams(),
-            lambda page_params: self.list(page_params, max_bytes=max_bytes),
-        ):
+        load_page = (
+            self.list if max_bytes is None else partial(self.list, max_bytes=max_bytes)
+        )
+        async for item in iterate_pages(params or EvaluatorListParams(), load_page):
             yield item
 
     async def update(
@@ -168,13 +174,18 @@ class EvaluatorsResource:
         await self._client.request("DELETE", f"/api/v1/evaluators/{evaluator_id}")
 
     async def create_version(
-        self, evaluator_id: uuid.UUID, request: EvaluatorVersionCreateRequest
+        self,
+        evaluator_id: uuid.UUID,
+        request: EvaluatorVersionCreateRequest,
+        idempotency_key: str | None = None,
     ) -> EvaluatorVersionResponse:
         """Create an evaluator version.
 
         Args:
             evaluator_id: Id of the evaluator.
             request: Evaluator version create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -187,6 +198,7 @@ class EvaluatorsResource:
             "POST",
             f"/api/v1/evaluators/{evaluator_id}/versions",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return EvaluatorVersionResponse.model_validate(response.json())
 

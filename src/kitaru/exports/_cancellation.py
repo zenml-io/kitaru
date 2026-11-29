@@ -1,6 +1,6 @@
 """Shared cooperative cancellation checkpoints for export work."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -25,7 +25,7 @@ def get_cancellation_checkpoint(
 @contextmanager
 def export_cancellation_scope(
     checkpoint: CancellationCheckpoint | None,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Make one checkpoint available to nested export helpers."""
     token = _ACTIVE_CHECKPOINT.set(get_cancellation_checkpoint(checkpoint))
     try:

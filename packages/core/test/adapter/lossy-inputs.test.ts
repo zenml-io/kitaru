@@ -53,8 +53,8 @@ function runWithHistory(
     },
     (request) =>
       request.cache_key === recordedKey
-        ? { found: true, result: RECORDED }
-        : { found: false, result: null },
+        ? { match: { error: null, result: RECORDED, status: "completed" } }
+        : { match: null },
   );
 }
 
@@ -90,6 +90,22 @@ const COLLIDING_PAIRS: readonly [string, unknown, unknown][] = [
 ];
 
 describe("history lookup of lossily converted tool arguments", () => {
+  it("accepts larger bounded tool values without losing the existing defaults", () => {
+    const value = {
+      narrative: "n".repeat(5_000),
+      hotels: Array.from({ length: 105 }, (_, index) => index),
+    };
+    const defaults = boundedRecorderConversion(value, "input");
+    const expanded = boundedRecorderConversion(value, "input", {
+      maxStringChars: 5_000,
+      maxItems: 105,
+      maxDepth: 8,
+    });
+
+    expect(defaults.lossy).toBe(true);
+    expect(expanded).toEqual({ lossy: false, value });
+  });
+
   it("redacts credentials without truncating ordinary replay-sized payloads", () => {
     const secret = recordedToolPayloadConversion(
       { api_key: "SECRET_SENTINEL", query: "weather" },
@@ -110,28 +126,30 @@ describe("history lookup of lossily converted tool arguments", () => {
     });
   });
 
-  it.each(
-    COLLIDING_PAIRS,
-  )("converts %s to one value that no longer identifies either call", (_name, recorded, other) => {
-    const convertedRecorded = boundedRecorderConversion(recorded, "input");
-    const convertedOther = boundedRecorderConversion(other, "input");
+  it.each(COLLIDING_PAIRS)(
+    "converts %s to one value that no longer identifies either call",
+    (_name, recorded, other) => {
+      const convertedRecorded = boundedRecorderConversion(recorded, "input");
+      const convertedOther = boundedRecorderConversion(other, "input");
 
-    expect(convertedRecorded.value).toEqual(convertedOther.value);
-    expect(convertedRecorded.lossy).toBe(true);
-    expect(convertedOther.lossy).toBe(true);
-  });
+      expect(convertedRecorded.value).toEqual(convertedOther.value);
+      expect(convertedRecorded.lossy).toBe(true);
+      expect(convertedOther.lossy).toBe(true);
+    },
+  );
 
-  it.each(
-    COLLIDING_PAIRS,
-  )("refuses to answer a call whose arguments lost %s", async (_name, recorded, other) => {
-    const { client, run } = runWithHistory(recorded);
+  it.each(COLLIDING_PAIRS)(
+    "refuses to answer a call whose arguments lost %s",
+    async (_name, recorded, other) => {
+      const { client, run } = runWithHistory(recorded);
 
-    await expect(decideToolCall(run, toolInput(other))).rejects.toThrow(
-      ToolPolicyMissError,
-    );
-    // The lookup never happened, so no recorded result could come back.
-    expect(client.lookups).toEqual([]);
-  });
+      await expect(decideToolCall(run, toolInput(other))).rejects.toThrow(
+        ToolPolicyMissError,
+      );
+      // The lookup never happened, so no recorded result could come back.
+      expect(client.lookups).toEqual([]);
+    },
+  );
 
   it("still answers a call whose arguments converted losslessly", async () => {
     const inputs = { limit: 3, query: "weather" };

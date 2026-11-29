@@ -281,7 +281,7 @@ def _get_selected_reward(
     return score
 
 
-def evaluate_session(
+async def evaluate_session(
     evaluators: Sequence[tuple[MaterializedEvaluator, LoadedEvaluator]],
     selector: RewardSelector,
     session: SessionView,
@@ -309,7 +309,7 @@ def evaluate_session(
     sanitizer = EphemeralSanitizer(list(secret_values))
     for materialized, evaluator in evaluators:
         try:
-            raw_results = call_evaluator(
+            raw_results = await call_evaluator(
                 materialized.name, evaluator, session, materialized.params
             )
         except EvaluationError as error:

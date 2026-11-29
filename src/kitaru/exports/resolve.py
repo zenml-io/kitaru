@@ -7,6 +7,7 @@ import posixpath
 import re
 import uuid
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.plugin import PackagePluginSource, ScriptPluginSource
 from kitaru.api_models.v1.session import SessionListParams
+from kitaru.api_models.v1.session_node import NodeLink
 from kitaru.client.exceptions import APIError, ResponseTooLargeError
 from kitaru.exports._dependencies import classify_dependencies
 from kitaru.exports._runtime import parse_command_argv, reject_protected_source
@@ -38,6 +40,7 @@ from kitaru.exports.models import (
     SourceInventory,
     SourcePolicy,
 )
+from kitaru.json_pointer import resolve_json_pointer
 
 _MAX_TASK_INPUT_BYTES = 32 * 1024
 _MAX_SESSION_FETCHES = 20
@@ -75,7 +78,7 @@ class RemoteExportResolution:
     runtime_environment: tuple[RuntimeEnvironmentRequirement, ...]
     content_policy: ContentPolicy
     environment_policy: EnvironmentPolicy
-    _sanitizer: EphemeralSanitizer
+    sanitizer: EphemeralSanitizer
 
 
 async def _call_bounded(
@@ -297,9 +300,9 @@ def _sanitize_agent_version(
     else:
         included = {}
 
-    sources: dict[str, Literal["attached_secret", "registered_environment"]] = {
-        name: "attached_secret" for name in secret_environment_names
-    }
+    sources: dict[str, Literal["attached_secret", "registered_environment"]] = (
+        dict.fromkeys(secret_environment_names, "attached_secret")
+    )
     if environment_policy.mode == "runtime_only":
         for name in registered:
             sources.setdefault(name, "registered_environment")
@@ -422,6 +425,27 @@ def _replace_fields(value: Any, updates: dict[str, Any]) -> Any:
     return copied
 
 
+def _omit_visible_reasoning(outputs: Any, selectors: list[str]) -> Any:
+    """Clear selected output values without shifting array positions."""
+    if not selectors:
+        return outputs
+    if "" in selectors:
+        return None
+    outputs = deepcopy(outputs)
+    for selector in selectors:
+        found, _ = resolve_json_pointer(outputs, selector)
+        if not found:
+            continue
+        parent_pointer, _, token = selector.rpartition("/")
+        _, container = resolve_json_pointer(outputs, parent_pointer)
+        key = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(container, list):
+            container[int(key)] = None
+        else:
+            container[key] = None
+    return outputs
+
+
 def _apply_content_policy(value: Any, policy: ContentPolicy) -> Any:
     """Remove only the optional evidence categories selected by the caller."""
     session_updates: dict[str, Any] = {}
@@ -441,6 +465,12 @@ def _apply_content_policy(value: Any, policy: ContentPolicy) -> Any:
         "subagent_call": "subagent_payloads",
         "span": "span_payloads",
     }
+    redact_diagnostics = not policy.is_included("diagnostic_details")
+    external_ids = (
+        {node.external_id: str(node.id) for node in value.nodes}
+        if redact_diagnostics
+        else {}
+    )
     nodes: list[Any] = []
     for node in value.nodes:
         updates: dict[str, Any] = {}
@@ -458,11 +488,25 @@ def _apply_content_policy(value: Any, policy: ContentPolicy) -> Any:
             if node_type == "span":
                 updates["attributes"] = None
         if not policy.is_included("visible_reasoning"):
-            updates["reasoning"] = None
+            updates["reasoning_selectors"] = []
+            updates["outputs"] = _omit_visible_reasoning(
+                updates.get("outputs", node.outputs), node.reasoning_selectors
+            )
         if not policy.is_included("metadata"):
             updates["metadata"] = {}
-        if not policy.is_included("diagnostic_details"):
-            updates.update(error=None, external_id=None, trace_id=None, cache_key=None)
+        if redact_diagnostics:
+            updates.update(
+                error=None,
+                external_id=str(node.id),
+                parent_external_id=external_ids.get(node.parent_external_id),
+                links=[
+                    NodeLink(external_id=external_ids[link.external_id], kind=link.kind)
+                    for link in node.links
+                    if link.external_id in external_ids
+                ],
+                trace_id=None,
+                cache_key=None,
+            )
         if not policy.is_included("usage_and_cost"):
             updates.update(cost=None, tokens=None)
         nodes.append(_replace_fields(node, updates))
@@ -685,7 +729,7 @@ async def resolve_remote_export(
         runtime_environment=runtime_environment,
         content_policy=selected_content,
         environment_policy=selected_environment,
-        _sanitizer=sanitizer,
+        sanitizer=sanitizer,
     )
 
 
@@ -718,14 +762,14 @@ def finalize_remote_export(
     source_policy: SourcePolicy | None = None,
 ) -> ResolvedExport:
     """Combine sanitized remote state with one validated local source snapshot."""
-    dependency_plan = classify_dependencies(source, sanitizer=remote._sanitizer)
-    reject_protected_source(source, sanitizer=remote._sanitizer)
+    dependency_plan = classify_dependencies(source, sanitizer=remote.sanitizer)
+    reject_protected_source(source, sanitizer=remote.sanitizer)
     _validate_dependency_conflicts(remote, dependency_plan)
 
     resolved_agent_version = remote.agent_version
     working_dir = resolved_agent_version.run_spec.working_dir
     if working_dir:
-        remote._sanitizer.reject_text(
+        remote.sanitizer.reject_text(
             working_dir,
             code="protected_value_in_path",
             message="Protected runtime material appears in the agent working path.",

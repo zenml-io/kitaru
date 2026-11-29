@@ -87,10 +87,7 @@ class AnnotationService:
         """
         if selector is None or selector.node_id is None:
             return
-        index_by_id = await self._nodes.get_indexes_by_ids(
-            session_id, [selector.node_id]
-        )
-        if selector.node_id not in index_by_id:
+        if not await self._nodes.exists_in_session(session_id, selector.node_id):
             raise ValidationError(
                 f"Node {selector.node_id} does not belong to session {session_id}"
             )
@@ -125,7 +122,7 @@ class AnnotationService:
         Returns:
             Created annotation.
         """
-        await self._sessions.get(command.session_id)
+        await self._sessions.get(command.session_id, include_payloads=False)
         await self._check_selector(command.session_id, command.selector)
         annotation = Annotation(
             owner_id=actor.account.id,

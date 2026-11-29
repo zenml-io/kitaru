@@ -18,14 +18,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
-from conftest import (
-    FakeJobRepository,
-    FakeReplayRepository,
-    FakeSessionRepository,
-    create_job,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.replay import ReplayStatus
@@ -61,6 +54,12 @@ from kitaru.server.domain.replay_config import (
 )
 from kitaru.server.domain.session import Session
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeJobRepository,
+    FakeReplayRepository,
+    FakeSessionRepository,
+    create_job,
+)
 
 Setup = tuple[
     ReplayRepository,
@@ -303,6 +302,29 @@ async def test_update_not_found(setup: Setup) -> None:
     )
     with pytest.raises(ReplayNotFound):
         await repository.update(missing)
+
+
+async def test_delete(setup: Setup) -> None:
+    """Delete a stored replay, no longer reachable by id."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    created = await repository.create(
+        Replay(
+            owner_id=owner_id,
+            job_id=await make_job_id(),
+            replay_config_id=await make_config_id(),
+            baseline_session_id=await make_session_id(),
+        )
+    )
+    await repository.delete(created.id)
+    with pytest.raises(ReplayNotFound):
+        await repository.get(created.id)
+
+
+async def test_delete_not_found(setup: Setup) -> None:
+    """Raise when deleting a replay that does not exist."""
+    repository, *_ = setup
+    with pytest.raises(ReplayNotFound):
+        await repository.delete(uuid.uuid4())
 
 
 async def test_query_filters_by_status(setup: Setup) -> None:

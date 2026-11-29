@@ -25,14 +25,17 @@ from kitaru.server.application.events import (
     JobsSettled,
     TaskTerminal,
 )
+from kitaru.server.application.interfaces.import_repository import ImportRepository
 from kitaru.server.application.interfaces.job_repository import JobRepository
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.imports import Import
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import Plugin
-from kitaru.server.domain.task import EvaluationTask, ImportTask, Task
+from kitaru.server.domain.task import AnalysisTask, EvaluationTask, ImportTask, Task
 
 
 def _settlement_outcome(tasks: list[Task]) -> tuple[JobStatus, str | None]:
@@ -63,6 +66,7 @@ class TaskTransitions:
         dispatcher: EventDispatcher,
         analytics: ServerAnalytics | None = None,
         plugin_repository: PluginRepository | None = None,
+        import_repository: ImportRepository | None = None,
     ) -> None:
         """Initialize the dispatch.
 
@@ -73,12 +77,15 @@ class TaskTransitions:
             analytics: Analytics tracker, None skips tracking.
             plugin_repository: Plugin repository, None skips the plugin
                 properties on tracked events.
+            import_repository: Import repository, None skips tracking import
+                task events.
         """
         self._tasks = task_repository
         self._jobs = job_repository
         self._dispatcher = dispatcher
         self._analytics = analytics
         self._plugins = plugin_repository
+        self._imports = import_repository
 
     async def apply_status(
         self, task: Task, transition: Callable[[Task], None]
@@ -207,6 +214,22 @@ class TaskTransitions:
         if not tasks or not all(task.terminal for task in tasks):
             return job
         status, error = _settlement_outcome(tasks)
+        return await self._settle_and_dispatch(job, status, error, tasks)
+
+    async def _settle_and_dispatch(
+        self, job: Job, status: JobStatus, error: str | None, tasks: list[Task]
+    ) -> Job:
+        """Settle a locked job, track its completion, persist it, and dispatch it.
+
+        Args:
+            job: Job loaded under its row lock.
+            status: Terminal status to settle on.
+            error: Error the job settled with.
+            tasks: Every task of the job, for the analytics event.
+
+        Returns:
+            Stored job, settled.
+        """
         job.settle(status, error, datetime.now(UTC))
         if self._analytics is not None:
             self._analytics.track(
@@ -234,18 +257,24 @@ class TaskTransitions:
             )
 
     async def request_jobs_cancel(
-        self, job_ids: Sequence[uuid.UUID], nowait: bool = False
+        self,
+        job_ids: Sequence[uuid.UUID],
+        nowait: bool = False,
+        dispatch_settled: bool = True,
     ) -> None:
-        """Stamp the cancel request on each job and cancel their pending tasks.
+        """Stamp the cancel request on each job, cancel pending tasks, and settle.
 
         Locks the jobs' live task rows in one id-ordered acquisition, then
         their job rows. A job id matching no job, or a settled job, is
-        skipped.
+        skipped. Cancelling the pending tasks can leave a job with nothing
+        live left, so the drained jobs settle here rather than in each caller.
 
         Args:
             job_ids: Ids of the jobs.
             nowait: Whether to fail instead of waiting when another
                 transaction holds one of the task rows.
+            dispatch_settled: Whether the settlement of the drained jobs
+                publishes ``JobsSettled``.
 
         Raises:
             DBAPIError: ``nowait`` is set and a task row is held elsewhere.
@@ -264,34 +293,21 @@ class TaskTransitions:
             canceling.append(job)
         if canceling:
             await self._jobs.update_many(canceling)
+        await self.settle_jobs_if_drained(job_ids, dispatch=dispatch_settled)
 
-    async def settle_job_if_drained(self, job_id: uuid.UUID) -> Job:
-        """Settle a job once every one of its tasks is terminal.
-
-        Locks the job row and no task row.
-
-        Args:
-            job_id: Id of the job.
-
-        Raises:
-            JobNotFound: No job has this id.
-
-        Returns:
-            Loaded job, settled if its tasks have drained.
-        """
-        job = await self._jobs.get(job_id, exclusive=True)
-        tasks = await self._tasks.list_by_job(job_id)
-        return await self._settle_drained_job(job, tasks)
-
-    async def settle_jobs_if_drained(self, job_ids: Sequence[uuid.UUID]) -> None:
+    async def settle_jobs_if_drained(
+        self, job_ids: Sequence[uuid.UUID], dispatch: bool = True
+    ) -> None:
         """Settle every drained job among many in one bulk read and one bulk write.
 
         Locks the job rows in one id-ordered acquisition and no task row. A
         job that already settled, or still has a non-terminal task, is left
-        untouched. The newly settled jobs publish a single ``JobsSettled``.
+        untouched.
 
         Args:
             job_ids: Ids of the jobs.
+            dispatch: Whether the newly settled jobs publish a single
+                ``JobsSettled``.
         """
         if not job_ids:
             return
@@ -317,7 +333,37 @@ class TaskTransitions:
         if not settled:
             return
         stored = await self._jobs.update_many(settled)
-        await self._dispatcher.dispatch(JobsSettled(jobs=stored))
+        if dispatch:
+            await self._dispatcher.dispatch(JobsSettled(jobs=stored))
+
+    async def expire_pending_job(
+        self, job_id: uuid.UUID, cutoff: datetime, error: str, now: datetime
+    ) -> None:
+        """Cancel a job's pending tasks and settle it canceled if still unclaimed.
+
+        Locks the job's live task rows in the same order as
+        ``request_jobs_cancel``, then its job row. A job no longer pending, or
+        one created after the cutoff, is left untouched.
+
+        Args:
+            job_id: Id of the job.
+            cutoff: Bound the job's creation must be older than.
+            error: Error the job settles with.
+            now: Current time.
+
+        Raises:
+            DBAPIError: Another transaction holds one of the task rows.
+        """
+        await self._tasks.lock_by_jobs([job_id], nowait=True)
+        job = await self._jobs.get(job_id, exclusive=True)
+        assert job.created is not None
+        if job.status is not JobStatus.PENDING or job.created >= cutoff:
+            return
+        await self._tasks.stamp_cancel_requested([job_id], now)
+        await self._cancel_pending_tasks([job_id], now)
+        job.request_cancel(now)
+        tasks = await self._tasks.list_by_job(job_id)
+        await self._settle_and_dispatch(job, JobStatus.CANCELED, error, tasks)
 
     async def cancel_job(self, job_id: uuid.UUID) -> Job:
         """Stamp the cancel request on a job and settle it if that drained it.
@@ -332,7 +378,9 @@ class TaskTransitions:
             Stored job carrying the cancel request.
         """
         await self.request_jobs_cancel([job_id])
-        return await self.settle_job_if_drained(job_id)
+        # The cancel already settled the job if it drained it, so this reads
+        # the stored row back rather than deciding anything.
+        return await self._jobs.get(job_id)
 
     async def _track_task_terminal(self, task: Task, job: Job) -> None:
         """Track a task's transition to a terminal status by kind.
@@ -344,11 +392,19 @@ class TaskTransitions:
         if self._analytics is None:
             return
         if isinstance(task, ImportTask):
+            import_ = await self._get_task_import(task.import_id)
+            if import_ is None:
+                return
+            plugin = (
+                await self._get_task_plugin(import_.importer_version_id)
+                if import_.importer_version_id is not None
+                else None
+            )
             self._analytics.track(
                 job.owner_id,
                 AnalyticsEvent.IMPORT_COMPLETED,
                 analytics_events.build_import_completed_properties(
-                    task, await self._get_task_plugin(task.plugin_version_id)
+                    task, plugin, import_
                 ),
             )
         elif isinstance(task, EvaluationTask):
@@ -359,6 +415,34 @@ class TaskTransitions:
                     task, await self._get_task_plugin(task.plugin_version_id)
                 ),
             )
+        elif isinstance(task, AnalysisTask):
+            self._analytics.track(
+                job.owner_id,
+                AnalyticsEvent.ANALYSIS_COMPLETED,
+                analytics_events.build_analysis_completed_properties(
+                    task,
+                    await self._get_task_plugin(task.plugin_version_id),
+                    await self._get_task_import(task.import_id),
+                ),
+            )
+
+    async def _get_task_import(self, import_id: uuid.UUID | None) -> Import | None:
+        """Load the import behind an import or analysis task.
+
+        Args:
+            import_id: Id of the import the task names, if any.
+
+        Returns:
+            Stored import, or None without an import id, without an import
+            repository, and when the import has been deleted since the task
+            named it.
+        """
+        if import_id is None or self._imports is None:
+            return None
+        try:
+            return await self._imports.get(import_id)
+        except NotFoundError:
+            return None
 
     async def _get_task_plugin(self, plugin_version_id: uuid.UUID) -> Plugin | None:
         """Load the plugin behind a task's plugin version.
@@ -367,9 +451,13 @@ class TaskTransitions:
             plugin_version_id: Id of the plugin version the task ran.
 
         Returns:
-            Stored plugin, or None without a plugin repository.
+            Stored plugin, or None without a plugin repository and None when
+            the version has been deleted since the task named it.
         """
         if self._plugins is None:
             return None
-        version = await self._plugins.get_version_by_id(plugin_version_id)
-        return await self._plugins.get(version.plugin_id)
+        try:
+            version = await self._plugins.get_version_by_id(plugin_version_id)
+            return await self._plugins.get(version.plugin_id)
+        except NotFoundError:
+            return None

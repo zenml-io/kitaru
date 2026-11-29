@@ -18,14 +18,17 @@ from collections import deque
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from kitaru.api_models.v1.base import Page
+from kitaru.api_models.v1.hook import TaskHook
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.api_models.v1.session import SessionOrigin, SessionResponse, SessionStatus
 from kitaru.api_models.v1.task import (
     AgentTaskDetails,
+    AnalysisTaskDetails,
     EvaluationTaskDetails,
+    ImportSourceSpec,
     ImportTaskDetails,
     PackagePluginSpec,
-    PayloadSpec,
     ScriptPluginSpec,
     TaskClaimResponse,
     TaskKind,
@@ -58,7 +61,6 @@ def make_task(
     status: TaskStatus = TaskStatus.CLAIMED,
     attempt: int = 1,
     job_id: uuid.UUID | None = None,
-    result_session_id: uuid.UUID | None = None,
     **overrides: Any,
 ) -> TaskResponse:
     """Build a task response with sane defaults for the fields tests vary.
@@ -68,7 +70,6 @@ def make_task(
         status: Task status.
         attempt: Current attempt number.
         job_id: Owning job, a fresh id when omitted.
-        result_session_id: Session an agent task produced.
         overrides: Additional fields to override on the response.
 
     Returns:
@@ -82,7 +83,6 @@ def make_task(
         "on_failure": TaskOnFailure.ABORT,
         "attempt": attempt,
         "labels": {},
-        "result_session_id": result_session_id,
         "result": None,
         "created": _now(),
         "updated": _now(),
@@ -101,6 +101,7 @@ def make_agent_spec(
     secret_env: dict[str, str] | None = None,
     working_dir: str | None = None,
     replay_id: uuid.UUID | None = None,
+    hooks: list[TaskHook] | None = None,
 ) -> TaskSpecResponse:
     """Build an agent task spec.
 
@@ -114,6 +115,7 @@ def make_agent_spec(
         secret_env: Secrets merged into the process environment.
         working_dir: Working directory.
         replay_id: Replay the task runs for.
+        hooks: Hooks run around the task process.
 
     Returns:
         Agent task spec.
@@ -125,6 +127,7 @@ def make_agent_spec(
         run=TaskRunSpec(command=command, working_dir=working_dir, env=run_env or {}),
         env=extra_env or {},
         secret_env=secret_env or {},
+        hooks=hooks or [],
         details=AgentTaskDetails(inputs=inputs, replay_id=replay_id),
     )
 
@@ -169,7 +172,7 @@ def make_evaluator_spec(
 def make_importer_spec(
     task_id: uuid.UUID,
     plugin: ScriptPluginSpec | PackagePluginSpec,
-    payload: PayloadSpec,
+    source: ImportSourceSpec,
     timeout_seconds: int = 30,
     agent_id: uuid.UUID | None = None,
     extra_env: dict[str, str] | None = None,
@@ -180,7 +183,7 @@ def make_importer_spec(
     Args:
         task_id: Task the spec belongs to.
         plugin: Importer plugin to load.
-        payload: Payload to parse.
+        source: Where the payload comes from.
         timeout_seconds: Process timeout.
         agent_id: Agent imported sessions are created under.
         extra_env: Creator-set environment extras.
@@ -198,9 +201,49 @@ def make_importer_spec(
         secret_env=secret_env or {},
         details=ImportTaskDetails(
             plugin=plugin,
-            payload=payload,
+            source=source,
             agent_id=agent_id or uuid.uuid4(),
             params={},
+        ),
+    )
+
+
+def make_analyzer_spec(
+    task_id: uuid.UUID,
+    plugin: ScriptPluginSpec | PackagePluginSpec,
+    timeout_seconds: int = 30,
+    agent_id: uuid.UUID | None = None,
+    import_id: uuid.UUID | None = None,
+    extra_env: dict[str, str] | None = None,
+    secret_env: dict[str, str] | None = None,
+) -> TaskSpecResponse:
+    """Build an analyzer task spec.
+
+    Args:
+        task_id: Task the spec belongs to.
+        plugin: Analyzer plugin to load.
+        timeout_seconds: Process timeout.
+        agent_id: Agent the insights belong to.
+        import_id: Import whose sessions are analyzed.
+        extra_env: Creator-set environment extras.
+        secret_env: Secrets merged into the process environment.
+
+    Returns:
+        Analyzer task spec.
+    """
+    return TaskSpecResponse(
+        task_id=task_id,
+        kind=TaskKind.ANALYZER,
+        timeout_seconds=timeout_seconds,
+        run=None,
+        env=extra_env or {},
+        secret_env=secret_env or {},
+        details=AnalysisTaskDetails(
+            analyzer_name="insight",
+            params={},
+            plugin=plugin,
+            agent_id=agent_id or uuid.uuid4(),
+            import_id=import_id or uuid.uuid4(),
         ),
     )
 
@@ -333,6 +376,8 @@ class FakeWorkersResource:
         """Initialize the resource with an empty call log."""
         self.created: list[Any] = []
         self.create_response = make_worker_registration_response()
+        self.get_calls: list[uuid.UUID] = []
+        self.get_response = make_worker_response()
         self.heartbeats: list[tuple[uuid.UUID, Any]] = []
         self.heartbeat_responses: deque[Any] = deque()
 
@@ -340,6 +385,11 @@ class FakeWorkersResource:
         """Record the request and return the scripted worker."""
         self.created.append(request)
         return self.create_response
+
+    async def get(self, worker_id: uuid.UUID) -> WorkerResponse:
+        """Record the call and return the scripted worker."""
+        self.get_calls.append(worker_id)
+        return self.get_response
 
     async def heartbeat(self, worker_id: uuid.UUID, request: Any) -> Any:
         """Record the request and return or raise the next scripted result."""
@@ -418,14 +468,16 @@ class FakeSessionsResource:
     """Scriptable fake of the sessions SDK resource."""
 
     def __init__(self) -> None:
-        """Initialize the resource with an empty response map."""
-        self.get_calls: list[uuid.UUID] = []
-        self.responses: dict[uuid.UUID, Any] = {}
+        """Initialize the resource with empty scripted responses and call logs."""
+        self.list_calls: list[Any] = []
+        self.list_responses: deque[Any] = deque()
 
-    async def get(self, session_id: uuid.UUID) -> SessionResponse:
-        """Record the call and return the mapped session."""
-        self.get_calls.append(session_id)
-        result = self.responses[session_id]
+    async def list(self, params: Any = None) -> Page[SessionResponse]:
+        """Record the call and return the next scripted list result."""
+        self.list_calls.append(params)
+        if not self.list_responses:
+            raise AssertionError("No scripted list response for sessions")
+        result = self.list_responses.popleft()
         if isinstance(result, BaseException):
             raise result
         return result
@@ -457,6 +509,7 @@ class FakeKitaruAPIClient:
         self.sessions = FakeSessionsResource()
         self.blobs = FakeBlobsResource()
         self.closed = False
+        self.auth_swaps: list[object] = []
 
     async def __aenter__(self) -> "FakeKitaruAPIClient":
         """Enter the context manager."""
@@ -471,7 +524,8 @@ class FakeKitaruAPIClient:
         return self
 
     def with_auth(self, auth: object) -> "FakeKitaruAPIClient":
-        """Return this fake, since it has no separate transport to view."""
+        """Record the auth and return this fake, which has no separate transport."""
+        self.auth_swaps.append(auth)
         return self
 
 

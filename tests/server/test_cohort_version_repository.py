@@ -19,17 +19,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
-from conftest import (
-    FakeCohortRepository,
-    FakeCohortVersionRepository,
-    FakeExperimentRunRepository,
-    FakeSessionRepository,
-    FakeTagRepository,
-    create_cohort,
-    create_session,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.api_models.v1.tag import TagResourceType
@@ -82,6 +72,15 @@ from kitaru.server.domain.replay_config import (
 from kitaru.server.domain.session import Session, SessionInUse
 from kitaru.server.domain.tag import Tag, TagLink
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeCohortRepository,
+    FakeCohortVersionRepository,
+    FakeExperimentRunRepository,
+    FakeSessionRepository,
+    FakeTagRepository,
+    create_cohort,
+    create_session,
+)
 
 Setup = tuple[
     CohortVersionRepository,
@@ -264,6 +263,31 @@ async def test_create_numbers_versions_sequentially(setup: Setup) -> None:
         CohortVersion(owner_id=owner_id, cohort_id=cohort_id, session_count=0), []
     )
     assert [first.version, second.version, third.version] == [1, 2, 3]
+
+
+async def test_get_agent_id(setup: Setup) -> None:
+    """Resolve the selected cohort version through its cohort to its agent."""
+    repository, sessions, owner_id, cohort_id, make_cohort_id, make_session_id, _, _ = (
+        setup
+    )
+    session_id = await make_session_id()
+    session = await sessions.get(session_id, include_payloads=False)
+    version = await repository.create(
+        CohortVersion(owner_id=owner_id, cohort_id=cohort_id, session_count=1),
+        [session_id],
+    )
+    other_cohort_id = await make_cohort_id()
+    await repository.create(
+        CohortVersion(owner_id=owner_id, cohort_id=other_cohort_id, session_count=0), []
+    )
+    assert await repository.get_agent_id(version.id) == session.agent_id
+
+
+async def test_get_agent_id_not_found(setup: Setup) -> None:
+    """Raise the version-specific error for a missing primary key."""
+    repository, *_ = setup
+    with pytest.raises(CohortVersionIdNotFound):
+        await repository.get_agent_id(uuid.uuid4())
 
 
 async def test_create_missing_cohort(setup: Setup) -> None:
@@ -521,6 +545,54 @@ async def test_session_in_cohort_version_delete_conflict(setup: Setup) -> None:
     )
     with pytest.raises(
         SessionInUse,
-        match=f"Session {session_id} belongs to a cohort version",
+        match=f"Session {session_id} is referenced by a cohort version",
     ):
         await sessions.delete(session_id)
+
+
+async def test_find_latest_tracks_surviving_numbers_and_cohort(setup: Setup) -> None:
+    """Find by assigned number rather than id, ignoring deleted and other versions."""
+    repository, _, owner_id, cohort_id, make_cohort_id, _, _, _ = setup
+    assert await repository.find_latest(cohort_id) is None
+    first = await repository.create(
+        CohortVersion(
+            id=uuid.UUID(int=30),
+            owner_id=owner_id,
+            cohort_id=cohort_id,
+            session_count=0,
+        ),
+        [],
+    )
+    second = await repository.create(
+        CohortVersion(
+            id=uuid.UUID(int=20),
+            owner_id=owner_id,
+            cohort_id=cohort_id,
+            session_count=0,
+        ),
+        [],
+    )
+    third = await repository.create(
+        CohortVersion(
+            id=uuid.UUID(int=10),
+            owner_id=owner_id,
+            cohort_id=cohort_id,
+            session_count=0,
+        ),
+        [],
+    )
+    other_id = await make_cohort_id()
+    await repository.create(
+        CohortVersion(owner_id=owner_id, cohort_id=other_id, session_count=0), []
+    )
+    assert await repository.find_latest(cohort_id) == third
+    await repository.delete(second.id)
+    assert await repository.find_latest(cohort_id) == third
+    await repository.delete(third.id)
+    assert await repository.find_latest(cohort_id) == first
+    await repository.delete(first.id)
+    assert await repository.find_latest(cohort_id) is None
+    following = await repository.create(
+        CohortVersion(owner_id=owner_id, cohort_id=cohort_id, session_count=0), []
+    )
+    assert following.version == 4

@@ -19,19 +19,16 @@ from decimal import Decimal
 
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeReplayRepository,
-    FakeSessionNodeRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    asgi_api_client,
-    override_idempotency,
+from conftest import asgi_api_client
+from kitaru.api_models.v1.filter import (
+    AndFilter,
+    Filter,
+    FilterCondition,
+    FilterOp,
 )
-from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
+    SessionDetailResponse,
     SessionListParams,
     SessionOrigin,
     SessionResponse,
@@ -45,6 +42,12 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
     SessionNodeListParams,
 )
+from kitaru.api_models.v1.tag import (
+    TagCreateRequest,
+    TagLinkCreateRequest,
+    TagResourceType,
+    TagUpdateRequest,
+)
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.server.adapters.rest.dependencies import (
@@ -52,6 +55,7 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize_with_task,
     get_session_node_service,
     get_session_service,
+    get_tag_service,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -60,7 +64,20 @@ from kitaru.server.application.services.session_node_service import (
     SessionNodeService,
 )
 from kitaru.server.application.services.session_service import SessionService
+from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeImportRepository,
+    FakeReplayRepository,
+    FakeSessionNodeRepository,
+    FakeSessionRepository,
+    FakeTagRepository,
+    FakeTaskRepository,
+    build_payload_store,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -75,20 +92,26 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
         )
     )
-    session_repository = FakeSessionRepository()
+    tag_repository = FakeTagRepository()
+    session_repository = FakeSessionRepository(tags=tag_repository)
     node_repository = FakeSessionNodeRepository()
+    payload_store = build_payload_store().store
     session_service = SessionService(
         repository=session_repository,
         task_repository=FakeTaskRepository(),
         agent_version_repository=FakeAgentVersionRepository(FakeAgentRepository()),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        payload_store=payload_store,
     )
     node_service = SessionNodeService(
         repository=node_repository,
         session_repository=session_repository,
         task_repository=FakeTaskRepository(),
+        payload_store=payload_store,
     )
     app.dependency_overrides[get_session_service] = lambda: session_service
+    app.dependency_overrides[get_tag_service] = lambda: TagService(tag_repository)
     app.dependency_overrides[get_session_node_service] = lambda: node_service
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
@@ -144,7 +167,17 @@ async def test_get(api_client: KitaruAPIClient) -> None:
         )
     )
     loaded = await api_client.sessions.get(created.id)
-    assert loaded == created
+    assert (
+        loaded.model_dump(
+            exclude={
+                "inputs",
+                "outputs",
+                "input_text_selector",
+                "output_text_selector",
+            }
+        )
+        == created.model_dump()
+    )
 
 
 async def test_get_not_found(api_client: KitaruAPIClient) -> None:
@@ -181,6 +214,27 @@ async def test_list_and_iter(api_client: KitaruAPIClient) -> None:
         )
     ]
     assert len(collected) == 3
+
+
+async def test_list_include_payloads(api_client: KitaruAPIClient) -> None:
+    """List sessions with their payloads through the SDK."""
+    agent_id = uuid.uuid4()
+    await api_client.sessions.create(
+        SessionCreateRequest(
+            agent_id=agent_id,
+            origin=SessionOrigin.RECORDED,
+            inputs={"q": "hi"},
+            outputs=None,
+            metadata={},
+        )
+    )
+    agent_filter = FilterCondition(field="agent_id", op=FilterOp.EQ, value=agent_id)
+    page = await api_client.sessions.list(
+        SessionListParams(filter=agent_filter, include_payloads=True)
+    )
+    assert isinstance(page.items[0], SessionDetailResponse)
+    assert page.items[0].inputs == {"q": "hi"}
+    assert page.items[0].outputs is None
 
 
 async def test_list_with_filter_expression(api_client: KitaruAPIClient) -> None:
@@ -236,7 +290,8 @@ async def test_update(api_client: KitaruAPIClient) -> None:
         SessionUpdateRequest(status=SessionStatus.COMPLETED, outputs={"a": 1}),
     )
     assert updated.status == SessionStatus.COMPLETED
-    assert updated.outputs == {"a": 1}
+    fetched = await api_client.sessions.get(created.id)
+    assert fetched.outputs == {"a": 1}
 
 
 async def test_update_status_conflict(api_client: KitaruAPIClient) -> None:
@@ -290,7 +345,7 @@ async def test_ingest_nodes_and_list_nodes(api_client: KitaruAPIClient) -> None:
     batch = SessionNodeBatchRequest(
         nodes=[
             SessionNodeCreateRequest(
-                index=0,
+                external_id="call",
                 node_type=NodeType.LLM_CALL,
                 name="call",
                 status=NodeStatus.COMPLETED,
@@ -300,8 +355,8 @@ async def test_ingest_nodes_and_list_nodes(api_client: KitaruAPIClient) -> None:
                 attributes=None,
             ),
             SessionNodeCreateRequest(
-                index=1,
-                parent_index=0,
+                external_id="search",
+                parent_external_id="call",
                 node_type=NodeType.TOOL_CALL,
                 name="search",
                 status=NodeStatus.COMPLETED,
@@ -314,11 +369,11 @@ async def test_ingest_nodes_and_list_nodes(api_client: KitaruAPIClient) -> None:
     )
     stored = await api_client.sessions.ingest_nodes(created.id, batch)
     assert len(stored) == 2
-    assert stored[1].parent_id == stored[0].id
+    assert stored[1].parent_external_id == "call"
     assert stored[1].cache_key is not None
 
     page = await api_client.sessions.list_nodes(created.id)
-    assert [item.index for item in page.items] == [0, 1]
+    assert [item.external_id for item in page.items] == ["call", "search"]
     assert page.items[0].inputs is None
 
     page = await api_client.sessions.list_nodes(
@@ -327,7 +382,25 @@ async def test_ingest_nodes_and_list_nodes(api_client: KitaruAPIClient) -> None:
     assert page.items[0].inputs == {"q": "hi"}
 
 
-async def test_iter_nodes(api_client: KitaruAPIClient) -> None:
+@pytest.mark.parametrize(
+    ("filter_", "expected"),
+    [
+        (None, ["node-0", "node-1", "node-2", "node-3", "node-4"]),
+        (
+            FilterCondition(field="node_type", op=FilterOp.EQ, value="llm_call"),
+            ["node-1", "node-4"],
+        ),
+        (
+            FilterCondition(
+                field="node_type", op=FilterOp.IN, value=["llm_call", "tool_call"]
+            ),
+            ["node-1", "node-3", "node-4"],
+        ),
+    ],
+)
+async def test_iter_nodes(
+    api_client: KitaruAPIClient, filter_: Filter | None, expected: list[str]
+) -> None:
     """Iterate every node of a session across pages through the SDK."""
     created = await api_client.sessions.create(
         SessionCreateRequest(
@@ -341,8 +414,14 @@ async def test_iter_nodes(api_client: KitaruAPIClient) -> None:
     batch = SessionNodeBatchRequest(
         nodes=[
             SessionNodeCreateRequest(
-                index=index,
-                node_type=NodeType.SPAN,
+                external_id=f"node-{index}",
+                node_type=[
+                    NodeType.SPAN,
+                    NodeType.LLM_CALL,
+                    NodeType.SPAN,
+                    NodeType.TOOL_CALL,
+                    NodeType.LLM_CALL,
+                ][index],
                 name="span",
                 status=NodeStatus.COMPLETED,
                 inputs=None,
@@ -355,9 +434,117 @@ async def test_iter_nodes(api_client: KitaruAPIClient) -> None:
     await api_client.sessions.ingest_nodes(created.id, batch)
 
     collected = [
-        item.index
+        item.external_id
         async for item in api_client.sessions.iter_nodes(
-            created.id, SessionNodeListParams(size=2)
+            created.id, SessionNodeListParams(size=2, filter=filter_)
         )
     ]
-    assert collected == [0, 1, 2, 3, 4]
+    assert collected == expected
+
+
+async def test_tag_alias_pagination_and_current_tag_responses(
+    api_client: KitaruAPIClient,
+) -> None:
+    """Return linked tag data through SDK list, detail and update responses."""
+    sessions = [
+        await api_client.sessions.create(
+            SessionCreateRequest(
+                agent_id=uuid.uuid4(),
+                origin=SessionOrigin.RECORDED,
+                inputs={"secret": "payload"},
+                outputs=None,
+                metadata={},
+            )
+        )
+        for _ in range(4)
+    ]
+    assert all(session.tags == [] for session in sessions)
+    prod = await api_client.tags.create(TagCreateRequest(name="prod"))
+    excluded = await api_client.tags.create(TagCreateRequest(name="excluded"))
+    unrelated = await api_client.tags.create(
+        TagCreateRequest(name="other-session-only")
+    )
+    for session in sessions[:3]:
+        await api_client.tags.create_link(
+            prod.id,
+            TagLinkCreateRequest(
+                resource_type=TagResourceType.SESSION, resource_id=session.id
+            ),
+        )
+    for tag_id, session_id in (
+        (excluded.id, sessions[2].id),
+        (unrelated.id, sessions[3].id),
+    ):
+        await api_client.tags.create_link(
+            tag_id,
+            TagLinkCreateRequest(
+                resource_type=TagResourceType.SESSION, resource_id=session_id
+            ),
+        )
+
+    def expression(field: str) -> AndFilter:
+        return AndFilter.model_validate(
+            {
+                "and": [
+                    {
+                        "or": [
+                            {"field": field, "op": "in", "value": ["prod", "missing"]},
+                            {"field": "name", "op": "eq", "value": "missing"},
+                        ]
+                    },
+                    {"not": {"field": field, "op": "eq", "value": "excluded"}},
+                ]
+            }
+        )
+
+    first = await api_client.sessions.list(
+        SessionListParams(filter=expression("tags"), size=1, sort="created:asc")
+    )
+    assert [session.id for session in first.items] == [sessions[0].id]
+    assert first.items[0].tags == [prod]
+    assert "inputs" not in first.items[0].model_dump()
+    assert first.next_cursor is not None
+    second = await api_client.sessions.list(
+        SessionListParams(
+            filter=expression("tag"),
+            size=1,
+            sort="created:asc",
+            cursor=first.next_cursor,
+        )
+    )
+    assert [session.id for session in second.items] == [sessions[1].id]
+    assert second.items[0].tags == [prod]
+    assert second.next_cursor is None
+    detail = await api_client.sessions.get(sessions[0].id)
+    assert detail.tags == [prod]
+    assert detail.inputs == {"secret": "payload"}
+    renamed = await api_client.tags.update(prod.id, TagUpdateRequest(name="production"))
+    updated = await api_client.sessions.update(
+        sessions[0].id, SessionUpdateRequest(name="updated")
+    )
+    assert updated.tags == [renamed]
+    await api_client.tags.delete_link(prod.id, TagResourceType.SESSION, sessions[0].id)
+    assert (await api_client.sessions.get(sessions[0].id)).tags == []
+
+
+async def test_old_server_responses_without_tags_still_parse(
+    api_client: KitaruAPIClient,
+) -> None:
+    """Accept old list and detail wire responses that omitted tags."""
+    created = await api_client.sessions.create(
+        SessionCreateRequest(
+            agent_id=uuid.uuid4(),
+            origin=SessionOrigin.RECORDED,
+            inputs=None,
+            outputs=None,
+            metadata={},
+        )
+    )
+    assert (
+        SessionResponse.model_validate(created.model_dump(exclude={"tags"})).tags == []
+    )
+    detail = await api_client.sessions.get(created.id)
+    assert (
+        SessionDetailResponse.model_validate(detail.model_dump(exclude={"tags"})).tags
+        == []
+    )

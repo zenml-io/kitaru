@@ -10,7 +10,7 @@ Replay re-executes a recorded [session](../concepts/agents-and-sessions.md) to p
 - **Debug a failure.** A production run went wrong. Replay it unchanged and you have the failure on your desk, reproducible without touching production.
 - **Test a change.** You want to swap the model, tighten the prompt, or ship the code in your working tree. Fork the run with that one change and read what it did.
 
-This guide assumes you prepared the public [`kitaru-template`](https://github.com/zenml-io/kitaru-template) and completed the setup and Define phases of the [returns-agent tutorial](../tutorials/returns-agent/README.md): a registered agent with a run command, a registered [evaluator](../concepts/evaluators.md), and a [worker](../concepts/workers.md) running in the agent's environment.
+This guide assumes you prepared the [PydanticAI returns agent example](https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver) and completed the setup and Define phases of the [returns agent tutorial](../tutorials/returns-agent/README.md): a registered agent with a run command, a registered [evaluator](../concepts/evaluators.md), and a [worker](../concepts/workers.md) running in the agent's environment.
 
 ## Create the one-off replay from the CLI
 
@@ -20,7 +20,7 @@ Create an unchanged reproduction with an explicit recorded-history policy:
 kitaru replay create <baseline-session-id> \
   --evaluator refund-check@1 \
   --tool-policy '{"default":{"type":"history","scope":"baseline","on_miss":"fail"}}' \
-  --evaluate-baselines --output json
+  --baseline-evaluation-mode if_missing --output json
 ```
 
 The JSON result contains the replay ID and job ID. The command queues work and returns; it does not wait for the worker:
@@ -33,6 +33,8 @@ kitaru replay get <replay-id> --output json
 Use `kitaru job get <job-id> --tasks` for task errors and `kitaru job cancel <job-id>` to request cancellation. `kitaru replay list --output json` lists both standalone and experiment-created replays.
 
 {% hint style="warning" %} The SDK's automatic retries (timeouts, dropped connections, 5xx) are safe: they reuse the same idempotency key, so a retried create settles as at most one replay. Manually re-running `kitaru replay create` after an ambiguous failure is not, since each invocation mints its own key. Check `kitaru replay list` before retrying by hand, or the manual retry may create a duplicate replay and job. Omitting `--tool-policy` uses the server default and may execute live tools. {% endhint %}
+
+{% hint style="info" %} The OpenAI Agents adapter does not support a `history` default. Keep its default as `passthrough` and add a named `history` override for each direct function tool you want to replay. See the [OpenAI Agents adapter page](../adapters/openai-agents.md). {% endhint %}
 
 ## The three-session discipline
 
@@ -47,15 +49,16 @@ Every trustworthy comparison involves three sessions:
 ```python
 import asyncio
 from kitaru.client import KitaruAPIClient
-from kitaru.api_models.v1.replay import ReplayCreateRequest
+from kitaru.api_models.v1.plugin import EvaluatorConfig
+from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayCreateRequest
 from kitaru.api_models.v1.replay_config import (
-    EvaluatorConfig,
     HistoryConfig,
     ReplayOverride,
     ToolPolicy,
 )
 
 RECORDED_TOOLS = ToolPolicy(default=HistoryConfig(scope="baseline", on_miss="fail"))
+
 
 async def main() -> None:
     client = KitaruAPIClient()
@@ -66,10 +69,11 @@ async def main() -> None:
             override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
             tool_policy=RECORDED_TOOLS,
             evaluators=[EvaluatorConfig(evaluator="refund-check")],
-            evaluate_baselines=True,
+            baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
         )
     )
     print(replay.id, replay.job_id)
+
 
 asyncio.run(main())
 ```
@@ -77,13 +81,23 @@ asyncio.run(main())
 Field by field:
 
 - `baseline_session_id`: the recording to re-run.
-- `agent_version_id`: which code runs. Omitted, it is the version the baseline was recorded with, which is the faithful choice. Point it at a newly registered version to replay old traffic **against your working tree**.
+- `agent_version_id`: which registered run spec executes. Omitted, it uses the version recorded on the baseline session. Point it at another registered version to replay old traffic against a candidate build. Because an agent version stores a `RunSpec` pointer (`command`, `working_dir`, environment, secrets) rather than a code snapshot or commit hash, keep each version in a separate directory, git worktree, or container image so editing code in place does not change what older versions run.
 - `override`: the fork. Omit it for a pure reproduction.
 - `tool_policy`: what tool calls hit. If omitted, the server applies its default, which currently passes calls through to live tools. For a replay that touches nothing real, set a `history` policy as above. Details in [Tool policies](tool-policies.md).
 - `evaluators`: at least one, always. A replay is evaluated on arrival.
-- `evaluate_baselines`: evaluate the original session with the same evaluators, so the comparison exists as soon as the replay settles.
+- `baseline_evaluation_mode`: `IF_MISSING` (the default) reuses the latest baseline evaluation with the same evaluator version and parameters, or schedules one if none matches. `FORCE` always reruns baseline evaluations; `NONE` skips them. Result sessions receive fresh evaluations.
 
 Watch it with `kitaru job watch <job-id>`; when the replay reads `completed`, `client.replays.get(replay.id)` carries the `result_session_id`.
+
+## Expected answers during replay
+
+Keep gold labels in the baseline session's metadata, separate from agent inputs. Evaluators of the result session receive `SessionView.baseline`, an optional `EvaluationBaselineContext` containing the baseline's `session_id` and `metadata`. This context also accompanies a later direct evaluation of the result session. It does not include the baseline's full trace or outputs. The result session's own metadata remains separate in `session.session.metadata`.
+
+An evaluator can read gold labels from `session.baseline.metadata` for a replay result and fall back to `session.session.metadata` for an ordinary session. A baseline evaluation has no baseline context unless that session was itself the result of an earlier replay. See [Write an evaluator](write-an-evaluator.md) for an example. The replayed agent receives the baseline inputs and replay ID, without baseline metadata or permission to read the baseline session.
+
+Context refers to the immediate baseline, without following earlier replays. Prefer the original labeled session as your baseline; replaying a previous result does not recover labels from its ancestors.
+
+Metadata is read when the evaluation task specification is fetched, not preserved as a permanent snapshot. Keep labels unchanged while comparing a pair. After editing gold labels, use `--baseline-evaluation-mode force` or `BaselineEvaluationMode.FORCE` for the next replay so the baseline is evaluated again; `if_missing` can reuse evaluations made before the edit.
 
 ## Overrides
 
@@ -96,7 +110,7 @@ One `ReplayOverride`, four knobs; change one at a time:
 | `prompt` | Replace the user prompt to ask a different question of the same recorded world. |
 | `model_params` | Adjust sampling parameters (temperature, etc.) at the adapter level. |
 
-Code changes need no override at all: register the new code as an agent version and pass its `agent_version_id`. Replays run **from the top**: the whole agent re-executes against the recorded world, so the entire decision path downstream of your change is real.
+Code changes need no override at all: put the candidate code in its own working directory, git worktree, or container image, register it as a new agent version with `--display-version`, and pass its `agent_version_id` (or `--agent NAME@VERSION`). Do not mutate the directory used by an earlier agent version in place, because an agent version stores only a `RunSpec` pointer (`command`, `working_dir`, environment, secrets), not a code snapshot or commit hash. Replays run **from the top**: the whole agent re-executes against the recorded world, so the entire decision path downstream of your change is real.
 
 {% hint style="warning" %} With the default `passthrough` policy, a replayed `refund_payment` call **refunds the card again**. Set a `history` policy for anything with side effects, or use `static` to inject a canned result. If your agent must behave differently under replay, check for the `KITARU_REPLAY_ID` environment variable; it is set only in replayed runs. {% endhint %}
 
@@ -108,13 +122,19 @@ Both sides are sessions with evaluations. Read them together:
 from kitaru.api_models.v1.evaluation import EvaluationListParams
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 
+
 async def evaluations_for(client, session_id):
     return {
         e.name: e
-        async for e in client.evaluations.iter(EvaluationListParams(
-            filter=FilterCondition(field="session_id", op=FilterOp.EQ, value=session_id)
-        ))
+        async for e in client.evaluations.iter(
+            EvaluationListParams(
+                filter=FilterCondition(
+                    field="session_id", op=FilterOp.EQ, value=session_id
+                )
+            )
+        )
     }
+
 
 baseline_evals = await evaluations_for(client, baseline_session_id)
 fork_evals = await evaluations_for(client, result_session_id)
@@ -131,7 +151,7 @@ A replay settles `failed` when its pipeline cannot produce the comparison: the a
 
 - **No run spec:** the agent version must carry a run command; registering with `--command` is what makes a session replayable.
 - **Worker environment:** the subprocess needs your agent's dependencies and provider keys; it inherits them from the worker's environment.
-- **Unrecorded tool call:** the fork took a path the baseline never took. That is information: widen the history scope, add a `static` case for it, or accept `error_result` and let the agent handle it.
+- **Unrecorded tool call:** the fork took a path or passed tool arguments the baseline never recorded. That is information: add a `static` case for side-effecting tools whose arguments changed, widen the history scope only if the tool's answer is independent of the conversation, or accept `error_result` and inspect the replayed session for failed or mocked tool nodes (`attributes.mocked: true`). See [Tool policies](tool-policies.md).
 
 ## From one replay to many
 

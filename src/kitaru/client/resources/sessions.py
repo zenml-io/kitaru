@@ -15,18 +15,21 @@
 
 import uuid
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
+    SessionDetailResponse,
     SessionEvaluationsRequest,
     SessionListParams,
     SessionResponse,
     SessionUpdateRequest,
 )
 from kitaru.api_models.v1.session_node import (
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
     SessionNodeResponse,
@@ -49,11 +52,15 @@ class SessionsResource:
         """
         self._client = client
 
-    async def create(self, request: SessionCreateRequest) -> SessionResponse:
+    async def create(
+        self, request: SessionCreateRequest, idempotency_key: str | None = None
+    ) -> SessionResponse:
         """Create a session.
 
         Args:
             request: Session create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 409 for a duplicate
@@ -66,10 +73,36 @@ class SessionsResource:
             "POST",
             "/api/v1/sessions",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return SessionResponse.model_validate(response.json())
 
-    async def get(self, session_id: uuid.UUID) -> SessionResponse:
+    async def ingest(
+        self, request: SessionIngestRequest, idempotency_key: str | None = None
+    ) -> SessionResponse:
+        """Create a session and all its initial nodes atomically.
+
+        Args:
+            request: Session and initial nodes.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed, including 409 for a duplicate
+                imported_from and external id pair.
+
+        Returns:
+            Created session with its node rollups.
+        """
+        response = await self._client.request(
+            "POST",
+            "/api/v1/sessions/ingest",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return SessionResponse.model_validate(response.json())
+
+    async def get(self, session_id: uuid.UUID) -> SessionDetailResponse:
         """Get a session by id.
 
         Args:
@@ -83,7 +116,7 @@ class SessionsResource:
             Stored session.
         """
         response = await self._client.request("GET", f"/api/v1/sessions/{session_id}")
-        return SessionResponse.model_validate(response.json())
+        return SessionDetailResponse.model_validate(response.json())
 
     async def get_with_nodes(
         self, session_id: uuid.UUID, *, max_bytes: int | None = None
@@ -101,7 +134,7 @@ class SessionsResource:
                 session.
 
         Returns:
-            Session with every node, ordered by index.
+            Session with every node, ordered by position.
         """
         response = await self._client.request(
             "GET",
@@ -115,7 +148,7 @@ class SessionsResource:
     ) -> list[SessionNodeResponse]:
         """Ingest a batch of session nodes.
 
-        An index already stored is replaced whole.
+        An external id already stored is replaced whole.
 
         Args:
             session_id: Id of the session to ingest into.
@@ -135,21 +168,19 @@ class SessionsResource:
         )
         return [SessionNodeResponse.model_validate(item) for item in response.json()]
 
-    async def merge_evaluations(
+    async def create_evaluations(
         self, session_id: uuid.UUID, request: SessionEvaluationsRequest
     ) -> list[EvaluationResponse]:
-        """Merge manual evaluations into a session.
-
-        A resent name overwrites its score, value, data type, and
-        explanation.
+        """Create manual evaluations on a session.
 
         Args:
-            session_id: Id of the session to merge evaluations into.
+            session_id: Id of the session to create evaluations on.
             request: Session evaluations request.
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                session and 422 when the request names the same evaluation
+                session, 409 when an evaluation name already exists for the
+                session, and 422 when the request names the same evaluation
                 twice.
 
         Returns:
@@ -167,7 +198,7 @@ class SessionsResource:
         params: SessionListParams | None = None,
         *,
         max_bytes: int | None = None,
-    ) -> Page[SessionResponse]:
+    ) -> Page[SessionResponse] | Page[SessionDetailResponse]:
         """List sessions.
 
         Args:
@@ -178,7 +209,7 @@ class SessionsResource:
             APIError: The request failed.
 
         Returns:
-            Page of sessions.
+            Page of sessions, with payloads when include_payloads is set.
         """
         params = params or SessionListParams()
         response = await self._client.request(
@@ -187,6 +218,8 @@ class SessionsResource:
             params=params.model_dump(mode="json", exclude_unset=True),
             max_response_bytes=max_bytes,
         )
+        if params.include_payloads:
+            return Page[SessionDetailResponse].model_validate(response.json())
         return Page[SessionResponse].model_validate(response.json())
 
     async def iter(
@@ -207,10 +240,10 @@ class SessionsResource:
         Returns:
             Async iterator over every session.
         """
-        async for item in iterate_pages(
-            params or SessionListParams(),
-            lambda page_params: self.list(page_params, max_bytes=max_bytes),
-        ):
+        load_page = (
+            self.list if max_bytes is None else partial(self.list, max_bytes=max_bytes)
+        )
+        async for item in iterate_pages(params or SessionListParams(), load_page):
             yield item
 
     async def update(
@@ -244,7 +277,8 @@ class SessionsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                session.
+                session and 409 when the session is referenced by a
+                cohort version, investigation, or replay.
         """
         await self._client.request("DELETE", f"/api/v1/sessions/{session_id}")
 
@@ -263,7 +297,7 @@ class SessionsResource:
             APIError: The request failed.
 
         Returns:
-            Page of session nodes, ordered by index.
+            Page of session nodes, ordered by position.
         """
         params = params or SessionNodeListParams()
         response = await self._client.request(

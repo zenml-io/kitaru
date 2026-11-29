@@ -18,25 +18,15 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import (
-    ReplayServices,
-    asgi_api_client,
-    build_replay_services,
-    create_agent,
-    create_agent_version,
-    create_blob,
-    create_plugin,
-    create_session,
-    override_idempotency,
-)
+from conftest import asgi_api_client
+from kitaru.api_models.v1.plugin import EvaluatorConfig
 from kitaru.api_models.v1.replay import (
     ReplayCreateRequest,
     ReplayListParams,
     ReplayResponse,
     ToolLookupRequest,
 )
-from kitaru.api_models.v1.replay_config import EvaluatorConfig
-from kitaru.api_models.v1.session import SessionOrigin
+from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.server.adapters.rest.dependencies import (
@@ -50,6 +40,16 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import RunSpec
 from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
+from kitaru_test_support import (
+    ReplayServices,
+    build_replay_services,
+    create_agent,
+    create_agent_version,
+    create_blob,
+    create_plugin,
+    create_session,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -103,6 +103,7 @@ async def baseline_session_id(services: ReplayServices) -> uuid.UUID:
         agent_id=agent.id,
         agent_version_id=version.id,
         origin=SessionOrigin.RECORDED,
+        status=SessionStatus.COMPLETED,
         inputs={"q": "hi"},
     )
     return session.id
@@ -183,6 +184,23 @@ async def test_list_and_iter(
 
     collected = [item async for item in api_client.replays.iter()]
     assert len(collected) == 1
+
+
+async def test_delete(
+    api_client: KitaruAPIClient,
+    baseline_session_id: uuid.UUID,
+    evaluator_config: EvaluatorConfig,
+) -> None:
+    """Delete a replay through the SDK."""
+    created = await api_client.replays.create(
+        ReplayCreateRequest(
+            baseline_session_id=baseline_session_id,
+            evaluators=[evaluator_config],
+        )
+    )
+    await api_client.replays.delete(created.id)
+    with pytest.raises(NotFoundError):
+        await api_client.replays.get(created.id)
 
 
 async def test_tool_lookup_not_configured_for_history(

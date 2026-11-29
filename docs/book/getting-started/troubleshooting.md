@@ -10,20 +10,25 @@ Most problems are one of three things: the client can't reach the server, no wor
 ## Start with the diagnostics
 
 ```bash
-kitaru status      # who am I, which server, which context
+kitaru status      # selected server, credential state, compatibility, and live workers
+kitaru info        # local runtime details and resolved server info
 kitaru doctor      # connection and environment checks
 kitaru version
 ```
 
-The CLI and SDK read `KITARU_API_URL` and `KITARU_API_KEY` from the environment; `kitaru login` stores credentials per server context (`kitaru context list` shows them). When a script fails with `KITARU_API_URL is not set`, it's the environment, not the server.
+The CLI and SDK read `KITARU_API_URL` and `KITARU_API_KEY` from the environment; `kitaru login` stores credentials per server URL, and `kitaru status` and `kitaru info` show the active server and where it was resolved from (run `kitaru doctor` to check the local config and credential files). When a script fails with `KITARU_API_URL is not set`, it's the environment, not the server.
 
 ## Nothing is happening
 
 A replay, import, or evaluation that sits in `pending` almost always means **no worker is claiming it**:
 
 - Is a worker running? `kitaru worker list` shows workers and liveness.
-- Can this worker claim this task? A worker started with `--claim` or `--selector` skips tasks outside its scope; a bare `kitaru worker start` claims anything.
+- Can this worker claim this task? A worker started with `--claim` or `--selector` skips tasks outside its scope; a bare `kitaru worker start` claims anything except an API import or analyzer that needs provider credentials from the worker's environment, which only a worker started with `--selector kitaru/requires-credentials=<provider>` claims.
 - Watch the job directly: `kitaru job watch <job-id>` shows tasks moving through `pending → claimed → running`.
+
+For example, a worker started with `--claim importer --claim analyzer --claim evaluator` cannot run a replay. Start a worker with `--claim agent` in your agent's environment, or `--claim agent=<AGENT_VERSION_ID>` for the replay's exact agent version. Conversely, an agent-only worker cannot finish evaluations; those need a worker with an `evaluator` claim.
+
+A worker marked `live` has a recent heartbeat; that does not guarantee it can claim your task. If its scope matches but the task stays pending, check the worker's logs for claim failures.
 
 ## A replay fails
 
@@ -44,3 +49,13 @@ Still stuck? All three of these reach a human:
 - [Slack community](https://kitaru.ai/slack) for questions and quick pointers.
 - [kitaru.ai/help](https://kitaru.ai/help) to report a bug; it goes straight to GitHub issues. Attach the session or job ID and the failing command's output, and it gets fixed fastest.
 - [support@kitaru.ai](mailto:support@kitaru.ai) when email is easier.
+
+To draft the bug report from your terminal, or let a coding agent draft it, run `kitaru feedback`:
+
+```bash
+kitaru feedback --title "session read hides a tool error" \
+  --problem "kitaru session read <SESSION_ID> --full dropped an error node." \
+  --proposed-fix "Keep error nodes in full mode."
+```
+
+It sends nothing. It masks recognizable credentials and prints a link to a new GitHub issue with the title and description filled in, ending with your Kitaru, Python, and OS versions. Open the link, remove anything you do not want to share, and submit it. When a command crashes or the server answers with HTTP 500, the error's hint suggests this command; mistakes such as a wrong flag or a missing record do not.

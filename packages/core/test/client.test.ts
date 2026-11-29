@@ -267,7 +267,7 @@ describe("KitaruClient", () => {
     );
   });
 
-  it("retries node upsert with the identical body and node indexes", async () => {
+  it("retries node upsert with the identical body and external ids", async () => {
     const storedNode = {
       id: NODE_ID,
       node_type: "llm_call",
@@ -285,7 +285,7 @@ describe("KitaruClient", () => {
       nodes: [
         {
           attributes: {},
-          index: 1,
+          external_id: "call-1",
           inputs: null,
           name: "model_request",
           node_type: "llm_call",
@@ -324,7 +324,7 @@ describe("KitaruClient", () => {
       nodes: [
         {
           attributes: {},
-          index: 1,
+          external_id: "call-1",
           inputs: null,
           name: "lookup",
           node_type: "tool_call",
@@ -340,7 +340,7 @@ describe("KitaruClient", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("validates replay IDs and lookup discriminators", async () => {
+  it("validates replay IDs and rejects an omitted lookup match", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(
@@ -352,7 +352,7 @@ describe("KitaruClient", () => {
           tool_policy: { default: { type: "passthrough" } },
         }),
       )
-      .mockResolvedValueOnce(jsonResponse({ result: null }));
+      .mockResolvedValueOnce(jsonResponse({}));
     const client = new KitaruClient({
       apiUrl: "https://api.example",
       fetch,
@@ -364,7 +364,46 @@ describe("KitaruClient", () => {
         cache_key: "a".repeat(64),
         tool_name: "normalize",
       } satisfies ToolLookupRequest),
-    ).rejects.toThrow("missing found discriminator");
+    ).rejects.toThrow("Invalid response: missing match");
+  });
+
+  it.each([
+    ["a non-object match", { match: "completed" }],
+    ["a malformed rejection flag", { match: null, rejected_candidate: "yes" }],
+    ["a missing result", { match: { status: "completed" } }],
+    ["an unknown status", { match: { result: null, status: "unknown" } }],
+    [
+      "a malformed error",
+      {
+        match: { error: { message: "failed" }, result: null, status: "failed" },
+      },
+    ],
+  ])("rejects a tool lookup with %s", async (_name, response) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      jsonResponse(response),
+    );
+    const client = new KitaruClient({ apiUrl: "https://api.example", fetch });
+
+    await expect(
+      client.lookupToolResult(REPLAY_ID, {
+        cache_key: "a".repeat(64),
+        tool_name: "normalize",
+      }),
+    ).rejects.toThrow("Invalid response");
+  });
+
+  it("defaults the rejection flag from an older server response", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      jsonResponse({ match: null }),
+    );
+    const client = new KitaruClient({ apiUrl: "https://api.example", fetch });
+
+    await expect(
+      client.lookupToolResult(REPLAY_ID, {
+        cache_key: "a".repeat(64),
+        tool_name: "normalize",
+      }),
+    ).resolves.toEqual({ match: null, rejected_candidate: false });
   });
 
   it.each([
@@ -436,7 +475,11 @@ describe("KitaruClient", () => {
       .mockResolvedValueOnce(jsonResponse([nodeResponse]))
       .mockResolvedValueOnce(jsonResponse(replayResponse))
       .mockResolvedValueOnce(jsonResponse(taskSpec))
-      .mockResolvedValueOnce(jsonResponse({ found: true, result: null }));
+      .mockResolvedValueOnce(
+        jsonResponse({
+          match: { error: null, result: null, status: "completed" },
+        }),
+      );
     const client = new KitaruClient({
       apiKey: "secret",
       apiUrl: "https://api.example",
@@ -458,9 +501,12 @@ describe("KitaruClient", () => {
 
     expect(
       fetch.mock.calls.map(([url, init]) => ({
-        authorization: (init?.headers as Record<string, string>).Authorization,
+        authorization: (init?.headers as Record<string, string> | undefined)
+          ?.Authorization,
         body: init?.body,
-        contentType: (init?.headers as Record<string, string>)["Content-Type"],
+        contentType: (init?.headers as Record<string, string> | undefined)?.[
+          "Content-Type"
+        ],
         method: init?.method,
         url,
       })),

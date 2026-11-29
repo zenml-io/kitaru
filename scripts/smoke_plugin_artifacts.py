@@ -9,7 +9,15 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from email.parser import BytesParser
+from email.policy import default
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+if __package__:
+    from scripts.release_units import default_requirements, load_inventory
+else:
+    from release_units import default_requirements, load_inventory
 
 _SUBPROCESS_TIMEOUT_SECONDS = 300
 _SCRUBBED_ENVIRONMENT_VARIABLES = {
@@ -24,6 +32,9 @@ _SCRUBBED_ENVIRONMENT_VARIABLES = {
     "VIRTUAL_ENV",
     "VIRTUAL_ENV_PROMPT",
 }
+_REQUIRED_PROJECT_URLS = frozenset(
+    {"Homepage", "Documentation", "Repository", "Issues", "Changelog"}
+)
 
 
 class SmokeFailure(RuntimeError):
@@ -149,23 +160,6 @@ def _artifact_exporter_format(project: Path) -> str | None:
     return format_name
 
 
-def _read_default_requirements(path: Path) -> dict[str, str]:
-    """Map normalized distribution names to exact default requirements."""
-    requirements: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        value = line.strip()
-        if not value:
-            continue
-        name, separator, version = value.partition("==")
-        if not separator or not name or not version:
-            raise SmokeFailure(f"Default plugin requirement is not exact: {value!r}")
-        canonical_name = _canonicalize_name(name)
-        if canonical_name in requirements:
-            raise SmokeFailure(f"Duplicate default plugin requirement: {name!r}")
-        requirements[canonical_name] = value
-    return requirements
-
-
 def _resolve_projects(repository: Path, selected: list[Path]) -> list[Path]:
     """Resolve selected plugin projects or all workspace plugin projects."""
     projects = selected or sorted((repository / "plugins" / "packages").iterdir())
@@ -184,6 +178,58 @@ def _find_wheel(directory: Path, name: str, version: str) -> Path:
             f"Expected one wheel for {name}=={version}, found {len(matches)}"
         )
     return matches[0].resolve()
+
+
+def _validate_wheel_metadata(wheel: Path, name: str, version: str) -> None:
+    """Require the metadata that PyPI renders for one plugin wheel."""
+    try:
+        with ZipFile(wheel) as archive:
+            metadata_files = [
+                path
+                for path in archive.namelist()
+                if path.endswith(".dist-info/METADATA")
+            ]
+            if len(metadata_files) != 1:
+                raise SmokeFailure(
+                    f"{name}=={version}: expected one wheel METADATA file, "
+                    f"found {len(metadata_files)}"
+                )
+            message = BytesParser(policy=default).parsebytes(
+                archive.read(metadata_files[0])
+            )
+    except (BadZipFile, OSError) as error:
+        raise SmokeFailure(f"{name}=={version}: invalid wheel: {error}") from error
+
+    required_headers = {
+        "Name": name,
+        "Version": version,
+        "Description-Content-Type": "text/markdown",
+        "License-Expression": "Apache-2.0",
+    }
+    for header, expected in required_headers.items():
+        if message.get(header) != expected:
+            raise SmokeFailure(f"{name}=={version}: {header} must be {expected!r}")
+
+    for header in ("Summary", "Author-email", "Keywords"):
+        value = message.get(header)
+        if value is None or not str(value).strip():
+            raise SmokeFailure(f"{name}=={version}: missing {header}")
+    if not message.get_all("Classifier"):
+        raise SmokeFailure(f"{name}=={version}: missing Classifier")
+
+    payload = message.get_payload()
+    if not isinstance(payload, str) or not payload.strip():
+        raise SmokeFailure(f"{name}=={version}: wheel description is empty")
+
+    project_urls: set[str] = set()
+    for value in message.get_all("Project-URL", []):
+        label, separator, url = str(value).partition(",")
+        if not separator or not label.strip() or not url.strip().startswith("https://"):
+            raise SmokeFailure(f"{name}=={version}: invalid Project-URL {value!r}")
+        project_urls.add(label.strip())
+    missing_urls = sorted(_REQUIRED_PROJECT_URLS - project_urls)
+    if missing_urls:
+        raise SmokeFailure(f"{name}=={version}: missing Project-URL {missing_urls[0]}")
 
 
 def _build_wheel(
@@ -249,6 +295,61 @@ def _remove_generated_ignore(candidate_directory: Path) -> None:
     generated_ignore = candidate_directory / ".gitignore"
     if generated_ignore.exists() and generated_ignore.read_text().strip() == "*":
         generated_ignore.unlink()
+
+
+def _smoke_insight_extras(
+    uv: str,
+    root: Path,
+    kitaru_wheel: Path,
+    insight_wheel: Path,
+    environment: dict[str, str],
+) -> None:
+    """Verify the base insight wheel before installing its OpenAI extra."""
+    root.mkdir(parents=True, exist_ok=True)
+    environment_path = root / "venv"
+    _expect_success(
+        "create insight artifact environment",
+        _run(
+            [uv, "venv", "--python", sys.executable, environment_path],
+            environment=environment,
+            cwd=root,
+        ),
+    )
+    python = _environment_python(environment_path)
+    for extra, assertions in (
+        ("", 'assert find_spec("openai") is None'),
+        ("[openai]", 'assert find_spec("openai") is not None; import openai'),
+    ):
+        _expect_success(
+            f"install insight artifact{extra}",
+            _run(
+                [
+                    uv,
+                    "pip",
+                    "install",
+                    "--python",
+                    python,
+                    kitaru_wheel.as_uri(),
+                    f"kitaru-post-import-insights{extra} @ {insight_wheel.as_uri()}",
+                ],
+                environment=environment,
+                cwd=root,
+            ),
+        )
+        _expect_success(
+            f"probe insight artifact{extra}",
+            _run(
+                [
+                    python,
+                    "-c",
+                    "from importlib.util import find_spec; "
+                    "import kitaru_post_import_insights.analyzer; "
+                    'assert find_spec("langfuse") is None; ' + assertions,
+                ],
+                environment=environment,
+                cwd=root,
+            ),
+        )
 
 
 def _smoke_candidate_wheels(
@@ -325,6 +426,7 @@ def _smoke_candidate_wheels(
             cwd=root,
         ),
     )
+    _probe_sqlalchemy(python, root, environment)
     probe = repository / "scripts" / "probe_plugin_artifacts.py"
     command: list[str | Path] = [python, probe]
     for requirement in requirements:
@@ -339,9 +441,44 @@ def _smoke_candidate_wheels(
     )
 
 
+def _probe_sqlalchemy(python: Path, root: Path, environment: dict[str, str]) -> None:
+    """Exercise the installed SQLAlchemy async runtime and report its versions."""
+    result = _expect_success(
+        "probe installed SQLAlchemy async runtime",
+        _run(
+            [
+                python,
+                "-c",
+                "import asyncio; "
+                "from importlib.metadata import version; "
+                "from sqlalchemy.util.concurrency import greenlet_spawn; "
+                "assert asyncio.run(greenlet_spawn(lambda: 42)) == 42; "
+                'print(f\'SQLAlchemy=={version("sqlalchemy")} '
+                'greenlet=={version("greenlet")}\')',
+            ],
+            environment=environment,
+            cwd=root,
+        ),
+    )
+    print(result.stdout.strip())
+
+
 def main() -> int:
     """Build plugin wheels and validate their installed contracts."""
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--validate-wheel",
+        type=Path,
+        help="Validate one existing plugin wheel and exit.",
+    )
+    parser.add_argument(
+        "--distribution",
+        help="Expected distribution name for --validate-wheel.",
+    )
+    parser.add_argument(
+        "--version",
+        help="Expected distribution version for --validate-wheel.",
+    )
     parser.add_argument(
         "--package",
         action="append",
@@ -362,6 +499,24 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
+    if arguments.validate_wheel is not None:
+        if arguments.distribution is None or arguments.version is None:
+            parser.error("--validate-wheel requires --distribution and --version")
+        try:
+            _validate_wheel_metadata(
+                arguments.validate_wheel,
+                arguments.distribution,
+                arguments.version,
+            )
+        except SmokeFailure as error:
+            print(f"Plugin artifact smoke failed: {error}", file=sys.stderr)
+            return 1
+        print(
+            "Validated plugin wheel metadata: "
+            f"{arguments.distribution}=={arguments.version}"
+        )
+        return 0
+
     uv = shutil.which("uv")
     if uv is None:
         print("Plugin artifact smoke failed: uv is not available", file=sys.stderr)
@@ -369,9 +524,7 @@ def main() -> int:
     repository = Path(__file__).resolve().parents[1]
     try:
         projects = _resolve_projects(repository, arguments.package)
-        defaults = _read_default_requirements(
-            repository / "plugins" / "default-requirements.txt"
-        )
+        defaults = default_requirements(load_inventory(repository))
         with tempfile.TemporaryDirectory(
             prefix="kitaru-plugin-artifacts-"
         ) as directory:
@@ -405,13 +558,21 @@ def main() -> int:
                     )
                 if requirement is not None and requirement != f"{name}=={version}":
                     raise SmokeFailure(
-                        f"{name}=={version} is not pinned in default-requirements.txt"
+                        f"{name}=={version} does not match the release inventory"
                     )
-                plugin_wheels.append(
-                    _build_wheel(
-                        uv, repository, project, candidate_directory, environment
-                    )
+                wheel = _build_wheel(
+                    uv, repository, project, candidate_directory, environment
                 )
+                _validate_wheel_metadata(wheel, name, version)
+                plugin_wheels.append(wheel)
+                if name == "kitaru-post-import-insights":
+                    _smoke_insight_extras(
+                        uv,
+                        temporary_root / "insight-extras",
+                        kitaru_wheel,
+                        wheel,
+                        environment,
+                    )
                 if requirement is not None:
                     requirements.append(requirement)
                 if import_module is not None:

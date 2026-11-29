@@ -21,6 +21,7 @@ jobs:
     outputs:
       distribution: ${{ steps.metadata.outputs.distribution }}
       is-prerelease: ${{ steps.metadata.outputs.is-prerelease }}
+      maintenance-branch: ${{ steps.metadata.outputs.maintenance-branch }}
       package-tag: ${{ steps.metadata.outputs.package-tag }}
       version: ${{ steps.metadata.outputs.version }}
     steps:
@@ -28,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
           enable-cache: false
@@ -47,6 +48,7 @@ jobs:
           fi
           unit=$(uv run --no-project --with packaging==26.2 python scripts/release_units.py resolve --tag "$package_tag" --format json)
           distribution=$(jq -r '.unit.distribution' <<<"$unit")
+          maintenance_branch=$(jq -r '.unit.maintenance_branch' <<<"$unit")
           project_dir=$(jq -r '.unit.path' <<<"$unit")
           version=$(jq -r '.unit.version' <<<"$unit")
           is_prerelease=false
@@ -60,6 +62,7 @@ jobs:
           {
             printf 'DISTRIBUTION=%s\n' "$distribution"
             printf 'IS_PRERELEASE=%s\n' "$is_prerelease"
+            printf 'MAINTENANCE_BRANCH=%s\n' "$maintenance_branch"
             printf 'PACKAGE_TAG=%s\n' "$package_tag"
             printf 'PROJECT_DIR=%s\n' "$project_dir"
             printf 'VERSION=%s\n' "$version"
@@ -67,20 +70,37 @@ jobs:
           {
             printf 'distribution=%s\n' "$distribution"
             printf 'is-prerelease=%s\n' "$is_prerelease"
+            printf 'maintenance-branch=%s\n' "$maintenance_branch"
             printf 'package-tag=%s\n' "$package_tag"
             printf 'version=%s\n' "$version"
           } >> "$GITHUB_OUTPUT"
       - name: Validate release source
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch origin develop
           release_sha=$(git rev-parse HEAD)
-          if ! git merge-base --is-ancestor "$release_sha" origin/main; then
-            echo "::error::$PACKAGE_TAG points to $release_sha, which is not on main."
-            exit 1
+          if git merge-base --is-ancestor "$release_sha" origin/develop; then
+            exit 0
           fi
+          if git ls-remote --exit-code --heads origin "$MAINTENANCE_BRANCH" >/dev/null; then
+            git fetch origin "refs/heads/$MAINTENANCE_BRANCH:refs/remotes/origin/$MAINTENANCE_BRANCH"
+            if git merge-base --is-ancestor "$release_sha" "origin/$MAINTENANCE_BRANCH"; then
+              exit 0
+            fi
+          fi
+          echo "::error::$PACKAGE_TAG points to $release_sha, which is on neither develop nor $MAINTENANCE_BRANCH."
+          exit 1
       - name: Build plugin
         run: uv build --project "$PROJECT_DIR" --out-dir package-dist
+      - name: Validate distribution metadata
+        run: |
+          set -euo pipefail
+          wheel=$(find package-dist -maxdepth 1 -name '*.whl' -print -quit)
+          test -n "$wheel"
+          python scripts/smoke_plugin_artifacts.py \
+            --validate-wheel "$wheel" \
+            --distribution "$DISTRIBUTION" \
+            --version "$VERSION"
       - name: Test installed distribution
         run: |
           set -euo pipefail
@@ -98,7 +118,7 @@ jobs:
           mkdir evidence
           sha256sum -- package-dist/*.whl package-dist/*.tar.gz > evidence/SHA256SUMS
           cat evidence/SHA256SUMS
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-distribution
           path: |
@@ -115,12 +135,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: python-distribution
           path: .
       - name: Publish distribution to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           packages-dir: package-dist
           skip-existing: true
@@ -131,7 +151,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: python-distribution
           path: .
@@ -162,3 +182,40 @@ jobs:
             "${latest[@]}" \
             --title "$DISTRIBUTION $VERSION" \
             --generate-notes
+  advance-maintenance-branch:
+    if: >-
+      github.event_name == 'push' &&
+      needs.build.outputs.is-prerelease == 'false'
+    needs: [build, create-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Advance stable maintenance branch
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          MAINTENANCE_BRANCH: ${{ needs.build.outputs.maintenance-branch }}
+        run: |-
+          set -euo pipefail
+          release_sha=$(git rev-parse HEAD)
+          if git ls-remote --exit-code --heads origin "$MAINTENANCE_BRANCH" >/dev/null; then
+            git fetch origin "refs/heads/$MAINTENANCE_BRANCH:refs/remotes/origin/$MAINTENANCE_BRANCH"
+            if git merge-base --is-ancestor "origin/$MAINTENANCE_BRANCH" "$release_sha"; then
+              gh api --method PATCH "repos/$GH_REPO/git/refs/heads/$MAINTENANCE_BRANCH" \
+                -f sha="$release_sha" -F force=false >/dev/null
+            elif git merge-base --is-ancestor "$release_sha" "origin/$MAINTENANCE_BRANCH"; then
+              echo "$MAINTENANCE_BRANCH is already ahead of this release; leaving it unchanged."
+            else
+              echo "::error::$MAINTENANCE_BRANCH cannot advance to $release_sha without diverging."
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/heads/$MAINTENANCE_BRANCH" \
+              -f sha="$release_sha" >/dev/null
+          fi

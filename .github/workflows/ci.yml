@@ -1,6 +1,13 @@
 ---
 name: CI
 on:
+  workflow_dispatch:
+    inputs:
+      test-processes:
+        description: Test processes per base and plugin runner (benchmark only)
+        type: choice
+        options: ['1', '2']
+        default: '1'
   push:
     branches: [develop]
   pull_request:
@@ -16,8 +23,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  KITARU_ANALYTICS_OPT_IN: false
-  KITARU_TEMPLATE_REF: 2eb723766d1e31448e569c0f241c255752c3d721
+  KITARU_SERVER_ANALYTICS_OPT_IN: false
   ZENML_ANALYTICS_OPT_IN: false
   ZENML_LOGGING_VERBOSITY: INFO
   AUTO_OPEN_DASHBOARD: false
@@ -30,110 +36,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       - run: uv sync --frozen --extra server --extra otel --extra mcp
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run lint-imports
-      - run: uv run python scripts/report_mcp_schema.py --check
-      - run: uv run bash scripts/check_openapi.sh
-      - run: uv run --with pyyaml python scripts/audit-example-coverage.py
-      - run: find .github -type f \( -name '*.yml' -o -name '*.yaml' \) ! -name dependabot.yml
-          -print0 | xargs -0 uv run yamlfix --check
-  typescript:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: password
-        ports: [5433:5432]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
         with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86  # v6.0.10
-        with:
-          run_install: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-        with:
-          python-version: '3.12'
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run generate:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - run: pnpm run test:built
-      - run: pnpm run pack:check:built
-      - run: uv sync --frozen --extra server --extra cli --extra worker
-      - name: Test compiled TypeScript adapters through Worker
-        run: uv run pytest -q tests/typescript
-  typescript-ticket-resolver:
-    name: TypeScript ticket resolver
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: password
-        ports: [5433:5432]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86  # v6.0.10
-        with:
-          run_install: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-        with:
-          python-version: '3.12'
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @zenml-io/kitaru build
-      - run: pnpm --filter @zenml-io/kitaru-vercel-ai build
-      - run: uv sync --frozen --extra server --extra cli --extra worker
-      - name: Install standalone example
-        working-directory: examples/typescript/vercel_ai_ticket_resolver
-        run: CI=true pnpm --ignore-workspace install --frozen-lockfile
-      - name: Validate standalone example
-        working-directory: examples/typescript/vercel_ai_ticket_resolver
-        run: |
-          pnpm build
-          pnpm test
-          pnpm test:evaluator
-          pnpm typecheck
-          pnpm lint
-          pnpm test:e2e
-  client-import:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      - run: uv venv .venv-clean
-      - run: uv pip install --python .venv-clean/bin/python .
-      - run: .venv-clean/bin/python -c "import kitaru.client"
+          just-version: 1.58.0
+      - run: just lock-check
+      - run: just lint
+      - run: just format-check
+      - run: just import-check
+      - run: just python-standards-check
+      - run: just file-size-check
+      - run: just markdown-check
+      - run: just mcp-schema-check
+      - run: just mcp-docs-index-check
+      - run: just openapi-check
+      - run: just changelog-check
+      - run: just example-coverage-audit
+      - run: just yaml-check
   typos:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
@@ -141,7 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f  # v1.49.0
+      - uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888  # v1.52.2
   typecheck:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
@@ -149,15 +69,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-      - run: >-
-          uv sync --frozen
-          --extra server
-          --extra otel
-          --extra mcp
-          --extra cli
-          --extra worker
-      - run: uv run ty check
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: 1.58.0
+      - run: just typecheck
   audit:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
@@ -165,14 +81,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       - run: uv sync --frozen --all-extras
       - name: Run pip-audit (with documented ignore list)
+        # Build the flags as an array instead of piping into xargs so an empty
+        # ignore list still runs the audit (BSD xargs skips the command
+        # entirely on empty input, and quoting keeps shellcheck happy).
         run: |
-          awk '/^(CVE|GHSA|PYSEC)-/ {printf "--ignore-vuln %s ", $1}' \
-            .github/pip-audit-ignored.txt | xargs uv run pip-audit
-  public-template-contract:
-    name: Public template against current Kitaru
+          readarray -t ignore_flags < <(awk '/^(CVE|GHSA|PYSEC)-/ {print "--ignore-vuln"; print $1}' \
+            .github/pip-audit-ignored.txt)
+          uv run pip-audit "${ignore_flags[@]}"
+  quickstart-example:
+    name: Quickstart example end to end
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -191,45 +111,68 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Check out pinned public template
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: zenml-io/kitaru-template
-          ref: ${{ env.KITARU_TEMPLATE_REF }}
-          path: kitaru-template
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       - name: Install current Kitaru build environment
         run: uv sync --frozen --extra server --extra cli --extra worker
       - name: Build current Kitaru and plugin wheels
         run: >-
           uv run --no-sync python scripts/smoke_plugin_artifacts.py
           --candidate-dir plugins/candidate-wheels
-      - name: Sync pinned public template
-        working-directory: kitaru-template
-        run: uv sync --frozen
-      - name: Install current Kitaru artifacts into template
+      - name: Sync quickstart dependencies
+        working-directory: examples/python/pydantic_ai_ticket_resolver
+        run: >-
+          uv sync --frozen
+          --no-install-package kitaru
+          --no-install-package kitaru-pydantic-ai
+          --no-install-package kitaru-langfuse-importer
+      - name: Install current Kitaru artifacts into quickstart example
         run: |
           uv pip install \
-            --python kitaru-template/.venv/bin/python \
+            --python examples/python/pydantic_ai_ticket_resolver/.venv/bin/python \
             --reinstall \
             --no-deps \
             plugins/candidate-wheels/kitaru-*.whl \
             plugins/candidate-wheels/kitaru_pydantic_ai-*.whl \
             plugins/candidate-wheels/kitaru_langfuse_importer-*.whl
-          uv pip check --python kitaru-template/.venv/bin/python
-      - name: Test public template contracts
-        working-directory: kitaru-template
+          uv pip check \
+            --python examples/python/pydantic_ai_ticket_resolver/.venv/bin/python
+      - name: Test quickstart example contracts
+        working-directory: examples/python/pydantic_ai_ticket_resolver
         run: >-
           uv run --no-sync python -m pytest -q
           tests/test_contract.py
           tests/test_repository_contract.py
-      - name: Run public template end to end
-        working-directory: kitaru-template
+      - name: Prepare offline wheelhouse for quickstart plugins
+        run: |
+          mkdir -p "$RUNNER_TEMP/quickstart-deps"
+          uv run --no-project \
+            --python examples/python/pydantic_ai_ticket_resolver/.venv/bin/python \
+            --with pip \
+            python -m pip download \
+            --quiet \
+            --only-binary=:all: \
+            --find-links plugins/candidate-wheels \
+            --dest "$RUNNER_TEMP/quickstart-deps" \
+            plugins/candidate-wheels/kitaru-*.whl \
+            plugins/candidate-wheels/kitaru_evaluator-*.whl \
+            plugins/candidate-wheels/kitaru_langfuse_importer-*.whl \
+            plugins/candidate-wheels/kitaru_post_import_insights-*.whl
+          rm -f \
+            "$RUNNER_TEMP/quickstart-deps"/kitaru-*.whl \
+            "$RUNNER_TEMP/quickstart-deps"/kitaru_*.whl
+          cat > "$RUNNER_TEMP/uv-offline.toml" <<EOF
+          no-index = true
+          find-links = [
+            "${GITHUB_WORKSPACE}/plugins/candidate-wheels",
+            "${RUNNER_TEMP}/quickstart-deps",
+          ]
+          EOF
+      - name: Run quickstart example end to end
+        working-directory: examples/python/pydantic_ai_ticket_resolver
         run: uv run --no-sync python scripts/run_ci_e2e.py
         env:
-          UV_FIND_LINKS: ${{ github.workspace }}/plugins/candidate-wheels
-          UV_NO_INDEX: '1'
+          UV_CONFIG_FILE: ${{ runner.temp }}/uv-offline.toml
+          UV_OFFLINE: '1'
           UV_NO_SYNC: '1'
   links:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
@@ -261,7 +204,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
       - name: Validate release units and build plugin matrix
@@ -336,25 +279,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
       - run: uv sync --project plugins --frozen --all-packages
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: 1.58.0
+      - run: just plugin-check
       - run: >-
-          uv run --project plugins ruff format
-          --config plugins/pyproject.toml --check plugins
-      - run: >-
-          uv run --project plugins ruff check
-          --config plugins/pyproject.toml plugins
-      - run: uv run --project plugins ty check --project plugins
-      - run: >-
-          uv run --project plugins pytest -q -c plugins/pyproject.toml
+          uv run --project plugins coverage run --source=plugins/packages
+          -m pytest -q -c plugins/pyproject.toml
           plugins/tests
           tests/server/test_default_plugins.py
+        env:
+          # File grouping preserves module fixtures and test order within each file.
+          PYTEST_ADDOPTS: ${{ github.event_name == 'workflow_dispatch' && (inputs.test-processes == '2' && '-n 2 --dist loadfile --junitxml=ci-results.xml' || '--junitxml=ci-results.xml') || '-n 2 --dist loadfile' }}
+      - name: Upload plugin benchmark outcomes
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: benchmark-plugin-outcomes
+          path: ci-results.xml
+          retention-days: 1
+          if-no-files-found: error
+      - name: Report plugin coverage
+        run: |
+          set -euo pipefail
+          uv run --project plugins coverage combine -q
+          uv run --project plugins coverage report --skip-covered --sort=cover
+          {
+            echo '## Python plugin coverage'
+            echo "Total (lines and branches): **$(uv run --project plugins coverage report --format=total)%**"
+            echo
+            echo '<details><summary>Files below 100%</summary>'
+            echo
+            uv run --project plugins coverage report --format=markdown --skip-covered --sort=cover
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: >-
           uv run --project plugins python -c
           "from kitaru.server.api.bootstrap import DEFAULT_PLUGIN_DEFINITIONS;
           assert DEFAULT_PLUGIN_DEFINITIONS"
+      - name: Export plugin benchmark coverage
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: uv run --project plugins coverage json -o ci-plugin-coverage.json
+      - name: Upload plugin benchmark coverage
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: benchmark-plugin-coverage
+          path: ci-plugin-coverage.json
+          retention-days: 1
+          if-no-files-found: error
   plugin-package:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     needs: release-units
@@ -362,49 +339,46 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-units.outputs.plugin-matrix).matrix }}
-    name: plugin package (${{ matrix.package }})
+    name: plugin packages (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
-      - name: Test installed package artifact
+      - name: Test installed package artifacts
         env:
-          PACKAGE_PATH: ${{ matrix.path }}
-        run: uv run --no-project python scripts/smoke_plugin_artifacts.py --package
-          "$PACKAGE_PATH"
-  mcp-wheel-contract:
+          PACKAGE_PATHS: ${{ matrix.package_paths }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r package_path; do
+            uv run --no-project --with packaging==26.2 python scripts/smoke_plugin_artifacts.py --package "$package_path" </dev/null
+          done <<< "$PACKAGE_PATHS"
+  artifact-contracts:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
+      - name: Test clean client import
+        run: |
+          uv venv "$RUNNER_TEMP/client-import"
+          uv pip install --python "$RUNNER_TEMP/client-import/bin/python" .
+          "$RUNNER_TEMP/client-import/bin/python" -c "import kitaru.client"
+      - name: Test clean CLI wheel and source installations
+        run: uv run --no-sync python scripts/smoke_cli_artifacts.py
       - run: uv build --wheel
       - name: Test clean base and MCP wheel installations
         run: >-
           KITARU_TEST_WHEEL=dist uv run
           --extra server --extra otel --extra mcp
           pytest tests/mcp/test_installed_contract.py
-  cli-artifact-contract:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
-        with:
-          python-version: '3.12'
-      - name: Test clean CLI wheel and source installations
-        run: uv run --no-sync python scripts/smoke_cli_artifacts.py
   export-artifact-contract:
-    name: Exact exporter target contracts
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -419,7 +393,7 @@ jobs:
           ref: 2e5606198d560a9d412e89de8f4629952d439602
           path: kitaru-template
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: '3.12'
       - name: Start Docker
@@ -439,20 +413,40 @@ jobs:
         include:
           - name: py311-base
             python-version: '3.11'
-            sync-command: uv sync --frozen --extra server --extra otel
+            sync-command: uv sync --frozen --extra server --extra otel --extra modal
+              --extra s3
             pytest-command: uv run pytest --ignore=tests/cli --ignore=tests/mcp --ignore=tests/typescript
           - name: py312-base
             python-version: '3.12'
-            sync-command: uv sync --frozen --extra server --extra otel
+            sync-command: uv sync --frozen --extra server --extra otel --extra modal
+              --extra s3
             pytest-command: uv run pytest --ignore=tests/cli --ignore=tests/mcp --ignore=tests/typescript
           - name: py313-base
             python-version: '3.13'
-            sync-command: uv sync --frozen --extra server --extra otel
+            sync-command: uv sync --frozen --extra server --extra otel --extra modal
+              --extra s3
             pytest-command: uv run pytest --ignore=tests/cli --ignore=tests/mcp --ignore=tests/typescript
-          - name: py314-base
+          - name: py314-base-1
             python-version: '3.14'
-            sync-command: uv sync --frozen --extra server --extra otel
-            pytest-command: uv run pytest --ignore=tests/cli --ignore=tests/mcp --ignore=tests/typescript
+            postgres: true
+            migration-check: true
+            coverage: true
+            shard-index: '0'
+            shard-count: '2'
+            sync-command: uv sync --frozen --extra server --extra otel --extra modal
+              --extra s3
+            pytest-command: uv run coverage run -m pytest --ignore=tests/cli --ignore=tests/mcp
+              --ignore=tests/typescript --durations=20
+          - name: py314-base-2
+            python-version: '3.14'
+            postgres: true
+            coverage: true
+            shard-index: '1'
+            shard-count: '2'
+            sync-command: uv sync --frozen --extra server --extra otel --extra modal
+              --extra s3
+            pytest-command: uv run coverage run -m pytest --ignore=tests/cli --ignore=tests/mcp
+              --ignore=tests/typescript --durations=20
           - name: py311-cli
             python-version: '3.11'
             sync-command: uv sync --frozen --extra server --extra otel --extra cli
@@ -470,31 +464,49 @@ jobs:
             pytest-command: uv run pytest tests/cli tests/scripts
           - name: py314-cli
             python-version: '3.14'
+            coverage: true
             sync-command: uv sync --frozen --extra server --extra otel --extra cli
               --extra worker
-            pytest-command: uv run pytest tests/cli tests/scripts
+            pytest-command: uv run coverage run -m pytest tests/cli tests/scripts
           - name: py311-mcp
             python-version: '3.11'
             sync-command: uv sync --frozen --extra server --extra otel --extra mcp
-            pytest-command: uv run pytest tests/mcp
+            pytest-command: uv run pytest tests/mcp -m 'not mcp_fuzz' --durations=20
+              --hypothesis-show-statistics
           - name: py312-mcp
             python-version: '3.12'
             sync-command: uv sync --frozen --extra server --extra otel --extra mcp
-            pytest-command: uv run pytest tests/mcp
+            pytest-command: uv run pytest tests/mcp -m 'not mcp_fuzz' --durations=20
+              --hypothesis-show-statistics
           - name: py313-mcp
             python-version: '3.13'
             sync-command: uv sync --frozen --extra server --extra otel --extra mcp
-            pytest-command: uv run pytest tests/mcp
+            pytest-command: uv run pytest tests/mcp -m 'not mcp_fuzz' --durations=20
+              --hypothesis-show-statistics
           - name: py314-mcp
             python-version: '3.14'
+            coverage: true
             sync-command: uv sync --frozen --extra server --extra otel --extra mcp
-            pytest-command: uv run pytest tests/mcp
+            pytest-command: uv run coverage run -m pytest tests/mcp --durations=20
+              --hypothesis-show-statistics
     name: test (${{ matrix.name }})
+    services:
+      postgres:
+        image: ${{ matrix.postgres && 'postgres:16-alpine' || '' }}
+        env:
+          POSTGRES_PASSWORD: password
+        ports: [5433:5432]
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           python-version: ${{ matrix.python-version }}
       - run: ${{ matrix.sync-command }}
@@ -503,4 +515,73 @@ jobs:
         run: >-
           uv run python -c "import importlib.util; import kitaru; import kitaru.client;
           assert importlib.util.find_spec('mcp') is None"
+      - name: Check Alembic migrations against the ORM schema
+        if: ${{ matrix.migration-check }}
+        run: uv run python scripts/check_migrations.py
       - run: ${{ matrix.pytest-command }}
+        env:
+          # File grouping preserves module fixtures and test order within each file.
+          PYTEST_ADDOPTS: ${{ github.event_name == 'workflow_dispatch' && (contains(matrix.name, 'base') && inputs.test-processes == '2' && '-n 2 --dist loadfile --junitxml=ci-results.xml' || '--junitxml=ci-results.xml') || (contains(matrix.name, 'base') && '-n 2 --dist loadfile' || '') }}
+          KITARU_TEST_REQUIRE_POSTGRES: ${{ matrix.postgres && '1' || '' }}
+          KITARU_TEST_SHARD_INDEX: ${{ matrix.shard-index }}
+          KITARU_TEST_SHARD_COUNT: ${{ matrix.shard-count }}
+      - name: Upload benchmark outcomes
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: benchmark-${{ matrix.name }}-outcomes
+          path: ci-results.xml
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload coverage data
+        if: ${{ matrix.coverage }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-${{ matrix.name }}
+          path: .coverage.*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+  # Each Python 3.14 job only runs part of the core suite, so their data is
+  # combined here to report one honest number for the whole suite.
+  coverage:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+      - run: uv sync --frozen --only-group dev
+      - name: Report core coverage
+        run: |-
+          set -euo pipefail
+          uv run --no-sync coverage combine -q
+          uv run --no-sync coverage report --skip-covered --sort=cover
+          {
+            echo '## Python core coverage'
+            echo "Total (lines and branches): **$(uv run --no-sync coverage report --format=total)%**"
+            echo
+            echo '<details><summary>Files below 100%</summary>'
+            echo
+            uv run --no-sync coverage report --format=markdown --skip-covered --sort=cover
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Export core benchmark coverage
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: uv run --no-sync coverage json -o ci-core-coverage.json
+      - name: Upload core benchmark coverage
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: benchmark-core-coverage
+          path: ci-core-coverage.json
+          retention-days: 1
+          if-no-files-found: error

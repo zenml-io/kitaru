@@ -32,15 +32,14 @@ Keep frontend-specific DTOs in `src/kitaru/api_models/v1/ui.py` and routes in `s
 
 Follow `src/kitaru/server/adapters/rest/AGENTS.md`:
 
-- use `APIRouter(route_class=KitaruAPIRoute)`
-- require `authorize` and pass the resulting `actor` to every application service
+- pass the `actor` from the route's `authorize` dependency to every application service
 - compose current service and repository interfaces instead of querying the database directly or bypassing application layers
 - use explicit response DTO mappings and let app-level handlers map domain errors
 - state client-visible statuses in route docstrings
 
 Paginate a UI endpoint when it returns a collection that clients need to page through, using the same pagination contract as other collection endpoints. Do not add artificial pagination to singular resources or bounded aggregate responses.
 
-UI read models may internally traverse all pages needed for correct joins or aggregates, but review the cost of that full traversal and define and test the response bounds. Treat result ordering, truncation, missing evaluations, duplicate names, type grouping, and `null` values as API contract, not implementation detail. The current experiment-run aggregate covers all replays; do not assume that is correct for a comparison screen that may need a shared cohort or other subset. Keep frontend keys aligned with the backend grouping, including data type when the same evaluation name can carry more than one type.
+UI read models may internally traverse all pages needed for correct joins or aggregates, but review the cost of that full traversal and define and test the response bounds. Treat result ordering, truncation, missing evaluations, duplicate names, type grouping, and `null` values as API contract, not implementation detail. The current experiment-run aggregate covers all replays and reads only the evaluations linked to those replays, so later evaluations cannot rewrite an existing run's statistics. It groups by evaluation name, data type, and evaluator version, excludes manual evaluations, and returns paired values for the 50 most recent replays. Keep frontend keys aligned with that grouping and preserve evaluator-version identity. Aggregate `min_score`, `max_score`, and `target_score` are non-null only when every row in that side of the group has the same value. Do not assume the current all-replay scope is correct for a comparison screen that may need a shared cohort or another subset.
 
 Do not add SDK, CLI, or MCP parity automatically for a UI-only read model. If another consumer needs the same contract, stop and decide whether to promote it to a normal resource API.
 
@@ -63,7 +62,7 @@ In Kitaru:
 - update `tests/server/test_route_manifest.py` when a route is added, removed, or renamed
 - add focused ASGI route tests beside `tests/server/test_ui_api.py` or `tests/server/test_ui_experiment_runs_api.py`
 - run the focused tests and `just openapi-check`
-- regenerate `openapi/openapi.json` with `uv run python scripts/generate_openapi.py` when a route or schema changes
+- regenerate `openapi/openapi.json` with `uv run python scripts/generate_openapi.py` when a route or schema changes, then the generated TypeScript types with `pnpm run generate`
 - run `just check` and the relevant broader server tests
 
 In `zenml-frontend-monorepo`, regenerate the OpenAPI declarations, then run the shared Kitaru package's typecheck and tests plus the affected Kitaru UI checks. Exercise the real UI flow against the changed backend when the environment is available.

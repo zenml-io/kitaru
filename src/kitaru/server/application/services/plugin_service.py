@@ -24,6 +24,7 @@ from kitaru.server.application.models.plugin import (
     PluginFilter,
     PluginUpdate,
     PluginVersionFilter,
+    PluginVersionUpdate,
 )
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.server_analytics import ServerAnalytics
@@ -69,8 +70,11 @@ class PluginService:
             actor: Caller context.
 
         Raises:
+            AgentNotFound: The command names an agent id and no agent has
+                it.
             DuplicatePluginName: The (kind, name) pair is already registered.
-            InvalidPluginProvider: The kind is evaluator and provider is set.
+            InvalidPluginAgentScope: The kind is importer and agent_id is
+                set.
             ReservedPluginName: The name is under the reserved namespace.
 
         Returns:
@@ -86,6 +90,8 @@ class PluginService:
             provider=command.provider,
             logo_url=command.logo_url,
             metadata=command.metadata,
+            connection_schema=command.connection_schema,
+            agent_id=command.agent_id,
         )
         return await self._repository.create(plugin)
 
@@ -138,6 +144,7 @@ class PluginService:
         """
         _ = actor
         plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
         if "description" in update.model_fields_set:
             plugin.update_description(update.description)
         if "logo_url" in update.model_fields_set:
@@ -145,6 +152,8 @@ class PluginService:
         if "metadata" in update.model_fields_set:
             assert update.metadata is not None
             plugin.update_metadata(update.metadata)
+        if "connection_schema" in update.model_fields_set:
+            plugin.update_connection_schema(update.connection_schema)
         return await self._repository.update(plugin)
 
     async def delete_plugin(self, plugin_id: uuid.UUID, actor: AuthContext) -> None:
@@ -156,9 +165,10 @@ class PluginService:
 
         Raises:
             PluginNotFound: No plugin has this id.
-            PluginInUse: A version is referenced by a stored evaluation.
         """
         _ = actor
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
         await self._repository.delete(plugin_id)
 
     async def create_version(
@@ -183,6 +193,8 @@ class PluginService:
         Returns:
             Created plugin version.
         """
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
         if isinstance(source, ScriptPluginSource):
             await self._blob_repository.get(source.blob_id)
         version = await self._repository.create_version(
@@ -237,7 +249,7 @@ class PluginService:
         self,
         plugin_id: uuid.UUID,
         version: int,
-        display_version: str | None,
+        command: PluginVersionUpdate,
         actor: AuthContext,
     ) -> PluginVersion:
         """Partially update a plugin version.
@@ -245,7 +257,7 @@ class PluginService:
         Args:
             plugin_id: Id of the plugin.
             version: Version number.
-            display_version: New display version, unchanged when ``None``.
+            command: Fields to change, omitted fields stay unchanged.
             actor: Caller context.
 
         Raises:
@@ -256,7 +268,9 @@ class PluginService:
             Updated plugin version.
         """
         _ = actor
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
         plugin_version = await self._repository.get_version(plugin_id, version)
-        if display_version is not None:
-            plugin_version.update_display_version(display_version)
+        if "display_version" in command.model_fields_set:
+            plugin_version.update_display_version(command.display_version)
         return await self._repository.update_version(plugin_version)

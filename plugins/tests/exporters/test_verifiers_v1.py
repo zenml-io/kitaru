@@ -22,8 +22,8 @@ from kitaru.api_models.v1.evaluator import EvaluatorVersionResponse
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.plugin import ScriptPluginSource
 from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
     SessionOrigin,
-    SessionResponse,
     SessionStatus,
 )
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
@@ -114,7 +114,7 @@ def _resolved(
     now = datetime(2026, 1, 1, tzinfo=UTC)
     sessions = [
         SessionWithNodesResponse(
-            session=SessionResponse(
+            session=SessionDetailResponse(
                 id=uuid.UUID(int=1000 + index),
                 owner_id=uuid.UUID(int=21),
                 agent_id=uuid.UUID(int=22),

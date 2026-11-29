@@ -14,6 +14,8 @@
 """Tests for the server info route."""
 
 import httpx
+import pytest
+from pydantic import ValidationError
 
 from conftest import control_plane_settings, local_settings
 from kitaru.api_models.v1.info import AuthScheme
@@ -56,3 +58,44 @@ async def test_control_plane_api_url_drops_its_trailing_slash() -> None:
 
     assert payload["auth_scheme"] == AuthScheme.CONTROL_PLANE.value
     assert payload["control_plane_api_url"] == "https://cp.example.com"
+
+
+async def test_analytics_enabled_reflects_the_opt_in_setting() -> None:
+    """Report whether the server sends analytics events."""
+    payload = await _get_info(local_settings(ANALYTICS_OPT_IN=False))
+
+    assert payload["analytics_enabled"] is False
+
+
+async def test_max_blob_size_reports_the_effective_server_limit() -> None:
+    """Report the configured blob upload limit to clients."""
+    payload = await _get_info(local_settings(MAX_BLOB_SIZE_BYTES=12_345))
+
+    assert payload["max_blob_size_bytes"] == 12_345
+
+
+async def test_max_blob_size_reports_zero_limit() -> None:
+    """Keep the info route available when nonempty blobs are disabled."""
+    payload = await _get_info(local_settings(MAX_BLOB_SIZE_BYTES=0))
+
+    assert payload["max_blob_size_bytes"] == 0
+
+
+def test_negative_blob_limit_is_rejected_at_startup() -> None:
+    """Reject invalid settings before the info route can serve requests."""
+    with pytest.raises(ValidationError, match="MAX_BLOB_SIZE_BYTES"):
+        local_settings(MAX_BLOB_SIZE_BYTES=-1)
+
+
+async def test_evaluation_pair_limit_reports_the_effective_server_limit() -> None:
+    """Report the configured evaluation pair limit to clients."""
+    payload = await _get_info(local_settings(EVALUATION_PAIR_LIMIT=40))
+
+    assert payload["evaluation_pair_limit"] == 40
+
+
+@pytest.mark.parametrize("limit", [0, -5])
+def test_nonpositive_evaluation_pair_limit_is_rejected_at_startup(limit: int) -> None:
+    """Reject nonpositive evaluation pair limits at server startup."""
+    with pytest.raises(ValidationError, match="EVALUATION_PAIR_LIMIT"):
+        local_settings(EVALUATION_PAIR_LIMIT=limit)

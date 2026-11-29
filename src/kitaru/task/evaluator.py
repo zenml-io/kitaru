@@ -13,22 +13,28 @@
 #  permissions and limitations under the License.
 """Evaluator plugin contract and the evaluation flow."""
 
+import inspect
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
-from kitaru.api_models.v1.session import SessionResponse
+from kitaru.api_models.v1.session import SessionDetailResponse
 from kitaru.api_models.v1.session_node import SessionNodeResponse
-from kitaru.api_models.v1.task import EvaluationTaskDetails, ScriptPluginSpec
+from kitaru.api_models.v1.task import (
+    EvaluationBaselineContext,
+    EvaluationTaskDetails,
+    ScriptPluginSpec,
+)
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
 from kitaru.task.task_io import get_required_env, write_task_result
 
 __all__ = [
+    "EvaluationBaselineContext",
     "EvaluationError",
     "EvaluationResult",
     "EvaluatorReturn",
@@ -45,18 +51,19 @@ class EvaluationError(Exception):
 
 
 class SessionView(BaseModel):
-    """Session view."""
+    """Scored session and nodes with optional original-session metadata."""
 
-    session: SessionResponse
+    session: SessionDetailResponse
     nodes: list[SessionNodeResponse]
+    baseline: EvaluationBaselineContext | None = None
 
 
 EvaluatorReturn = EvaluationResult | list[EvaluationResult]
 
 
-def call_evaluator(
+async def call_evaluator(
     name: str,
-    evaluator: Callable[..., EvaluatorReturn],
+    evaluator: Callable[..., EvaluatorReturn | Awaitable[EvaluatorReturn]],
     session: SessionView,
     params: dict[str, Any],
 ) -> list[EvaluationResult]:
@@ -64,7 +71,7 @@ def call_evaluator(
 
     Args:
         name: Evaluator name, named in error messages.
-        evaluator: Evaluator callable.
+        evaluator: Evaluator callable, sync or returning an awaitable.
         session: Session view passed to the evaluator.
         params: Parameters passed to the evaluator.
 
@@ -77,6 +84,8 @@ def call_evaluator(
     """
     try:
         result = evaluator(session, **params)
+        if inspect.isawaitable(result):
+            result = await result
     except Exception as exc:
         raise EvaluationError(f"Evaluator '{name}' raised an error: {exc}") from exc
     results = result if isinstance(result, list) else [result]
@@ -94,7 +103,7 @@ def call_evaluator(
 
 def _resolve_evaluator(
     details: EvaluationTaskDetails,
-) -> Callable[..., EvaluatorReturn]:
+) -> Callable[..., EvaluatorReturn | Awaitable[EvaluatorReturn]]:
     """Load the evaluator callable named by a task's plugin spec.
 
     Args:
@@ -110,10 +119,16 @@ def _resolve_evaluator(
     try:
         if isinstance(details.plugin, ScriptPluginSpec):
             path = Path(get_required_env("KITARU_TASK_PLUGIN_PATH"))
-            return load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
-        return load_source_ref(details.plugin.entrypoint, _LABEL)
+            evaluator = load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
+        else:
+            evaluator = load_source_ref(details.plugin.entrypoint, _LABEL)
     except PluginLoadError as exc:
         raise EvaluationError(str(exc)) from exc
+    if not callable(evaluator):
+        raise EvaluationError(
+            f"{_LABEL} entrypoint '{details.plugin.entrypoint}' is not callable"
+        )
+    return evaluator
 
 
 async def run(client: KitaruAPIClient, task_id: str) -> None:
@@ -134,6 +149,10 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     evaluator = _resolve_evaluator(details)
 
     full = await client.sessions.get_with_nodes(details.input_session_id)
-    view = SessionView(session=full.session, nodes=full.nodes)
-    results = call_evaluator(details.evaluator_name, evaluator, view, details.params)
+    view = SessionView(
+        session=full.session, nodes=full.nodes, baseline=details.baseline
+    )
+    results = await call_evaluator(
+        details.evaluator_name, evaluator, view, details.params
+    )
     write_task_result(results)

@@ -42,11 +42,15 @@ class ReplaysResource:
         """
         self._client = client
 
-    async def create(self, request: ReplayCreateRequest) -> ReplayResponse:
+    async def create(
+        self, request: ReplayCreateRequest, idempotency_key: str | None = None
+    ) -> ReplayResponse:
         """Create a standalone replay of a recorded or imported session.
 
         Args:
             request: Replay create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -61,6 +65,7 @@ class ReplaysResource:
             "POST",
             "/api/v1/replays",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return ReplayResponse.model_validate(response.json())
 
@@ -119,6 +124,18 @@ class ReplaysResource:
         async for item in iterate_pages(params or ReplayListParams(), self.list):
             yield item
 
+    async def delete(self, replay_id: uuid.UUID) -> None:
+        """Delete a replay.
+
+        Args:
+            replay_id: Id of the replay.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing replay
+                and 409 when the replay belongs to an experiment run.
+        """
+        await self._client.request("DELETE", f"/api/v1/replays/{replay_id}")
+
     async def tool_lookup(
         self, replay_id: uuid.UUID, request: ToolLookupRequest
     ) -> ToolLookupResponse:
@@ -134,7 +151,7 @@ class ReplaysResource:
                 occurrence given for a non-baseline history scope.
 
         Returns:
-            Whether a cached result was found, and the result if so.
+            Matching recorded tool call, unset on a miss.
         """
         response = await self._client.request(
             "POST",

@@ -21,7 +21,7 @@ import pytest
 
 import kitaru_langfuse_importer.importer as langfuse_module
 from kitaru.api_models.v1.session import SessionStatus
-from kitaru.api_models.v1.session_node import NodeStatus, NodeType
+from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
 from kitaru.task.importer import (
     ImportedNode,
     ImportedSession,
@@ -33,6 +33,7 @@ from kitaru.task.importer import (
 from kitaru_langfuse_importer.importer import (
     InvalidImport,
     LangfuseJSONLImporter,
+    importer,
     parse,
 )
 
@@ -74,14 +75,6 @@ def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
     return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
-def test_rejects_oversized_upload(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject content before decoding when it exceeds the importer limit."""
-    monkeypatch.setattr(langfuse_module, "MAX_UPLOAD_BYTES", 3)
-
-    with pytest.raises(InvalidImport, match="50 MiB upload limit"):
-        LangfuseJSONLImporter().parse(b"1234", {})
-
-
 def test_unified_parse_returns_prefixed_external_id() -> None:
     """Expose normalized sessions through the unified plugin entrypoint."""
     parsed = list(
@@ -94,6 +87,13 @@ def test_unified_parse_returns_prefixed_external_id() -> None:
     assert len(parsed) == 1
     assert isinstance(parsed[0], ImportedSession)
     assert parsed[0].external_id == "project-1:conversation-1"
+
+
+def test_importer_instance_parse_matches_module_parse() -> None:
+    """Yield the same sessions from the module-level instance as from parse."""
+    content = jsonl(observation("root", "trace-1", input_="hello", output="world"))
+
+    assert list(importer.parse(content, {})) == list(parse(content, {}))
 
 
 def observation(
@@ -323,8 +323,8 @@ def test_nests_tool_call_under_requesting_model_by_default() -> None:
     nodes = flatten_imported_nodes(session.nodes)
     tool = next(node for node in nodes if node.external_id == "trace-1:tool")
 
-    assert tool.parent_index == 1
-    assert tool.secondary_parent_indexes == [0]
+    assert tool.parent_external_id == "trace-1:generation"
+    assert tool.links == [NodeLink(external_id="trace-1:root", kind="source_parent")]
     assert session.metadata["langfuse.inferred_tool_call_link_count"] == 1
 
 
@@ -355,8 +355,8 @@ def test_tool_call_link_inference_can_be_disabled() -> None:
         if node.external_id == "trace-1:tool"
     )
 
-    assert tool.parent_index == 0
-    assert tool.secondary_parent_indexes == []
+    assert tool.parent_external_id == "trace-1:root"
+    assert tool.links == []
     assert "langfuse.inferred_tool_call_link_count" not in session.metadata
 
 
@@ -397,8 +397,8 @@ def test_tool_call_link_inference_skips_ambiguous_ids() -> None:
         if node.external_id == "trace-1:tool"
     )
 
-    assert tool.parent_index == 0
-    assert tool.secondary_parent_indexes == []
+    assert tool.parent_external_id == "trace-1:root"
+    assert tool.links == []
     assert session.metadata["langfuse.inferred_tool_call_link_count"] == 0
 
 
@@ -425,6 +425,21 @@ def test_redacted_session_ids_fall_back_to_trace_ids() -> None:
     assert [session.external_id for session in imported] == [
         "project-1:trace-1",
         "project-1:trace-2",
+    ]
+
+
+def test_emits_sessions_in_first_appearance_order() -> None:
+    """Emit sessions in payload order, not sorted by session id."""
+    parsed = sessions(
+        jsonl(
+            observation("root-1", "trace-1", session_id="session-zebra"),
+            observation("root-2", "trace-2", session_id="session-alpha"),
+        )
+    )
+
+    assert [session.metadata["langfuse.session_id"] for session in parsed] == [
+        "session-zebra",
+        "session-alpha",
     ]
 
 
@@ -783,7 +798,11 @@ def test_reports_one_invalid_group_without_losing_valid_sessions() -> None:
     ]
     assert len(parsed_failures) == 1
     assert parsed_failures[0].external_id == "invalid-session"
-    assert "provide source_instance" in parsed_failures[0].error
+    assert (
+        '--params \'{"source_instance":"my-langfuse-project"}\''
+        in parsed_failures[0].error
+    )
+    assert "Reuse the same value" in parsed_failures[0].error
 
 
 def test_source_instance_selection_handles_exports_without_project_ids() -> None:
@@ -794,6 +813,69 @@ def test_source_instance_selection_handles_exports_without_project_ids() -> None
     )
 
     assert parsed[0].external_id == "selected-project:conversation-1"
+
+
+@pytest.mark.parametrize(
+    ("project_id", "importer_params", "expected_source"),
+    [
+        (None, {"project_id": "selected-project"}, "selected-project"),
+        (
+            None,
+            {"source_instance": "", "project_id": "selected-project"},
+            "selected-project",
+        ),
+        ("embedded-project", {"filename": "export.jsonl"}, "embedded-project"),
+        ("embedded-project", {"project_id": "selected-project"}, "selected-project"),
+        (
+            "embedded-project",
+            {"project_id": "alias-project", "source_instance": "selected-project"},
+            "selected-project",
+        ),
+    ],
+)
+def test_source_identity_precedence(
+    project_id: str | None,
+    importer_params: dict[str, Any],
+    expected_source: str,
+) -> None:
+    """Prefer source_instance, then project_id params, then embedded identity."""
+    parsed = sessions(
+        jsonl(observation("root", "trace-1", project_id=project_id)),
+        importer_params,
+    )
+
+    assert parsed[0].external_id == f"{expected_source}:conversation-1"
+
+
+def test_filename_does_not_supply_source_identity() -> None:
+    """Reject a filename-only identity so renaming exports cannot change IDs."""
+    parsed = list(
+        parse(
+            jsonl(observation("root", "trace-1", project_id=None)),
+            {"filename": "customer-support.jsonl"},
+        )
+    )
+
+    assert len(parsed) == 1
+    assert isinstance(parsed[0], ImportFailure)
+    assert '--params \'{"source_instance":"my-langfuse-project"}\'' in parsed[0].error
+
+
+def test_explicit_identity_does_not_hide_conflicting_projects() -> None:
+    """Reject sessions mixing embedded projects despite explicit parameters."""
+    parsed = list(
+        parse(
+            jsonl(
+                observation("root-1", "trace-1", project_id="project-1"),
+                observation("root-2", "trace-2", project_id="project-2"),
+            ),
+            {"source_instance": "selected-project", "project_id": "alias-project"},
+        )
+    )
+
+    assert len(parsed) == 1
+    assert isinstance(parsed[0], ImportFailure)
+    assert "conflicting Langfuse project ids" in parsed[0].error
 
 
 def test_status_message_does_not_imply_failure() -> None:
@@ -998,3 +1080,394 @@ def test_recovered_tool_failure_does_not_fail_session() -> None:
 
     assert session.status is SessionStatus.COMPLETED
     assert session.error is None
+
+
+def _parse_with_healthy_neighbors(
+    record: dict[str, Any],
+) -> list[ImportedSession | ImportFailure]:
+    """Parse one suspect record between unrelated healthy sessions."""
+    return list(
+        parse(
+            jsonl(
+                observation("good-before", "before", session_id="before"),
+                record,
+                observation("good-after", "after", session_id="after"),
+            ),
+            {},
+        )
+    )
+
+
+def _assert_isolated_failure(
+    results: list[ImportedSession | ImportFailure], message: str
+) -> None:
+    """Require local failure and preservation of both neighboring sessions."""
+    assert {
+        item.external_id for item in results if isinstance(item, ImportedSession)
+    } == {
+        "project-1:before",
+        "project-1:after",
+    }
+    rejected = [item for item in results if isinstance(item, ImportFailure)]
+    assert len(rejected) == 1
+    assert message in rejected[0].error
+    for item in results:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize("value", ["NaN", "sNaN", "-NaN", "Infinity", "-Infinity", -1])
+def test_invalid_cost_isolated(value: Any) -> None:
+    """Reject unsafe accounting values without losing healthy sessions."""
+    _assert_isolated_failure(
+        _parse_with_healthy_neighbors(
+            observation(
+                "bad",
+                "bad",
+                totalCost=value,
+            )
+        ),
+        "cost",
+    )
+
+
+@pytest.mark.parametrize(
+    "field", ["input", "output", "input_cached_tokens", "reasoning_tokens"]
+)
+@pytest.mark.parametrize("value", [-1, float("inf"), float("-inf"), float("nan")])
+def test_invalid_token_count_isolated(field: str, value: Any) -> None:
+    """Reject all invalid token fields at the containing session."""
+    _assert_isolated_failure(
+        _parse_with_healthy_neighbors(
+            observation(
+                "bad",
+                "bad",
+                usageDetails={field: value},
+            )
+        ),
+        "token",
+    )
+
+
+@pytest.mark.parametrize("field", ["providedModelName", "model", "modelProvider"])
+@pytest.mark.parametrize("value", [False, 0, [], {}])
+def test_invalid_model_field_isolated(field: str, value: Any) -> None:
+    """Reject present non-string model fields, including falsy values."""
+    _assert_isolated_failure(
+        _parse_with_healthy_neighbors(
+            observation(
+                "bad",
+                "bad",
+                **{field: value},
+            )
+        ),
+        "string",
+    )
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65, 1200])
+@pytest.mark.parametrize("infer_links", [False, True])
+def test_tree_depth_boundary(depth: int, infer_links: bool) -> None:
+    """Keep supported trees and isolate deeper trees before recursive work."""
+    rows = [
+        observation(str(i), "deep", parent_id=str(i - 1) if i else None)
+        for i in range(depth)
+    ]
+    rows.append(observation("healthy", "healthy", session_id="healthy"))
+    results = list(parse(jsonl(*rows), {"infer_tool_call_links": infer_links}))
+    accepted = [item for item in results if isinstance(item, ImportedSession)]
+    if depth <= 64:
+        assert len(accepted) == 2
+        deep = next(
+            item for item in accepted if item.external_id.endswith(":conversation-1")
+        )
+        assert len(flatten_imported_nodes(deep.nodes)) == depth
+    else:
+        assert [item.external_id for item in accepted] == ["project-1:healthy"]
+        assert any(
+            isinstance(item, ImportFailure) and "depth" in item.error
+            for item in results
+        )
+    for item in results:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize("field", ["id", "name", "input", "output", "sessionId"])
+@pytest.mark.parametrize("surrogate", ["\ud800", "\udfff"])
+def test_unserializable_session_isolated(field: str, surrogate: str) -> None:
+    """Escape failure diagnostics while refusing to alter successful identities."""
+    record = observation("bad", "bad")
+    record[field] = surrogate
+    _assert_isolated_failure(_parse_with_healthy_neighbors(record), "serializ")
+
+
+def test_deep_encoded_output_isolated() -> None:
+    """Contain a decoder recursion error within one grouped session."""
+    record = observation("bad", "bad", output="[" * 1500 + "0" + "]" * 1500)
+    _assert_isolated_failure(_parse_with_healthy_neighbors(record), "JSON")
+
+
+def test_tool_scan_depth_isolated() -> None:
+    """Nested decoded containers share the tool scanner's depth budget."""
+    output: Any = {"type": "tool_call", "id": "call-1"}
+    for _ in range(70):
+        output = {"child": output}
+    record = observation("bad", "bad", observation_type="GENERATION", output=output)
+    _assert_isolated_failure(_parse_with_healthy_neighbors(record), "depth")
+
+
+def test_deep_outer_document_rejected() -> None:
+    """Reject an undecodable upload using the public importer exception."""
+    with pytest.raises(InvalidImport, match="JSON"):
+        list(parse(b"[" * 1500 + b"0" + b"]" * 1500, {}))
+
+
+@pytest.mark.parametrize("value", [0, "0", "0.125"])
+def test_valid_cost_and_tokens_preserved(value: Any) -> None:
+    """Preserve zero costs instead of replacing them with a fallback total."""
+    results = list(
+        parse(
+            jsonl(
+                observation(
+                    "valid",
+                    "valid",
+                    totalCost=value,
+                    costDetails={"total": 99},
+                    usageDetails={
+                        "input": 0,
+                        "output": "2",
+                        "input_cached_tokens": 0,
+                        "reasoning_tokens": 1,
+                    },
+                    providedModelName="模型😀",
+                    model="réponse",
+                )
+            ),
+            {},
+        )
+    )
+    assert len(results) == 1
+    session = results[0]
+    assert isinstance(session, ImportedSession)
+    assert session.nodes[0].cost == Decimal(str(value))
+    assert session.nodes[0].tokens is not None
+    assert session.nodes[0].tokens.input_tokens == 0
+    assert session.nodes[0].tokens.output_tokens == 2
+    assert session.nodes[0].requested_model == "模型😀"
+    session.model_dump_json()
+
+
+@pytest.mark.parametrize("value", [False, 0, [], {}])
+def test_invalid_model_field_not_hidden_by_fallback(value: Any) -> None:
+    """Valid higher-priority metadata must not hide malformed model fields."""
+    _assert_isolated_failure(
+        _parse_with_healthy_neighbors(
+            observation(
+                "bad",
+                "bad",
+                providedModelName=value,
+                metadata={"gen_ai.request.model": "valid-model"},
+            )
+        ),
+        "string",
+    )
+
+
+def test_rejects_primary_graph_before_inference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not scan model outputs when the primary graph is already too deep."""
+
+    def unexpected_inference(nodes: Any) -> Any:
+        pytest.fail("Inference must not run for an invalid primary graph")
+
+    monkeypatch.setattr(
+        langfuse_module, "_infer_tool_call_parents", unexpected_inference
+    )
+    rows = [
+        observation(str(i), "deep", parent_id=str(i - 1) if i else None)
+        for i in range(65)
+    ]
+    results = list(parse(jsonl(*rows), {}))
+    assert len(results) == 1
+    assert isinstance(results[0], ImportFailure)
+    assert "depth" in results[0].error
+
+
+def test_inferred_parent_depth_revalidated() -> None:
+    """Reject an inferred model-to-tool edge that would exceed supported depth."""
+    rows = [
+        observation(str(i), "deep", parent_id=str(i - 1) if i else None)
+        for i in range(63)
+    ]
+    rows.extend(
+        [
+            observation(
+                "model",
+                "deep",
+                parent_id="62",
+                observation_type="GENERATION",
+                output={"type": "tool_call", "id": "call-1"},
+            ),
+            observation(
+                "tool",
+                "deep",
+                parent_id="0",
+                observation_type="TOOL",
+                toolCallId="call-1",
+            ),
+            observation("healthy", "healthy", session_id="healthy"),
+        ]
+    )
+    results = list(parse(jsonl(*rows), {}))
+    assert len(results) == 2
+    assert isinstance(results[0], ImportedSession)
+    assert results[0].external_id == "project-1:healthy"
+    assert isinstance(results[1], ImportFailure)
+    assert "depth" in results[1].error
+    assert len(sessions(jsonl(*rows), {"infer_tool_call_links": False})) == 2
+
+
+def test_tool_scan_combines_decoded_and_container_depth() -> None:
+    """One shallow encoded chunk cannot reset an already-deep scan."""
+    output: Any = {"type": "tool_call", "id": "call-1"}
+    for _ in range(35):
+        output = {"child": output}
+    output = json.dumps(output)
+    for _ in range(35):
+        output = {"child": output}
+    record = observation("bad", "bad", observation_type="GENERATION", output=output)
+    _assert_isolated_failure(_parse_with_healthy_neighbors(record), "depth")
+
+
+def test_failure_with_surrogate_trace_id_is_serializable() -> None:
+    """Pre-grouping failures escape both their trace identifier and message."""
+    rows = [
+        observation("one", "\ud800", session_id="one"),
+        observation("two", "\ud800", session_id="two"),
+        observation("good", "good", session_id="good"),
+    ]
+    results = list(parse(jsonl(*rows), {}))
+    assert len(results) == 2
+    assert isinstance(results[0], ImportedSession)
+    assert results[0].external_id == "project-1:good"
+    assert isinstance(results[1], ImportFailure)
+    assert results[1].external_id == "\\ud800"
+    results[1].model_dump_json()
+
+
+def test_oversized_integer_in_embedded_json_is_isolated() -> None:
+    record = observation("bad", "bad", output='{"value":' + "9" * 5_000 + "}")
+    _assert_isolated_failure(_parse_with_healthy_neighbors(record), "JSON")
+
+
+def test_oversized_integer_in_outer_json_is_contained() -> None:
+    with pytest.raises(InvalidImport):
+        list(parse(b'{"value":' + b"9" * 5_000 + b"}", {}))
+
+
+def test_parent_validation_does_not_repeat_shared_ancestor_walks() -> None:
+    """Count graph lookups, avoiding a machine-dependent timing assertion."""
+    lookups = 0
+
+    class CountedId(str):
+        def __hash__(self) -> int:
+            nonlocal lookups
+            lookups += 1
+            return super().__hash__()
+
+    ids = [CountedId(str(index)) for index in range(2_000)]
+    parents: list[tuple[str, str | None]] = [
+        (
+            node_id,
+            ids[index - 1] if 0 < index < 63 else ids[62] if index >= 63 else None,
+        )
+        for index, node_id in enumerate(ids)
+    ]
+    langfuse_module._validate_node_graph(parents)
+    # A fresh 63-ancestor walk for each leaf needs far more than this generous
+    # per-node budget. Cached walks visit each parent relationship once.
+    assert lookups < 20 * len(ids)
+
+
+@pytest.mark.parametrize("project", ["other-project", 42, False, [], {}])
+def test_trace_project_cannot_be_hidden_by_observation_or_override(
+    project: Any,
+) -> None:
+    """Validate trace identity before observation flattening discards context."""
+    payload = {
+        "id": "trace-1",
+        "projectId": project,
+        "observations": [observation("root", "trace-1")],
+    }
+    [failure] = list(
+        parse(json.dumps(payload).encode(), {"source_instance": "explicit"})
+    )
+    assert isinstance(failure, ImportFailure)
+    assert "project" in failure.error
+
+
+@pytest.mark.parametrize("initial_project", ["other-project", 42])
+def test_event_updates_cannot_hide_project_identity(initial_project: Any) -> None:
+    """Check every ingestion event before later updates overwrite its identity."""
+    events = [
+        {
+            "type": "trace-create",
+            "body": {"id": "trace-1", "projectId": initial_project},
+        },
+        {"type": "trace-update", "body": {"id": "trace-1", "projectId": "project-1"}},
+        {"type": "span-create", "body": observation("root", "trace-1")},
+        {
+            "type": "span-create",
+            "body": observation("healthy", "healthy-trace", session_id="healthy"),
+        },
+    ]
+    results = list(parse(json.dumps(events).encode(), {"source_instance": "explicit"}))
+    assert [
+        item.external_id for item in results if isinstance(item, ImportedSession)
+    ] == ["explicit:healthy"]
+    assert len([item for item in results if isinstance(item, ImportFailure)]) == 1
+
+
+@pytest.mark.parametrize("empty_project", [None, "", "  "])
+def test_empty_observation_project_inherits_trace_project(empty_project: Any) -> None:
+    """Empty observation fields do not hide the trace's project identity."""
+    row = observation("root", "trace-1")
+    row["projectId"] = empty_project
+    payload = {"id": "trace-1", "projectId": " parent ", "observations": [row]}
+    [session] = list(parse(json.dumps(payload).encode(), {}))
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == "parent:conversation-1"
+
+
+def test_empty_camelcase_trace_project_does_not_hide_snakecase_identity() -> None:
+    """Use the populated trace alias when the higher-priority field is null."""
+    payload = {
+        "id": "trace-1",
+        "projectId": None,
+        "project_id": " parent ",
+        "observations": [observation("root", "trace-1", project_id=None)],
+    }
+    [session] = list(parse(json.dumps(payload).encode(), {}))
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == "parent:conversation-1"
+
+
+@pytest.mark.parametrize("cleared_project", [None, "", "  "])
+def test_event_update_cannot_clear_recorded_project_identity(
+    cleared_project: Any,
+) -> None:
+    """An empty update preserves the project identity recorded by an earlier event."""
+    events = [
+        {"type": "trace-create", "body": {"id": "trace-1", "projectId": " original "}},
+        {
+            "type": "trace-update",
+            "body": {"id": "trace-1", "projectId": cleared_project},
+        },
+        {
+            "type": "span-create",
+            "body": observation("root", "trace-1", project_id=None),
+        },
+    ]
+    [session] = list(parse(json.dumps(events).encode(), {}))
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == "original:conversation-1"

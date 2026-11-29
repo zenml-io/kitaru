@@ -5,7 +5,24 @@ description = "Export Kitaru experiments as Harbor task datasets."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
-dependencies = ["kitaru>=0.23.0"]
+authors = [
+    { name = "ZenML GmbH", email = "info@zenml.io" },
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+keywords = ["ai-agents", "evaluation", "kitaru", "harbor"]
+dependencies = ["kitaru==0.27.8+dev"]
+
+[project.urls]
+Homepage = "https://kitaru.ai"
+Documentation = "https://docs.zenml.io/kitaru/guides/exporting-experiments"
+Repository = "https://github.com/zenml-io/kitaru"
+Issues = "https://github.com/zenml-io/kitaru/issues"
+Changelog = "https://github.com/zenml-io/kitaru/blob/develop/plugins/packages/harbor-exporter/CHANGELOG.md"
 
 [project.entry-points."kitaru.exporters.v1"]
 harbor = "kitaru_harbor_exporter:create_exporter"

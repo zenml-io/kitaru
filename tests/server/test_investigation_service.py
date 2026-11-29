@@ -18,13 +18,6 @@ from typing import Any
 
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeInvestigationRepository,
-    FakeSessionRepository,
-    create_agent,
-    create_session,
-)
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.annotation import AnnotationSelector
 from kitaru.api_models.v1.filter import FilterOp
@@ -55,6 +48,13 @@ from kitaru.server.domain.investigation import (
     InvestigationSessionNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeInvestigationRepository,
+    FakeSessionRepository,
+    create_agent,
+    create_session,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -344,6 +344,30 @@ async def test_list_investigations_filters_by_agent_id(
         actor=ACTOR,
     )
     assert [investigation.id for investigation in investigations] == [matching.id]
+
+
+async def test_list_investigations_filters_by_name(
+    service: InvestigationService, agent_id: uuid.UUID
+) -> None:
+    """Filter investigations by exact name."""
+    target = await service.create_investigation(
+        InvestigationCreate(agent_id=agent_id, name="refund-audit", sessions=[]),
+        actor=ACTOR,
+    )
+    await service.create_investigation(
+        InvestigationCreate(agent_id=agent_id, name="other-audit", sessions=[]),
+        actor=ACTOR,
+    )
+
+    investigations, _ = await service.list_investigations(
+        InvestigationFilter(
+            expression=FilterCondition(
+                field="name", op=FilterOp.EQ, value="refund-audit"
+            )
+        ),
+        actor=ACTOR,
+    )
+    assert [investigation.id for investigation in investigations] == [target.id]
 
 
 async def test_update_investigation_name(

@@ -19,26 +19,24 @@ from collections.abc import Callable, Mapping
 from sqlalchemy import Select, select, update
 
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
-from kitaru.server.adapters.db.orm.evaluation import (
-    EVALUATION_EVALUATOR_VERSION_ID_FOREIGN_KEY,
-)
 from kitaru.server.adapters.db.orm.plugin import (
+    PLUGIN_AGENT_ID_FOREIGN_KEY,
     PLUGIN_KIND_NAME_UNIQUE_CONSTRAINT,
     PLUGIN_VERSION_BLOB_ID_FOREIGN_KEY,
     PLUGIN_VERSION_PLUGIN_ID_VERSION_UNIQUE_CONSTRAINT,
     PluginORM,
     PluginVersionORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
+from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import DomainError, NotFoundError
 from kitaru.server.domain.blob import BlobNotFound
 from kitaru.server.domain.plugin import (
     DuplicatePluginName,
     DuplicatePluginVersion,
     Plugin,
-    PluginInUse,
     PluginKind,
     PluginNotFound,
     PluginSource,
@@ -52,6 +50,7 @@ PLUGIN_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": PluginORM.id,
     "name": PluginORM.name,
     "provider": PluginORM.provider,
+    "agent_id": PluginORM.agent_id,
 }
 
 
@@ -78,20 +77,22 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             plugin: Plugin to store.
 
         Raises:
+            AgentNotFound: The plugin names an agent id and no agent has it.
             DuplicatePluginName: The (kind, name) pair is already registered.
 
         Returns:
             Stored plugin with timestamps set.
         """
         row = PluginORM.from_domain(plugin)
-        await self._add(
-            row,
-            {
-                PLUGIN_KIND_NAME_UNIQUE_CONSTRAINT: lambda: DuplicatePluginName(
-                    plugin.kind, plugin.name
-                )
-            },
-        )
+        constraints: dict[str, Callable[[], DomainError]] = {
+            PLUGIN_KIND_NAME_UNIQUE_CONSTRAINT: lambda: DuplicatePluginName(
+                plugin.kind, plugin.name
+            ),
+        }
+        if plugin.agent_id is not None:
+            agent_id = plugin.agent_id
+            constraints[PLUGIN_AGENT_ID_FOREIGN_KEY] = lambda: AgentNotFound(agent_id)
+        await self._add(row, constraints)
         return row.to_domain()
 
     async def get(self, plugin_id: uuid.UUID) -> Plugin:
@@ -149,7 +150,10 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, plugin_filter, id_column=PluginORM.id
+            self._session,
+            statement,
+            plugin_filter,
+            IdOrder(PluginORM.id, plugin_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -171,6 +175,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         row.description = plugin.description
         row.provider = plugin.provider
         row.metadata_ = plugin.metadata
+        row.connection_schema = plugin.connection_schema
         await self._flush(
             {
                 PLUGIN_KIND_NAME_UNIQUE_CONSTRAINT: lambda: DuplicatePluginName(
@@ -188,16 +193,8 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
 
         Raises:
             PluginNotFound: No plugin has this id.
-            PluginInUse: A version is referenced by a stored evaluation.
         """
-        await self._delete_row(
-            plugin_id,
-            {
-                EVALUATION_EVALUATOR_VERSION_ID_FOREIGN_KEY: lambda: PluginInUse(
-                    plugin_id
-                )
-            },
-        )
+        await self._delete_row(plugin_id)
 
     async def create_version(
         self,
@@ -246,7 +243,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
 
     async def _get_version_row(
         self,
-        statement: Select[tuple[PluginVersionORM]],
+        statement: Select[PluginVersionORM],
         plugin_id: uuid.UUID,
         version: int,
     ) -> PluginVersionORM:
@@ -320,7 +317,10 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             PluginVersionORM.plugin_id == version_filter.plugin_id
         )
         rows, next_cursor = await paginate(
-            self._session, statement, version_filter, id_column=PluginVersionORM.id
+            self._session,
+            statement,
+            version_filter,
+            IdOrder(PluginVersionORM.id, version_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 

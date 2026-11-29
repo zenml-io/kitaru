@@ -20,8 +20,8 @@ from kitaru.api_models.v1.evaluator import EvaluatorVersionResponse
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.plugin import ScriptPluginSource
 from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
     SessionOrigin,
-    SessionResponse,
     SessionStatus,
 )
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
@@ -110,7 +110,7 @@ def _resolved(source_root: Path, *, session_count: int = 2) -> ResolvedExport:
     )
     sessions = tuple(
         SessionWithNodesResponse(
-            session=SessionResponse(
+            session=SessionDetailResponse(
                 id=uuid.UUID(int=100 + index),
                 owner_id=uuid.UUID(int=2),
                 agent_id=agent_id,

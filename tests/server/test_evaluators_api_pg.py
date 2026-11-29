@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """End-to-end evaluator tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
@@ -91,3 +92,50 @@ async def test_delete_cascades_versions(client: httpx.AsyncClient) -> None:
     )
     response = await client.delete(f"/api/v1/evaluators/{created['id']}")
     assert response.status_code == 204
+
+
+async def test_scoped_evaluator_keeps_agent_id_after_soft_delete(
+    client: httpx.AsyncClient,
+) -> None:
+    """Keep a scoped evaluator's agent id when its agent is soft-deleted."""
+    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post(
+            "/api/v1/evaluators", json={"name": "accuracy", "agent_id": agent["id"]}
+        )
+    ).json()
+
+    response = await client.delete(f"/api/v1/agents/{agent['id']}")
+    assert response.status_code == 204
+
+    # The agent row is retained on a soft delete, so the SET NULL foreign key
+    # does not fire and the evaluator keeps its scope.
+    response = await client.get(f"/api/v1/evaluators/{created['id']}")
+    assert response.status_code == 200
+    assert response.json()["agent_id"] == agent["id"]
+
+
+async def test_create_unknown_agent_not_found(client: httpx.AsyncClient) -> None:
+    """Translate the database constraint into HTTP 404."""
+    response = await client.post(
+        "/api/v1/evaluators",
+        json={"name": "accuracy", "agent_id": str(uuid.uuid4())},
+    )
+    assert response.status_code == 404
+
+
+async def test_get_evaluator_version_out_of_int32_range(
+    client: httpx.AsyncClient,
+) -> None:
+    """Observe HTTP 422, not 500, for a version outside PostgreSQL's int32 range."""
+    created = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+
+    response = await client.get(f"/api/v1/evaluators/{created['id']}/versions/{2**31}")
+    assert response.status_code == 422
+
+    response = await client.get(
+        f"/api/v1/evaluators/{created['id']}/versions/{-(2**31) - 1}"
+    )
+    assert response.status_code == 422

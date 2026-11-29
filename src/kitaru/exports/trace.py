@@ -1,10 +1,9 @@
 """Convert supported exported traces into evaluator-facing Kitaru sessions."""
 
 import json
-import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
 from decimal import Decimal
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -18,6 +17,19 @@ from kitaru.api_models.v1.session_node import (
 )
 from kitaru.task.evaluator import SessionView
 
+from ._trace_atif import _convert_atif_trace
+from ._trace_common import (
+    _add_token_usage,
+    _build_view,
+    _content,
+    _make_node,
+    _node_id,
+    _parse_epoch,
+    _require_dict,
+    _require_list,
+    _require_parent,
+    _validate_parent_references,
+)
 from .models import ExportError
 
 TraceFormat = Literal["kitaru", "atif", "verifiers-v1"]
@@ -75,235 +87,9 @@ def convert_trace(
     raise ExportError("unsupported_trace_format", f"Unsupported trace format: {format}")
 
 
-def _require_dict(value: Any, path: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ExportError("invalid_trace", f"{path} must be an object.")
-    return value
-
-
-def _require_list(value: Any, path: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise ExportError("invalid_trace", f"{path} must be an array.")
-    return value
-
-
-def _parse_datetime(value: Any, path: str) -> datetime | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ExportError("invalid_trace", f"{path} must be an ISO 8601 timestamp.")
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise ExportError(
-            "invalid_trace", f"{path} is not a valid timestamp."
-        ) from error
-
-
-def _parse_epoch(value: Any, path: str) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ExportError("invalid_trace", f"{path} must be epoch seconds.")
-    try:
-        return datetime.fromtimestamp(float(value), tz=UTC)
-    except (OverflowError, OSError, ValueError) as error:
-        raise ExportError(
-            "invalid_trace", f"{path} is not a valid timestamp."
-        ) from error
-
-
-def _node_id(session_id: uuid.UUID, index: int) -> uuid.UUID:
-    return uuid.uuid5(session_id, f"export-trace-node:{index}")
-
-
-def _require_parent(value: Any, path: str) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ExportError(
-            "malformed_trace_parent", f"{path} must be an integer or null."
-        )
-    return value
-
-
-def _validate_parent_references(
-    *,
-    node_index: int,
-    parents: Sequence[int | None],
-    indexes: set[int],
-    maximum_index: int,
-    path: str,
-) -> None:
-    declared = [parent for parent in parents if parent is not None]
-    if len(declared) != len(set(declared)):
-        raise ExportError("duplicate_trace_parent", f"{path} repeats the same parent.")
-    for parent in declared:
-        if parent < 0 or parent > maximum_index:
-            raise ExportError(
-                "trace_parent_out_of_range", f"{path} is outside the node index range."
-            )
-        if parent not in indexes:
-            raise ExportError(
-                "missing_trace_parent", f"{path} references a missing node."
-            )
-        if parent >= node_index:
-            raise ExportError("forward_trace_parent", f"{path} must precede its child.")
-
-
-def _validate_kitaru_graph(raw_nodes: list[Any]) -> list[dict[str, Any]]:
-    nodes = [
-        _require_dict(raw_node, f"nodes[{position}]")
-        for position, raw_node in enumerate(raw_nodes)
-    ]
-    indexes: set[int] = set()
-    for position, node in enumerate(nodes):
-        index = node.get("index")
-        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
-            raise ExportError(
-                "invalid_trace", f"nodes[{position}].index must be non-negative."
-            )
-        if index in indexes:
-            raise ExportError(
-                "duplicate_trace_node", "Kitaru node indexes must be unique."
-            )
-        indexes.add(index)
-    maximum_index = max(indexes, default=-1)
-    for position, node in enumerate(nodes):
-        secondary_raw = node.get("secondary_parent_indexes", [])
-        if not isinstance(secondary_raw, list):
-            raise ExportError(
-                "malformed_trace_parent",
-                f"nodes[{position}].secondary_parent_indexes must be an array.",
-            )
-        parent = _require_parent(
-            node.get("parent_index"), f"nodes[{position}].parent_index"
-        )
-        secondary = [
-            _require_parent(value, f"nodes[{position}].secondary_parent_indexes")
-            for value in secondary_raw
-        ]
-        if any(value is None for value in secondary):
-            raise ExportError(
-                "malformed_trace_parent",
-                f"nodes[{position}].secondary_parent_indexes cannot contain null.",
-            )
-        _validate_parent_references(
-            node_index=node["index"],
-            parents=[parent, *secondary],
-            indexes=indexes,
-            maximum_index=maximum_index,
-            path=f"nodes[{position}] parents",
-        )
-    if [node["index"] for node in nodes] != sorted(indexes):
-        raise ExportError(
-            "invalid_trace_order", "Kitaru nodes must be ordered by ascending index."
-        )
-    return nodes
-
-
-def _make_node(
-    context: SessionWithNodesResponse,
-    *,
-    index: int,
-    parent_index: int | None,
-    secondary_parent_indexes: Sequence[int] = (),
-    node_type: NodeType,
-    name: str,
-    inputs: Any,
-    outputs: Any,
-    status: NodeStatus = NodeStatus.COMPLETED,
-    error: str | None = None,
-    started_at: datetime | None = None,
-    ended_at: datetime | None = None,
-    external_id: str | None = None,
-    reasoning: str | None = None,
-    requested_model: str | None = None,
-    model: str | None = None,
-    tokens: TokenUsage | None = None,
-    cost: Decimal | None = None,
-    tool_name: str | None = None,
-    attributes: Any = None,
-    metadata: dict[str, Any] | None = None,
-) -> SessionNodeResponse:
-    session_id = context.session.id
-    return SessionNodeResponse(
-        id=_node_id(session_id, index),
-        session_id=session_id,
-        index=index,
-        parent_index=parent_index,
-        secondary_parent_indexes=list(secondary_parent_indexes),
-        parent_id=(
-            _node_id(session_id, parent_index) if parent_index is not None else None
-        ),
-        secondary_parent_ids=[
-            _node_id(session_id, parent) for parent in secondary_parent_indexes
-        ],
-        external_id=external_id,
-        node_type=node_type,
-        name=name,
-        status=status,
-        error=error,
-        started_at=started_at,
-        ended_at=ended_at,
-        reasoning=reasoning,
-        inputs=inputs,
-        outputs=outputs,
-        requested_model=requested_model,
-        model=model,
-        tokens=tokens,
-        cost=cost,
-        tool_name=tool_name,
-        attributes=attributes,
-        metadata=metadata or {},
-    )
-
-
-def _build_view(
-    context: SessionWithNodesResponse,
-    nodes: list[SessionNodeResponse],
-    *,
-    outputs: Any,
-    status: SessionStatus = SessionStatus.COMPLETED,
-    error: str | None = None,
-    started_at: datetime | None = None,
-    ended_at: datetime | None = None,
-    tokens: TokenUsage | None = None,
-    cost: Decimal | None = None,
-    llm_call_count: int | None = None,
-    tool_call_count: int | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> SessionView:
-    if len(nodes) < 2:
-        raise ExportError(
-            "incomplete_trace", "A usable evaluator trace must contain multiple events."
-        )
-    session = context.session.model_copy(
-        update={
-            "status": status,
-            "outputs": outputs,
-            "error": error,
-            "started_at": started_at,
-            "ended_at": ended_at,
-            "tokens": tokens,
-            "cost": cost,
-            "llm_call_count": llm_call_count
-            if llm_call_count is not None
-            else sum(node.node_type == NodeType.LLM_CALL for node in nodes),
-            "tool_call_count": tool_call_count
-            if tool_call_count is not None
-            else sum(node.node_type == NodeType.TOOL_CALL for node in nodes),
-            "metadata": {**context.session.metadata, **(metadata or {})},
-        }
-    )
-    return SessionView(session=session, nodes=nodes)
-
-
 def _convert_kitaru_trace(
     trace: Mapping[str, Any], context: SessionWithNodesResponse
 ) -> SessionView:
-    raw_nodes = _require_list(trace.get("nodes"), "nodes")
-    _validate_kitaru_graph(raw_nodes)
     try:
         emitted = SessionWithNodesResponse.model_validate(trace)
     except ValidationError as error:
@@ -328,53 +114,58 @@ def _convert_kitaru_trace(
         raise ExportError(
             "invalid_trace", "Kitaru terminal status and error do not agree."
         )
-    source_id = emitted.session.id
-    source_nodes = {node.index: node for node in emitted.nodes}
+    source_nodes = {node.external_id: node for node in emitted.nodes}
+    if len(source_nodes) != len(emitted.nodes):
+        raise ExportError("invalid_trace", "Kitaru node external IDs must be unique.")
+    ancestry: TopologicalSorter[str] = TopologicalSorter()
     nodes: list[SessionNodeResponse] = []
-    for node in emitted.nodes:
-        if node.session_id != source_id:
+    for index, node in enumerate(emitted.nodes):
+        if node.session_id != session.id:
             raise ExportError(
                 "invalid_trace", "Every Kitaru node must belong to the emitted session."
             )
-        expected_parent_id = (
-            source_nodes[node.parent_index].id
-            if node.parent_index is not None
-            else None
-        )
-        expected_secondary_ids = [
-            source_nodes[parent].id for parent in node.secondary_parent_indexes
-        ]
-        if node.parent_id != expected_parent_id or (
-            node.secondary_parent_ids != expected_secondary_ids
-        ):
+        parent = node.parent_external_id
+        links = [(link.kind, link.external_id) for link in node.links]
+        references = [external_id for _, external_id in links]
+        if parent is not None:
+            references.append(parent)
+        if any(external_id not in source_nodes for external_id in references):
             raise ExportError(
-                "malformed_trace_parent",
-                "Kitaru parent IDs must match their declared parent indexes.",
+                "missing_trace_parent",
+                "Kitaru node references must exist in the trace.",
             )
+        if node.external_id in references:
+            raise ExportError(
+                "malformed_trace_parent", "Kitaru nodes cannot reference themselves."
+            )
+        if len(links) != len(set(links)) or ("source_parent", parent) in links:
+            raise ExportError(
+                "duplicate_trace_parent", "Kitaru node references cannot be duplicated."
+            )
+        if parent is None:
+            ancestry.add(node.external_id)
+        else:
+            ancestry.add(node.external_id, parent)
         if (node.status == NodeStatus.COMPLETED and node.error is not None) or (
             node.status == NodeStatus.FAILED and not node.error
         ):
             raise ExportError(
                 "invalid_trace", "Kitaru node status and error do not agree."
             )
-        parent_id = (
-            _node_id(context.session.id, node.parent_index)
-            if node.parent_index is not None
-            else None
-        )
         nodes.append(
             node.model_copy(
                 update={
-                    "id": _node_id(context.session.id, node.index),
+                    "id": _node_id(context.session.id, index),
                     "session_id": context.session.id,
-                    "parent_id": parent_id,
-                    "secondary_parent_ids": [
-                        _node_id(context.session.id, parent)
-                        for parent in node.secondary_parent_indexes
-                    ],
                 }
             )
         )
+    try:
+        ancestry.prepare()
+    except CycleError as error:
+        raise ExportError(
+            "malformed_trace_parent", "Kitaru node parents contain a cycle."
+        ) from error
     return _build_view(
         context,
         nodes,
@@ -388,368 +179,6 @@ def _convert_kitaru_trace(
         llm_call_count=session.llm_call_count,
         tool_call_count=session.tool_call_count,
         metadata=session.metadata,
-    )
-
-
-def _content(value: Any, path: str) -> Any:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list) and all(isinstance(part, dict) for part in value):
-        return value
-    raise ExportError("invalid_trace", f"{path} must be text or content parts.")
-
-
-def _atif_usage(value: Any, path: str) -> tuple[TokenUsage | None, Decimal | None]:
-    if value is None:
-        return None, None
-    metrics = _require_dict(value, path)
-    fields = {
-        "input_tokens": metrics.get("prompt_tokens"),
-        "output_tokens": metrics.get("completion_tokens"),
-        "cached_input_tokens": metrics.get("cached_tokens"),
-    }
-    try:
-        tokens = TokenUsage.model_validate(fields)
-    except ValidationError as error:
-        raise ExportError(
-            "invalid_trace", f"{path} has invalid token usage."
-        ) from error
-    cost_value = metrics.get("cost_usd")
-    if cost_value is None:
-        cost = None
-    elif isinstance(cost_value, bool) or not isinstance(cost_value, (int, float)):
-        raise ExportError("invalid_trace", f"{path}.cost_usd must be numeric.")
-    else:
-        cost = Decimal(str(cost_value))
-    return tokens, cost
-
-
-def _add_token_usage(values: Sequence[TokenUsage]) -> TokenUsage | None:
-    if not values:
-        return None
-
-    def total(field: str) -> int | None:
-        found = [
-            getattr(value, field)
-            for value in values
-            if getattr(value, field) is not None
-        ]
-        return sum(found) if found else None
-
-    return TokenUsage(
-        input_tokens=total("input_tokens"),
-        output_tokens=total("output_tokens"),
-        cached_input_tokens=total("cached_input_tokens"),
-        reasoning_tokens=total("reasoning_tokens"),
-    )
-
-
-def _atif_final_usage(
-    value: Any,
-    fallback_tokens: TokenUsage | None,
-    fallback_cost: Decimal | None,
-) -> tuple[TokenUsage | None, Decimal | None]:
-    if value is None:
-        return fallback_tokens, fallback_cost
-    metrics = _require_dict(value, "final_metrics")
-    try:
-        tokens = TokenUsage(
-            input_tokens=metrics.get("total_prompt_tokens"),
-            output_tokens=metrics.get("total_completion_tokens"),
-            cached_input_tokens=metrics.get("total_cached_tokens"),
-        )
-    except ValidationError as error:
-        raise ExportError(
-            "invalid_trace", "final_metrics has invalid token usage."
-        ) from error
-    cost_value = metrics.get("total_cost_usd")
-    if cost_value is None:
-        cost = fallback_cost
-    elif isinstance(cost_value, bool) or not isinstance(cost_value, (int, float)):
-        raise ExportError(
-            "invalid_trace", "final_metrics.total_cost_usd must be numeric."
-        )
-    else:
-        cost = Decimal(str(cost_value))
-    if all(
-        value is None
-        for value in (
-            tokens.input_tokens,
-            tokens.output_tokens,
-            tokens.cached_input_tokens,
-        )
-    ):
-        tokens = fallback_tokens
-    return tokens, cost
-
-
-def _convert_atif_trace(
-    trace: Mapping[str, Any], context: SessionWithNodesResponse
-) -> SessionView:
-    if trace.get("schema_version") != "ATIF-v1.7":
-        raise ExportError("invalid_trace", "Harbor traces must use ATIF-v1.7.")
-    agent = _require_dict(trace.get("agent"), "agent")
-    if not isinstance(agent.get("name"), str) or not isinstance(
-        agent.get("version"), str
-    ):
-        raise ExportError("invalid_trace", "ATIF agent name and version are required.")
-    steps = _require_list(trace.get("steps"), "steps")
-    if not steps:
-        raise ExportError("incomplete_trace", "ATIF trace contains no steps.")
-
-    if trace.get("continued_trajectory_ref") is not None:
-        raise ExportError(
-            "incomplete_trace", "ATIF continuation traces are not terminal."
-        )
-
-    nodes: list[SessionNodeResponse] = []
-    usages: list[TokenUsage] = []
-    costs: list[Decimal] = []
-    conversation: list[dict[str, Any]] = []
-    final_output: Any = None
-    pending_parents: list[int] = []
-    declared_llm_calls = 0
-    for position, raw_step in enumerate(steps, start=1):
-        step = _require_dict(raw_step, f"steps[{position - 1}]")
-        if step.get("step_id") != position:
-            raise ExportError(
-                "invalid_trace_order", "ATIF step IDs must be consecutive from one."
-            )
-        source = step.get("source")
-        if source not in {"system", "user", "agent"}:
-            raise ExportError(
-                "invalid_trace", f"steps[{position - 1}].source is invalid."
-            )
-        message = _content(step.get("message"), f"steps[{position - 1}].message")
-        timestamp = _parse_datetime(
-            step.get("timestamp"), f"steps[{position - 1}].timestamp"
-        )
-        index = len(nodes)
-        parent_index = pending_parents[0] if pending_parents else None
-        secondary_parent_indexes = pending_parents[1:]
-        if source != "agent":
-            if step.get("llm_call_count") not in (None, 0):
-                raise ExportError(
-                    "unsupported_trace_shape",
-                    "Only ATIF agent steps can declare model calls.",
-                )
-            nodes.append(
-                _make_node(
-                    context,
-                    index=index,
-                    parent_index=parent_index,
-                    secondary_parent_indexes=secondary_parent_indexes,
-                    node_type=NodeType.SPAN,
-                    name=f"{source}_message",
-                    inputs={"role": source, "content": message},
-                    outputs=step.get("observation"),
-                    started_at=timestamp,
-                    ended_at=timestamp,
-                    attributes={
-                        "message": message,
-                        **(
-                            {"extra": step["extra"]}
-                            if step.get("extra") is not None
-                            else {}
-                        ),
-                    },
-                )
-            )
-            conversation.append({"role": source, "content": message})
-            pending_parents = [index]
-            continue
-
-        tool_calls_raw = step.get("tool_calls")
-        tool_calls = (
-            []
-            if tool_calls_raw is None
-            else _require_list(tool_calls_raw, f"steps[{position - 1}].tool_calls")
-        )
-        serialized_calls: list[dict[str, Any]] = []
-        call_ids: set[str] = set()
-        for call_position, raw_call in enumerate(tool_calls):
-            call = _require_dict(
-                raw_call, f"steps[{position - 1}].tool_calls[{call_position}]"
-            )
-            call_id = call.get("tool_call_id")
-            name = call.get("function_name")
-            arguments = call.get("arguments")
-            if (
-                not isinstance(call_id, str)
-                or not call_id
-                or call_id in call_ids
-                or not isinstance(name, str)
-                or not name
-                or not isinstance(arguments, dict)
-            ):
-                raise ExportError(
-                    "invalid_trace", "ATIF tool call is incomplete or duplicated."
-                )
-            call_ids.add(call_id)
-            serialized_calls.append(
-                {"id": call_id, "name": name, "arguments": arguments}
-            )
-        declared_count_raw = step.get("llm_call_count")
-        if declared_count_raw is None:
-            declared_count = 1
-        elif isinstance(declared_count_raw, bool) or not isinstance(
-            declared_count_raw, int
-        ):
-            raise ExportError(
-                "invalid_trace", "ATIF llm_call_count must be a non-negative integer."
-            )
-        else:
-            declared_count = declared_count_raw
-        if declared_count < 0:
-            raise ExportError(
-                "invalid_trace", "ATIF llm_call_count must be a non-negative integer."
-            )
-        if declared_count == 0 and (
-            step.get("metrics") is not None or step.get("reasoning_content") is not None
-        ):
-            raise ExportError(
-                "invalid_trace",
-                "ATIF deterministic steps cannot carry model metrics or reasoning.",
-            )
-        declared_llm_calls += declared_count
-        tokens, cost = _atif_usage(
-            step.get("metrics"), f"steps[{position - 1}].metrics"
-        )
-        if tokens is not None:
-            usages.append(tokens)
-        if cost is not None:
-            costs.append(cost)
-        call_index = len(nodes)
-        call_metadata: dict[str, Any] = {"declared_llm_call_count": declared_count}
-        if declared_count > 1:
-            call_metadata["conversion_warnings"] = [
-                "ATIF aggregates multiple model calls in one step."
-            ]
-        node_type = NodeType.LLM_CALL if declared_count else NodeType.SPAN
-        nodes.append(
-            _make_node(
-                context,
-                index=call_index,
-                parent_index=parent_index,
-                secondary_parent_indexes=secondary_parent_indexes,
-                node_type=node_type,
-                name="model_call" if declared_count else "deterministic_agent_step",
-                inputs={"messages": list(conversation)},
-                outputs={
-                    "message": message,
-                    **({"tool_calls": serialized_calls} if serialized_calls else {}),
-                },
-                started_at=timestamp,
-                ended_at=timestamp,
-                reasoning=step.get("reasoning_content"),
-                requested_model=step.get("model_name") or agent.get("model_name"),
-                model=step.get("model_name") or agent.get("model_name"),
-                tokens=tokens,
-                cost=cost,
-                attributes=step.get("extra"),
-                metadata=call_metadata,
-            )
-        )
-        final_output = message
-        assistant_message: dict[str, Any] = {
-            "role": "assistant",
-            "content": message,
-        }
-        if step.get("reasoning_content") is not None:
-            assistant_message["reasoning_content"] = step["reasoning_content"]
-        if serialized_calls:
-            assistant_message["tool_calls"] = serialized_calls
-        conversation.append(assistant_message)
-        observations: dict[str, Any] = {}
-        unassociated_results: list[dict[str, Any]] = []
-        observation = step.get("observation")
-        if observation is not None:
-            results = _require_list(
-                _require_dict(observation, f"steps[{position - 1}].observation").get(
-                    "results"
-                ),
-                f"steps[{position - 1}].observation.results",
-            )
-            for result_position, raw_result in enumerate(results):
-                result = _require_dict(
-                    raw_result,
-                    f"steps[{position - 1}].observation.results[{result_position}]",
-                )
-                call_id = result.get("source_call_id")
-                if call_id is None:
-                    unassociated_results.append(result)
-                    continue
-                if not isinstance(call_id, str) or call_id not in call_ids:
-                    raise ExportError(
-                        "invalid_trace",
-                        "ATIF observation does not match one tool call.",
-                    )
-                if call_id in observations:
-                    raise ExportError(
-                        "invalid_trace", "ATIF tool call has duplicate results."
-                    )
-                observations[call_id] = result.get("content")
-        elif serialized_calls:
-            raise ExportError(
-                "missing_tool_result", "ATIF tool calls require observations."
-            )
-        tool_indexes: list[int] = []
-        for serialized_call in serialized_calls:
-            call_id = serialized_call["id"]
-            if call_id not in observations:
-                raise ExportError(
-                    "missing_tool_result", f"ATIF tool call {call_id!r} has no result."
-                )
-            tool_index = len(nodes)
-            nodes.append(
-                _make_node(
-                    context,
-                    index=tool_index,
-                    parent_index=call_index,
-                    node_type=NodeType.TOOL_CALL,
-                    name=serialized_call["name"],
-                    inputs=serialized_call["arguments"],
-                    outputs=observations[call_id],
-                    started_at=timestamp,
-                    ended_at=timestamp,
-                    external_id=call_id,
-                    tool_name=serialized_call["name"],
-                )
-            )
-            tool_indexes.append(tool_index)
-            conversation.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": serialized_call["name"],
-                    "content": observations[call_id],
-                }
-            )
-        if unassociated_results:
-            nodes[call_index] = nodes[call_index].model_copy(
-                update={
-                    "attributes": {
-                        **(nodes[call_index].attributes or {}),
-                        "observation_results": unassociated_results,
-                    }
-                }
-            )
-        pending_parents = tool_indexes or [call_index]
-
-    tokens, cost = _atif_final_usage(
-        trace.get("final_metrics"),
-        _add_token_usage(usages),
-        sum(costs, Decimal(0)) if costs else None,
-    )
-    return _build_view(
-        context,
-        nodes,
-        outputs=final_output,
-        started_at=nodes[0].started_at,
-        ended_at=nodes[-1].ended_at,
-        tokens=tokens,
-        cost=cost,
-        llm_call_count=declared_llm_calls,
     )
 
 
@@ -953,6 +382,7 @@ def _convert_verifiers_trace(
             nodes.append(
                 _make_node(
                     context,
+                    nodes,
                     index=position,
                     parent_index=parent,
                     node_type=NodeType.SPAN,
@@ -1050,6 +480,7 @@ def _convert_verifiers_trace(
             nodes.append(
                 _make_node(
                     context,
+                    nodes,
                     index=position,
                     parent_index=parent,
                     node_type=NodeType.LLM_CALL,
@@ -1111,6 +542,7 @@ def _convert_verifiers_trace(
             nodes.append(
                 _make_node(
                     context,
+                    nodes,
                     index=position,
                     parent_index=parent,
                     node_type=NodeType.TOOL_CALL,

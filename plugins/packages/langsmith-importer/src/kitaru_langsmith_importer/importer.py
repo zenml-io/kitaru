@@ -20,21 +20,26 @@
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from pydantic_core import PydanticSerializationError
+
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import (
-    ImportedNode,
-    ImportedSession,
-)
+from kitaru.task.importer import ImportedNode, ImportedSession
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_MAX_NESTED_DEPTH = 64
+_CACHE_WRITE_DETAIL_KEYS = (
+    "cache_creation",
+    "ephemeral_5m_input_tokens",
+    "ephemeral_1h_input_tokens",
+)
 _DEFAULT_JOIN_PATHS = (
     "extra.metadata.thread_id",
     "extra.metadata.session_id",
@@ -118,11 +123,7 @@ def _role(value: dict[str, Any]) -> str | None:
 
 
 def _content_match(
-    value: Any,
-    selector: str = "",
-    depth: int = 0,
-    *,
-    visible_output_only: bool = False,
+    value: Any, selector: str = "", depth: int = 0, *, visible_output_only: bool = False
 ) -> _TextMatch | None:
     """Return one scalar text value and its selector."""
     if depth > 8:
@@ -294,16 +295,16 @@ def _system_prompt_match(value: Any) -> _TextMatch | None:
     return found[-1] if found else None
 
 
-def _reasoning(value: Any) -> str | None:
-    """Return visible reasoning from a provider payload."""
+def _reasoning_selectors(value: Any) -> list[str]:
+    """Return the JSON Pointers selecting visible reasoning in a provider payload."""
     found: list[str] = []
 
-    def _collect(item: Any, depth: int = 0) -> None:
+    def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
         if depth > 12:
             return
         if isinstance(item, list):
-            for child in item:
-                _collect(child, depth + 1)
+            for index, child in enumerate(item):
+                _collect(child, _child_selector(selector, index), depth + 1)
             return
         if not isinstance(item, dict):
             return
@@ -312,17 +313,23 @@ def _reasoning(value: Any) -> str | None:
         if kind in {"reasoning", "reasoning-content", "thinking", "thought"}:
             for key in ("text", "content", "summary"):
                 if key in item and (
-                    match := _content_match(item[key], depth=depth + 1)
+                    match := _content_match(
+                        item[key], _child_selector(selector, key), depth + 1
+                    )
                 ):
-                    found.append(match.text)
+                    found.append(match.selector)
         for key in ("reasoning", "reasoning_content", "thinking", "thought"):
-            if key in item and (match := _content_match(item[key], depth=depth + 1)):
-                found.append(match.text)
-        for child in item.values():
-            _collect(child, depth + 1)
+            if key in item and (
+                match := _content_match(
+                    item[key], _child_selector(selector, key), depth + 1
+                )
+            ):
+                found.append(match.selector)
+        for key, child in item.items():
+            _collect(child, _child_selector(selector, key), depth + 1)
 
     _collect(value)
-    return found[-1] if found else None
+    return found
 
 
 def _detect_framework(value: Any) -> str | None:
@@ -362,11 +369,16 @@ def _populate_node_fields(nodes: list[ImportedNode]) -> None:
             node.system_prompt_selector = (
                 system_prompt.selector if system_prompt is not None else None
             )
-            node.reasoning = _reasoning(node.outputs) or _reasoning(node.inputs)
+            node.reasoning_selectors = _reasoning_selectors(node.outputs)
 
 
 class InvalidImport(ValueError):
     """Raised when a LangSmith payload cannot be normalized."""
+
+
+def _safe_failure_text(value: str) -> str:
+    """Escape lone surrogates so failure diagnostics remain JSON serializable."""
+    return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,8 +401,14 @@ def _decode_json(value: Any) -> Any:
         return value
     try:
         return json.loads(stripped)
+    except RecursionError as exc:
+        raise InvalidImport(
+            "Embedded JSON exceeds the supported nesting depth"
+        ) from exc
     except json.JSONDecodeError:
         return value
+    except ValueError as exc:
+        raise InvalidImport("Embedded JSON contains an invalid value") from exc
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -424,25 +442,29 @@ def _integer(value: Any) -> int | None:
     if value in (None, ""):
         return None
     try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InvalidImport("Token count must be a nonnegative integer") from exc
+    if parsed < 0 or (isinstance(value, float) and value < 0):
+        raise InvalidImport("Token count must be a nonnegative integer")
+    return parsed
 
 
 def _decimal(value: Any) -> Decimal | None:
-    """Parse one decimal value."""
-    if value in (None, ""):
+    """Parse a finite, nonnegative cost."""
+    if value is None or value == "":
         return None
     try:
-        return Decimal(str(value))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise InvalidImport("Cost must be a finite, nonnegative number") from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise InvalidImport("Cost must be a finite, nonnegative number")
+    return parsed
 
 
 def _parse_records(content: bytes) -> list[dict[str, Any]]:
     """Parse JSON, JSONL, and LangSmith run-query envelopes."""
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise InvalidImport("LangSmith import exceeds the 50 MiB upload limit")
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -451,14 +473,16 @@ def _parse_records(content: bytes) -> list[dict[str, Any]]:
         raise InvalidImport("Import file contains no JSON records")
     try:
         decoded = json.loads(text)
-    except json.JSONDecodeError:
+    except RecursionError as exc:
+        raise InvalidImport("JSON exceeds the supported nesting depth") from exc
+    except ValueError:
         records: list[dict[str, Any]] = []
         for line_number, line in enumerate(text.splitlines(), start=1):
             if not line.strip():
                 continue
             try:
                 item = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise InvalidImport(f"Line {line_number} is not valid JSON") from exc
             if not isinstance(item, dict):
                 raise InvalidImport(
@@ -529,22 +553,56 @@ def _run_id(record: dict[str, Any]) -> str:
     return str(value)
 
 
-def _source_instance(record: dict[str, Any], params: dict[str, Any]) -> str:
-    """Resolve the LangSmith project identity used for deduplication."""
-    selected = params.get("source_instance")
-    if selected not in (None, ""):
-        return str(selected)
-    value = (
-        record.get("session_id")
-        or record.get("project_id")
-        or record.get("session_name")
-        or record.get("project_name")
-    )
-    if value in (None, ""):
+def _normalize_identity(value: Any, field: str) -> str | None:
+    """Validate and trim a project identity without coercing other types."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidImport(f"{field} must be a string")
+    return value.strip() or None
+
+
+def _get_project_identities(records: list[dict[str, Any]]) -> set[str]:
+    """Prefer embedded project IDs over names, validating both kinds."""
+    project_ids: set[str] = set()
+    project_names: set[str] = set()
+    for record in records:
+        for field in ("session_id", "project_id"):
+            if identity := _normalize_identity(record.get(field), field):
+                project_ids.add(identity)
+        for field in ("session_name", "project_name"):
+            if identity := _normalize_identity(record.get(field), field):
+                project_names.add(identity)
+    return project_ids or project_names
+
+
+def _get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
+    """Resolve explicit identity, its provider alias, then embedded identity."""
+    selected = _normalize_identity(params.get("source_instance"), "source_instance")
+    alias = _normalize_identity(params.get("project_name"), "project_name")
+    source = selected or alias or next(iter(projects), None)
+    if source is None:
         raise InvalidImport(
-            "LangSmith export has no project identity; provide source_instance"
+            "LangSmith export has no project identity; provide source_instance "
+            "or project_name in import params, for example "
+            '--params \'{"source_instance":"my-project"}\'.'
         )
-    return str(value)
+    return source
+
+
+def _default_join_match(record: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the value and path of the first default join path that resolves."""
+    for path in _DEFAULT_JOIN_PATHS:
+        value = _path_value(record, path)
+        if value not in (None, ""):
+            return str(value), path
+    return None
+
+
+def get_default_join_value(record: dict[str, Any]) -> str | None:
+    """Resolve the session grouping value from the default join paths."""
+    match = _default_join_match(record)
+    return match[0] if match is not None else None
 
 
 def _join_value(
@@ -566,10 +624,10 @@ def _join_value(
                 f"'{selected}'"
             )
         return str(value), selected, False
-    for path in _DEFAULT_JOIN_PATHS:
-        value = _path_value(record, path)
-        if value not in (None, ""):
-            return str(value), path, False
+    match = _default_join_match(record)
+    if match is not None:
+        value, path = match
+        return value, path, False
     return trace_id, "trace_id", True
 
 
@@ -620,6 +678,11 @@ def _run_metadata(record: dict[str, Any]) -> dict[str, Any]:
     return _dict(extra.get("metadata")) or _dict(record.get("metadata"))
 
 
+def _get_first_nonempty(*values: Any) -> Any:
+    """Select the first populated value, preserving explicit zero counts."""
+    return next((value for value in values if value not in (None, "")), None)
+
+
 def _tokens(record: dict[str, Any]) -> TokenUsage | None:
     """Map token counts from bulk exports and SDK run payloads."""
     extra = _dict(record.get("extra"))
@@ -630,26 +693,34 @@ def _tokens(record: dict[str, Any]) -> TokenUsage | None:
         or _dict(llm_output.get("token_usage"))
         or _dict(outputs.get("usage_metadata"))
     )
-    input_tokens = _integer(
-        record.get("prompt_tokens")
-        or usage.get("prompt_tokens")
-        or usage.get("input_tokens")
-    )
-    output_tokens = _integer(
-        record.get("completion_tokens")
-        or usage.get("completion_tokens")
-        or usage.get("output_tokens")
-    )
-    cached_tokens = _integer(
-        usage.get("cache_read_input_tokens") or usage.get("cached_input_tokens")
-    )
-    if input_tokens is None and output_tokens is None and cached_tokens is None:
-        return None
-    return TokenUsage(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cached_input_tokens=cached_tokens,
-    )
+    # Anthropic's lifetime split zeroes or drops the `cache_creation` detail.
+    details = _dict(usage.get("input_token_details"))
+    writes = [_integer(details.get(key)) for key in _CACHE_WRITE_DETAIL_KEYS]
+    candidates = {
+        "input_tokens": (
+            record.get("prompt_tokens"),
+            usage.get("prompt_tokens"),
+            usage.get("input_tokens"),
+        ),
+        "output_tokens": (
+            record.get("completion_tokens"),
+            usage.get("completion_tokens"),
+            usage.get("output_tokens"),
+        ),
+        "cached_input_tokens": (
+            usage.get("cache_read_input_tokens"),
+            usage.get("cached_input_tokens"),
+        ),
+        "cache_write_input_tokens": (
+            usage.get("cache_creation_input_tokens"),
+            None if all(c is None for c in writes) else sum(c or 0 for c in writes),
+        ),
+    }
+    counts = {
+        name: _integer(_get_first_nonempty(*values))
+        for name, values in candidates.items()
+    }
+    return None if set(counts.values()) == {None} else TokenUsage(**counts)
 
 
 def _model_fields(record: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
@@ -682,15 +753,19 @@ def _metadata(record: dict[str, Any]) -> dict[str, Any]:
     return selected
 
 
-def _contains_tool_activity(value: Any) -> bool:
-    """Detect model output containing tool calls without explicit tool runs."""
+def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
+    """Detect tool activity within a bounded container and decoding depth."""
+    if depth > _MAX_NESTED_DEPTH:
+        raise InvalidImport("Tool payload exceeds the supported nesting depth of 64")
     decoded = _decode_json(value)
-    if isinstance(decoded, dict):
-        if any(key in decoded for key in ("tool_calls", "toolCalls")):
+    if decoded is not value:
+        return _contains_tool_activity(decoded, depth + 1)
+    if isinstance(value, dict):
+        if any(key in value for key in ("tool_calls", "toolCalls")):
             return True
-        return any(_contains_tool_activity(item) for item in decoded.values())
-    if isinstance(decoded, list):
-        return any(_contains_tool_activity(item) for item in decoded)
+        return any(_contains_tool_activity(item, depth + 1) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_tool_activity(item, depth + 1) for item in value)
     return False
 
 
@@ -713,14 +788,29 @@ def _build_node_tree(
         for node, parent in nodes_with_parents
         if node.external_id is not None and parent in converted
     }
-    for external_id in external_ids:
+    depths: dict[str, int] = {}
+    for external_id in converted:
+        chain: list[str] = []
         seen: set[str] = set()
-        current = external_id
-        while current in parents:
+        current: str | None = external_id
+        while current is not None and current not in depths:
             if current in seen:
                 raise InvalidImport("The imported node graph contains a parent cycle")
             seen.add(current)
-            current = parents[current]
+            chain.append(current)
+            if len(chain) > _MAX_NESTED_DEPTH:
+                raise InvalidImport(
+                    "The imported node graph exceeds the maximum depth of 64"
+                )
+            current = parents.get(current)
+        depth = depths[current] if current is not None else 0
+        for node_id in reversed(chain):
+            depth += 1
+            if depth > _MAX_NESTED_DEPTH:
+                raise InvalidImport(
+                    "The imported node graph exceeds the maximum depth of 64"
+                )
+            depths[node_id] = depth
     roots: list[ImportedNode] = []
     for node, parent in nodes_with_parents:
         if parent in converted:
@@ -753,32 +843,44 @@ class LangSmithRunImporter:
         )
         trace_records: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         failures: list[ImportFailure] = []
+        duplicate_traces: set[str] = set()
         for line, record in enumerate(records, start=1):
             try:
                 trace_id = _trace_id(record)
                 run_id = _run_id(record)
             except InvalidImport as exc:
                 failures.append(
-                    ImportFailure(line=line, external_id=None, error=str(exc))
+                    ImportFailure(
+                        line=line, external_id=None, error=_safe_failure_text(str(exc))
+                    )
                 )
                 continue
-            trace_records[trace_id].setdefault(run_id, {}).update(record)
+            if run_id in trace_records[trace_id]:
+                duplicate_traces.add(trace_id)
+            else:
+                trace_records[trace_id][run_id] = record
 
         grouped: dict[tuple[str, str], list[tuple[str, list[dict[str, Any]]]]] = (
             defaultdict(list)
         )
         join_paths: dict[tuple[str, str], set[str]] = defaultdict(set)
         fallback_groups: set[tuple[str, str]] = set()
-        for trace_id, by_run_id in sorted(trace_records.items()):
+        # trace_records preserves the payload's run order, so iterating it
+        # directly groups traces in first-appearance order.
+        for trace_id, by_run_id in trace_records.items():
             rows = list(by_run_id.values())
             try:
+                if trace_id in duplicate_traces:
+                    raise InvalidImport(
+                        f"Trace '{trace_id}' contains duplicate run ids"
+                    )
                 roots = self._get_roots(rows, trace_id)
-                source_instances = {_source_instance(row, params) for row in rows}
-                if len(source_instances) != 1:
+                source_instances = _get_project_identities(rows)
+                if len(source_instances) > 1:
                     raise InvalidImport(
                         f"Trace '{trace_id}' contains conflicting project identities"
                     )
-                source_instance = next(iter(source_instances))
+                source_instance = _get_source_instance(source_instances, params)
                 join_values = {_join_value(row, params, trace_id) for row in roots}
                 values = {value for value, _, _ in join_values}
                 if len(values) != 1:
@@ -794,29 +896,43 @@ class LangSmithRunImporter:
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
-                        line=len(failures) + 1, external_id=trace_id, error=str(exc)
+                        line=len(failures) + 1,
+                        external_id=_safe_failure_text(trace_id),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
 
         sessions: list[ImportedSession] = []
-        for key, traces in sorted(grouped.items()):
+        # grouped preserves the order each session key first appeared while
+        # grouping traces, so ingestion follows payload order.
+        for key, traces in grouped.items():
             try:
-                sessions.append(
-                    self._parse_session(
-                        key[0],
-                        key[1],
-                        traces,
-                        join_paths=join_paths[key],
-                        trace_fallback=key in fallback_groups,
-                        file_framework=file_framework,
-                    )
+                projects = _get_project_identities(
+                    [row for _, rows in traces for row in rows]
                 )
+                if len(projects) > 1:
+                    raise InvalidImport(
+                        f"Session '{key[1]}' contains conflicting project identities"
+                    )
+                session = self._parse_session(
+                    key[0],
+                    key[1],
+                    traces,
+                    join_paths=join_paths[key],
+                    trace_fallback=key in fallback_groups,
+                    file_framework=file_framework,
+                )
+                try:
+                    session.model_dump_json()
+                except PydanticSerializationError as exc:
+                    raise InvalidImport(f"Session cannot be serialized: {exc}") from exc
+                sessions.append(session)
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
                         line=len(failures) + 1,
-                        external_id=key[1],
-                        error=str(exc),
+                        external_id=_safe_failure_text(key[1]),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
         return [*sessions, *failures]
@@ -831,6 +947,7 @@ class LangSmithRunImporter:
             for record in records
             if record.get("is_root") is True
             or record.get("parent_run_id") in (None, "")
+            or str(record.get("parent_run_id")) == _run_id(record)
             or str(record.get("parent_run_id")) not in ids
         ]
         if not roots:
@@ -898,6 +1015,8 @@ class LangSmithRunImporter:
                 run_id = _run_id(record)
                 parent = record.get("parent_run_id")
                 parent_id = str(parent) if parent not in (None, "") else None
+                if parent_id == run_id:
+                    parent_id = None
                 if parent_id and parent_id not in ids:
                     warnings.append(f"Run '{run_id}' references a missing parent")
                     graph_complete = False
@@ -1057,6 +1176,17 @@ class LangSmithRunImporter:
             framework=framework,
             nodes=_build_node_tree(nodes_with_parents),
         )
+
+    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
+        """Fetch parser payloads from the LangSmith API."""
+        from .api import fetch
+
+        async with aclosing(fetch(query)) as payloads:
+            async for payload in payloads:
+                yield payload
+
+
+importer = LangSmithRunImporter()
 
 
 def parse(

@@ -18,7 +18,7 @@ from datetime import datetime
 
 from pydantic import Field
 
-from kitaru.api_models.v1.replay import ReplayStatus
+from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayStatus
 from kitaru.server.domain.base import (
     ConflictError,
     DomainModel,
@@ -104,16 +104,29 @@ class DuplicateReplayForBaseline(ConflictError):
         )
 
 
+class ReplayInUse(ConflictError):
+    """Raised when a replay belongs to an experiment run."""
+
+    def __init__(self, replay_id: uuid.UUID) -> None:
+        """Initialize the error.
+
+        Args:
+            replay_id: Id of the replay in use.
+        """
+        super().__init__(f"Replay {replay_id} is in use by an experiment run")
+
+
 class Replay(DomainModel):
     """Replay."""
 
     id: uuid.UUID = Field(default_factory=uuid7)
     owner_id: uuid.UUID
-    job_id: uuid.UUID
+    job_id: uuid.UUID | None = None
     experiment_run_id: uuid.UUID | None = None
     replay_config_id: uuid.UUID
     baseline_session_id: uuid.UUID
-    evaluate_baselines: bool = False
+    result_session_id: uuid.UUID | None = None
+    baseline_evaluation_mode: BaselineEvaluationMode = BaselineEvaluationMode.IF_MISSING
     status: ReplayStatus = ReplayStatus.PENDING
     error: str | None = None
     created: datetime | None = None
@@ -179,3 +192,15 @@ class Replay(DomainModel):
                 self.id, self.status, ReplayStatus.CANCELED
             )
         self.status = ReplayStatus.CANCELED
+
+    def link_result_session(self, session_id: uuid.UUID) -> None:
+        """Link the session this replay produced.
+
+        Args:
+            session_id: Id of the produced session.
+        """
+        self.result_session_id = session_id
+
+    def unlink_result_session(self) -> None:
+        """Clear the session this replay produced."""
+        self.result_session_id = None

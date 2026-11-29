@@ -22,12 +22,14 @@ from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
+    SessionDetailResponse,
     SessionEvaluationsRequest,
     SessionListParams,
     SessionResponse,
     SessionUpdateRequest,
 )
 from kitaru.api_models.v1.session_node import (
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
     SessionNodeResponse,
@@ -37,28 +39,34 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
     get_evaluation_service,
+    get_session_ingestion_service,
     get_session_node_service,
     get_session_service,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import (
-    merged_evaluation_to_response,
-    session_evaluations_request_to_merges,
+    created_evaluation_to_response,
+    session_evaluations_request_to_creates,
 )
 from kitaru.server.adapters.rest.mapping.session_nodes import (
-    referenced_parent_ids,
     session_node_batch_to_upserts,
+    session_node_create_to_upsert,
     session_node_list_params_to_filter,
     session_node_to_response,
 )
 from kitaru.server.adapters.rest.mapping.sessions import (
     session_create_to_command,
     session_list_params_to_filter,
+    session_to_detail_response,
     session_to_response,
     session_update_to_command,
 )
+from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.evaluation_service import EvaluationService
+from kitaru.server.application.services.session_ingestion_service import (
+    SessionIngestionService,
+)
 from kitaru.server.application.services.session_node_service import (
     SessionNodeService,
 )
@@ -67,7 +75,9 @@ from kitaru.server.application.services.session_service import SessionService
 router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
 @idempotent
 async def create_session(
     body: SessionCreateRequest,
@@ -94,16 +104,49 @@ async def create_session(
     return session_to_response(session)
 
 
+@router.post(
+    "/ingest",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 404, 409),
+)
+@idempotent
+async def ingest_session(
+    body: SessionIngestRequest,
+    service: Annotated[SessionIngestionService, Depends(get_session_ingestion_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+) -> SessionResponse:
+    """Create a session and all its initial nodes atomically.
+
+    Clients observe HTTP 201 on success, 409 for an existing source identity,
+    and 422 on invalid input. A node failure rolls back the session and all
+    initial nodes.
+
+    Args:
+        body: Session and complete initial nodes.
+        service: Session ingestion service.
+        actor: Caller context.
+
+    Returns:
+        Created session with its node rollups.
+    """
+    session = await service.ingest_session(
+        session_create_to_command(body.session),
+        [session_node_create_to_upsert(node) for node in body.nodes],
+        actor=actor,
+    )
+    return session_to_response(session)
+
+
 @router.get("")
 async def list_sessions(
     service: Annotated[SessionService, Depends(get_session_service)],
-    actor: Annotated[AuthContext, Depends(authorize)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
     params: Annotated[SessionListParams, Query()],
-) -> Page[SessionResponse]:
+) -> Page[SessionDetailResponse] | Page[SessionResponse]:
     """List sessions.
 
-    Clients observe HTTP 200 on success and 422 on invalid pagination
-    parameters.
+    Clients observe HTTP 200 on success, 403 when a task token is not granted
+    a listing, and 422 on invalid pagination parameters.
 
     Args:
         service: Session service.
@@ -111,22 +154,29 @@ async def list_sessions(
         params: Session list params.
 
     Returns:
-        Page of sessions.
+        Page of sessions, with payloads when include_payloads is set.
     """
     session_filter = session_list_params_to_filter(params)
-    sessions, next_cursor = await service.list_sessions(session_filter, actor=actor)
+    sessions, next_cursor = await service.list_sessions(
+        session_filter, include_payloads=params.include_payloads, actor=actor
+    )
+    if params.include_payloads:
+        return Page[SessionDetailResponse](
+            items=[session_to_detail_response(session) for session in sessions],
+            next_cursor=next_cursor,
+        )
     return Page[SessionResponse](
         items=[session_to_response(session) for session in sessions],
         next_cursor=next_cursor,
     )
 
 
-@router.get("/{session_id}")
+@router.get("/{session_id}", responses=error_responses(404))
 async def get_session(
     session_id: uuid.UUID,
     service: Annotated[SessionService, Depends(get_session_service)],
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
-) -> SessionResponse:
+) -> SessionDetailResponse:
     """Get a session by id.
 
     Clients observe HTTP 200 on success and 404 when no session has this
@@ -141,10 +191,10 @@ async def get_session(
         Stored session.
     """
     session = await service.get_session(session_id, actor=actor)
-    return session_to_response(session)
+    return session_to_detail_response(session)
 
 
-@router.patch("/{session_id}")
+@router.patch("/{session_id}", responses=error_responses(404, 409))
 async def update_session(
     session_id: uuid.UUID,
     body: SessionUpdateRequest,
@@ -154,8 +204,8 @@ async def update_session(
     """Update a session.
 
     Clients observe HTTP 200 on success, 404 when no session has this id,
-    409 when the update moves a terminal session back to in_progress, and
-    422 on invalid input, including an attempt to clear the status.
+    409 when the session is no longer in progress, and 422 on invalid
+    input, including an attempt to clear the status.
 
     Args:
         session_id: Id of the session.
@@ -171,7 +221,11 @@ async def update_session(
     return session_to_response(session)
 
 
-@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+)
 async def delete_session(
     session_id: uuid.UUID,
     service: Annotated[SessionService, Depends(get_session_service)],
@@ -180,7 +234,8 @@ async def delete_session(
     """Delete a session.
 
     Deleting a session cascades its nodes. Clients observe HTTP 204 on
-    success and 404 when no session has this id.
+    success, 404 when no session has this id, and 409 when the session is
+    referenced by a cohort version, investigation, or replay.
 
     Args:
         session_id: Id of the session.
@@ -190,7 +245,7 @@ async def delete_session(
     await service.delete_session(session_id, actor=actor)
 
 
-@router.post("/{session_id}/nodes")
+@router.post("/{session_id}/nodes", responses=error_responses(404, 409))
 async def ingest_session_nodes(
     session_id: uuid.UUID,
     body: SessionNodeBatchRequest,
@@ -199,11 +254,10 @@ async def ingest_session_nodes(
 ) -> list[SessionNodeResponse]:
     """Ingest a batch of session nodes.
 
-    An index already stored is replaced whole, matching the upsert
+    An external id already stored is replaced whole, matching the upsert
     semantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,
-    404 when no session has this id, 409 when the session does not
-    currently accept node ingestion, and 422 when a parent_index does not
-    resolve.
+    404 when no session has this id, and 409 when the session does not
+    currently accept node ingestion.
 
     Args:
         session_id: Id of the session to ingest into.
@@ -212,31 +266,24 @@ async def ingest_session_nodes(
         actor: Caller context.
 
     Returns:
-        Stored nodes in batch order, with inputs, outputs, and attributes
-        populated.
+        Stored nodes in batch order, with inputs, outputs, and attributes null.
     """
     batch = session_node_batch_to_upserts(body)
     nodes = await service.ingest_nodes(session_id, batch, actor=actor)
-    index_by_id = await service.get_indexes_by_ids(
-        session_id, referenced_parent_ids(nodes), actor=actor
-    )
-    return [
-        session_node_to_response(node, index_by_id, include_payloads=True)
-        for node in nodes
-    ]
+    return [session_node_to_response(node, include_payloads=False) for node in nodes]
 
 
-@router.get("/{session_id}/nodes")
+@router.get("/{session_id}/nodes", responses=error_responses(404))
 async def list_session_nodes(
     session_id: uuid.UUID,
     service: Annotated[SessionNodeService, Depends(get_session_node_service)],
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
     params: Annotated[SessionNodeListParams, Query()],
 ) -> Page[SessionNodeResponse]:
-    """List the nodes of a session, ordered by index ascending.
+    """List the nodes of a session, ordered by position ascending.
 
     Clients observe HTTP 200 on success, 403 when a task token neither owns
-    nor reads this session, and 422 on invalid pagination parameters.
+    nor reads this session, and 422 on invalid filters or pagination parameters.
 
     Args:
         session_id: Id of the session.
@@ -245,17 +292,14 @@ async def list_session_nodes(
         params: Session node list params.
 
     Returns:
-        Page of session nodes, ordered by index.
+        Page of session nodes, ordered by position.
     """
     session_node_filter = session_node_list_params_to_filter(session_id, params)
     nodes, next_cursor = await service.list_nodes(session_node_filter, actor=actor)
-    index_by_id = await service.get_indexes_by_ids(
-        session_id, referenced_parent_ids(nodes), actor=actor
-    )
     return Page[SessionNodeResponse](
         items=[
             session_node_to_response(
-                node, index_by_id, include_payloads=session_node_filter.include_payloads
+                node, include_payloads=session_node_filter.include_payloads
             )
             for node in nodes
         ],
@@ -263,7 +307,7 @@ async def list_session_nodes(
     )
 
 
-@router.get("/{session_id}/full")
+@router.get("/{session_id}/full", responses=error_responses(404))
 async def get_session_with_nodes(
     session_id: uuid.UUID,
     service: Annotated[SessionService, Depends(get_session_service)],
@@ -284,39 +328,34 @@ async def get_session_with_nodes(
         actor: Caller context.
 
     Returns:
-        Session with every node, ordered by index.
+        Session with every node, ordered by position.
     """
     session = await service.get_session(session_id, actor=actor)
     nodes = await node_service.list_all_nodes(
         session_id, include_payloads=True, actor=actor
     )
-    index_by_id = await node_service.get_indexes_by_ids(
-        session_id, referenced_parent_ids(nodes), actor=actor
-    )
     return SessionWithNodesResponse(
-        session=session_to_response(session),
-        nodes=[
-            session_node_to_response(node, index_by_id, include_payloads=True)
-            for node in nodes
-        ],
+        session=session_to_detail_response(session),
+        nodes=[session_node_to_response(node, include_payloads=True) for node in nodes],
     )
 
 
-@router.post("/{session_id}/evaluations")
-async def merge_session_evaluations(
+@router.post("/{session_id}/evaluations", responses=error_responses(404, 409))
+async def create_session_evaluations(
     session_id: uuid.UUID,
     body: SessionEvaluationsRequest,
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
 ) -> list[EvaluationResponse]:
-    """Merge manual evaluations into a session.
+    """Create manual evaluations on a session.
 
-    A resent name overwrites its score, value, data type, and explanation.
     Clients observe HTTP 200 on success, 404 when no session has this id,
-    and 422 when the request names the same evaluation twice.
+    409 when the session is not finished or an evaluation name already
+    exists for the session, and 422 when the request names the same
+    evaluation twice.
 
     Args:
-        session_id: Id of the session to merge evaluations into.
+        session_id: Id of the session to create evaluations on.
         body: Session evaluations request.
         service: Evaluation service.
         actor: Caller context.
@@ -324,6 +363,6 @@ async def merge_session_evaluations(
     Returns:
         Stored evaluations in request order.
     """
-    commands = session_evaluations_request_to_merges(body)
-    evaluations = await service.merge_evaluations(session_id, commands, actor=actor)
-    return [merged_evaluation_to_response(evaluation) for evaluation in evaluations]
+    commands = session_evaluations_request_to_creates(body)
+    evaluations = await service.create_evaluations(session_id, commands, actor=actor)
+    return [created_evaluation_to_response(evaluation) for evaluation in evaluations]

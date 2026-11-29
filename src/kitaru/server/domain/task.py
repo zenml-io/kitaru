@@ -21,6 +21,8 @@ import pydantic
 from pydantic import Field, field_validator
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.imports import ImportQuery
+from kitaru.api_models.v1.insight import InsightInput
 from kitaru.api_models.v1.task import (
     TaskKind,
     TaskOnFailure,
@@ -35,20 +37,26 @@ from kitaru.server.domain.base import (
     PayloadTooLargeError,
     ValidationError,
 )
+from kitaru.server.domain.hook import TaskHook
 from kitaru.server.domain.ids import uuid7
 
 __all__ = [
     "AgentTask",
     "AgentTaskDetails",
+    "AnalysisTask",
+    "AnalysisTaskDetails",
+    "ApiImportSourceSpec",
+    "BlobImportSourceSpec",
     "DuplicateEvaluationTask",
+    "EvaluationBaselineContext",
     "EvaluationTask",
     "EvaluationTaskDetails",
+    "ImportSourceSpec",
     "ImportTask",
     "ImportTaskDetails",
     "InvalidTaskEnv",
     "InvalidTaskResult",
     "PackagePluginSpec",
-    "PayloadSpec",
     "PluginSpec",
     "ScriptPluginSpec",
     "Task",
@@ -65,6 +73,7 @@ __all__ = [
 TERMINAL_TASK_STATUSES = frozenset(
     {
         TaskStatus.COMPLETED,
+        TaskStatus.SKIPPED,
         TaskStatus.FAILED,
         TaskStatus.TIMED_OUT,
         TaskStatus.CANCELED,
@@ -81,6 +90,7 @@ CONTRACT_ENV_NAMES = frozenset(
     {"KITARU_API_URL", "KITARU_API_KEY", "KITARU_API_TOKEN", "KITARU_REPLAY_ID"}
 )
 CONTRACT_ENV_PREFIX = "KITARU_TASK_"
+RESERVED_LABEL_PREFIX = "kitaru/"
 
 
 class TaskNotFound(NotFoundError):
@@ -253,6 +263,18 @@ class InvalidTaskEnv(ValidationError):
         super().__init__(f"Task env must not set the contract variable '{name}'")
 
 
+def stale_abandon_error(attempt: int) -> str:
+    """Build the error a task carries when the sweep abandons it.
+
+    Args:
+        attempt: Attempts the task made.
+
+    Returns:
+        Abandon error message.
+    """
+    return f"Task stopped reporting after {attempt} attempts and was abandoned"
+
+
 class Task(DomainModel):
     """Task."""
 
@@ -264,7 +286,6 @@ class Task(DomainModel):
     labels: dict[str, str] = Field(default_factory=dict)
     env: dict[str, str] = Field(default_factory=dict)
     worker_id: uuid.UUID | None = None
-    result_session_id: uuid.UUID | None = None
     claimed_at: datetime | None = None
     heartbeat_at: datetime | None = None
     cancel_requested_at: datetime | None = None
@@ -394,7 +415,6 @@ class Task(DomainModel):
         self.claimed_at = None
         self.heartbeat_at = None
         self.started_at = None
-        self.result_session_id = None
 
     def check_result(self, result: Any) -> None:
         """Validate a completion result against the task kind's contract.
@@ -507,19 +527,6 @@ class Task(DomainModel):
         self.error = error
         self.ended_at = now
 
-    def link_result_session(self, session_id: uuid.UUID) -> None:
-        """Link the session this task produced.
-
-        Args:
-            session_id: Id of the produced session.
-
-        Raises:
-            TaskResultSessionAlreadyLinked: A session is already linked.
-        """
-        if self.result_session_id is not None:
-            raise TaskResultSessionAlreadyLinked(self.id)
-        self.result_session_id = session_id
-
     def check_running(self) -> None:
         """Require the task to be running.
 
@@ -551,7 +558,7 @@ class Task(DomainModel):
     def with_staleness(
         self, now: datetime, timeout_seconds: int, retry_limit: int
     ) -> Self:
-        """Return the task carrying the status the next sweep would write.
+        """Return the task carrying the fields the next sweep would write.
 
         A task that is not stale is returned unchanged.
 
@@ -562,17 +569,20 @@ class Task(DomainModel):
                 abandoned.
 
         Returns:
-            Task carrying its effective status.
+            Task carrying its effective fields.
         """
         if not self.is_stale(now, timeout_seconds):
             return self
+        # Apply the transition the sweep applies, so a projected status never
+        # arrives without the field changes that status implies.
+        preview = self.model_copy()
         if self.cancel_requested_at is not None:
-            status = TaskStatus.CANCELED
+            preview.cancel(now=now)
         elif self.attempt < retry_limit:
-            status = TaskStatus.PENDING
+            preview.requeue()
         else:
-            status = TaskStatus.ABANDONED
-        return self.model_copy(update={"status": status})
+            preview.abandon(error=stale_abandon_error(self.attempt), now=now)
+        return preview
 
 
 class AgentTask(Task):
@@ -590,24 +600,13 @@ class AgentTask(Task):
         """
         return TaskKind.AGENT
 
-    def check_result(self, result: Any) -> None:
-        """Require a linked result session, the agent task's actual outcome.
-
-        Args:
-            result: Result the completion carries, diagnostic only.
-
-        Raises:
-            TaskResultSessionMissing: No session is linked.
-        """
-        if self.result_session_id is None:
-            raise TaskResultSessionMissing(self.id)
-
 
 class EvaluationTask(Task):
     """Evaluation task."""
 
     plugin_version_id: uuid.UUID
     input_session_id: uuid.UUID
+    connection_id: uuid.UUID | None = None
     params: dict[str, Any] = Field(default_factory=dict)
 
     @property
@@ -652,11 +651,7 @@ class EvaluationTask(Task):
 class ImportTask(Task):
     """Import task."""
 
-    plugin_version_id: uuid.UUID
-    payload_blob_id: uuid.UUID
-    agent_id: uuid.UUID
-    agent_version_id: uuid.UUID | None = None
-    params: dict[str, Any] = Field(default_factory=dict)
+    import_id: uuid.UUID
 
     @property
     def kind(self) -> TaskKind:
@@ -678,6 +673,95 @@ class ImportTask(Task):
         """
         if result is None:
             raise InvalidTaskResult(f"Task {self.id} requires a result")
+
+
+class _AnalysisSkippedDiagnostic(FrozenModel):
+    """Diagnostic recorded when an analysis task is skipped before execution."""
+
+    reason: Literal["insufficient_sessions"] = "insufficient_sessions"
+    eligible_sessions: int = Field(ge=0)
+    min_sessions: int = Field(ge=1)
+
+
+class AnalysisTask(Task):
+    """Analysis task.
+
+    The task reads either every session of `import_id` or the sessions of
+    `session_group_id`, and names exactly one of the two.
+    """
+
+    plugin_version_id: uuid.UUID
+    agent_id: uuid.UUID
+    import_id: uuid.UUID | None = None
+    session_group_id: uuid.UUID | None = None
+    connection_id: uuid.UUID | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+
+    @pydantic.model_validator(mode="after")
+    def _require_scope(self) -> Self:
+        if (self.import_id is None) == (self.session_group_id is None):
+            raise ValueError(
+                "An analysis task needs either an import or a session group"
+            )
+        return self
+
+    def skip_if_insufficient_sessions(
+        self, eligible_sessions: int, min_sessions: int, now: datetime
+    ) -> None:
+        """Skip a pending analysis when below its session minimum.
+
+        Args:
+            eligible_sessions: Number of eligible sessions in scope.
+            min_sessions: Minimum required to run the analyzer.
+            now: Current time.
+        """
+        if eligible_sessions >= min_sessions:
+            return
+        self._require_status({TaskStatus.PENDING}, TaskStatus.SKIPPED)
+        self.status = TaskStatus.SKIPPED
+        self.result = _AnalysisSkippedDiagnostic(
+            eligible_sessions=eligible_sessions,
+            min_sessions=min_sessions,
+        ).model_dump(mode="json")
+        self.ended_at = now
+
+    @property
+    def kind(self) -> TaskKind:
+        """Kind of work the task runs.
+
+        Returns:
+            Analyzer kind.
+        """
+        return TaskKind.ANALYZER
+
+    def check_result(self, result: Any) -> None:
+        """Require a list of insight results with unique names.
+
+        Args:
+            result: Result the completion carries.
+
+        Raises:
+            InvalidTaskResult: The result is not a list of valid
+                insight results, or two results share a name.
+        """
+        if not isinstance(result, list):
+            raise InvalidTaskResult(
+                f"Task {self.id} requires a list of insight results"
+            )
+        names: set[str] = set()
+        for entry in result:
+            try:
+                parsed = InsightInput.model_validate(entry)
+            except pydantic.ValidationError as exc:
+                raise InvalidTaskResult(
+                    f"Task {self.id} carries an invalid insight result: {exc}"
+                ) from exc
+            if parsed.name in names:
+                raise InvalidTaskResult(
+                    f"Task {self.id} carries the insight name '{parsed.name}' more "
+                    "than once"
+                )
+            names.add(parsed.name)
 
 
 class TaskRunSpec(FrozenModel):
@@ -710,11 +794,24 @@ PluginSpec = Annotated[
 ]
 
 
-class PayloadSpec(FrozenModel):
-    """Payload spec."""
+class BlobImportSourceSpec(FrozenModel):
+    """Blob import source spec."""
 
+    type: Literal["blob"] = "blob"
     blob_id: uuid.UUID
     sha256: str
+
+
+class ApiImportSourceSpec(FrozenModel):
+    """API import source spec."""
+
+    type: Literal["api"] = "api"
+    query: ImportQuery
+
+
+ImportSourceSpec = Annotated[
+    BlobImportSourceSpec | ApiImportSourceSpec, Field(discriminator="type")
+]
 
 
 class AgentTaskDetails(FrozenModel):
@@ -725,6 +822,13 @@ class AgentTaskDetails(FrozenModel):
     replay_id: uuid.UUID | None = None
 
 
+class EvaluationBaselineContext(FrozenModel):
+    """Baseline identity and case metadata for evaluating a replay result."""
+
+    session_id: uuid.UUID
+    metadata: dict[str, Any]
+
+
 class EvaluationTaskDetails(FrozenModel):
     """Evaluation task details."""
 
@@ -733,6 +837,7 @@ class EvaluationTaskDetails(FrozenModel):
     params: dict[str, Any] = Field(default_factory=dict)
     plugin: PluginSpec
     input_session_id: uuid.UUID
+    baseline: EvaluationBaselineContext | None = None
 
 
 class ImportTaskDetails(FrozenModel):
@@ -740,14 +845,27 @@ class ImportTaskDetails(FrozenModel):
 
     kind: Literal[TaskKind.IMPORTER] = TaskKind.IMPORTER
     plugin: PluginSpec
-    payload: PayloadSpec
+    source: ImportSourceSpec
     provider: str | None = None
     agent_id: uuid.UUID
     params: dict[str, Any] = Field(default_factory=dict)
+    max_sessions: int | None = None
+
+
+class AnalysisTaskDetails(FrozenModel):
+    """Analysis task details."""
+
+    kind: Literal[TaskKind.ANALYZER] = TaskKind.ANALYZER
+    analyzer_name: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    plugin: PluginSpec
+    agent_id: uuid.UUID
+    import_id: uuid.UUID | None = None
+    session_group_id: uuid.UUID | None = None
 
 
 TaskDetails = Annotated[
-    AgentTaskDetails | EvaluationTaskDetails | ImportTaskDetails,
+    AgentTaskDetails | EvaluationTaskDetails | ImportTaskDetails | AnalysisTaskDetails,
     Field(discriminator="kind"),
 ]
 
@@ -761,4 +879,6 @@ class TaskSpec(FrozenModel):
     run_spec: TaskRunSpec | None = None
     env: dict[str, str] = Field(default_factory=dict)
     secret_env: dict[str, str] = Field(default_factory=dict)
+    unset_env: list[str] = Field(default_factory=list)
+    hooks: list[TaskHook] = Field(default_factory=list)
     details: TaskDetails

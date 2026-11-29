@@ -9,8 +9,8 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from kitaru.api_models.v1.replay import ReplayCreateRequest
-from kitaru.cli.output import CommandResult
+from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayCreateRequest
+from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import (
     get_agent_version,
     list_params,
@@ -19,6 +19,8 @@ from kitaru.cli.registration import (
     parse_tool_policy,
     resolve_evaluator_configs,
 )
+from kitaru.cli.task_diagnostics import get_task_diagnostics
+from kitaru.client.exceptions import APIError
 
 
 async def create_replay(
@@ -27,10 +29,12 @@ async def create_replay(
     *,
     evaluators: Sequence[str],
     evaluator_params: Sequence[str] | None,
+    evaluator_connections: Sequence[str] | None = None,
     agent: str | None,
     override: str | None,
     tool_policy: str | None,
-    evaluate_baselines: bool,
+    baseline_evaluation_mode: BaselineEvaluationMode,
+    idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create one standalone replay with exact evaluator versions."""
     fields: dict[str, Any] = {"baseline_session_id": baseline_session_id}
@@ -42,20 +46,52 @@ async def create_replay(
     if tool_policy is not None:
         fields["tool_policy"] = parse_tool_policy(tool_policy, option="--tool-policy")
     configs, _, _ = await resolve_evaluator_configs(
-        client, evaluators, evaluator_params or []
+        client, evaluators, evaluator_params or [], evaluator_connections or []
     )
     fields["evaluators"] = configs
-    fields["evaluate_baselines"] = evaluate_baselines
+    fields["baseline_evaluation_mode"] = baseline_evaluation_mode
 
-    replay = await client.replays.create(ReplayCreateRequest(**fields))
-    return CommandResult(
-        item=replay.model_dump(mode="json"),
-        event="created",
-        next_actions=[
+    try:
+        replay = await client.replays.create(
+            ReplayCreateRequest(**fields), idempotency_key=idempotency_key
+        )
+    except APIError as error:
+        if (
+            agent is None
+            and error.status_code == 422
+            and "carries no agent version" in error.detail
+        ):
+            raise CLIError(
+                "invalid_arguments",
+                error.detail.strip(),
+                details={"status_code": error.status_code},
+                hint=(
+                    "Pass `--agent NAME@VERSION` to choose which registered "
+                    "agent version replays this session."
+                ),
+            ) from error
+        raise
+    next_actions = []
+    if replay.job_id is not None:
+        next_actions += [
             f"kitaru job watch {replay.job_id}",
             f"kitaru job cancel {replay.job_id}",
-            f"kitaru replay get {replay.id}",
-        ],
+        ]
+    next_actions.append(f"kitaru replay get {replay.id}")
+    diagnostics, warnings = (
+        await get_task_diagnostics(client, job_id=replay.job_id)
+        if replay.job_id is not None
+        else (None, [])
+    )
+    item = replay.model_dump(mode="json")
+    item["task_diagnostics"] = (
+        diagnostics.model_dump(mode="json") if diagnostics else None
+    )
+    return CommandResult(
+        item=item,
+        warnings=warnings,
+        event="created",
+        next_actions=next_actions,
     )
 
 
