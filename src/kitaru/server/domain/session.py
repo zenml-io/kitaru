@@ -54,13 +54,17 @@ class SessionNotFound(NotFoundError):
 class SessionAccessDenied(ForbiddenError):
     """Raised when the caller's credential does not authorize this session."""
 
-    def __init__(self, session_id: uuid.UUID) -> None:
+    def __init__(self, session_id: uuid.UUID | None = None) -> None:
         """Initialize the error.
 
         Args:
-            session_id: Id of the session.
+            session_id: Id of the session, None when authorizing session
+                creation.
         """
-        super().__init__(f"Session {session_id} is not accessible to this caller")
+        if session_id is None:
+            super().__init__("Session creation is not accessible to this caller")
+        else:
+            super().__init__(f"Session {session_id} is not accessible to this caller")
 
 
 class SessionBaselineNotFound(NotFoundError):

@@ -71,6 +71,32 @@ async def check_task_attempt(actor: AuthContext, tasks: TaskRepository) -> None:
     task.check_attempt(actor.principal.attempt)
 
 
+async def check_task_running_attempt(actor: AuthContext, tasks: TaskRepository) -> None:
+    """Require a task principal's task to be running on its claimed attempt.
+
+    Locks the task row so a concurrent requeue or terminal transition cannot
+    race between this check and the write that follows. Call before locking
+    any session row to preserve the task -> session lock order.
+
+    An account principal always passes.
+
+    Args:
+        actor: Caller context.
+        tasks: Task repository.
+
+    Raises:
+        TaskNotFound: The principal names a task that no longer exists.
+        TaskNotRunning: The principal's task is not running.
+        TaskAttemptMismatch: The token is fenced by an attempt the task has
+            moved past.
+    """
+    if not isinstance(actor.principal, TaskPrincipal):
+        return
+    task = await tasks.get(actor.principal.task_id, exclusive=True)
+    task.check_running()
+    task.check_attempt(actor.principal.attempt)
+
+
 def build_task_grants(spec: TaskSpec) -> dict[GrantKind, frozenset[uuid.UUID]]:
     """Derive the resources a task may reach from the spec it runs.
 
@@ -175,6 +201,31 @@ def check_task_session_write(
         return
     if session_task_id != actor.principal.task_id:
         raise SessionAccessDenied(session_id)
+
+
+def check_task_session_evaluate(session: Session, actor: AuthContext) -> None:
+    """Require a task principal to own the session or hold a direct session grant.
+
+    Import and session-group grants are read-only scopes for analysis tasks
+    and do not authorize writing manual evaluations. An account principal
+    always passes.
+
+    Args:
+        session: Session being evaluated.
+        actor: Caller context.
+
+    Raises:
+        SessionAccessDenied: A task principal neither owns the session nor
+            holds a direct session grant for it.
+    """
+    if not isinstance(actor.principal, TaskPrincipal):
+        return
+    principal = actor.principal
+    if session.task_id == principal.task_id or principal.has_grant(
+        GrantKind.SESSION, session.id
+    ):
+        return
+    raise SessionAccessDenied(session.id)
 
 
 def check_task_blob_read(blob_id: uuid.UUID, actor: AuthContext) -> None:

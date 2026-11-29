@@ -36,7 +36,7 @@ from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.agent_version_resolution import resolve_agent_id
 from kitaru.server.application.services.resource_access import (
-    check_task_attempt,
+    check_task_running_attempt,
     check_task_session_read,
     check_task_session_write,
     scope_task_session_filter,
@@ -46,6 +46,7 @@ from kitaru.server.domain.imports import Import
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import (
     Session,
+    SessionAccessDenied,
     SessionAgentMismatch,
     SessionAgentRequired,
     SessionAgentVersionMismatch,
@@ -122,6 +123,8 @@ class SessionService:
             TaskNotRunning: The principal's task is not running.
             TaskAttemptMismatch: The principal's token is fenced by an attempt
                 the task has moved past.
+            SessionAccessDenied: The principal's task is neither an agent task
+                nor an import task.
             TaskResultSessionAlreadyLinked: The principal's agent task already
                 links a session.
             ImportNotFound: The principal's import task names an unknown
@@ -152,16 +155,18 @@ class SessionService:
             # Check the attempt on the locked task so a requeue cannot race
             # the result link.
             task.check_attempt(actor.principal.attempt)
-            if (
-                isinstance(task, AgentTask)
-                and await self._repository.get_by_task_id(
-                    task.id, include_payloads=False
-                )
-                is not None
-            ):
-                raise TaskResultSessionAlreadyLinked(task.id)
-            if isinstance(task, ImportTask):
+            if isinstance(task, AgentTask):
+                if (
+                    await self._repository.get_by_task_id(
+                        task.id, include_payloads=False
+                    )
+                    is not None
+                ):
+                    raise TaskResultSessionAlreadyLinked(task.id)
+            elif isinstance(task, ImportTask):
                 import_ = await self._imports.get(task.import_id)
+            else:
+                raise SessionAccessDenied()
         agent_id, agent_version_id = await self._resolve_agent(command, task, import_)
         number = await self._repository.allocate_session_number(agent_id)
         session = Session(
@@ -387,6 +392,10 @@ class SessionService:
             actor: Caller context.
 
         Raises:
+            TaskNotFound: A task principal names a task that no longer exists.
+            TaskNotRunning: A task principal's task is not running.
+            TaskAttemptMismatch: A task principal's token is fenced by an
+                attempt the task has moved past.
             SessionNotFound: No session has this id.
             SessionAccessDenied: A task principal does not own the session.
             SessionNotUpdatable: The session is not in progress.
@@ -399,11 +408,11 @@ class SessionService:
         Returns:
             Updated session.
         """
+        await check_task_running_attempt(actor, self._tasks)
         session = await self._repository.get(
             session_id, include_payloads=False, exclusive=True
         )
         check_task_session_write(session_id, session.task_id, actor)
-        await check_task_attempt(actor, self._tasks)
         session.check_update()
         fields = command.model_fields_set
         target_status = session.status
