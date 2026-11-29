@@ -603,6 +603,28 @@ async def test_authenticate_reads_the_stored_workspace_until_it_is_confirmed(
     assert server_settings.workspace_identity_reads == 5
 
 
+async def test_authenticate_restores_a_workspace_renamed_back(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Store the first workspace again after a rename away from it and back."""
+    first = WorkspaceIdentity(
+        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
+    )
+    renamed = first.model_copy(update={"workspace_name": "renamed"})
+    user = control_plane_user()
+    server_settings = FakeServerSettingsRepository()
+    authenticator, client = build_authenticator(
+        account_repository, user, server_settings_repository=server_settings
+    )
+
+    for workspace in (first, first, renamed, first):
+        client.user = user.model_copy(update={"workspace": workspace})
+        await authenticator.authenticate("credential")
+
+    assert server_settings.workspace_identity == first
+    assert server_settings.saved_workspace_identities == [first, renamed, first]
+
+
 def test_user_without_a_workspace_parses_from_an_older_control_plane() -> None:
     """Accept a user reply without the workspace, or with unknown fields in it."""
     assert ControlPlaneUser.model_validate({"id": str(uuid.uuid4())}).workspace is None

@@ -308,6 +308,8 @@ class ControlPlaneAuthenticator:
         if stored == workspace:
             self._confirmed_workspace.workspace = workspace
         else:
+            # Forget the old workspace, so a switch back to it is written.
+            self._confirmed_workspace.workspace = None
             await self._server_settings_repository.save_workspace_identity(workspace)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:

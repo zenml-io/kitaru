@@ -152,7 +152,11 @@ def get_auth_service(
         # Settings validation requires SERVER_ID under the control plane
         # scheme, the only scheme that constructs the client.
         assert settings.SERVER_ID is not None
-        confirmed_workspace: ConfirmedWorkspace = request.app.state.confirmed_workspace
+        confirmed_workspace: ConfirmedWorkspace | None = (
+            request.app.state.confirmed_workspace
+        )
+        # The lifespan sets it together with the client.
+        assert confirmed_workspace is not None
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,

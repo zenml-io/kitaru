@@ -412,7 +412,6 @@ def create_app(settings: APISettings) -> FastAPI:
     app.state.analytics = analytics
     # Replaced with a live client at startup under the control plane scheme.
     app.state.control_plane_client = None
-    # Replaced at startup under the control plane scheme.
     app.state.confirmed_workspace = None
     # Replaced with the persisted server id at startup.
     app.state.server_id = None
