@@ -682,3 +682,64 @@ def test_session_findings_report_varies_lead_visuals_and_prompts_short_titles() 
     assert SessionComparisonArtifact in lead_types[2:]
     assert StepStripArtifact in lead_types[2:]
     assert CategoricalArtifact in lead_types[2:]
+
+
+def test_pick_counterexamples_requires_all_merged_checks_answered() -> None:
+    """Refused or missing check answers never qualify as verified counterexamples."""
+    # Session 0 failed; session 1 only answered check "a"; session 2 answered both.
+    only_partial = session_findings._pick_counterexamples(
+        ["a", "b"],
+        [{"a": 0.95, "b": 0.9}, {"a": 0.05}],
+        excluded={0},
+    )
+    assert only_partial == []
+
+    with_complete = session_findings._pick_counterexamples(
+        ["a", "b"],
+        [{"a": 0.95, "b": 0.9}, {"a": 0.05}, {"a": 0.08, "b": 0.12}],
+        excluded={0},
+    )
+    assert with_complete == [2]
+
+
+def test_step_strip_skipped_without_locator_and_cli_extra_in_handoff() -> None:
+    """Do not fabricate step strip failure locations from unrelated successful tools."""
+    from kitaru_post_import_insights.session_findings_report import (
+        Finding,
+        ReportContext,
+        SessionRecord,
+        ToolNodeRef,
+        build_session_findings_report,
+    )
+
+    s0_id = uuid.UUID("01990000-0000-7000-8000-000000000201")
+    n0 = uuid.UUID("01990000-0000-7000-8000-000000002001")
+    records = [
+        SessionRecord(
+            session_id=s0_id,
+            session_number=1,
+            started_at=START,
+            status=SessionStatus.COMPLETED,
+            tool_call_count=1,
+            tool_nodes=(
+                ToolNodeRef(step=2, node_id=n0, tool_name="lookup_order", failed=False),
+            ),
+            transcript="unsupported final answer",
+        )
+    ]
+    findings = [
+        Finding(
+            title=f"Final answer issue {idx}",
+            harm="medium",
+            example="Agent gave an unsupported policy answer in its final reply.",
+            checks=["Final reply stated an unsupported policy rule."],
+            sessions=[0],
+        )
+        for idx in range(1, 5)
+    ]
+
+    report = build_session_findings_report(findings, records, context=ReportContext())
+    for item in report.findings:
+        assert not any(isinstance(a, StepStripArtifact) for a in item.artifacts)
+        assert item.action is not None
+        assert "uv tool install 'kitaru[cli]'" in item.action.prompt

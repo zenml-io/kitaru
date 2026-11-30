@@ -13,12 +13,10 @@
 #  limitations under the License.
 """Per-tool health table combining calls, failures, retries, repeats, and cycles."""
 
-import hashlib
-import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import Any
 
 from kitaru.api_models.v1.insight import (
     Severity,
@@ -50,30 +48,12 @@ SIGNAL = "tool-health-trouble"
 _MIN_CYCLE_REPEATS = 3
 
 
-def _hash_input(value: Any) -> str | None:
-    """Return a compact stable digest for tool inputs, or None if unavailable."""
-    if value is None:
-        return None
-    try:
-        encoded = json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            default=str,
-        )
-    except (TypeError, ValueError):
-        return None
-    return hashlib.sha256(encoded.encode("utf-8", errors="ignore")).hexdigest()[:16]
-
-
-def _detect_cycle_tools(tool_names: list[str], digests: list[str | None]) -> set[str]:
+def _detect_cycle_tools(
+    tool_names: list[str],
+    identities: Sequence[tuple[str, str] | None],
+) -> set[str]:
     """Return tools participating in an exact period-2-to-5 cycle repeated 3+ times."""
     cycled: set[str] = set()
-    identities = [
-        None if digest is None else (name, digest)
-        for name, digest in zip(tool_names, digests, strict=True)
-    ]
     total = len(identities)
     for period in range(2, 6):
         if total < period * _MIN_CYCLE_REPEATS:
@@ -139,7 +119,12 @@ class ToolHealth:
         self._sessions_with_tools += 1
         session_id = view.session.id
         names = [get_tool_label(call) for call in calls]
-        digests = [_hash_input(call.inputs) for call in calls]
+        identities: Sequence[tuple[str, str] | None] = (
+            view.tool_identities
+            if view.tool_identities is not None
+            and len(view.tool_identities) == len(calls)
+            else [None] * len(calls)
+        )
         seen_in_session: set[str] = set()
         troubled = False
 
@@ -155,11 +140,7 @@ class ToolHealth:
                 self._record_evidence(session_id, call.id, "tool-call-failed")
 
         for idx, (first, second) in enumerate(pairwise(calls)):
-            if (
-                names[idx] == names[idx + 1]
-                and digests[idx] is not None
-                and digests[idx] == digests[idx + 1]
-            ):
+            if identities[idx] is not None and identities[idx] == identities[idx + 1]:
                 row = self._rows[names[idx]]
                 row.repeats += 1
                 troubled = True
@@ -171,7 +152,7 @@ class ToolHealth:
                         session_id, second.id, "identical-tool-repeat"
                     )
 
-        for name in _detect_cycle_tools(names, digests):
+        for name in _detect_cycle_tools(names, identities):
             self._rows[name].cycle_sessions += 1
             troubled = True
             first_node = next(

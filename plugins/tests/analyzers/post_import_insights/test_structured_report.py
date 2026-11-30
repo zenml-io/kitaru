@@ -39,7 +39,10 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeResponse,
     SessionWithNodesResponse,
 )
+from kitaru_post_import_insights.generation import _format_editorial_warnings
+from kitaru_post_import_insights.labels import UNAVAILABLE_TOOL
 from kitaru_post_import_insights.models import (
+    GenerationDiagnostics,
     InsightGenerationContext,
     InsightGenerationResult,
     SourceImportContext,
@@ -49,7 +52,11 @@ from kitaru_post_import_insights.pipeline import (
     generate_insights,
     generate_insights_from_profile,
 )
-from kitaru_post_import_insights.profiling import profile_sessions
+from kitaru_post_import_insights.profiling import (
+    ProfilingConfig,
+    SessionProfiler,
+    profile_sessions,
+)
 
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 OWNER_ID = uuid.UUID("01990000-0000-7000-8000-000000000001")
@@ -540,3 +547,143 @@ def test_new_tool_findings_keep_imported_labels_in_chart_data(
     ):
         assert malicious not in prose
         assert other not in prose
+
+
+def test_cycle_state_distinguishes_arrow_tool_names_and_bounds_sessions() -> None:
+    """Cycle state uses tuple keys (no arrow collisions) and bounded session refs."""
+    # Session 1 has a 2-step cycle ("a -> b", "c") repeated 3x.
+    # Session 2 has a 3-step cycle ("a", "b", "c") repeated 3x.
+    # Both format to "a -> b -> c" when joined, so string keys would collide
+    # on different period lengths.
+    s1_nodes = [
+        _tool_node(uuid.UUID(int=1), idx, name, inputs={"k": idx % 2})
+        for idx, name in enumerate(["a -> b", "c"] * 3)
+    ]
+    s2_nodes = [
+        _tool_node(uuid.UUID(int=2), idx, name, inputs={"k": idx % 3})
+        for idx, name in enumerate(["a", "b", "c"] * 3)
+    ]
+    s3_nodes = [
+        _tool_node(uuid.UUID(int=3), idx, name, inputs={"k": idx % 2})
+        for idx, name in enumerate(["a -> b", "c"] * 3)
+    ]
+    config = ProfilingConfig(max_contributing_sessions=1)
+    with SessionProfiler(config=config) as profiler:
+        for session in (
+            _session(1, s1_nodes),
+            _session(2, s2_nodes),
+            _session(3, s3_nodes),
+        ):
+            profiler.consume(session)
+        # Retained IDs per cycle are bounded by max_contributing_sessions=1 while
+        # exact unique session count remains 2 for ("a -> b", "c").
+        cycle_refs = profiler._state.cycles.sessions[("a -> b", "c")]
+        assert len(cycle_refs.retained) == 1
+        assert len(cycle_refs) == 2
+        profiling = profiler.finish()
+
+    candidate = next(
+        item for item in profiling.candidates if item.id == "short-tool-cycles"
+    )
+    assert isinstance(candidate.data, ToolCycleArtifact)
+    assert [step.name for step in candidate.data.steps] == ["a -> b", "c"]
+    assert candidate.data.session_count == 2
+
+
+def test_tool_health_respects_payload_budget_and_skips_unavailable_identities() -> None:
+    """ToolHealth uses exact bounded identities for repeats, retries, and cycles."""
+    oversized_input: dict[str, object] = {"blob": "x" * 400}
+    long_name = "tool_" + ("a" * 130)
+    nodes = [
+        # Two consecutive unnamed failed calls with identical inputs must not count
+        # as a repeat or retry.
+        _tool_node(
+            uuid.UUID(int=1),
+            0,
+            "placeholder",
+            status=NodeStatus.FAILED,
+            inputs={"x": 1},
+        ).model_copy(update={"tool_name": None}),
+        _tool_node(
+            uuid.UUID(int=1),
+            1,
+            "placeholder",
+            status=NodeStatus.FAILED,
+            inputs={"x": 1},
+        ).model_copy(update={"tool_name": long_name}),
+        # Two identical calls with an oversized payload exceed max_payload_bytes=128
+        # and must not be hashed or counted as repeats/retries.
+        _tool_node(
+            uuid.UUID(int=1),
+            2,
+            "heavy_tool",
+            status=NodeStatus.FAILED,
+            inputs=oversized_input,
+        ),
+        _tool_node(
+            uuid.UUID(int=1),
+            3,
+            "heavy_tool",
+            status=NodeStatus.COMPLETED,
+            inputs=oversized_input,
+        ),
+    ]
+    profiling = profile_sessions(
+        [_session(1, nodes, status=SessionStatus.FAILED)],
+        config=ProfilingConfig(max_payload_bytes=128),
+    )
+    health = next(
+        item for item in profiling.candidates if item.id == "tool-health-overview"
+    )
+    assert isinstance(health.data, TableArtifact)
+    rows_by_tool = {row["tool"]: row for row in health.data.rows}
+    assert rows_by_tool["heavy_tool"]["failures"] == 1
+    assert rows_by_tool["heavy_tool"]["repeats"] == 0
+    assert rows_by_tool["heavy_tool"]["retries"] == 0
+    assert rows_by_tool[UNAVAILABLE_TOOL]["failures"] == 2
+    assert rows_by_tool[UNAVAILABLE_TOOL]["repeats"] == 0
+    assert rows_by_tool[UNAVAILABLE_TOOL]["retries"] == 0
+
+
+def test_failure_transitions_keeps_step_strip_boundary_consistent_on_skewed_steps() -> (
+    None
+):
+    """Skewed step indices [1, 1, 10] never emit last_good_step >= first_wrong_step."""
+    s1 = _session(
+        1,
+        [_tool_node(uuid.UUID(int=1), 0, "charge_card", status=NodeStatus.FAILED)],
+        status=SessionStatus.FAILED,
+    )
+    s2 = _session(
+        2,
+        [_tool_node(uuid.UUID(int=2), 0, "charge_card", status=NodeStatus.FAILED)],
+        status=SessionStatus.FAILED,
+    )
+    s3_nodes = [
+        _tool_node(uuid.UUID(int=3), idx, f"step_{idx}", status=NodeStatus.COMPLETED)
+        for idx in range(9)
+    ] + [_tool_node(uuid.UUID(int=3), 9, "charge_card", status=NodeStatus.FAILED)]
+    s3 = _session(3, s3_nodes, status=SessionStatus.FAILED)
+
+    profiling = profile_sessions([s1, s2, s3])
+    candidate = next(
+        item for item in profiling.candidates if item.id == "failure-transitions"
+    )
+    strip = next(
+        a for a in candidate.extra_artifacts if isinstance(a, StepStripArtifact)
+    )
+    row = next(r for r in strip.rows if r.label == "charge_card")
+    assert row.first_wrong_step == 1
+    assert row.last_good_step is None
+
+
+def test_editorial_warnings_are_bounded_to_diagnostics_limit() -> None:
+    """More than 10 rejected editorial findings collapse cleanly to 10 warnings."""
+    rejected = [f"candidate-{idx}" for idx in range(12)]
+    warnings = _format_editorial_warnings(rejected)
+    assert len(warnings) == 10
+    assert warnings[-1] == (
+        "3 additional findings failed validation and use deterministic text."
+    )
+    diagnostics = GenerationDiagnostics(warnings=warnings)
+    assert diagnostics.warnings == warnings

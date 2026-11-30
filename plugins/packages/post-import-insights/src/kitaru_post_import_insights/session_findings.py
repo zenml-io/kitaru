@@ -430,27 +430,21 @@ def _pick_counterexamples(
     excluded: set[int],
     limit: int = MAX_COUNTEREXAMPLE_ROWS,
 ) -> list[int]:
-    """Select up to ``limit`` passing sessions where none of the checks held."""
+    """Select up to ``limit`` sessions where every check was answered negative."""
     if not check_names:
         return []
-    strict_candidates: list[tuple[float, int]] = []
-    relaxed_candidates: list[tuple[float, int]] = []
+    candidates: list[tuple[float, int]] = []
     for idx, answer in enumerate(answers):
         if idx in excluded:
             continue
-        probs = [answer[name] for name in check_names if name in answer]
-        if not probs:
+        if any(name not in answer for name in check_names):
             continue
-        max_prob = max(probs)
+        max_prob = max(answer[name] for name in check_names)
         if max_prob >= COUNTEREXAMPLE_MAX_PROBABILITY:
             continue
-        if len(probs) == len(check_names):
-            strict_candidates.append((max_prob, idx))
-        else:
-            relaxed_candidates.append((max_prob, idx))
-    pool = strict_candidates if strict_candidates else relaxed_candidates
-    pool.sort(key=lambda item: (item[0], item[1]))
-    return [idx for _, idx in pool[:limit]]
+        candidates.append((max_prob, idx))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return [idx for _, idx in candidates[:limit]]
 
 
 async def _parse(

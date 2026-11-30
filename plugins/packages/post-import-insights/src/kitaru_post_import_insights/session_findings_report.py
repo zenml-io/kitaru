@@ -154,7 +154,7 @@ def _match_tool_node(
     mentioned_tools: Sequence[str],
     prefer_failed: bool = True,
 ) -> ToolNodeRef | None:
-    """Find the most relevant recorded tool node in a session."""
+    """Find a supported recorded tool node in a session, or None if unmatched."""
     if not record.tool_nodes:
         return None
     lowered = {tool.lower() for tool in mentioned_tools if tool}
@@ -172,7 +172,7 @@ def _match_tool_node(
         for node in record.tool_nodes:
             if node.failed:
                 return node
-    return record.tool_nodes[0]
+    return None
 
 
 def _extract_mentioned_tools(
@@ -554,7 +554,7 @@ def _build_investigation_prompt(
         "Investigate this verified Kitaru session finding.",
         "",
         "Setup:",
-        "1. Ensure the `kitaru` CLI is installed (`uv tool install kitaru`).",
+        "1. Ensure the `kitaru` CLI is installed (`uv tool install 'kitaru[cli]'`).",
     ]
     if context.server_url:
         lines.append(

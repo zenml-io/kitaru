@@ -16,7 +16,6 @@
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from statistics import median
 
 from kitaru.api_models.v1.insight import (
     FailureMatrixArtifact,
@@ -39,7 +38,11 @@ from kitaru_post_import_insights.findings import (
 )
 from kitaru_post_import_insights.labels import sanitize_label
 from kitaru_post_import_insights.models import EvidenceLocator
-from kitaru_post_import_insights.profiling_state import SessionReferences
+from kitaru_post_import_insights.profiling_state import (
+    Observation,
+    ObservationStore,
+    SessionReferences,
+)
 from kitaru_post_import_insights.resource_inputs import (
     FindingLimits,
     SessionView,
@@ -52,6 +55,12 @@ MAX_MATRIX_AXIS = 6
 MAX_CELL_SESSIONS = 10
 START_STATE = "Start"
 SIGNAL = "first-failing-transition"
+_WRONG_STEP_NAMESPACE_PREFIX = "failure-transitions:wrong-step:"
+
+
+def _wrong_step_namespace(cause: str) -> str:
+    """Return the spilled observation namespace for one failure cause."""
+    return f"{_WRONG_STEP_NAMESPACE_PREFIX}{cause}"
 
 
 def _step_label(node: SessionNodeResponse) -> str:
@@ -82,17 +91,12 @@ def _fold_axis(counts: Counter[str]) -> tuple[list[str], dict[str, str]]:
 class FailureTransitions:
     """Aggregate where recorded node failures start across sessions."""
 
+    _observations: ObservationStore
     _limits: FindingLimits
     _sessions_analyzed: int = 0
     _failed_sessions: SessionReferences = field(init=False)
     _pair_counts: Counter[tuple[str, str]] = field(default_factory=Counter)
     _pair_sessions: dict[tuple[str, str], list[MatrixSessionRef]] = field(
-        default_factory=lambda: defaultdict(list)
-    )
-    _cause_good_steps: dict[str, list[int]] = field(
-        default_factory=lambda: defaultdict(list)
-    )
-    _cause_wrong_steps: dict[str, list[int]] = field(
         default_factory=lambda: defaultdict(list)
     )
     _cause_sessions: dict[str, list[uuid.UUID]] = field(
@@ -131,7 +135,6 @@ class FailureTransitions:
         )
 
         step_num = first_fail_idx + 1
-        good_step_num = last_good_idx + 1 if last_good_idx >= 0 else None
         self._max_observed_step = max(self._max_observed_step, len(steps), step_num)
 
         self._failed_sessions.add(session_id)
@@ -148,9 +151,14 @@ class FailureTransitions:
         if len(pair_refs) > MAX_CELL_SESSIONS * 4:
             pair_refs.sort(key=lambda r: (str(r.session_id), str(r.node_id or "")))
             del pair_refs[MAX_CELL_SESSIONS:]
-        if good_step_num is not None:
-            self._cause_good_steps[to_state].append(good_step_num)
-        self._cause_wrong_steps[to_state].append(step_num)
+        self._observations.add(
+            _wrong_step_namespace(to_state),
+            Observation(
+                value=step_num,
+                session=str(session_id),
+                node=str(failing_node.id),
+            ),
+        )
         cause_sids = self._cause_sessions[to_state]
         cause_sids.append(session_id)
         if len(cause_sids) > 200:
@@ -227,11 +235,9 @@ class FailureTransitions:
         total_steps = min(max(self._max_observed_step, 4), 20)
         strip_rows: list[StepStripRow] = []
         for cause, count in sorted(to_totals.items(), key=lambda i: (-i[1], i[0]))[:6]:
-            wrong_step = min(round(median(self._cause_wrong_steps[cause])), total_steps)
-            good_steps = self._cause_good_steps.get(cause)
-            good_step = (
-                min(round(median(good_steps)), total_steps) if good_steps else None
-            )
+            raw_wrong_step = self._observations.get_median(_wrong_step_namespace(cause))
+            wrong_step = max(1, min(raw_wrong_step, total_steps))
+            good_step = wrong_step - 1 if wrong_step > 1 else None
             row_sev: Severity = (
                 "high"
                 if count * 2 >= total_failed
@@ -242,7 +248,7 @@ class FailureTransitions:
                     label=cause[:120],
                     session_count=count,
                     last_good_step=good_step,
-                    first_wrong_step=max(1, wrong_step),
+                    first_wrong_step=wrong_step,
                     severity=row_sev,
                     session_ids=sorted(self._cause_sessions[cause], key=str)[:50],
                 )

@@ -269,3 +269,165 @@ async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() 
     finally:
         await engine.dispose()
         await drop_test_database(settings)
+
+
+async def test_upgrade_preserves_overflow_findings_bins_and_normalizes_labels() -> None:
+    """Verify overflow rows, >12 bins, messy labels, and strict downgrade."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        await alembic.upgrade(PREVIOUS_REVISION)
+        factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        overflow_invocation_id = uuid.uuid4()
+        messy_cat_id = uuid.uuid4()
+        large_hist_id = uuid.uuid4()
+
+        async with factory() as session:
+            owner = await SQLAccountRepository(session).create(Account(name="owner"))
+            agent = await SQLAgentRepository(session).create(
+                Agent(owner_id=owner.id, name="assistant")
+            )
+            insert_sql = text(
+                "INSERT INTO insight (id, owner_id, agent_id, invocation_id, name, "
+                "title, description, type, data, metadata, created, updated) VALUES "
+                "(:id, :owner_id, :agent_id, :invocation_id, :name, :title, "
+                ":description, :type, CAST(:data AS jsonb), CAST(:metadata AS jsonb), "
+                "now(), now())"
+            )
+            # 35 legacy siblings under one invocation_id -> chunked into 30 + 5.
+            for idx in range(35):
+                await session.execute(
+                    insert_sql,
+                    {
+                        "id": uuid.uuid4(),
+                        "owner_id": owner.id,
+                        "agent_id": agent.id,
+                        "invocation_id": overflow_invocation_id,
+                        "name": f"card-{idx}",
+                        "title": f"Card {idx}",
+                        "description": f"Summary {idx}",
+                        "type": "text",
+                        "data": json.dumps({"type": "text", "content": f"Body {idx}"}),
+                        "metadata": json.dumps(
+                            {"kitaru.insights/v1": {"position": idx}}
+                        ),
+                    },
+                )
+            # >8 categories with empty label AND existing "Other" in first 7.
+            await session.execute(
+                insert_sql,
+                {
+                    "id": messy_cat_id,
+                    "owner_id": owner.id,
+                    "agent_id": agent.id,
+                    "invocation_id": None,
+                    "name": "messy-cats",
+                    "title": "Messy categories",
+                    "description": "Empty and duplicate Other labels.",
+                    "type": "categorical",
+                    "data": json.dumps(
+                        {
+                            "type": "categorical",
+                            "unit": "calls",
+                            "values": [
+                                {"label": "", "value": 10},
+                                {"label": "Other", "value": 5},
+                                *[{"label": f"cat-{i}", "value": 1} for i in range(8)],
+                            ],
+                        }
+                    ),
+                    "metadata": json.dumps({}),
+                },
+            )
+            # 16-bin legacy histogram -> coalesced to 12 bins preserving total count.
+            await session.execute(
+                insert_sql,
+                {
+                    "id": large_hist_id,
+                    "owner_id": owner.id,
+                    "agent_id": agent.id,
+                    "invocation_id": None,
+                    "name": "large-hist",
+                    "title": "Sixteen bins",
+                    "description": "Wide distribution.",
+                    "type": "binned",
+                    "data": json.dumps(
+                        {
+                            "type": "binned",
+                            "unit": "ms",
+                            "bins": [
+                                {
+                                    "lower_bound": None if i == 0 else i * 10,
+                                    "upper_bound": None if i == 15 else (i + 1) * 10,
+                                    "count": i + 1,
+                                }
+                                for i in range(16)
+                            ],
+                        }
+                    ),
+                    "metadata": json.dumps({}),
+                },
+            )
+            await session.commit()
+
+        await alembic.upgrade(STRUCTURED_REPORTS_REVISION)
+        async with factory() as session:
+            repo = SQLInsightRepository(session)
+            all_ids = [
+                row.id
+                for row in (
+                    await session.execute(
+                        text(
+                            "SELECT id FROM insight WHERE invocation_id = :inv "
+                            "ORDER BY created ASC, id ASC"
+                        ),
+                        {"inv": overflow_invocation_id},
+                    )
+                ).all()
+            ]
+            assert len(all_ids) == 2
+            chunk_sizes = sorted(
+                [len((await repo.get(rid)).findings) for rid in all_ids]
+            )
+            assert chunk_sizes == [5, 30]
+
+            messy = await repo.get(messy_cat_id)
+            cat_art = messy.findings[0].artifacts[0]
+            assert isinstance(cat_art, CategoricalArtifact)
+            labels = [v.label for v in cat_art.values]
+            assert len(labels) == 8
+            assert len(set(labels)) == 8
+            assert all(label.strip() for label in labels)
+            assert labels[-1] == "Other"
+            assert sum(v.value for v in cat_art.values) == 23
+
+            hist = await repo.get(large_hist_id)
+            bin_art = hist.findings[0].artifacts[0]
+            assert isinstance(bin_art, BinnedArtifact)
+            assert len(bin_art.bins) == 12
+            assert bin_art.bins[0].lower_bound is None
+            assert bin_art.bins[-1].upper_bound is None
+            assert sum(b.count for b in bin_art.bins) == sum(range(1, 17))
+
+        # Downgrade must strip v2-only keys (style, presentation) for strict v1 models.
+        await alembic.downgrade(PREVIOUS_REVISION)
+        async with engine.connect() as connection:
+            restored = {
+                row.id: row.data
+                for row in (
+                    await connection.execute(text("SELECT id, data FROM insight"))
+                ).all()
+            }
+        assert set(restored[messy_cat_id].keys()) == {"type", "unit", "values"}
+        assert set(restored[large_hist_id].keys()) == {"type", "unit", "bins"}
+        for rid in all_ids:
+            assert set(restored[rid].keys()) == {"type", "content"}
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
