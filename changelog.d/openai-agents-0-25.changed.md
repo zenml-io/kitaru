@@ -1,1 +1,1 @@
-- `kitaru-openai-agents` now supports the OpenAI Agents SDK 0.25 minor line.
+- `kitaru-openai-agents` now supports the OpenAI Agents SDK 0.25 and 0.26 minor lines.
