@@ -1362,7 +1362,7 @@ wheels = [
 
 [[package]]
 name = "kitaru"
-version = "0.28.0"
+version = "0.28.0+dev"
 source = { editable = "../" }
 dependencies = [
     { name = "httpx" },
