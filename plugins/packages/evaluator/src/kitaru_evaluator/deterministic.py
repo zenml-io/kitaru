@@ -553,7 +553,10 @@ def _cycle_findings(
             if match_start is None:
                 continue
             end = position + period
-            if position - match_start >= 2 * period:
+            if (
+                position - match_start >= 2 * period
+                and len(set(identities[match_start : match_start + period])) > 1
+            ):
                 candidates.append(
                     {
                         "end_index": positions[calls[end - 1].id],
@@ -745,57 +748,49 @@ def timing_profile(
     ]
 
     overlap_total = 0
-    active_heap: list[tuple[datetime, str]] = []
-    active: set[str] = set()
-    for started_at, ended_at, node, _ in sorted(
-        intervals, key=lambda item: (item[0], positions[item[2].id], str(item[2].id))
-    ):
-        while active_heap and active_heap[0][0] <= started_at:
-            _, node_id = heapq.heappop(active_heap)
-            active.discard(node_id)
-        overlap_total += len(active)
-        node_id = str(node.id)
-        active.add(node_id)
-        heapq.heappush(active_heap, (ended_at, node_id))
+    active_heap: list[datetime] = []
+    for started_at, ended_at, _, _ in sorted(intervals, key=lambda item: item[0]):
+        if started_at == ended_at:
+            continue
+        while active_heap and active_heap[0] <= started_at:
+            heapq.heappop(active_heap)
+        overlap_total += len(active_heap)
+        heapq.heappush(active_heap, ended_at)
     wall_clock = _duration(session.session.started_at, session.session.ended_at)
-    results: list[EvaluationResult] = []
-    results.extend(
-        [
-            EvaluationResult(
-                name="wall_clock_duration_seconds",
-                value=_resource_value(wall_clock),
-                explanation="Valid recorded session wall-clock duration.",
-            ),
-            _float_result(
-                "node_duration_coverage",
-                len(intervals),
-                "Node records with both timing endpoints and a valid interval.",
-                max_score=len(nodes),
-            ),
-            create_json_result(
-                "slowest_nodes",
-                {
-                    "evidence": slowest,
-                    "total": len(intervals),
-                    "truncated": len(intervals) > limit,
-                },
-                "Longest valid node intervals in descending duration order.",
-            ),
-            _float_result(
-                "overlapping_intervals",
-                overlap_total,
-                "Pairs of node intervals that overlap in recorded time.",
-                max_score=len(intervals) * (len(intervals) - 1) // 2,
-            ),
-            _finding_result(
-                "invalid_intervals",
-                invalid,
-                "Node intervals whose end precedes their start.",
-                max_score=len(nodes),
-            ),
-        ]
-    )
-    return results
+    return [
+        EvaluationResult(
+            name="wall_clock_duration_seconds",
+            value=_resource_value(wall_clock),
+            explanation="Valid recorded session wall-clock duration.",
+        ),
+        _float_result(
+            "node_duration_coverage",
+            len(intervals),
+            "Node records with both timing endpoints and a valid interval.",
+            max_score=len(nodes),
+        ),
+        create_json_result(
+            "slowest_nodes",
+            {
+                "evidence": slowest,
+                "total": len(intervals),
+                "truncated": len(intervals) > limit,
+            },
+            "Longest valid node intervals in descending duration order.",
+        ),
+        _float_result(
+            "overlapping_intervals",
+            overlap_total,
+            "Pairs of node intervals that overlap in recorded time.",
+            max_score=len(intervals) * (len(intervals) - 1) // 2,
+        ),
+        _finding_result(
+            "invalid_intervals",
+            invalid,
+            "Node intervals whose end precedes their start.",
+            max_score=len(nodes),
+        ),
+    ]
 
 
 def _sum_cost(nodes: list[SessionNodeResponse]) -> tuple[Decimal | None, bool]:
@@ -1279,38 +1274,42 @@ def workflow_conformance(
         raise ValueError("expected_tools must be a non-empty list of non-empty strings")
     if mode not in _WORKFLOW_MODES:
         raise ValueError(f"mode must be one of {sorted(_WORKFLOW_MODES)}")
-    results: list[EvaluationResult] = []
     calls = _tool_calls(session)
     observed, name_coverage = _get_tool_name_coverage(calls)
-    matched = False
+    name_coverage_complete = len(observed) == len(calls)
+    terminal = _is_terminal(session)
+    expected_set, observed_set = set(expected_tools), set(observed)
     if mode == "exact_order":
-        matched = observed == expected_tools
+        matched = name_coverage_complete and observed == expected_tools
+        impossible = (
+            len(calls) > len(expected_tools)
+            or (terminal and len(calls) < len(expected_tools))
+            or any(
+                call.tool_name is not None and call.tool_name != expected_tools[index]
+                for index, call in enumerate(calls)
+            )
+        )
     elif mode == "in_order":
         matched = _is_subsequence(expected_tools, observed)
-    elif mode == "contains_all":
-        matched = set(expected_tools) <= set(observed)
+        impossible = terminal and len(calls) < len(expected_tools)
     else:
-        matched = set(expected_tools) == set(observed)
-    name_coverage_complete = len(observed) == len(calls)
-    complete = _is_terminal(session) and name_coverage_complete
-    passed: bool | None = matched if complete else None
-    if not complete and name_coverage_complete:
-        if mode == "exact_order":
-            is_valid_prefix = observed == expected_tools[: len(observed)]
-            if len(observed) > len(expected_tools) or not is_valid_prefix:
-                passed = False
-        elif mode == "exact_set" and not set(observed) <= set(expected_tools):
-            passed = False
-    results.extend(
-        [
-            name_coverage,
-            _float_result(
-                "workflow_match",
-                int(matched),
-                "Exact recorded tool sequence comparison under the selected mode.",
-                max_score=1,
-                passed=passed,
-            ),
-        ]
-    )
-    return results
+        matched = (
+            expected_set <= observed_set
+            if mode == "contains_all"
+            else name_coverage_complete and expected_set == observed_set
+        )
+        impossible = (
+            terminal and len(expected_set - observed_set) > len(calls) - len(observed)
+        ) or (mode == "exact_set" and not observed_set <= expected_set)
+    complete = terminal and name_coverage_complete
+    passed: bool | None = matched if complete else (False if impossible else None)
+    return [
+        name_coverage,
+        _float_result(
+            "workflow_match",
+            int(matched),
+            "Exact recorded tool sequence comparison under the selected mode.",
+            max_score=1,
+            passed=passed,
+        ),
+    ]
