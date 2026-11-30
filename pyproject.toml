@@ -1,6 +1,6 @@
 [project]
 name = "kitaru"
-version = "0.27.8+dev"
+version = "0.28.0"
 description = "Insights, checks, and tested fixes from your AI agent's traces."
 readme = "README.md"
 license = "Apache-2.0"
