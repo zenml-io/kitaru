@@ -1,0 +1,1 @@
+- Skip evaluator and analysis fan-out when an import task finishes as completed after cancellation has already been recorded on the import task.
