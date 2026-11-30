@@ -435,7 +435,7 @@ def _to_insight(
                 body=finding.example,
                 severity=finding.harm,
                 artifacts=artifacts,
-                contributing_session_ids=matching_ids,
+                contributing_session_ids=matching_ids[:1_000],
             )
         ],
         metadata={
