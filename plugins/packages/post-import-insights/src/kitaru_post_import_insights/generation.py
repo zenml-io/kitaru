@@ -5,6 +5,7 @@
 
 import asyncio
 import time
+from collections.abc import Sequence
 from typing import Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -515,6 +516,28 @@ def generate_deterministic_plan(
     )
 
 
+def _format_editorial_warnings(
+    rejected_ids: Sequence[str], *, limit: int = 10
+) -> list[str]:
+    """Build bounded validation warnings for rejected editorial findings."""
+    if len(rejected_ids) <= limit:
+        return [
+            f"Finding copy for {candidate_id} failed validation and uses "
+            "deterministic text."
+            for candidate_id in rejected_ids
+        ]
+    shown = rejected_ids[: limit - 1]
+    omitted = len(rejected_ids) - len(shown)
+    return [
+        *[
+            f"Finding copy for {candidate_id} failed validation and uses "
+            "deterministic text."
+            for candidate_id in shown
+        ],
+        f"{omitted} additional findings failed validation and use deterministic text.",
+    ]
+
+
 async def generate_model_plan(
     profiling: ProfilingResult,
     *,
@@ -666,10 +689,6 @@ async def generate_model_plan(
         mode=GenerationMode.MODEL_BACKED,
         diagnostics=GenerationDiagnostics(
             provider_receipts=receipts,
-            warnings=[
-                f"Finding copy for {candidate_id} failed validation and uses "
-                "deterministic text."
-                for candidate_id in rejected_ids
-            ],
+            warnings=_format_editorial_warnings(rejected_ids),
         ),
     )

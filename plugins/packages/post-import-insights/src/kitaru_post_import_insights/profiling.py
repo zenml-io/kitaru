@@ -87,6 +87,7 @@ from kitaru_post_import_insights.models import (
 )
 from kitaru_post_import_insights.profiling_state import (
     CountsStore,
+    CycleTracker,
     HighestValueSessions,
     Histogram,
     LabelCounts,
@@ -377,11 +378,7 @@ class _State:
     maximum_contributors_available: int = 0
     min_started_at: datetime | None = None
     max_started_at: datetime | None = None
-    cycle_max_repeats: dict[str, int] = field(default_factory=dict)
-    cycle_steps: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
-    cycle_session_sets: dict[str, set[uuid.UUID]] = field(
-        default_factory=lambda: defaultdict(set)
-    )
+    cycles: CycleTracker = field(init=False)
     resources: ResourceProfile = field(init=False)
 
     def __post_init__(self) -> None:
@@ -410,6 +407,7 @@ class _State:
         self.highest_activity_counts = HighestValueSessions(evidence_limit)
         self.highest_durations = HighestValueSessions(evidence_limit)
         self.models = LabelCounts(self.counts_store, "models")
+        self.cycles = CycleTracker(self.config.max_contributing_sessions)
         self.resources = ResourceProfile(
             FindingLimits.from_bounds(
                 max_evidence=self.config.max_evidence_per_candidate,
@@ -827,8 +825,8 @@ def _scan_session(
     state: _State,
     session: SessionWithNodesResponse,
     nodes: list[SessionNodeResponse],
-) -> None:
-    """Add one bounded normalized session to aggregate state."""
+) -> list[tuple[str, str] | None]:
+    """Scan one bounded session into aggregate state and return tool identities."""
     session_id = session.session.id
     state.analyzed_session_ids.add(session_id)
     state.statuses[session.session.status.value] += 1
@@ -950,12 +948,7 @@ def _scan_session(
 
     for start, end, tools in _find_cycles(calls, identities):
         safe_tools = [sanitize_label(tool) or UNAVAILABLE_TOOL for tool in tools]
-        cycle_label = " -> ".join(safe_tools)
         period = len(safe_tools)
-        repeats = max(2, (end - start + 1) // period)
-        state.cycle_max_repeats[cycle_label] = max(
-            state.cycle_max_repeats.get(cycle_label, 0), repeats
-        )
         step_errors = [
             any(
                 calls[idx].status is NodeStatus.FAILED
@@ -963,31 +956,24 @@ def _scan_session(
             )
             for offset in range(period)
         ]
-        existing_steps = state.cycle_steps.get(cycle_label)
-        if existing_steps is None:
-            state.cycle_steps[cycle_label] = list(
-                zip(safe_tools, step_errors, strict=True)
-            )
-        else:
-            state.cycle_steps[cycle_label] = [
-                (name, prev_err or cur_err)
-                for (name, prev_err), cur_err in zip(
-                    existing_steps, step_errors, strict=True
-                )
-            ]
-        state.cycle_session_sets[cycle_label].add(session_id)
+        state.cycles.record(
+            safe_tools,
+            step_errors,
+            max(2, (end - start + 1) // period),
+            session_id,
+        )
         _record(
             state,
             "short-tool-cycles",
             session_id,
-            category=cycle_label,
+            category=" -> ".join(safe_tools),
             node_id=calls[start].id,
         )
 
     messages, payload_complete = _select_user_texts(state, session, nodes)
     state.text_available = state.text_available or bool(messages)
     if not payload_complete:
-        return
+        return identities
     state.text_bytes_available += sum(
         len(message.encode("utf-8")) for message, _ in messages
     )
@@ -1050,6 +1036,7 @@ def _scan_session(
                 category=category,
                 node_id=node_id,
             )
+    return identities
 
 
 def _get_contributions(
@@ -1101,13 +1088,10 @@ def _build_signal_artifacts(
 ) -> tuple[InsightArtifact, list[InsightArtifact]]:
     """Choose the Zuri-aligned lead artifact and optional companion chart."""
     rate_value = min(1.0, affected / eligible) if eligible else 0.0
-    if signal == "short-tool-cycles" and state.cycle_steps:
-        top_cycle = aggregate.categories.top(1)[0][0]
-        steps = state.cycle_steps.get(top_cycle)
-        if steps:
-            max_repeats = max(2, state.cycle_max_repeats.get(top_cycle, 3))
-            cycle_sessions = max(1, len(state.cycle_session_sets.get(top_cycle, ())))
-            has_multiple = len(aggregate.categories) > 1
+    if signal == "short-tool-cycles":
+        top_cycle = state.cycles.get_top_cycle()
+        if top_cycle is not None:
+            steps, max_repeats, cycle_sessions, has_multiple = top_cycle
             lead: InsightArtifact = ToolCycleArtifact(
                 title="Most frequent tool loop" if has_multiple else None,
                 steps=[
@@ -1127,7 +1111,7 @@ def _build_signal_artifacts(
                         aggregate.categories, unit="occurrences"
                     ).model_copy(update={"title": "Repeating cycles by sequence"})
                 ]
-                if has_multiple
+                if len(aggregate.categories) > 1
                 else []
             )
             return lead, extras
@@ -1836,8 +1820,10 @@ class SessionProfiler:
             state.reset_payload_budget()
             # The server returns nodes ordered by position already.
             ordered_nodes = list(session.nodes)
-            _scan_session(state, session, ordered_nodes)
-            state.resources.consume(session, ordered_nodes)
+            tool_identities = _scan_session(state, session, ordered_nodes)
+            state.resources.consume(
+                session, ordered_nodes, tool_identities=tool_identities
+            )
             state.nodes_analyzed += len(ordered_nodes)
             state.payload_truncation_count += state.payload_budget.truncation_count
         except BaseException:

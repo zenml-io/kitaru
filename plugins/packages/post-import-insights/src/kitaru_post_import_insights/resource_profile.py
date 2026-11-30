@@ -55,7 +55,7 @@ class ResourceProfile:
         self._observations = ObservationStore()
         self._families: tuple[_ResourceFamily, ...] = (
             ToolHealth(limits),
-            FailureTransitions(limits),
+            FailureTransitions(self._observations, limits),
             CostConcentration(self._observations, limits),
             ComponentTimeShare(self._counts, self._observations, limits),
             ContextSize(self._observations, limits),
@@ -64,10 +64,14 @@ class ResourceProfile:
         )
 
     def consume(
-        self, session: SessionWithNodesResponse, nodes: Sequence[SessionNodeResponse]
+        self,
+        session: SessionWithNodesResponse,
+        nodes: Sequence[SessionNodeResponse],
+        *,
+        tool_identities: Sequence[tuple[str, str] | None] | None = None,
     ) -> None:
         """Read one session's nodes, already in position order, for every family."""
-        view = SessionView.from_session(session, nodes)
+        view = SessionView.from_session(session, nodes, tool_identities=tool_identities)
         for family in self._families:
             family.consume(view)
 
