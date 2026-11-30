@@ -34,6 +34,67 @@ branch_labels = None
 depends_on = None
 
 
+def _normalize_category_values(
+    raw_values: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Normalize legacy category labels to non-empty unique strings and cap at 8."""
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_values:
+        raw_label = str(item.get("label", "")).strip()
+        base = raw_label if raw_label else "Uncategorized"
+        label = base
+        suffix = 2
+        while label in seen:
+            label = f"{base} ({suffix})"
+            suffix += 1
+        seen.add(label)
+        normalized.append({"label": label, "value": item.get("value", 0)})
+
+    if len(normalized) <= 8:
+        return normalized
+
+    # Fold overflow into a single trailing "Other" bucket, merging any existing "Other".
+    non_other = [entry for entry in normalized if entry["label"] != "Other"]
+    existing_other = sum(
+        float(entry["value"]) for entry in normalized if entry["label"] == "Other"
+    )
+    kept = non_other[:7]
+    overflow = sum(float(entry["value"]) for entry in non_other[7:]) + existing_other
+    return [*kept, {"label": "Other", "value": overflow}]
+
+
+def _coalesce_legacy_bins(
+    bins: list[dict[str, Any]], max_bins: int = 12
+) -> list[dict[str, Any]]:
+    """Merge adjacent legacy histogram bins into at most max_bins contiguous bins."""
+    if len(bins) <= max_bins:
+        return [
+            {
+                "lower_bound": b.get("lower_bound"),
+                "upper_bound": b.get("upper_bound"),
+                "count": b.get("count", 0),
+            }
+            for b in bins
+        ]
+    n = len(bins)
+    merged: list[dict[str, Any]] = []
+    for idx in range(max_bins):
+        start = (idx * n) // max_bins
+        end = ((idx + 1) * n) // max_bins
+        group = bins[start:end]
+        if not group:
+            continue
+        merged.append(
+            {
+                "lower_bound": group[0].get("lower_bound"),
+                "upper_bound": group[-1].get("upper_bound"),
+                "count": sum(int(b.get("count", 0)) for b in group),
+            }
+        )
+    return merged
+
+
 def _convert_legacy_artifact(title: str, data: dict[str, Any]) -> dict[str, Any]:
     """Convert one legacy InsightData payload into a valid InsightArtifact dict."""
     kind = data.get("type")
@@ -45,29 +106,25 @@ def _convert_legacy_artifact(title: str, data: dict[str, Any]) -> dict[str, Any]
         unit = data.get("unit")
         if len(values) == 1:
             only = values[0]
+            label = str(only.get("label") or title or "Insight").strip() or "Insight"
             return {
                 "type": "stat_grid",
                 "items": [
                     {
-                        "label": str(only.get("label") or title)[:60],
+                        "label": label[:60],
                         "value": only.get("value", 0),
                         "unit": unit,
                         "tone": "neutral",
                     }
                 ],
             }
-        if len(values) > 8:
-            top = values[:7]
-            other_total = sum(float(v.get("value", 0)) for v in values[7:])
-            values = [*top, {"label": "Other", "value": other_total}]
+        if not values:
+            return {"type": "text", "style": "body", "content": title or "Insight"}
         return {
             "type": "categorical",
             "presentation": "ranked_bars",
             "unit": unit,
-            "values": [
-                {"label": str(v.get("label", "")), "value": v.get("value", 0)}
-                for v in values
-            ],
+            "values": _normalize_category_values(values),
         }
     if kind == "binned":
         bins = list(data.get("bins") or [])
@@ -78,7 +135,7 @@ def _convert_legacy_artifact(title: str, data: dict[str, Any]) -> dict[str, Any]
                 "type": "stat_grid",
                 "items": [
                     {
-                        "label": title[:60],
+                        "label": (title or "Insight")[:60],
                         "value": count,
                         "unit": unit,
                         "tone": "neutral",
@@ -89,7 +146,7 @@ def _convert_legacy_artifact(title: str, data: dict[str, Any]) -> dict[str, Any]
             "type": "binned",
             "presentation": "columns",
             "unit": unit,
-            "bins": bins[:12],
+            "bins": _coalesce_legacy_bins(bins, max_bins=12),
         }
     return {"type": "text", "style": "body", "content": title or "Insight"}
 
@@ -280,44 +337,48 @@ def upgrade() -> None:
     delete_stmt = sa.text("DELETE FROM insight WHERE id = :id")
 
     for batch in batches:
-        primary = batch[0]
-        findings: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
-        coverage: dict[str, Any] | None = None
-        provider: str | None = None
-        for idx, item in enumerate(batch[:30]):
-            finding, item_cov, item_provider = _row_to_finding(item, idx)
-            base_id = finding["id"]
-            candidate_id = base_id
-            suffix = 2
-            while candidate_id in seen_ids:
-                candidate_id = f"{base_id[:110]}-{suffix}"
-                suffix += 1
-            finding["id"] = candidate_id
-            seen_ids.add(candidate_id)
-            findings.append(finding)
-            if coverage is None and item_cov is not None:
-                coverage = item_cov
-            if provider is None and item_provider is not None:
-                provider = item_provider
+        for chunk_start in range(0, len(batch), 30):
+            chunk = batch[chunk_start : chunk_start + 30]
+            primary = chunk[0]
+            findings: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            coverage: dict[str, Any] | None = None
+            provider: str | None = None
+            for idx, item in enumerate(chunk):
+                finding, item_cov, item_provider = _row_to_finding(
+                    item, chunk_start + idx
+                )
+                base_id = finding["id"]
+                candidate_id = base_id
+                suffix = 2
+                while candidate_id in seen_ids:
+                    candidate_id = f"{base_id[:110]}-{suffix}"
+                    suffix += 1
+                finding["id"] = candidate_id
+                seen_ids.add(candidate_id)
+                findings.append(finding)
+                if coverage is None and item_cov is not None:
+                    coverage = item_cov
+                if provider is None and item_provider is not None:
+                    provider = item_provider
 
-        highlight = {"finding_id": findings[0]["id"], "artifact_index": 0}
-        connection.execute(
-            update_stmt,
-            {
-                "id": primary["id"],
-                "source_provider": provider,
-                "summary": findings[0]["summary"],
-                "status": "new",
-                "coverage": json.dumps(coverage) if coverage is not None else None,
-                "highlight": json.dumps(highlight),
-                "next_step": None,
-                "findings": json.dumps(findings),
-                "suggested_questions": json.dumps([]),
-            },
-        )
-        for sibling in batch[1:]:
-            connection.execute(delete_stmt, {"id": sibling["id"]})
+            highlight = {"finding_id": findings[0]["id"], "artifact_index": 0}
+            connection.execute(
+                update_stmt,
+                {
+                    "id": primary["id"],
+                    "source_provider": provider,
+                    "summary": findings[0]["summary"],
+                    "status": "new",
+                    "coverage": json.dumps(coverage) if coverage is not None else None,
+                    "highlight": json.dumps(highlight),
+                    "next_step": None,
+                    "findings": json.dumps(findings),
+                    "suggested_questions": json.dumps([]),
+                },
+            )
+            for sibling in chunk[1:]:
+                connection.execute(delete_stmt, {"id": sibling["id"]})
 
     with op.batch_alter_table("insight", schema=None) as batch_op:
         batch_op.alter_column("status", nullable=False)
@@ -326,6 +387,47 @@ def upgrade() -> None:
         batch_op.drop_column("description")
         batch_op.drop_column("type")
         batch_op.drop_column("data")
+
+
+def _to_legacy_insight_data(
+    first_art: dict[str, Any] | None, fallback_text: str
+) -> tuple[str, dict[str, Any]]:
+    """Strip v2-only fields so legacy strict InsightData models validate on rollback."""
+    art_type = first_art.get("type") if isinstance(first_art, dict) else None
+    if art_type == "text" and first_art is not None:
+        content = str(first_art.get("content") or fallback_text or "Insight")
+        return "text", {"type": "text", "content": content}
+    if art_type == "categorical" and first_art is not None:
+        raw_vals = first_art.get("values")
+        if isinstance(raw_vals, list) and raw_vals:
+            values = [
+                {"label": str(v.get("label", "")), "value": v.get("value", 0)}
+                for v in raw_vals
+                if isinstance(v, dict)
+            ]
+            if values:
+                payload: dict[str, Any] = {"type": "categorical", "values": values}
+                if first_art.get("unit") is not None:
+                    payload["unit"] = first_art["unit"]
+                return "categorical", payload
+    if art_type == "binned" and first_art is not None:
+        raw_bins = first_art.get("bins")
+        if isinstance(raw_bins, list) and raw_bins:
+            bins = [
+                {
+                    "lower_bound": b.get("lower_bound"),
+                    "upper_bound": b.get("upper_bound"),
+                    "count": b.get("count", 0),
+                }
+                for b in raw_bins
+                if isinstance(b, dict)
+            ]
+            if bins:
+                payload = {"type": "binned", "bins": bins}
+                if first_art.get("unit") is not None:
+                    payload["unit"] = first_art["unit"]
+                return "binned", payload
+    return "text", {"type": "text", "content": fallback_text or "Insight"}
 
 
 def downgrade() -> None:
@@ -356,15 +458,9 @@ def downgrade() -> None:
         first_art = (
             artifacts[0] if artifacts and isinstance(artifacts[0], dict) else None
         )
-        if first_art and first_art.get("type") in ("text", "categorical", "binned"):
-            legacy_type = first_art["type"]
-            legacy_data = first_art
-        else:
-            legacy_type = "text"
-            legacy_data = {
-                "type": "text",
-                "content": row["summary"] or row["title"] or "Insight",
-            }
+        legacy_type, legacy_data = _to_legacy_insight_data(
+            first_art, str(row["summary"] or row["title"] or "Insight")
+        )
         connection.execute(
             update_stmt,
             {

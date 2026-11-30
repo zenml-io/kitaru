@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Adopt the structured `InsightFinding` and `InsightArtifact` models from Kitaru core (`#1591`).
+- Release context: requires Kitaru core `#1591` (temporarily pinned to `kitaru==0.27.8+dev` until release prep replaces it with the compatible core release floor).
+
 ## 0.5.0 - 2026-11-25
 
 - Accept any sessions that belong to one agent, including live-recorded sessions and sessions from several imports. When every session comes from the same import, the cards and copied investigation prompt still name that import and its provider; otherwise the prompt omits the import line.

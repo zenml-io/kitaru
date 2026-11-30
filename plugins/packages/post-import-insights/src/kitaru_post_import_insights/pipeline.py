@@ -461,7 +461,12 @@ def _assemble_result(
             artifacts.append(
                 EvidenceArtifact(
                     presentation="table",
-                    total_sessions=max(len(contributing_ids), len(evidence), 1),
+                    total_sessions=max(
+                        candidate.coverage.affected_sessions,
+                        len(contributing_ids),
+                        len(evidence),
+                        1,
+                    ),
                     rows=[
                         EvidenceRow(
                             session_id=item.session_id,
