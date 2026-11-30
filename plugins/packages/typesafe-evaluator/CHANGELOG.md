@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-30
+
 - Support TypeSafe SDK 0.7.6. A Box answer to a yes/no, choice, or score question is reported as a type mismatch.
 
 ## 0.1.1 - 2026-10-08
