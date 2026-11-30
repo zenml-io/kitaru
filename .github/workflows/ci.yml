@@ -373,6 +373,11 @@ jobs:
       - name: Test clean CLI wheel and source installations
         run: uv run --no-sync python scripts/smoke_cli_artifacts.py
       - run: uv build --wheel
+      - name: Verify bundled MCP docs index
+        run: |
+          wheel=$(find dist -maxdepth 1 -name '*.whl' -print -quit)
+          test -n "$wheel"
+          uv run --no-project python scripts/build_mcp_docs_index.py --check-wheel "$wheel"
       - name: Test clean base and MCP wheel installations
         run: >-
           KITARU_TEST_WHEEL=dist uv run
