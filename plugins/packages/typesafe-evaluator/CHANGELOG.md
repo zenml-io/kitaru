@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Support TypeSafe SDK 0.7.5. A Box answer to a yes/no, choice, or score question is reported as a type mismatch.
+- Support TypeSafe SDK 0.7.6. A Box answer to a yes/no, choice, or score question is reported as a type mismatch.
 
 ## 0.1.1 - 2026-10-08
 
