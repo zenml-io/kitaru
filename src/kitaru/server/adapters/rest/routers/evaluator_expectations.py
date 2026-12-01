@@ -21,10 +21,12 @@ from fastapi import APIRouter, Depends, Path, Query, status
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
+    EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
     EvaluatorExpectationResponse,
     EvaluatorExpectationUpdateRequest,
+    ExpectationSplit,
 )
 from kitaru.api_models.v1.job import JobResponse
 from kitaru.server.adapters.rest.dependencies import (
@@ -122,6 +124,36 @@ async def list_evaluator_expectations(
     )
 
 
+@router.post("/{evaluator_id}/expectations/confirm", responses=error_responses(404))
+@idempotent
+async def confirm_evaluator_expectations(
+    evaluator_id: uuid.UUID,
+    body: EvaluatorExpectationConfirmRequest,
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> list[EvaluatorExpectationResponse]:
+    """Confirm expectations of an evaluator.
+
+    Clients observe HTTP 200 on success and 404 when the evaluator has no
+    expectation with one of the ids, in which case none is confirmed.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        body: Evaluator expectation confirm request.
+        service: Evaluator expectation service.
+        actor: Caller context.
+
+    Returns:
+        Confirmed evaluator expectations in request order.
+    """
+    expectations = await service.confirm_expectations(
+        evaluator_id, body.expectation_ids, actor=actor
+    )
+    return [evaluator_expectation_to_response(item) for item in expectations]
+
+
 @router.patch(
     "/{evaluator_id}/expectations/{expectation_id}", responses=error_responses(404)
 )
@@ -202,8 +234,9 @@ async def calibrate_evaluator_version(
 ) -> list[JobResponse]:
     """Score the expected sessions an evaluator version has not scored.
 
-    Sessions holding an expectation of the evaluator and no evaluation of
-    the version are scored, as one job per agent. Clients observe HTTP 201
+    Sessions holding a confirmed expectation of the evaluator in the
+    request's set and no evaluation of the version are scored, as one job
+    per agent. Clients observe HTTP 201
     on success, with no jobs when every expected session is scored, 404
     when the evaluator, the version, or the connection does not exist, and
     422 when an agent's sessions exceed the pair cap.
@@ -214,14 +247,16 @@ async def calibrate_evaluator_version(
         service: Evaluator expectation service.
         job_service: Job service.
         actor: Caller context.
-        body: Evaluator calibration create request, None runs without params
-            on the provider's default connection.
+        body: Evaluator calibration create request, None scores the
+            validation set without params on the provider's default
+            connection.
 
     Returns:
         Created jobs, one per agent.
     """
+    split = body.split if body is not None else ExpectationSplit.VALIDATION
     evaluator, sessions = await service.list_unscored_sessions(
-        evaluator_id, version, actor=actor
+        evaluator_id, version, split, actor=actor
     )
     jobs = [
         await job_service.create_evaluations(

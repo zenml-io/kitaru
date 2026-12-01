@@ -17,6 +17,11 @@ import uuid
 from collections.abc import Mapping
 from typing import ClassVar
 
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSource,
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.base import FrozenModel
 from kitaru.server.base import ListFilter
 from kitaru.server.filtering import EQUALITY_OPS, STRING_OPS, FilterField
@@ -31,6 +36,9 @@ class EvaluatorExpectationFilter(ListFilter):
         "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "session_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "name": FilterField(value_type=str, ops=STRING_OPS),
+        "status": FilterField(value_type=ExpectationStatus, ops=EQUALITY_OPS),
+        "source": FilterField(value_type=ExpectationSource, ops=EQUALITY_OPS),
+        "split": FilterField(value_type=ExpectationSplit, ops=EQUALITY_OPS),
     }
 
 
@@ -44,6 +52,9 @@ class EvaluatorExpectationCreate(FrozenModel):
     passed: bool | None = None
     tolerance: float | None = None
     note: str | None = None
+    status: ExpectationStatus = ExpectationStatus.CONFIRMED
+    source: ExpectationSource = ExpectationSource.HUMAN
+    split: ExpectationSplit | None = None
 
 
 class EvaluatorExpectationUpdate(FrozenModel):
@@ -54,3 +65,5 @@ class EvaluatorExpectationUpdate(FrozenModel):
     passed: bool | None = None
     tolerance: float | None = None
     note: str | None = None
+    status: ExpectationStatus | None = None
+    split: ExpectationSplit | None = None

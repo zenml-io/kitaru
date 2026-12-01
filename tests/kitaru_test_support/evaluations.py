@@ -18,6 +18,10 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.api_models.v1.experiment_run import ExperimentRunStatus
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
@@ -756,25 +760,32 @@ class FakeEvaluatorExpectationRepository:
         )
 
     async def list_unscored_sessions(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[tuple[uuid.UUID, uuid.UUID]]:
         """List the expected sessions an evaluator version has not scored.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            (session_id, agent_id) of every session holding an expectation
-            of the evaluator and no evaluation of the version, in session
-            id order.
+            (session_id, agent_id) of every session holding a confirmed
+            expectation of the evaluator in the set and no evaluation of
+            the version, in session id order.
         """
         assert self._sessions is not None
         scored = {e.session_id for e in self._version_evaluations(evaluator_version_id)}
         session_ids = {
             e.session_id
             for e in self._expectations.values()
-            if e.evaluator_id == evaluator_id and e.session_id not in scored
+            if e.evaluator_id == evaluator_id
+            and e.split is split
+            and e.status is ExpectationStatus.CONFIRMED
+            and e.session_id not in scored
         }
         return [
             (session_id, self._sessions._sessions[session_id].agent_id)
@@ -782,17 +793,22 @@ class FakeEvaluatorExpectationRepository:
         ]
 
     async def list_calibration_pairs(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[CalibrationPair]:
-        """Pair every expectation of an evaluator with a version's evaluation.
+        """Pair an evaluator's expectations in a set with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            Every expectation of the evaluator in id order, each paired with
-            the version's newest evaluation of the same session and name.
+            Every expectation of the evaluator in the set in id order, each
+            paired with the version's newest evaluation of the same session
+            and name.
         """
         newest = {
             (e.session_id, e.name): e
@@ -804,5 +820,5 @@ class FakeEvaluatorExpectationRepository:
                 evaluation=newest.get((expectation.session_id, expectation.name)),
             )
             for expectation in sorted(self._expectations.values(), key=lambda e: e.id)
-            if expectation.evaluator_id == evaluator_id
+            if expectation.evaluator_id == evaluator_id and expectation.split is split
         ]

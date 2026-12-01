@@ -13,9 +13,15 @@
 #  permissions and limitations under the License.
 """Evaluator expectation use cases."""
 
+import random
 import uuid
 
-from kitaru.api_models.v1.evaluator_expectation import ExpectationAgreement
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationAgreement,
+    ExpectationChange,
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.server.application.interfaces.evaluator_expectation_repository import (
     EvaluatorExpectationRepository,
 )
@@ -27,25 +33,56 @@ from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationFilter,
     EvaluatorExpectationUpdate,
 )
+from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.evaluator_expectation import (
+    CalibrationChanges,
     CalibrationPair,
     CalibrationRow,
+    CalibrationVersionSummary,
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    get_expectation_change,
     summarize_calibration,
 )
-from kitaru.server.domain.plugin import Plugin, PluginKind, PluginNotFound
+from kitaru.server.domain.plugin import (
+    Plugin,
+    PluginKind,
+    PluginNotFound,
+    PluginVersion,
+)
+from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
-_AGREEMENT_ORDER: dict[ExpectationAgreement | None, int] = {
-    ExpectationAgreement.MISMATCH: 0,
-    ExpectationAgreement.INCOMPARABLE: 1,
-    None: 2,
-    ExpectationAgreement.MATCH: 3,
+# Share of new expectations assigned to each set when the caller names none.
+DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
+    ExpectationSplit.TRAIN: 20,
+    ExpectationSplit.VALIDATION: 50,
+    ExpectationSplit.TEST: 30,
 }
+
+
+def _get_row_order(row: CalibrationRow) -> int:
+    """Rank a calibration row for display, most urgent first.
+
+    Args:
+        row: Calibration row.
+
+    Returns:
+        Rank, regressions before other mismatches, then incomparable,
+        unscored, and matching rows.
+    """
+    if row.change is ExpectationChange.REGRESSED:
+        return 0
+    if row.agreement is ExpectationAgreement.MISMATCH:
+        return 1
+    if row.agreement is ExpectationAgreement.INCOMPARABLE:
+        return 2
+    if row.agreement is None:
+        return 3
+    return 4
 
 
 class EvaluatorExpectationService:
@@ -116,6 +153,9 @@ class EvaluatorExpectationService:
     ) -> EvaluatorExpectation:
         """Create an expectation of an evaluator for a session.
 
+        A command naming no set gets one at random, weighted by
+        DEFAULT_SPLIT_WEIGHTS.
+
         Args:
             evaluator_id: Id of the evaluator.
             command: Session, name, and expected result.
@@ -141,6 +181,12 @@ class EvaluatorExpectationService:
             raise ValidationError(
                 f"Evaluator '{evaluator.name}' is scoped to a different agent"
             )
+        split = command.split
+        if split is None:
+            split = random.choices(
+                list(DEFAULT_SPLIT_WEIGHTS),
+                weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
+            )[0]
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,
             evaluator_id=evaluator_id,
@@ -151,6 +197,9 @@ class EvaluatorExpectationService:
             passed=command.passed,
             tolerance=command.tolerance,
             note=command.note,
+            status=command.status,
+            source=command.source,
+            split=split,
         )
         return await self._repository.create(expectation)
 
@@ -182,6 +231,9 @@ class EvaluatorExpectationService:
     ) -> EvaluatorExpectation:
         """Partially update an expectation of an evaluator.
 
+        Changing the expected result confirms the expectation unless the
+        command sets a status itself.
+
         Args:
             evaluator_id: Id of the evaluator.
             expectation_id: Id of the evaluator expectation.
@@ -200,17 +252,50 @@ class EvaluatorExpectationService:
         _ = actor
         expectation = await self._get_expectation(evaluator_id, expectation_id)
         fields = command.model_fields_set
-        expectation = expectation.update_expected(
-            score=command.score if "score" in fields else expectation.score,
-            value=command.value if "value" in fields else expectation.value,
-            passed=command.passed if "passed" in fields else expectation.passed,
-            tolerance=command.tolerance
-            if "tolerance" in fields
-            else expectation.tolerance,
-        )
+        if fields & {"score", "value", "passed", "tolerance"}:
+            expectation = expectation.update_expected(
+                score=command.score if "score" in fields else expectation.score,
+                value=command.value if "value" in fields else expectation.value,
+                passed=command.passed if "passed" in fields else expectation.passed,
+                tolerance=command.tolerance
+                if "tolerance" in fields
+                else expectation.tolerance,
+            )
         if "note" in fields:
             expectation.update_note(command.note)
+        if command.status is not None:
+            expectation.update_status(command.status)
+        if command.split is not None:
+            expectation.update_split(command.split)
         return await self._repository.update(expectation)
+
+    async def confirm_expectations(
+        self,
+        evaluator_id: uuid.UUID,
+        expectation_ids: list[uuid.UUID],
+        actor: AuthContext,
+    ) -> list[EvaluatorExpectation]:
+        """Confirm expectations of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            expectation_ids: Ids of the evaluator expectations.
+            actor: Caller context.
+
+        Raises:
+            EvaluatorExpectationNotFound: The evaluator has no expectation
+                with one of the ids.
+
+        Returns:
+            Confirmed evaluator expectations in request order.
+        """
+        _ = actor
+        confirmed = []
+        for expectation_id in expectation_ids:
+            expectation = await self._get_expectation(evaluator_id, expectation_id)
+            expectation.update_status(ExpectationStatus.CONFIRMED)
+            confirmed.append(await self._repository.update(expectation))
+        return confirmed
 
     async def delete_expectation(
         self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID, actor: AuthContext
@@ -231,13 +316,18 @@ class EvaluatorExpectationService:
         await self._repository.delete(expectation_id)
 
     async def list_unscored_sessions(
-        self, evaluator_id: uuid.UUID, version: int, actor: AuthContext
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        split: ExpectationSplit,
+        actor: AuthContext,
     ) -> tuple[Plugin, dict[uuid.UUID, list[uuid.UUID]]]:
         """List the expected sessions an evaluator version has not scored.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
+            split: Set the expectations belong to.
             actor: Caller context.
 
         Raises:
@@ -246,64 +336,59 @@ class EvaluatorExpectationService:
                 number.
 
         Returns:
-            Evaluator, and the ids of the sessions holding an expectation
-            of it and no evaluation of the version, grouped by agent id.
+            Evaluator, and the ids of the sessions holding a confirmed
+            expectation of it in the set and no evaluation of the version,
+            grouped by agent id.
         """
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
         grouped: dict[uuid.UUID, list[uuid.UUID]] = {}
         for session_id, agent_id in await self._repository.list_unscored_sessions(
-            evaluator_id, evaluator_version.id
+            evaluator_id, evaluator_version.id, split
         ):
             grouped.setdefault(agent_id, []).append(session_id)
         return evaluator, grouped
 
-    async def _list_named_pairs(
-        self, evaluator_id: uuid.UUID, version: int, name: str | None
-    ) -> tuple[list[str], list[CalibrationPair]]:
-        """Pair an evaluator's expectations with a version's evaluations.
+    async def _list_versions(self, evaluator_id: uuid.UUID) -> list[PluginVersion]:
+        """List every version of an evaluator.
 
         Args:
             evaluator_id: Id of the evaluator.
-            version: Version number.
-            name: Evaluation name to keep, None keeps every name.
-
-        Raises:
-            PluginVersionNotFound: The evaluator has no version with this
-                number.
 
         Returns:
-            Every evaluation name the evaluator has an expectation for, and
-            the pairs of the kept names.
+            Versions in ascending version order.
         """
-        evaluator_version = await self._plugins.get_version(evaluator_id, version)
-        pairs = await self._repository.list_calibration_pairs(
-            evaluator_id, evaluator_version.id
+        versions = await paginate_all(
+            lambda cursor: self._plugins.query_versions(
+                PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
+            )
         )
-        names = sorted({pair.expectation.name for pair in pairs})
-        if name is not None:
-            pairs = [pair for pair in pairs if pair.expectation.name == name]
-        return names, pairs
+        return sorted(versions, key=lambda item: item.version)
 
     async def get_calibration(
         self,
         evaluator_id: uuid.UUID,
         version: int,
         name: str | None,
+        split: ExpectationSplit,
         compared_version: int | None,
         actor: AuthContext,
     ) -> EvaluatorCalibration:
         """Compare an evaluator version's evaluations with its expectations.
 
-        Rows are ordered mismatches first, then incomparable, unscored, and
-        matching ones, and capped at MAX_CALIBRATION_ROWS. The summaries
-        cover every expectation, including rows beyond the cap.
+        Only confirmed expectations are compared. Rows are ordered
+        regressions first, then other mismatches, incomparable, unscored,
+        and matching ones, and capped at MAX_CALIBRATION_ROWS. The
+        summaries cover every confirmed expectation, including rows beyond
+        the cap. Without a compared version, the newest earlier version
+        that scored an expectation is compared.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
             name: Evaluation name to calibrate, None covers every name.
+            split: Set to calibrate.
             compared_version: Second version number to compare alongside.
             actor: Caller context.
 
@@ -317,18 +402,57 @@ class EvaluatorExpectationService:
         """
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
-        names, pairs = await self._list_named_pairs(evaluator_id, version, name)
-        compared: dict[uuid.UUID, CalibrationPair] = {}
-        compared_summary = None
+        await self._plugins.get_version(evaluator_id, version)
         if compared_version is not None:
-            _, compared_pairs = await self._list_named_pairs(
-                evaluator_id, compared_version, name
+            await self._plugins.get_version(evaluator_id, compared_version)
+        names: set[str] = set()
+        proposed = 0
+        confirmed: dict[int, list[CalibrationPair]] = {}
+        for item in await self._list_versions(evaluator_id):
+            pairs = await self._repository.list_calibration_pairs(
+                evaluator_id, item.id, split
             )
-            compared = {pair.expectation.id: pair for pair in compared_pairs}
-            compared_summary = summarize_calibration(compared_pairs)
+            names = {pair.expectation.name for pair in pairs}
+            if name is not None:
+                pairs = [pair for pair in pairs if pair.expectation.name == name]
+            confirmed[item.version] = [
+                pair
+                for pair in pairs
+                if pair.expectation.status is ExpectationStatus.CONFIRMED
+            ]
+            proposed = len(pairs) - len(confirmed[item.version])
+        summaries = {
+            number: summarize_calibration(pairs, proposed)
+            for number, pairs in confirmed.items()
+        }
+        if compared_version is None:
+            compared_version = max(
+                (
+                    number
+                    for number, summary in summaries.items()
+                    if number < version and summary.scored > 0
+                ),
+                default=None,
+            )
+        compared = (
+            {pair.expectation.id: pair for pair in confirmed[compared_version]}
+            if compared_version is not None
+            else {}
+        )
         rows = []
-        for pair in pairs:
+        changes = CalibrationChanges() if compared_version is not None else None
+        for pair in confirmed[version]:
             compared_pair = compared.get(pair.expectation.id)
+            compared_agreement = (
+                compared_pair.agreement if compared_pair is not None else None
+            )
+            change = (
+                get_expectation_change(pair.agreement, compared_agreement)
+                if changes is not None
+                else None
+            )
+            if changes is not None and change is not None:
+                changes.record(change)
             rows.append(
                 CalibrationRow(
                     expectation=pair.expectation,
@@ -337,19 +461,26 @@ class EvaluatorExpectationService:
                     compared_evaluation=compared_pair.evaluation
                     if compared_pair is not None
                     else None,
-                    compared_agreement=compared_pair.agreement
-                    if compared_pair is not None
-                    else None,
+                    compared_agreement=compared_agreement,
+                    change=change,
                 )
             )
-        rows.sort(key=lambda row: _AGREEMENT_ORDER[row.agreement])
+        rows.sort(key=_get_row_order)
         return EvaluatorCalibration(
             evaluator_name=evaluator.name,
             version=version,
             compared_version=compared_version,
-            names=names,
-            summary=summarize_calibration(pairs),
-            compared_summary=compared_summary,
+            split=split,
+            names=sorted(names),
+            summary=summaries[version],
+            compared_summary=summaries[compared_version]
+            if compared_version is not None
+            else None,
+            changes=changes,
+            versions=[
+                CalibrationVersionSummary(version=number, summary=summary)
+                for number, summary in sorted(summaries.items())
+            ],
             rows=rows[:MAX_CALIBRATION_ROWS],
             truncated=len(rows) > MAX_CALIBRATION_ROWS,
         )

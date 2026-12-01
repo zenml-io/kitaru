@@ -188,11 +188,19 @@ async def test_calibrate_creates_one_job_per_agent(
         session_id = await _create_session(client, agent_name)
         response = await client.post(
             f"/api/v1/evaluators/{evaluator_id}/expectations",
-            json={"session_id": session_id, "name": "accuracy", "passed": True},
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "passed": True,
+                "split": "test",
+            },
         )
         assert response.status_code == 201
 
     response = await client.post(path, json={"params": {}})
+    assert response.status_code == 201
+    assert response.json() == []
+    response = await client.post(path, json={"split": "test"})
     assert response.status_code == 201
     jobs = response.json()
     assert len(jobs) == 2
@@ -209,38 +217,97 @@ async def test_calibration_lists_unscored_expectations(
 ) -> None:
     """Return every expectation without an evaluation before a run."""
     session_id = await _create_session(client, "assistant")
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
     created = (
         await client.post(
-            f"/api/v1/evaluators/{evaluator_id}/expectations",
-            json={"session_id": session_id, "name": "accuracy", "passed": True},
+            base,
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "passed": True,
+                "split": "validation",
+            },
         )
     ).json()
+    await client.post(
+        base,
+        json={
+            "session_id": await _create_session(client, "support"),
+            "name": "accuracy",
+            "passed": True,
+            "status": "proposed",
+            "split": "validation",
+        },
+    )
     path = f"/api/v1/ui/evaluators/{evaluator_id}/calibration"
     response = await client.get(path, params={"version": 1, "name": "accuracy"})
     assert response.status_code == 200
-    assert response.json() == {
-        "names": ["accuracy"],
-        "summary": {
-            "labeled": 1,
-            "scored": 0,
-            "compared": 0,
-            "matches": 0,
-            "false_pass": 0,
-            "false_fail": 0,
-        },
-        "compared_summary": None,
-        "rows": [
-            {
-                "expectation": created,
-                "evaluation": None,
-                "agreement": None,
-                "compared_evaluation": None,
-                "compared_agreement": None,
-            }
-        ],
-        "truncated": False,
-    }
+    body = response.json()
+    assert body["version"] == 1
+    assert body["compared_version"] is None
+    assert body["split"] == "validation"
+    assert body["names"] == ["accuracy"]
+    assert body["summary"]["labeled"] == 1
+    assert body["summary"]["proposed"] == 1
+    assert body["summary"]["scored"] == 0
+    assert body["summary"]["agreement"] is None
+    assert body["changes"] is None
+    assert [item["version"] for item in body["versions"]] == [1]
+    assert body["rows"] == [
+        {
+            "expectation": created,
+            "evaluation": None,
+            "agreement": None,
+            "compared_evaluation": None,
+            "compared_agreement": None,
+            "change": None,
+        }
+    ]
+    assert body["truncated"] is False
+
+    response = await client.get(path, params={"version": 1, "split": "test"})
+    assert response.json()["summary"]["labeled"] == 0
     response = await client.get(path, params={"version": 1, "compare_to": 9})
     assert response.status_code == 404
     response = await client.get(path)
     assert response.status_code == 422
+
+
+async def test_confirm_proposed_expectations(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Confirm several proposed expectations in one request."""
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    ids = []
+    for agent_name in ("assistant", "support"):
+        session_id = await _create_session(client, agent_name)
+        response = await client.post(
+            base,
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "passed": True,
+                "status": "proposed",
+                "source": "agent",
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["status"] == "proposed"
+        assert response.json()["split"] in ("train", "validation", "test")
+        ids.append(response.json()["id"])
+
+    filter_expression = {"field": "status", "op": "eq", "value": "proposed"}
+    response = await client.get(base, params={"filter": json.dumps(filter_expression)})
+    assert len(response.json()["items"]) == 2
+
+    response = await client.post(
+        f"{base}/confirm", json={"expectation_ids": [ids[0], str(uuid.uuid4())]}
+    )
+    assert response.status_code == 404
+    response = await client.get(base, params={"filter": json.dumps(filter_expression)})
+    assert len(response.json()["items"]) == 2
+
+    response = await client.post(f"{base}/confirm", json={"expectation_ids": ids})
+    assert response.status_code == 200
+    assert [item["status"] for item in response.json()] == ["confirmed", "confirmed"]
+    assert [item["source"] for item in response.json()] == ["agent", "agent"]

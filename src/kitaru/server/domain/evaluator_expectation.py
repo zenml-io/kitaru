@@ -15,12 +15,19 @@
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Self
 
 from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import FiniteFloat
-from kitaru.api_models.v1.evaluator_expectation import ExpectationAgreement
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationAgreement,
+    ExpectationChange,
+    ExpectationSource,
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.server.domain.base import (
     ConflictError,
     DomainModel,
@@ -63,6 +70,14 @@ class InvalidEvaluatorExpectation(ValidationError):
     """Raised when an evaluator expectation's expected result is incomplete."""
 
 
+class _Channel(StrEnum):
+    """Channel an expectation and an evaluation are compared on."""
+
+    VERDICT = "verdict"
+    LABEL = "label"
+    SCORE = "score"
+
+
 def _get_verdict(evaluation: Evaluation) -> bool | None:
     """Get the pass or fail verdict an evaluation carries.
 
@@ -92,6 +107,9 @@ class EvaluatorExpectation(DomainModel):
     passed: bool | None = None
     tolerance: float | None = Field(default=None, ge=0)
     note: str | None = None
+    status: ExpectationStatus = ExpectationStatus.CONFIRMED
+    source: ExpectationSource = ExpectationSource.HUMAN
+    split: ExpectationSplit = ExpectationSplit.VALIDATION
     created: datetime | None = None
     updated: datetime | None = None
 
@@ -121,7 +139,7 @@ class EvaluatorExpectation(DomainModel):
         passed: bool | None,
         tolerance: float | None,
     ) -> Self:
-        """Build a copy carrying a new expected result.
+        """Build a confirmed copy carrying a new expected result.
 
         Args:
             score: New expected score.
@@ -145,6 +163,7 @@ class EvaluatorExpectation(DomainModel):
                 "value": value,
                 "passed": passed,
                 "tolerance": tolerance,
+                "status": ExpectationStatus.CONFIRMED,
             }
         )
 
@@ -155,6 +174,44 @@ class EvaluatorExpectation(DomainModel):
             note: New note.
         """
         self.note = note
+
+    def update_status(self, status: ExpectationStatus) -> None:
+        """Set a new status.
+
+        Args:
+            status: New status.
+        """
+        self.status = status
+
+    def update_split(self, split: ExpectationSplit) -> None:
+        """Move the expectation to another set.
+
+        Args:
+            split: New set.
+        """
+        self.split = split
+
+    def get_channel(self, evaluation: Evaluation) -> _Channel | None:
+        """Find the channel an evaluation is compared with this expectation on.
+
+        Args:
+            evaluation: Evaluation to compare.
+
+        Returns:
+            First channel both sides fill, in the order verdict, label,
+            score, None when they share none.
+        """
+        if self.passed is not None and _get_verdict(evaluation) is not None:
+            return _Channel.VERDICT
+        if self.value is not None and evaluation.value is not None:
+            return _Channel.LABEL
+        if (
+            self.score is not None
+            and evaluation.score is not None
+            and not isinstance(evaluation.score, bool)
+        ):
+            return _Channel.SCORE
+        return None
 
     def get_agreement(self, evaluation: Evaluation) -> ExpectationAgreement:
         """Compare an evaluation against this expectation.
@@ -169,31 +226,46 @@ class EvaluatorExpectation(DomainModel):
             Agreement on the first shared channel, incomparable when none
             is shared.
         """
-        verdict = _get_verdict(evaluation)
-        if self.passed is not None and verdict is not None:
-            agrees = self.passed == verdict
-        elif self.value is not None and evaluation.value is not None:
-            agrees = self.value == evaluation.value
-        elif (
-            self.score is not None
-            and evaluation.score is not None
-            and not isinstance(evaluation.score, bool)
-        ):
-            agrees = abs(self.score - evaluation.score) <= (self.tolerance or 0.0)
-        else:
+        channel = self.get_channel(evaluation)
+        if channel is None:
             return ExpectationAgreement.INCOMPARABLE
+        if channel is _Channel.VERDICT:
+            agrees = self.passed == _get_verdict(evaluation)
+        elif channel is _Channel.LABEL:
+            agrees = self.value == evaluation.value
+        else:
+            assert self.score is not None
+            assert evaluation.score is not None
+            agrees = abs(self.score - evaluation.score) <= (self.tolerance or 0.0)
         return ExpectationAgreement.MATCH if agrees else ExpectationAgreement.MISMATCH
+
+
+class CalibrationLabelCount(DomainModel):
+    """Count of expectations sharing an expected and a returned label."""
+
+    expected: str
+    returned: str
+    count: int
 
 
 class CalibrationSummary(DomainModel):
     """Calibration summary."""
 
     labeled: int = 0
+    proposed: int = 0
     scored: int = 0
     compared: int = 0
+    incomparable: int = 0
     matches: int = 0
+    agreement: float | None = None
+    true_pass: int = 0
     false_pass: int = 0
+    true_fail: int = 0
     false_fail: int = 0
+    pass_recall: float | None = None
+    failure_recall: float | None = None
+    score_mean_absolute_difference: float | None = None
+    label_counts: list[CalibrationLabelCount] = Field(default_factory=list)
 
 
 class CalibrationPair(DomainModel):
@@ -214,33 +286,138 @@ class CalibrationPair(DomainModel):
         return self.expectation.get_agreement(self.evaluation)
 
 
-def summarize_calibration(pairs: list[CalibrationPair]) -> CalibrationSummary:
-    """Summarize how evaluations agree with their expectations.
+def _ratio(numerator: int, denominator: int) -> float | None:
+    """Divide two counts.
 
     Args:
-        pairs: Expectations paired with their evaluations.
+        numerator: Count on top.
+        denominator: Count below.
+
+    Returns:
+        Ratio, None when the denominator is zero.
+    """
+    return numerator / denominator if denominator else None
+
+
+def summarize_calibration(
+    pairs: list[CalibrationPair], proposed: int = 0
+) -> CalibrationSummary:
+    """Summarize how evaluations agree with their confirmed expectations.
+
+    Args:
+        pairs: Confirmed expectations paired with their evaluations.
+        proposed: Number of expectations awaiting confirmation.
 
     Returns:
         Calibration summary.
     """
-    summary = CalibrationSummary(labeled=len(pairs))
+    summary = CalibrationSummary(labeled=len(pairs), proposed=proposed)
+    differences: list[float] = []
+    labels: dict[tuple[str, str], int] = {}
     for pair in pairs:
-        agreement = pair.agreement
-        if pair.evaluation is None or agreement is None:
+        expectation, evaluation = pair.expectation, pair.evaluation
+        if evaluation is None:
             continue
         summary.scored += 1
-        if agreement is ExpectationAgreement.INCOMPARABLE:
+        channel = expectation.get_channel(evaluation)
+        if channel is None:
+            summary.incomparable += 1
             continue
         summary.compared += 1
-        if agreement is ExpectationAgreement.MATCH:
+        if expectation.get_agreement(evaluation) is ExpectationAgreement.MATCH:
             summary.matches += 1
-            continue
-        verdict = _get_verdict(pair.evaluation)
-        if pair.expectation.passed is False and verdict is True:
-            summary.false_pass += 1
-        elif pair.expectation.passed is True and verdict is False:
-            summary.false_fail += 1
+        if channel is _Channel.VERDICT:
+            verdict = _get_verdict(evaluation)
+            if expectation.passed and verdict:
+                summary.true_pass += 1
+            elif expectation.passed:
+                summary.false_fail += 1
+            elif verdict:
+                summary.false_pass += 1
+            else:
+                summary.true_fail += 1
+        elif channel is _Channel.LABEL:
+            assert expectation.value is not None
+            assert evaluation.value is not None
+            key = (expectation.value, evaluation.value)
+            labels[key] = labels.get(key, 0) + 1
+        else:
+            assert expectation.score is not None
+            assert evaluation.score is not None
+            differences.append(abs(expectation.score - evaluation.score))
+    summary.agreement = _ratio(summary.matches, summary.compared)
+    summary.pass_recall = _ratio(
+        summary.true_pass, summary.true_pass + summary.false_fail
+    )
+    summary.failure_recall = _ratio(
+        summary.true_fail, summary.true_fail + summary.false_pass
+    )
+    if differences:
+        summary.score_mean_absolute_difference = sum(differences) / len(differences)
+    summary.label_counts = [
+        CalibrationLabelCount(expected=expected, returned=returned, count=count)
+        for (expected, returned), count in sorted(labels.items())
+    ]
     return summary
+
+
+def get_expectation_change(
+    agreement: ExpectationAgreement | None,
+    compared_agreement: ExpectationAgreement | None,
+) -> ExpectationChange | None:
+    """Classify how an expectation's agreement changed between two versions.
+
+    Args:
+        agreement: Agreement of the calibrated version.
+        compared_agreement: Agreement of the version compared against.
+
+    Returns:
+        Change, None when the calibrated version has no evaluation or
+        either side is incomparable.
+    """
+    incomparable = ExpectationAgreement.INCOMPARABLE
+    if agreement is None or agreement is incomparable:
+        return None
+    if compared_agreement is None:
+        return ExpectationChange.NEWLY_SCORED
+    if compared_agreement is incomparable:
+        return None
+    matches = agreement is ExpectationAgreement.MATCH
+    matched = compared_agreement is ExpectationAgreement.MATCH
+    if matches and matched:
+        return ExpectationChange.STILL_RIGHT
+    if matches:
+        return ExpectationChange.FIXED
+    if matched:
+        return ExpectationChange.REGRESSED
+    return ExpectationChange.STILL_WRONG
+
+
+class CalibrationChanges(DomainModel):
+    """Counts of expectation changes between two evaluator versions."""
+
+    fixed: int = 0
+    regressed: int = 0
+    still_wrong: int = 0
+    still_right: int = 0
+    newly_scored: int = 0
+
+    def record(self, change: ExpectationChange) -> None:
+        """Count one expectation change.
+
+        Args:
+            change: Change to count.
+        """
+        if change is ExpectationChange.FIXED:
+            self.fixed += 1
+        elif change is ExpectationChange.REGRESSED:
+            self.regressed += 1
+        elif change is ExpectationChange.STILL_WRONG:
+            self.still_wrong += 1
+        elif change is ExpectationChange.STILL_RIGHT:
+            self.still_right += 1
+        else:
+            self.newly_scored += 1
 
 
 class CalibrationRow(DomainModel):
@@ -251,6 +428,14 @@ class CalibrationRow(DomainModel):
     agreement: ExpectationAgreement | None = None
     compared_evaluation: Evaluation | None = None
     compared_agreement: ExpectationAgreement | None = None
+    change: ExpectationChange | None = None
+
+
+class CalibrationVersionSummary(DomainModel):
+    """Calibration summary of one evaluator version."""
+
+    version: int
+    summary: CalibrationSummary
 
 
 class EvaluatorCalibration(DomainModel):
@@ -259,8 +444,11 @@ class EvaluatorCalibration(DomainModel):
     evaluator_name: str
     version: int
     compared_version: int | None = None
+    split: ExpectationSplit
     names: list[str]
     summary: CalibrationSummary
     compared_summary: CalibrationSummary | None = None
+    changes: CalibrationChanges | None = None
+    versions: list[CalibrationVersionSummary]
     rows: list[CalibrationRow]
     truncated: bool = False

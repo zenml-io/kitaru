@@ -20,8 +20,10 @@ import pytest
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationUpdateRequest,
+    ExpectationStatus,
 )
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.client.api_client import KitaruAPIClient
@@ -90,7 +92,11 @@ async def test_expectation_lifecycle(setup: Setup) -> None:
     created = await client.evaluators.create_expectation(
         evaluator_id,
         EvaluatorExpectationCreateRequest(
-            session_id=session_id, name="accuracy", score=0.8, tolerance=0.1
+            session_id=session_id,
+            name="accuracy",
+            score=0.8,
+            tolerance=0.1,
+            status=ExpectationStatus.PROPOSED,
         ),
     )
     assert created.evaluator_id == evaluator_id
@@ -101,6 +107,11 @@ async def test_expectation_lifecycle(setup: Setup) -> None:
     assert [
         item.id async for item in client.evaluators.iter_expectations(evaluator_id)
     ] == [created.id]
+
+    confirmed = await client.evaluators.confirm_expectations(
+        evaluator_id, EvaluatorExpectationConfirmRequest(expectation_ids=[created.id])
+    )
+    assert [item.status for item in confirmed] == [ExpectationStatus.CONFIRMED]
 
     updated = await client.evaluators.update_expectation(
         evaluator_id, created.id, EvaluatorExpectationUpdateRequest(passed=True)

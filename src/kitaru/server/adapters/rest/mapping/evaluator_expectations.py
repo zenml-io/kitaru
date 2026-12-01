@@ -23,9 +23,12 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
 )
 from kitaru.api_models.v1.ui import (
+    EvaluatorCalibrationChanges,
+    EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationResponse,
     EvaluatorCalibrationRow,
     EvaluatorCalibrationSummary,
+    EvaluatorCalibrationVersionSummary,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
@@ -65,6 +68,9 @@ def evaluator_expectation_create_to_command(
         passed=body.passed,
         tolerance=body.tolerance,
         note=body.note,
+        status=body.status,
+        source=body.source,
+        split=body.split,
     )
 
 
@@ -131,6 +137,9 @@ def evaluator_expectation_to_response(
         passed=expectation.passed,
         tolerance=expectation.tolerance,
         note=expectation.note,
+        status=expectation.status,
+        source=expectation.source,
+        split=expectation.split,
         created=expectation.created,
         updated=expectation.updated,
     )
@@ -180,11 +189,25 @@ def _calibration_summary_to_response(
     """
     return EvaluatorCalibrationSummary(
         labeled=summary.labeled,
+        proposed=summary.proposed,
         scored=summary.scored,
         compared=summary.compared,
+        incomparable=summary.incomparable,
         matches=summary.matches,
+        agreement=summary.agreement,
+        true_pass=summary.true_pass,
         false_pass=summary.false_pass,
+        true_fail=summary.true_fail,
         false_fail=summary.false_fail,
+        pass_recall=summary.pass_recall,
+        failure_recall=summary.failure_recall,
+        score_mean_absolute_difference=summary.score_mean_absolute_difference,
+        label_counts=[
+            EvaluatorCalibrationLabelCount(
+                expected=item.expected, returned=item.returned, count=item.count
+            )
+            for item in summary.label_counts
+        ],
     )
 
 
@@ -199,12 +222,32 @@ def evaluator_calibration_to_response(
     Returns:
         Evaluator calibration response.
     """
+    changes = calibration.changes
     return EvaluatorCalibrationResponse(
+        version=calibration.version,
+        compared_version=calibration.compared_version,
+        split=calibration.split,
         names=calibration.names,
         summary=_calibration_summary_to_response(calibration.summary),
         compared_summary=_calibration_summary_to_response(calibration.compared_summary)
         if calibration.compared_summary is not None
         else None,
+        changes=EvaluatorCalibrationChanges(
+            fixed=changes.fixed,
+            regressed=changes.regressed,
+            still_wrong=changes.still_wrong,
+            still_right=changes.still_right,
+            newly_scored=changes.newly_scored,
+        )
+        if changes is not None
+        else None,
+        versions=[
+            EvaluatorCalibrationVersionSummary(
+                version=item.version,
+                summary=_calibration_summary_to_response(item.summary),
+            )
+            for item in calibration.versions
+        ],
         rows=[
             EvaluatorCalibrationRow(
                 expectation=evaluator_expectation_to_response(row.expectation),
@@ -226,6 +269,7 @@ def evaluator_calibration_to_response(
                 if row.compared_evaluation is not None
                 else None,
                 compared_agreement=row.compared_agreement,
+                change=row.change,
             )
             for row in calibration.rows
         ],

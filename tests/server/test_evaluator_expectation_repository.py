@@ -21,6 +21,10 @@ import pytest
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -239,7 +243,11 @@ async def test_update_and_delete(setup: Setup) -> None:
     stored = await setup.repository.create(_expectation(setup, session_id))
     changed = stored.update_expected(score=0.5, value=None, passed=None, tolerance=0.2)
     changed.update_note("revised")
+    changed.update_status(ExpectationStatus.PROPOSED)
+    changed.update_split(ExpectationSplit.TEST)
     updated = await setup.repository.update(changed)
+    assert updated.status is ExpectationStatus.PROPOSED
+    assert updated.split is ExpectationSplit.TEST
     assert updated.score == 0.5
     assert updated.passed is None
     assert updated.tolerance == 0.2
@@ -288,14 +296,27 @@ async def test_list_unscored_sessions(setup: Setup) -> None:
     await setup.repository.create(_expectation(setup, second))
     version = await setup.plugins.create_version(setup.evaluator_id, SOURCE, None)
     other_version = await setup.plugins.create_version(setup.evaluator_id, SOURCE, None)
+    third = await _create_session(setup, 3)
+    fourth = await _create_session(setup, 4)
+    await setup.repository.create(
+        _expectation(setup, third).model_copy(update={"split": ExpectationSplit.TEST})
+    )
+    await setup.repository.create(
+        _expectation(setup, fourth).model_copy(
+            update={"status": ExpectationStatus.PROPOSED}
+        )
+    )
     unscored = await setup.repository.list_unscored_sessions(
-        setup.evaluator_id, version.id
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
     )
     assert unscored == sorted([(first, setup.agent_id), (second, setup.agent_id)])
+    assert await setup.repository.list_unscored_sessions(
+        setup.evaluator_id, version.id, ExpectationSplit.TEST
+    ) == [(third, setup.agent_id)]
     await _score(setup, version.id, first, True, name="other")
     await _score(setup, other_version.id, second, True)
     unscored = await setup.repository.list_unscored_sessions(
-        setup.evaluator_id, version.id
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
     )
     assert unscored == [(second, setup.agent_id)]
 
@@ -312,8 +333,12 @@ async def test_list_calibration_pairs(setup: Setup) -> None:
     newest = await _score(setup, version.id, first, True)
     await _score(setup, version.id, first, False, name="tone")
     await _score(setup, other_version.id, second, True)
+    third = await _create_session(setup, 3)
+    await setup.repository.create(
+        _expectation(setup, third).model_copy(update={"split": ExpectationSplit.TEST})
+    )
     pairs = await setup.repository.list_calibration_pairs(
-        setup.evaluator_id, version.id
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
     )
     assert [pair.expectation.id for pair in pairs] == [scored.id, unscored.id]
     assert pairs[0].evaluation is not None

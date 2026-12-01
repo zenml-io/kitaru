@@ -22,6 +22,8 @@ from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationResponse,
     ExpectationAgreement,
+    ExpectationChange,
+    ExpectationSplit,
 )
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateResponse as EvaluationAggregateResponse,
@@ -70,19 +72,72 @@ class SampleDataResponse(ResponseModel):
     agent_id: uuid.UUID = Field(description="Agent the sample data was seeded under.")
 
 
+class EvaluatorCalibrationLabelCount(ResponseModel):
+    """Evaluator calibration label count."""
+
+    expected: str = Field(description="Expected label.")
+    returned: str = Field(description="Label the evaluation returned.")
+    count: int = Field(description="Expectations with this pair of labels.")
+
+
 class EvaluatorCalibrationSummary(ResponseModel):
     """Evaluator calibration summary."""
 
-    labeled: int = Field(description="Expectations.")
-    scored: int = Field(description="Expectations the version has an evaluation for.")
+    labeled: int = Field(description="Confirmed expectations.")
+    proposed: int = Field(description="Expectations awaiting confirmation.")
+    scored: int = Field(
+        description="Confirmed expectations the version has an evaluation for."
+    )
     compared: int = Field(
         description="Scored expectations sharing a channel with their evaluation."
+    )
+    incomparable: int = Field(
+        description="Scored expectations sharing no channel with their evaluation."
     )
     matches: int = Field(
         description="Compared expectations the evaluation agrees with."
     )
+    agreement: float | None = Field(
+        default=None, description="Share of compared expectations that match."
+    )
+    true_pass: int = Field(description="Expectations of a pass the evaluation passed.")
     false_pass: int = Field(description="Expectations of a fail the evaluation passed.")
+    true_fail: int = Field(description="Expectations of a fail the evaluation failed.")
     false_fail: int = Field(description="Expectations of a pass the evaluation failed.")
+    pass_recall: float | None = Field(
+        default=None, description="Share of expected passes the evaluation passed."
+    )
+    failure_recall: float | None = Field(
+        default=None, description="Share of expected fails the evaluation failed."
+    )
+    score_mean_absolute_difference: float | None = Field(
+        default=None,
+        description="Mean distance between expected and returned scores.",
+    )
+    label_counts: list[EvaluatorCalibrationLabelCount] = Field(
+        description="Expectations compared on a label, by expected and returned label."
+    )
+
+
+class EvaluatorCalibrationChanges(ResponseModel):
+    """Evaluator calibration changes."""
+
+    fixed: int = Field(description="Mismatches of the compared version that match.")
+    regressed: int = Field(description="Matches of the compared version that mismatch.")
+    still_wrong: int = Field(description="Mismatches of both versions.")
+    still_right: int = Field(description="Matches of both versions.")
+    newly_scored: int = Field(
+        description="Expectations only the calibrated version has an evaluation for."
+    )
+
+
+class EvaluatorCalibrationVersionSummary(ResponseModel):
+    """Evaluator calibration version summary."""
+
+    version: int = Field(description="Version number.")
+    summary: EvaluatorCalibrationSummary = Field(
+        description="Summary over every confirmed expectation of the version."
+    )
 
 
 class EvaluatorCalibrationRow(ResponseModel):
@@ -106,22 +161,36 @@ class EvaluatorCalibrationRow(ResponseModel):
         default=None,
         description="Agreement of the compared evaluation with the expectation.",
     )
+    change: ExpectationChange | None = Field(
+        default=None, description="Change of the agreement since the compared version."
+    )
 
 
 class EvaluatorCalibrationResponse(ResponseModel):
     """Evaluator calibration response."""
 
+    version: int = Field(description="Calibrated version number.")
+    compared_version: int | None = Field(
+        default=None, description="Version number compared against."
+    )
+    split: ExpectationSplit = Field(description="Calibrated set.")
     names: list[str] = Field(
-        description="Every evaluation name the evaluator has an expectation for."
+        description="Every evaluation name the set has an expectation for."
     )
     summary: EvaluatorCalibrationSummary = Field(
-        description="Summary over every expectation of the version."
+        description="Summary over every confirmed expectation of the version."
     )
     compared_summary: EvaluatorCalibrationSummary | None = Field(
         default=None,
-        description="Summary over every expectation of the compared version.",
+        description="Summary over every confirmed expectation of the compared version.",
+    )
+    changes: EvaluatorCalibrationChanges | None = Field(
+        default=None, description="Agreement changes since the compared version."
+    )
+    versions: list[EvaluatorCalibrationVersionSummary] = Field(
+        description="Summary of every version of the evaluator, oldest first."
     )
     rows: list[EvaluatorCalibrationRow] = Field(
-        description="Expectations, mismatches first."
+        description="Confirmed expectations, regressions and mismatches first."
     )
     truncated: bool = Field(description="Whether rows were left out.")

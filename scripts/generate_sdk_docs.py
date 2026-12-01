@@ -291,6 +291,11 @@ PUBLIC_API: dict[str, ModuleSpec] = {
         symbols=frozenset(
             {
                 "ExpectationAgreement",
+                "ExpectationStatus",
+                "ExpectationSource",
+                "ExpectationSplit",
+                "ExpectationChange",
+                "EvaluatorExpectationConfirmRequest",
                 "EvaluatorExpectationCreateRequest",
                 "EvaluatorExpectationUpdateRequest",
                 "EvaluatorExpectationListParams",

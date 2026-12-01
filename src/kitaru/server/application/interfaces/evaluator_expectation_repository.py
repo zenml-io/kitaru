@@ -16,6 +16,7 @@
 import uuid
 from typing import Protocol
 
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationFilter,
 )
@@ -98,32 +99,41 @@ class EvaluatorExpectationRepository(Protocol):
         ...
 
     async def list_unscored_sessions(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[tuple[uuid.UUID, uuid.UUID]]:
         """List the expected sessions an evaluator version has not scored.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            (session_id, agent_id) of every session holding an expectation
-            of the evaluator and no evaluation of the version, in session
-            id order.
+            (session_id, agent_id) of every session holding a confirmed
+            expectation of the evaluator in the set and no evaluation of
+            the version, in session id order.
         """
         ...
 
     async def list_calibration_pairs(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[CalibrationPair]:
-        """Pair every expectation of an evaluator with a version's evaluation.
+        """Pair an evaluator's expectations in a set with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            Every expectation of the evaluator in id order, each paired with
-            the version's newest evaluation of the same session and name.
+            Every expectation of the evaluator in the set in id order, each
+            paired with the version's newest evaluation of the same session
+            and name.
         """
         ...

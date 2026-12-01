@@ -37,6 +37,38 @@ class ExpectationAgreement(StrEnum):
     INCOMPARABLE = "incomparable"
 
 
+class ExpectationStatus(StrEnum):
+    """Whether a person has confirmed an expectation."""
+
+    PROPOSED = "proposed"
+    CONFIRMED = "confirmed"
+
+
+class ExpectationSource(StrEnum):
+    """Who wrote an expectation's expected result first."""
+
+    HUMAN = "human"
+    AGENT = "agent"
+
+
+class ExpectationSplit(StrEnum):
+    """Set an expectation belongs to."""
+
+    TRAIN = "train"
+    VALIDATION = "validation"
+    TEST = "test"
+
+
+class ExpectationChange(StrEnum):
+    """How an expectation's agreement changed between two evaluator versions."""
+
+    FIXED = "fixed"
+    REGRESSED = "regressed"
+    STILL_WRONG = "still_wrong"
+    STILL_RIGHT = "still_right"
+    NEWLY_SCORED = "newly_scored"
+
+
 class EvaluatorExpectationCreateRequest(RequestModel):
     """Evaluator expectation create request."""
 
@@ -49,6 +81,17 @@ class EvaluatorExpectationCreateRequest(RequestModel):
         default=None, ge=0, description="Allowed distance from the expected score."
     )
     note: str | None = Field(default=None, description="Free-form note.")
+    status: ExpectationStatus = Field(
+        default=ExpectationStatus.CONFIRMED,
+        description="Whether a person has confirmed the expected result.",
+    )
+    source: ExpectationSource = Field(
+        default=ExpectationSource.HUMAN,
+        description="Who wrote the expected result.",
+    )
+    split: ExpectationSplit | None = Field(
+        default=None, description="Set, an omitted value is assigned at random."
+    )
 
     @model_validator(mode="after")
     def _check_expected(self) -> Self:
@@ -78,6 +121,22 @@ class EvaluatorExpectationUpdateRequest(RequestModel):
         default=None, ge=0, description="Allowed distance from the expected score."
     )
     note: str | None = Field(default=None, description="Free-form note.")
+    status: ExpectationStatus | None = Field(
+        default=None,
+        description=(
+            "Whether a person has confirmed the expected result, a changed "
+            "expected result is confirmed unless this says otherwise."
+        ),
+    )
+    split: ExpectationSplit | None = Field(default=None, description="Set.")
+
+
+class EvaluatorExpectationConfirmRequest(RequestModel):
+    """Evaluator expectation confirm request."""
+
+    expectation_ids: list[uuid.UUID] = Field(
+        min_length=1, description="Expectations to confirm."
+    )
 
 
 class EvaluatorExpectationListParams(FilterableListParams):
@@ -98,11 +157,21 @@ class EvaluatorExpectationResponse(OwnedResponseModel):
         default=None, description="Allowed distance from the expected score."
     )
     note: str | None = Field(default=None, description="Free-form note.")
+    status: ExpectationStatus = Field(
+        description="Whether a person has confirmed the expected result."
+    )
+    source: ExpectationSource = Field(
+        description="Who wrote the expected result first."
+    )
+    split: ExpectationSplit = Field(description="Set.")
 
 
 class EvaluatorCalibrationCreateRequest(RequestModel):
     """Evaluator calibration create request."""
 
+    split: ExpectationSplit = Field(
+        default=ExpectationSplit.VALIDATION, description="Set to score."
+    )
     params: dict[str, JsonValue] = Field(
         default_factory=dict, description="Parameters passed to the evaluator."
     )

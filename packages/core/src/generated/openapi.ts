@@ -1622,6 +1622,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/expectations/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Evaluator Expectations
+         * @description Confirm expectations of an evaluator.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     expectation with one of the ids, in which case none is confirmed.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         body: Evaluator expectation confirm request.
+         *         service: Evaluator expectation service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Confirmed evaluator expectations in request order.
+         */
+        post: operations["confirm_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/expectations/{expectation_id}": {
         parameters: {
             query?: never;
@@ -1781,8 +1813,9 @@ export interface paths {
          * Calibrate Evaluator Version
          * @description Score the expected sessions an evaluator version has not scored.
          *
-         *     Sessions holding an expectation of the evaluator and no evaluation of
-         *     the version are scored, as one job per agent. Clients observe HTTP 201
+         *     Sessions holding a confirmed expectation of the evaluator in the
+         *     request's set and no evaluation of the version are scored, as one job
+         *     per agent. Clients observe HTTP 201
          *     on success, with no jobs when every expected session is scored, 404
          *     when the evaluator, the version, or the connection does not exist, and
          *     422 when an agent's sessions exceed the pair cap.
@@ -1793,8 +1826,9 @@ export interface paths {
          *         service: Evaluator expectation service.
          *         job_service: Job service.
          *         actor: Caller context.
-         *         body: Evaluator calibration create request, None runs without params
-         *             on the provider's default connection.
+         *         body: Evaluator calibration create request, None scores the
+         *             validation set without params on the provider's default
+         *             connection.
          *
          *     Returns:
          *         Created jobs, one per agent.
@@ -3887,12 +3921,14 @@ export interface paths {
          * Get Evaluator Calibration
          * @description Compare an evaluator version's evaluations with its expectations.
          *
-         *     Every expectation of the evaluator is paired with the version's newest
-         *     evaluation of the same session and name. Rows are ordered mismatches
-         *     first, then incomparable, unscored, and matching ones, and capped at
-         *     1000. The summaries cover every expectation, including rows beyond the
-         *     cap. Clients observe HTTP 200 on success and 404 when the evaluator or
-         *     one of the versions does not exist.
+         *     Every confirmed expectation of the evaluator in the set is paired with
+         *     the version's newest evaluation of the same session and name. Rows are
+         *     ordered regressions first, then other mismatches, incomparable,
+         *     unscored, and matching ones, and capped at 1000. The summaries cover
+         *     every confirmed expectation, including rows beyond the cap, and one
+         *     summary is returned per version of the evaluator. Clients observe HTTP
+         *     200 on success and 404 when the evaluator or one of the versions does
+         *     not exist.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -3900,7 +3936,10 @@ export interface paths {
          *         service: Evaluator expectation service.
          *         actor: Caller context.
          *         name: Evaluation name, None covers every name.
-         *         compare_to: Second version number to compare alongside.
+         *         split: Set to calibrate.
+         *         compare_to: Second version number to compare alongside, None
+         *             resolves to the newest earlier version that scored an
+         *             expectation.
          *
          *     Returns:
          *         Evaluator calibration.
@@ -6508,6 +6547,37 @@ export interface components {
             value?: string | null;
         };
         /**
+         * EvaluatorCalibrationChanges
+         * @description Evaluator calibration changes.
+         */
+        EvaluatorCalibrationChanges: {
+            /**
+             * Fixed
+             * @description Mismatches of the compared version that match.
+             */
+            fixed: number;
+            /**
+             * Newly Scored
+             * @description Expectations only the calibrated version has an evaluation for.
+             */
+            newly_scored: number;
+            /**
+             * Regressed
+             * @description Matches of the compared version that mismatch.
+             */
+            regressed: number;
+            /**
+             * Still Right
+             * @description Matches of both versions.
+             */
+            still_right: number;
+            /**
+             * Still Wrong
+             * @description Mismatches of both versions.
+             */
+            still_wrong: number;
+        };
+        /**
          * EvaluatorCalibrationCreateRequest
          * @description Evaluator calibration create request.
          */
@@ -6524,31 +6594,76 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+            /**
+             * @description Set to score.
+             * @default validation
+             */
+            split: components["schemas"]["ExpectationSplit"];
+        };
+        /**
+         * EvaluatorCalibrationLabelCount
+         * @description Evaluator calibration label count.
+         */
+        EvaluatorCalibrationLabelCount: {
+            /**
+             * Count
+             * @description Expectations with this pair of labels.
+             */
+            count: number;
+            /**
+             * Expected
+             * @description Expected label.
+             */
+            expected: string;
+            /**
+             * Returned
+             * @description Label the evaluation returned.
+             */
+            returned: string;
         };
         /**
          * EvaluatorCalibrationResponse
          * @description Evaluator calibration response.
          */
         EvaluatorCalibrationResponse: {
-            /** @description Summary over every expectation of the compared version. */
+            /** @description Agreement changes since the compared version. */
+            changes?: components["schemas"]["EvaluatorCalibrationChanges"] | null;
+            /** @description Summary over every confirmed expectation of the compared version. */
             compared_summary?: components["schemas"]["EvaluatorCalibrationSummary"] | null;
             /**
+             * Compared Version
+             * @description Version number compared against.
+             */
+            compared_version?: number | null;
+            /**
              * Names
-             * @description Every evaluation name the evaluator has an expectation for.
+             * @description Every evaluation name the set has an expectation for.
              */
             names: string[];
             /**
              * Rows
-             * @description Expectations, mismatches first.
+             * @description Confirmed expectations, regressions and mismatches first.
              */
             rows: components["schemas"]["EvaluatorCalibrationRow"][];
-            /** @description Summary over every expectation of the version. */
+            /** @description Calibrated set. */
+            split: components["schemas"]["ExpectationSplit"];
+            /** @description Summary over every confirmed expectation of the version. */
             summary: components["schemas"]["EvaluatorCalibrationSummary"];
             /**
              * Truncated
              * @description Whether rows were left out.
              */
             truncated: boolean;
+            /**
+             * Version
+             * @description Calibrated version number.
+             */
+            version: number;
+            /**
+             * Versions
+             * @description Summary of every version of the evaluator, oldest first.
+             */
+            versions: components["schemas"]["EvaluatorCalibrationVersionSummary"][];
         };
         /**
          * EvaluatorCalibrationRow
@@ -6557,6 +6672,8 @@ export interface components {
         EvaluatorCalibrationRow: {
             /** @description Agreement of the evaluation with the expectation. */
             agreement?: components["schemas"]["ExpectationAgreement"] | null;
+            /** @description Change of the agreement since the compared version. */
+            change?: components["schemas"]["ExpectationChange"] | null;
             /** @description Agreement of the compared evaluation with the expectation. */
             compared_agreement?: components["schemas"]["ExpectationAgreement"] | null;
             /** @description Newest evaluation of the compared version for the session and name. */
@@ -6572,10 +6689,20 @@ export interface components {
          */
         EvaluatorCalibrationSummary: {
             /**
+             * Agreement
+             * @description Share of compared expectations that match.
+             */
+            agreement?: number | null;
+            /**
              * Compared
              * @description Scored expectations sharing a channel with their evaluation.
              */
             compared: number;
+            /**
+             * Failure Recall
+             * @description Share of expected fails the evaluation failed.
+             */
+            failure_recall?: number | null;
             /**
              * False Fail
              * @description Expectations of a pass the evaluation failed.
@@ -6587,8 +6714,18 @@ export interface components {
              */
             false_pass: number;
             /**
+             * Incomparable
+             * @description Scored expectations sharing no channel with their evaluation.
+             */
+            incomparable: number;
+            /**
+             * Label Counts
+             * @description Expectations compared on a label, by expected and returned label.
+             */
+            label_counts: components["schemas"]["EvaluatorCalibrationLabelCount"][];
+            /**
              * Labeled
-             * @description Expectations.
+             * @description Confirmed expectations.
              */
             labeled: number;
             /**
@@ -6597,10 +6734,48 @@ export interface components {
              */
             matches: number;
             /**
+             * Pass Recall
+             * @description Share of expected passes the evaluation passed.
+             */
+            pass_recall?: number | null;
+            /**
+             * Proposed
+             * @description Expectations awaiting confirmation.
+             */
+            proposed: number;
+            /**
+             * Score Mean Absolute Difference
+             * @description Mean distance between expected and returned scores.
+             */
+            score_mean_absolute_difference?: number | null;
+            /**
              * Scored
-             * @description Expectations the version has an evaluation for.
+             * @description Confirmed expectations the version has an evaluation for.
              */
             scored: number;
+            /**
+             * True Fail
+             * @description Expectations of a fail the evaluation failed.
+             */
+            true_fail: number;
+            /**
+             * True Pass
+             * @description Expectations of a pass the evaluation passed.
+             */
+            true_pass: number;
+        };
+        /**
+         * EvaluatorCalibrationVersionSummary
+         * @description Evaluator calibration version summary.
+         */
+        EvaluatorCalibrationVersionSummary: {
+            /** @description Summary over every confirmed expectation of the version. */
+            summary: components["schemas"]["EvaluatorCalibrationSummary"];
+            /**
+             * Version
+             * @description Version number.
+             */
+            version: number;
         };
         /**
          * EvaluatorConfig
@@ -6676,6 +6851,17 @@ export interface components {
             provider?: string | null;
         };
         /**
+         * EvaluatorExpectationConfirmRequest
+         * @description Evaluator expectation confirm request.
+         */
+        EvaluatorExpectationConfirmRequest: {
+            /**
+             * Expectation Ids
+             * @description Expectations to confirm.
+             */
+            expectation_ids: string[];
+        };
+        /**
          * EvaluatorExpectationCreateRequest
          * @description Evaluator expectation create request.
          */
@@ -6706,6 +6892,18 @@ export interface components {
              * @description Session the expectation is for.
              */
             session_id: string;
+            /**
+             * @description Who wrote the expected result.
+             * @default human
+             */
+            source: components["schemas"]["ExpectationSource"];
+            /** @description Set, an omitted value is assigned at random. */
+            split?: components["schemas"]["ExpectationSplit"] | null;
+            /**
+             * @description Whether a person has confirmed the expected result.
+             * @default confirmed
+             */
+            status: components["schemas"]["ExpectationStatus"];
             /**
              * Tolerance
              * @description Allowed distance from the expected score.
@@ -6772,6 +6970,12 @@ export interface components {
              * @description Session the expectation is for.
              */
             session_id: string;
+            /** @description Who wrote the expected result first. */
+            source: components["schemas"]["ExpectationSource"];
+            /** @description Set. */
+            split: components["schemas"]["ExpectationSplit"];
+            /** @description Whether a person has confirmed the expected result. */
+            status: components["schemas"]["ExpectationStatus"];
             /**
              * Tolerance
              * @description Allowed distance from the expected score.
@@ -6809,6 +7013,10 @@ export interface components {
              * @description Expected score.
              */
             score?: number | null;
+            /** @description Set. */
+            split?: components["schemas"]["ExpectationSplit"] | null;
+            /** @description Whether a person has confirmed the expected result, a changed expected result is confirmed unless this says otherwise. */
+            status?: components["schemas"]["ExpectationStatus"] | null;
             /**
              * Tolerance
              * @description Allowed distance from the expected score.
@@ -7082,6 +7290,30 @@ export interface components {
          * @enum {string}
          */
         ExpectationAgreement: "match" | "mismatch" | "incomparable";
+        /**
+         * ExpectationChange
+         * @description How an expectation's agreement changed between two evaluator versions.
+         * @enum {string}
+         */
+        ExpectationChange: "fixed" | "regressed" | "still_wrong" | "still_right" | "newly_scored";
+        /**
+         * ExpectationSource
+         * @description Who wrote an expectation's expected result first.
+         * @enum {string}
+         */
+        ExpectationSource: "human" | "agent";
+        /**
+         * ExpectationSplit
+         * @description Set an expectation belongs to.
+         * @enum {string}
+         */
+        ExpectationSplit: "train" | "validation" | "test";
+        /**
+         * ExpectationStatus
+         * @description Whether a person has confirmed an expectation.
+         * @enum {string}
+         */
+        ExpectationStatus: "proposed" | "confirmed";
         /**
          * ExperimentCreateRequest
          * @description Experiment create request.
@@ -17384,6 +17616,79 @@ export interface operations {
             };
         };
     };
+    confirm_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorExpectationConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorExpectationResponse"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     delete_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__delete: {
         parameters: {
             query?: never;
@@ -23658,7 +23963,9 @@ export interface operations {
                 version: number;
                 /** @description Evaluation name, an omitted value covers every name. */
                 name?: string | null;
-                /** @description Second version number to compare alongside. */
+                /** @description Set to calibrate. */
+                split?: components["schemas"]["ExpectationSplit"];
+                /** @description Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation. */
                 compare_to?: number | null;
             };
             header?: never;

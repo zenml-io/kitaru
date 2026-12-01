@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationName
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionListParams
@@ -236,23 +237,32 @@ async def get_evaluator_calibration(
         EvaluationName | None,
         Query(description="Evaluation name, an omitted value covers every name."),
     ] = None,
+    split: Annotated[
+        ExpectationSplit, Query(description="Set to calibrate.")
+    ] = ExpectationSplit.VALIDATION,
     compare_to: Annotated[
         int | None,
         Query(
             ge=1,
             le=plugins.INT32_MAX,
-            description="Second version number to compare alongside.",
+            description=(
+                "Second version number to compare alongside, an omitted value "
+                "resolves to the newest earlier version that scored an "
+                "expectation."
+            ),
         ),
     ] = None,
 ) -> EvaluatorCalibrationResponse:
     """Compare an evaluator version's evaluations with its expectations.
 
-    Every expectation of the evaluator is paired with the version's newest
-    evaluation of the same session and name. Rows are ordered mismatches
-    first, then incomparable, unscored, and matching ones, and capped at
-    1000. The summaries cover every expectation, including rows beyond the
-    cap. Clients observe HTTP 200 on success and 404 when the evaluator or
-    one of the versions does not exist.
+    Every confirmed expectation of the evaluator in the set is paired with
+    the version's newest evaluation of the same session and name. Rows are
+    ordered regressions first, then other mismatches, incomparable,
+    unscored, and matching ones, and capped at 1000. The summaries cover
+    every confirmed expectation, including rows beyond the cap, and one
+    summary is returned per version of the evaluator. Clients observe HTTP
+    200 on success and 404 when the evaluator or one of the versions does
+    not exist.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -260,13 +270,16 @@ async def get_evaluator_calibration(
         service: Evaluator expectation service.
         actor: Caller context.
         name: Evaluation name, None covers every name.
-        compare_to: Second version number to compare alongside.
+        split: Set to calibrate.
+        compare_to: Second version number to compare alongside, None
+            resolves to the newest earlier version that scored an
+            expectation.
 
     Returns:
         Evaluator calibration.
     """
     calibration = await service.get_calibration(
-        evaluator_id, version, name, compare_to, actor=actor
+        evaluator_id, version, name, split, compare_to, actor=actor
     )
     return evaluator_calibration_to_response(calibration)
 

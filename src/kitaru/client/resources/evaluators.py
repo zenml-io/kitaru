@@ -30,6 +30,7 @@ from kitaru.api_models.v1.evaluator import (
 )
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
+    EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
     EvaluatorExpectationResponse,
@@ -397,6 +398,38 @@ class EvaluatorsResource:
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return EvaluatorExpectationResponse.model_validate(response.json())
+
+    async def confirm_expectations(
+        self,
+        evaluator_id: uuid.UUID,
+        request: EvaluatorExpectationConfirmRequest,
+        idempotency_key: str | None = None,
+    ) -> builtins.list[EvaluatorExpectationResponse]:
+        """Confirm expectations of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            request: Evaluator expectation confirm request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                expectation.
+
+        Returns:
+            Confirmed evaluator expectations in request order.
+        """
+        response = await self._client.request(
+            "POST",
+            f"/api/v1/evaluators/{evaluator_id}/expectations/confirm",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return [
+            EvaluatorExpectationResponse.model_validate(item)
+            for item in response.json()
+        ]
 
     async def delete_expectation(
         self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID
