@@ -126,7 +126,7 @@ Sessions get new ids and new session numbers on the destination. A session that 
 
 ## Insights and their references
 
-An insight points at the sessions and nodes behind it, in its metadata and inside its investigation prompt. A push rewrites every source session, node, and agent id it copied to the id of the destination record, and replaces the source server URL with the destination URL.
+An insight can point at the sessions and nodes behind it in its findings, metadata, and investigation prompts. A push rewrites every source session, node, and agent id it copied to the id of the destination record, and replaces the source server URL with the destination URL.
 
 Some references have no destination record: the import that created the sessions, the analyzer version that wrote the insight, and any session the push skipped. Those ids are left as they are and listed under `unmapped_references` in the copy's `kitaru.push/v1` metadata, next to the source insight id. The command result repeats them and adds a warning, so a reference that leads nowhere on the destination is never silent.
 
