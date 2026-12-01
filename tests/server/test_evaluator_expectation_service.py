@@ -1,0 +1,308 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Tests for the evaluator expectation service."""
+
+import uuid
+
+import pytest
+
+from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_expectation import ExpectationAgreement
+from kitaru.api_models.v1.session import SessionStatus
+from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.evaluator_expectation import (
+    EvaluatorExpectationCreate,
+    EvaluatorExpectationUpdate,
+)
+from kitaru.server.application.services import evaluator_expectation_service
+from kitaru.server.application.services.evaluator_expectation_service import (
+    EvaluatorExpectationService,
+)
+from kitaru.server.domain.account import Account
+from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.evaluation import Evaluation
+from kitaru.server.domain.evaluator_expectation import (
+    EvaluatorExpectationNotFound,
+    InvalidEvaluatorExpectation,
+)
+from kitaru.server.domain.plugin import (
+    PackagePluginSource,
+    Plugin,
+    PluginKind,
+    PluginNotFound,
+    PluginVersionNotFound,
+)
+from kitaru.server.domain.session import SessionNotEvaluatable
+from kitaru_test_support import (
+    FakeEvaluationRepository,
+    FakeEvaluatorExpectationRepository,
+    FakePluginRepository,
+    FakeSessionRepository,
+    create_plugin,
+    create_session,
+)
+
+ACCOUNT = Account(id=uuid.uuid4(), name="ann")
+ACTOR = AuthContext(account=ACCOUNT)
+SOURCE = PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score")
+
+
+class Harness:
+    """Evaluator expectation service over fake repositories."""
+
+    def __init__(self) -> None:
+        """Wire the fakes and the service."""
+        self.plugins = FakePluginRepository()
+        self.evaluations = FakeEvaluationRepository(self.plugins)
+        self.sessions = FakeSessionRepository(evaluations=self.evaluations)
+        self.service = EvaluatorExpectationService(
+            repository=FakeEvaluatorExpectationRepository(
+                self.sessions, self.evaluations
+            ),
+            plugin_repository=self.plugins,
+            session_repository=self.sessions,
+        )
+
+    async def create_evaluator(self, agent_id: uuid.UUID | None = None) -> Plugin:
+        """Store an evaluator."""
+        return await create_plugin(
+            self.plugins,
+            ACCOUNT.id,
+            PluginKind.EVALUATOR,
+            "accuracy",
+            agent_id=agent_id,
+        )
+
+    async def create_session(
+        self,
+        agent_id: uuid.UUID | None = None,
+        status: SessionStatus = SessionStatus.COMPLETED,
+    ) -> uuid.UUID:
+        """Store a session and return its id."""
+        session = await create_session(
+            self.sessions, ACCOUNT.id, agent_id=agent_id or uuid.uuid4(), status=status
+        )
+        return session.id
+
+    async def score(
+        self, evaluator_version_id: uuid.UUID, session_id: uuid.UUID, passed: bool
+    ) -> None:
+        """Store an evaluation of an evaluator version."""
+        result = EvaluationResult(name="accuracy", score=passed)
+        await self.evaluations.create_task_evaluations(
+            [
+                Evaluation(
+                    owner_id=ACCOUNT.id,
+                    evaluator_version_id=evaluator_version_id,
+                    session_id=session_id,
+                    name=result.name,
+                    data_type=result.data_type,
+                    score=result.score,
+                )
+            ],
+            None,
+        )
+
+
+@pytest.fixture
+def harness() -> Harness:
+    """Provide the service over fresh fakes."""
+    return Harness()
+
+
+def _create(session_id: uuid.UUID, passed: bool = True) -> EvaluatorExpectationCreate:
+    """Build a create command expecting a verdict."""
+    return EvaluatorExpectationCreate(
+        session_id=session_id, name="accuracy", passed=passed
+    )
+
+
+async def test_create_requires_an_evaluator(harness: Harness) -> None:
+    """Reject an unknown id and a plugin of another kind."""
+    session_id = await harness.create_session()
+    with pytest.raises(PluginNotFound):
+        await harness.service.create_expectation(
+            uuid.uuid4(), _create(session_id), ACTOR
+        )
+    importer = await create_plugin(harness.plugins, ACCOUNT.id, PluginKind.IMPORTER)
+    with pytest.raises(PluginNotFound):
+        await harness.service.create_expectation(
+            importer.id, _create(session_id), ACTOR
+        )
+
+
+async def test_create_rejects_a_session_in_progress(harness: Harness) -> None:
+    """Expect only sessions that accept evaluations."""
+    evaluator = await harness.create_evaluator()
+    session_id = await harness.create_session(status=SessionStatus.IN_PROGRESS)
+    with pytest.raises(SessionNotEvaluatable):
+        await harness.service.create_expectation(
+            evaluator.id, _create(session_id), ACTOR
+        )
+
+
+async def test_create_rejects_a_session_of_another_agent(harness: Harness) -> None:
+    """Keep a scoped evaluator's expectations within its agent."""
+    agent_id = uuid.uuid4()
+    evaluator = await harness.create_evaluator(agent_id=agent_id)
+    own = await harness.create_session(agent_id=agent_id)
+    foreign = await harness.create_session()
+    await harness.service.create_expectation(evaluator.id, _create(own), ACTOR)
+    with pytest.raises(ValidationError):
+        await harness.service.create_expectation(evaluator.id, _create(foreign), ACTOR)
+
+
+async def test_update_changes_only_the_set_fields(harness: Harness) -> None:
+    """Keep unset fields, and reject clearing the whole expected result."""
+    evaluator = await harness.create_evaluator()
+    session_id = await harness.create_session()
+    created = await harness.service.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(
+            session_id=session_id, name="accuracy", score=0.8, note="first"
+        ),
+        ACTOR,
+    )
+    updated = await harness.service.update_expectation(
+        evaluator.id, created.id, EvaluatorExpectationUpdate(tolerance=0.1), ACTOR
+    )
+    assert updated.score == 0.8
+    assert updated.tolerance == 0.1
+    assert updated.note == "first"
+    updated = await harness.service.update_expectation(
+        evaluator.id, created.id, EvaluatorExpectationUpdate(note=None), ACTOR
+    )
+    assert updated.note is None
+    with pytest.raises(InvalidEvaluatorExpectation):
+        await harness.service.update_expectation(
+            evaluator.id,
+            created.id,
+            EvaluatorExpectationUpdate(score=None, tolerance=None),
+            ACTOR,
+        )
+
+
+async def test_expectation_is_addressed_through_its_evaluator(
+    harness: Harness,
+) -> None:
+    """Answer not found for an expectation of another evaluator."""
+    evaluator = await harness.create_evaluator()
+    other = await create_plugin(
+        harness.plugins, ACCOUNT.id, PluginKind.EVALUATOR, "tone"
+    )
+    session_id = await harness.create_session()
+    created = await harness.service.create_expectation(
+        evaluator.id, _create(session_id), ACTOR
+    )
+    with pytest.raises(EvaluatorExpectationNotFound):
+        await harness.service.update_expectation(
+            other.id, created.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+        )
+    with pytest.raises(EvaluatorExpectationNotFound):
+        await harness.service.delete_expectation(other.id, created.id, ACTOR)
+    await harness.service.delete_expectation(evaluator.id, created.id, ACTOR)
+
+
+async def test_list_unscored_sessions_groups_by_agent(harness: Harness) -> None:
+    """Group the sessions the version has not scored by their agent."""
+    evaluator = await harness.create_evaluator()
+    version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    first_agent, second_agent = uuid.uuid4(), uuid.uuid4()
+    scored = await harness.create_session(agent_id=first_agent)
+    first = await harness.create_session(agent_id=first_agent)
+    second = await harness.create_session(agent_id=second_agent)
+    for session_id in (scored, first, second):
+        await harness.service.create_expectation(
+            evaluator.id, _create(session_id), ACTOR
+        )
+    await harness.score(version.id, scored, True)
+    stored, grouped = await harness.service.list_unscored_sessions(
+        evaluator.id, version.version, ACTOR
+    )
+    assert stored.id == evaluator.id
+    assert grouped == {first_agent: [first], second_agent: [second]}
+    with pytest.raises(PluginVersionNotFound):
+        await harness.service.list_unscored_sessions(evaluator.id, 99, ACTOR)
+
+
+async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None:
+    """Order rows by agreement and summarize both versions."""
+    evaluator = await harness.create_evaluator()
+    first_version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    second_version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    matching = await harness.create_session()
+    mismatching = await harness.create_session()
+    unscored = await harness.create_session()
+    for session_id in (matching, mismatching, unscored):
+        await harness.service.create_expectation(
+            evaluator.id, _create(session_id), ACTOR
+        )
+    await harness.service.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(session_id=matching, name="tone", value="kind"),
+        ACTOR,
+    )
+    await harness.score(second_version.id, matching, True)
+    await harness.score(second_version.id, mismatching, False)
+    await harness.score(first_version.id, mismatching, True)
+
+    calibration = await harness.service.get_calibration(
+        evaluator.id, second_version.version, "accuracy", first_version.version, ACTOR
+    )
+    assert calibration.evaluator_name == "accuracy"
+    assert calibration.names == ["accuracy", "tone"]
+    assert [row.expectation.session_id for row in calibration.rows] == [
+        mismatching,
+        unscored,
+        matching,
+    ]
+    assert [row.agreement for row in calibration.rows] == [
+        ExpectationAgreement.MISMATCH,
+        None,
+        ExpectationAgreement.MATCH,
+    ]
+    assert calibration.rows[0].compared_agreement is ExpectationAgreement.MATCH
+    assert calibration.summary.labeled == 3
+    assert calibration.summary.scored == 2
+    assert calibration.summary.matches == 1
+    assert calibration.summary.false_fail == 1
+    assert calibration.compared_summary is not None
+    assert calibration.compared_summary.scored == 1
+    assert calibration.compared_summary.matches == 1
+    assert calibration.truncated is False
+
+    every_name = await harness.service.get_calibration(
+        evaluator.id, second_version.version, None, None, ACTOR
+    )
+    assert every_name.summary.labeled == 4
+    assert every_name.compared_summary is None
+
+
+async def test_get_calibration_caps_the_rows(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Truncate the rows at the cap while the summary covers all of them."""
+    monkeypatch.setattr(evaluator_expectation_service, "MAX_CALIBRATION_ROWS", 2)
+    evaluator = await harness.create_evaluator()
+    version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    for _ in range(3):
+        await harness.service.create_expectation(
+            evaluator.id, _create(await harness.create_session()), ACTOR
+        )
+    calibration = await harness.service.get_calibration(
+        evaluator.id, version.version, None, None, ACTOR
+    )
+    assert len(calibration.rows) == 2
+    assert calibration.truncated is True
+    assert calibration.summary.labeled == 3

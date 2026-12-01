@@ -1,0 +1,246 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Postgres-backed integration tests for the evaluator expectation routes."""
+
+import json
+import uuid
+from collections.abc import AsyncGenerator
+
+import httpx
+import pytest
+
+from conftest import db_settings, lifespan_client
+
+VERSION_BODY = {
+    "source": {
+        "type": "package",
+        "requirement": "kitaru-scorer==1.0.0",
+        "entrypoint": "pkg:score",
+    }
+}
+
+
+@pytest.fixture
+async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client for the app running its full lifespan."""
+    async with lifespan_client(db_settings()) as client:
+        yield client
+
+
+@pytest.fixture
+async def evaluator_id(client: httpx.AsyncClient) -> str:
+    """Provide the id of an evaluator with one version."""
+    created = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    response = await client.post(
+        f"/api/v1/evaluators/{created['id']}/versions", json=VERSION_BODY
+    )
+    assert response.status_code == 201
+    return created["id"]
+
+
+async def _create_session(
+    client: httpx.AsyncClient, agent_name: str, status: str = "completed"
+) -> str:
+    """Store a session under a new agent and return its id."""
+    agent = (await client.post("/api/v1/agents", json={"name": agent_name})).json()
+    session = (
+        await client.post(
+            "/api/v1/sessions",
+            json={
+                "agent_id": agent["id"],
+                "origin": "recorded",
+                "status": status,
+                "inputs": {"prompt": "hi"},
+                "outputs": None,
+                "metadata": {},
+            },
+        )
+    ).json()
+    return session["id"]
+
+
+async def test_expectation_lifecycle(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Create, list, update, and delete an expectation across requests."""
+    session_id = await _create_session(client, "assistant")
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base,
+        json={
+            "session_id": session_id,
+            "name": "accuracy",
+            "score": 0.8,
+            "tolerance": 0.1,
+            "note": "clear case",
+        },
+    )
+    assert response.status_code == 201
+    created = response.json()
+    assert created["evaluator_id"] == evaluator_id
+    assert created["session_id"] == session_id
+    assert created["score"] == 0.8
+    assert created["tolerance"] == 0.1
+
+    response = await client.post(
+        base, json={"session_id": session_id, "name": "accuracy", "passed": True}
+    )
+    assert response.status_code == 409
+
+    filter_expression = {"field": "session_id", "op": "eq", "value": session_id}
+    response = await client.get(base, params={"filter": json.dumps(filter_expression)})
+    assert response.status_code == 200
+    assert response.json() == {"items": [created], "next_cursor": None}
+
+    response = await client.patch(
+        f"{base}/{created['id']}", json={"passed": False, "note": None}
+    )
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["passed"] is False
+    assert updated["score"] == 0.8
+    assert updated["note"] is None
+
+    response = await client.patch(
+        f"{base}/{created['id']}", json={"score": None, "passed": None}
+    )
+    assert response.status_code == 422
+
+    response = await client.delete(f"{base}/{created['id']}")
+    assert response.status_code == 204
+    response = await client.delete(f"{base}/{created['id']}")
+    assert response.status_code == 404
+
+
+async def test_create_validation(client: httpx.AsyncClient, evaluator_id: str) -> None:
+    """Reject incomplete bodies, unknown references, and unfinished sessions."""
+    session_id = await _create_session(client, "assistant")
+    running = await _create_session(client, "runner", status="in_progress")
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base, json={"session_id": session_id, "name": "accuracy"}
+    )
+    assert response.status_code == 422
+    response = await client.post(
+        base,
+        json={
+            "session_id": session_id,
+            "name": "accuracy",
+            "passed": True,
+            "tolerance": 0.1,
+        },
+    )
+    assert response.status_code == 422
+    response = await client.post(
+        base, json={"session_id": str(uuid.uuid4()), "name": "accuracy", "passed": True}
+    )
+    assert response.status_code == 404
+    response = await client.post(
+        f"/api/v1/evaluators/{uuid.uuid4()}/expectations",
+        json={"session_id": session_id, "name": "accuracy", "passed": True},
+    )
+    assert response.status_code == 404
+    response = await client.post(
+        base, json={"session_id": running, "name": "accuracy", "passed": True}
+    )
+    assert response.status_code == 409
+
+
+async def test_expectations_follow_their_evaluator_and_session(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Cascade the delete of a session to its expectations."""
+    session_id = await _create_session(client, "assistant")
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base, json={"session_id": session_id, "name": "accuracy", "passed": True}
+    )
+    assert response.status_code == 201
+    response = await client.delete(f"/api/v1/sessions/{session_id}")
+    assert response.status_code == 204
+    response = await client.get(base)
+    assert response.json()["items"] == []
+
+
+async def test_calibrate_creates_one_job_per_agent(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Score every expected session the version has not scored."""
+    path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
+    response = await client.post(path)
+    assert response.status_code == 201
+    assert response.json() == []
+
+    for agent_name in ("assistant", "support"):
+        session_id = await _create_session(client, agent_name)
+        response = await client.post(
+            f"/api/v1/evaluators/{evaluator_id}/expectations",
+            json={"session_id": session_id, "name": "accuracy", "passed": True},
+        )
+        assert response.status_code == 201
+
+    response = await client.post(path, json={"params": {}})
+    assert response.status_code == 201
+    jobs = response.json()
+    assert len(jobs) == 2
+    assert {job["kind"] for job in jobs} == {"evaluation"}
+
+    response = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/versions/9/calibrate"
+    )
+    assert response.status_code == 404
+
+
+async def test_calibration_lists_unscored_expectations(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Return every expectation without an evaluation before a run."""
+    session_id = await _create_session(client, "assistant")
+    created = (
+        await client.post(
+            f"/api/v1/evaluators/{evaluator_id}/expectations",
+            json={"session_id": session_id, "name": "accuracy", "passed": True},
+        )
+    ).json()
+    path = f"/api/v1/ui/evaluators/{evaluator_id}/calibration"
+    response = await client.get(path, params={"version": 1, "name": "accuracy"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "names": ["accuracy"],
+        "summary": {
+            "labeled": 1,
+            "scored": 0,
+            "compared": 0,
+            "matches": 0,
+            "false_pass": 0,
+            "false_fail": 0,
+        },
+        "compared_summary": None,
+        "rows": [
+            {
+                "expectation": created,
+                "evaluation": None,
+                "agreement": None,
+                "compared_evaluation": None,
+                "compared_agreement": None,
+            }
+        ],
+        "truncated": False,
+    }
+    response = await client.get(path, params={"version": 1, "compare_to": 9})
+    assert response.status_code == 404
+    response = await client.get(path)
+    assert response.status_code == 422

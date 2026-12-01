@@ -51,6 +51,9 @@ from kitaru.server.adapters.db.repositories.connection_repository import (
 from kitaru.server.adapters.db.repositories.evaluation_repository import (
     SQLEvaluationRepository,
 )
+from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
+    SQLEvaluatorExpectationRepository,
+)
 from kitaru.server.adapters.db.repositories.experiment_run_repository import (
     SQLExperimentRunRepository,
 )
@@ -124,6 +127,9 @@ from kitaru.server.application.services.connection_service import (
     ConnectionService,
 )
 from kitaru.server.application.services.evaluation_service import EvaluationService
+from kitaru.server.application.services.evaluator_expectation_service import (
+    EvaluatorExpectationService,
+)
 from kitaru.server.application.services.experiment_run_evaluation_service import (
     ExperimentRunEvaluationService,
 )
@@ -586,6 +592,26 @@ def get_evaluation_service(
     """
     return EvaluationService(
         repository=SQLEvaluationRepository(session),
+        session_repository=SQLSessionRepository(session, engine),
+    )
+
+
+def get_evaluator_expectation_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+) -> EvaluatorExpectationService:
+    """Return an evaluator expectation service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+        engine: Application database engine.
+
+    Returns:
+        Evaluator expectation service bound to the SQL repositories.
+    """
+    return EvaluatorExpectationService(
+        repository=SQLEvaluatorExpectationRepository(session),
+        plugin_repository=SQLPluginRepository(session),
         session_repository=SQLSessionRepository(session, engine),
     )
 
