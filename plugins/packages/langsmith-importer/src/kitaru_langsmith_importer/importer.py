@@ -47,6 +47,7 @@ _DEFAULT_JOIN_PATHS = (
     "metadata.thread_id",
     "metadata.session_id",
     "metadata.conversation_id",
+    "thread_id",
 )
 _METADATA_KEYS = {
     "assistant_id",
@@ -553,6 +554,19 @@ def _run_id(record: dict[str, Any]) -> str:
     return str(value)
 
 
+def _get_parent_run_id(record: dict[str, Any]) -> str | None:
+    """Return the direct parent run identifier from v1 or v2 run payloads."""
+    parent = record.get("parent_run_id")
+    if parent not in (None, ""):
+        return str(parent)
+    parents = record.get("parent_run_ids")
+    if isinstance(parents, list):
+        for candidate in reversed(parents):
+            if candidate not in (None, ""):
+                return str(candidate)
+    return None
+
+
 def _normalize_identity(value: Any, field: str) -> str | None:
     """Validate and trim a project identity without coercing other types."""
     if value is None:
@@ -748,6 +762,11 @@ def _metadata(record: dict[str, Any]) -> dict[str, Any]:
     for key in _METADATA_KEYS:
         if metadata.get(key) not in (None, ""):
             selected[f"langsmith.{key}"] = metadata[key]
+    if "langsmith.thread_id" not in selected and record.get("thread_id") not in (
+        None,
+        "",
+    ):
+        selected["langsmith.thread_id"] = record["thread_id"]
     if record.get("reference_example_id") not in (None, ""):
         selected["langsmith.reference_example_id"] = record["reference_example_id"]
     return selected
@@ -946,9 +965,9 @@ class LangSmithRunImporter:
             record
             for record in records
             if record.get("is_root") is True
-            or record.get("parent_run_id") in (None, "")
-            or str(record.get("parent_run_id")) == _run_id(record)
-            or str(record.get("parent_run_id")) not in ids
+            or (parent_id := _get_parent_run_id(record)) is None
+            or parent_id == _run_id(record)
+            or parent_id not in ids
         ]
         if not roots:
             raise InvalidImport(f"Trace '{trace_id}' contains no root run")
@@ -1013,8 +1032,7 @@ class LangSmithRunImporter:
             )
             for record in ordered:
                 run_id = _run_id(record)
-                parent = record.get("parent_run_id")
-                parent_id = str(parent) if parent not in (None, "") else None
+                parent_id = _get_parent_run_id(record)
                 if parent_id == run_id:
                     parent_id = None
                 if parent_id and parent_id not in ids:

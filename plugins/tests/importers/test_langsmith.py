@@ -699,3 +699,56 @@ def test_project_id_on_one_run_takes_priority_over_child_project_name() -> None:
         )
     )
     assert session.external_id == "project-1:thread-1"
+
+
+def test_v2_parent_run_ids_and_top_level_thread_id_build_tree() -> None:
+    """Parse LangSmith v2 parent_run_ids chains and top-level thread_id."""
+    root = {
+        "id": "root-1",
+        "trace_id": "trace-v2",
+        "project_id": "project-1",
+        "is_root": True,
+        "parent_run_ids": [],
+        "name": "agent",
+        "run_type": "CHAIN",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:00Z",
+        "end_time": "2026-07-24T10:00:03Z",
+        "thread_id": "thread-v2",
+        "inputs": {"messages": [{"role": "user", "content": "Hi"}]},
+        "outputs": {"role": "assistant", "content": "Done."},
+    }
+    mid = {
+        "id": "mid-1",
+        "trace_id": "trace-v2",
+        "project_id": "project-1",
+        "is_root": False,
+        "parent_run_ids": ["root-1"],
+        "name": "planner",
+        "run_type": "CHAIN",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:01Z",
+        "end_time": "2026-07-24T10:00:02Z",
+    }
+    leaf = {
+        "id": "leaf-1",
+        "trace_id": "trace-v2",
+        "project_id": "project-1",
+        "is_root": False,
+        "parent_run_ids": ["root-1", "mid-1"],
+        "name": "chat",
+        "run_type": "LLM",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:01.500000Z",
+        "end_time": "2026-07-24T10:00:01.900000Z",
+        "prompt_tokens": 10,
+        "completion_tokens": 4,
+    }
+    [session] = sessions(jsonl(root, mid, leaf))
+    assert session.external_id == "project-1:thread-v2"
+    assert session.metadata["langsmith.join_paths"] == ["thread_id"]
+    assert session.metadata["normalization_warnings"] == []
+    assert [node.name for node in session.nodes] == ["agent"]
+    assert [node.name for node in session.nodes[0].children] == ["planner"]
+    assert [node.name for node in session.nodes[0].children[0].children] == ["chat"]
+    assert session.nodes[0].metadata["langsmith.thread_id"] == "thread-v2"

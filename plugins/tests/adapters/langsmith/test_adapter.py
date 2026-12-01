@@ -18,7 +18,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langsmith.schemas import Run
+from langsmith.types.run import Run
+from langsmith.utils import LangSmithNotFoundError
 
 from kitaru import importer_adapter
 from kitaru.api_models.v1.session import (
@@ -98,6 +99,7 @@ def test_run_imports_the_langsmith_trace_around_the_function(
         "poll",
     ]
     trace_id = str(fake_langsmith.pinned_run_ids[0])
+    assert fake_langsmith.project_lookup_calls == ["traced-project"]
     assert fake_langsmith.requested == [trace_id, trace_id]
     assert client.sessions.created == []
     assert len(client.sessions.ingested) == 1
@@ -131,6 +133,21 @@ async def test_wait_keeps_polling_while_the_trace_has_no_runs(
     await adapter.wait_until_complete(trace_id)
 
     assert fake_langsmith.requested == [trace_id] * 4
+
+
+async def test_wait_keeps_polling_until_a_new_project_appears(
+    fake_langsmith: FakeLangSmith,
+) -> None:
+    """Keep polling when project lookup initially returns LangSmithNotFoundError."""
+    adapter = LangSmithAdapter()
+    trace_id = str(uuid.uuid4())
+    fake_langsmith.raise_on_project_once = LangSmithNotFoundError("project not found")
+    fake_langsmith.runs_builders = [build_complete_runs, build_complete_runs]
+
+    await adapter.wait_until_complete(trace_id)
+
+    assert fake_langsmith.project_lookup_calls == [fake_langsmith.default_project_name]
+    assert fake_langsmith.requested == [trace_id, trace_id]
 
 
 async def test_wait_keeps_polling_while_the_root_run_is_missing(
