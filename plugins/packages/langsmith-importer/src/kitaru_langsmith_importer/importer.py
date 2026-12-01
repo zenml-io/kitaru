@@ -34,33 +34,22 @@ from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
+from ._record_fields import (
+    DEFAULT_JOIN_PATHS as _DEFAULT_JOIN_PATHS,
+)
+from ._record_fields import (
+    get_parent_run_id as _get_parent_run_id,
+)
+from ._record_fields import (
+    select_run_metadata as _select_run_metadata,
+)
+
 _MAX_NESTED_DEPTH = 64
 _CACHE_WRITE_DETAIL_KEYS = (
     "cache_creation",
     "ephemeral_5m_input_tokens",
     "ephemeral_1h_input_tokens",
 )
-_DEFAULT_JOIN_PATHS = (
-    "extra.metadata.thread_id",
-    "extra.metadata.session_id",
-    "extra.metadata.conversation_id",
-    "metadata.thread_id",
-    "metadata.session_id",
-    "metadata.conversation_id",
-    "thread_id",
-)
-_METADATA_KEYS = {
-    "assistant_id",
-    "conversation_id",
-    "environment",
-    "graph_id",
-    "langgraph_checkpoint_ns",
-    "langgraph_node",
-    "revision_id",
-    "session_id",
-    "thread_id",
-    "user_id",
-}
 
 
 _FRAMEWORK_PATTERNS = (
@@ -554,19 +543,6 @@ def _run_id(record: dict[str, Any]) -> str:
     return str(value)
 
 
-def _get_parent_run_id(record: dict[str, Any]) -> str | None:
-    """Return the direct parent run identifier from v1 or v2 run payloads."""
-    parent = record.get("parent_run_id")
-    if parent not in (None, ""):
-        return str(parent)
-    parents = record.get("parent_run_ids")
-    if isinstance(parents, list):
-        for candidate in reversed(parents):
-            if candidate not in (None, ""):
-                return str(candidate)
-    return None
-
-
 def _normalize_identity(value: Any, field: str) -> str | None:
     """Validate and trim a project identity without coercing other types."""
     if value is None:
@@ -757,19 +733,7 @@ def _model_fields(record: dict[str, Any]) -> tuple[str | None, str | None, str |
 
 def _metadata(record: dict[str, Any]) -> dict[str, Any]:
     """Return bounded provider metadata for filtering and debugging."""
-    selected: dict[str, Any] = {}
-    metadata = _run_metadata(record)
-    for key in _METADATA_KEYS:
-        if metadata.get(key) not in (None, ""):
-            selected[f"langsmith.{key}"] = metadata[key]
-    if "langsmith.thread_id" not in selected and record.get("thread_id") not in (
-        None,
-        "",
-    ):
-        selected["langsmith.thread_id"] = record["thread_id"]
-    if record.get("reference_example_id") not in (None, ""):
-        selected["langsmith.reference_example_id"] = record["reference_example_id"]
-    return selected
+    return _select_run_metadata(record, _run_metadata(record))
 
 
 def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
