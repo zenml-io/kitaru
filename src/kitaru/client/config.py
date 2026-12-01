@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 ENV_CONFIG_DIR = "KITARU_CONFIG_DIR"
 ENV_CLIENT_ID = "KITARU_CLIENT_ID"
 ENV_DISABLE_CLIENT_ANALYTICS = "KITARU_DISABLE_CLIENT_ANALYTICS"
+ENV_CLIENT_ANALYTICS_DEBUG = "KITARU_CLIENT_ANALYTICS_DEBUG"
 ENV_DO_NOT_TRACK = "DO_NOT_TRACK"
 
 CONFIG_FILE_NAME = "config.json"
@@ -192,6 +193,28 @@ def get_client_id() -> uuid.UUID:
     return config.client_id
 
 
+def _is_truthy_env(name: str) -> bool:
+    """Return whether an environment variable is set to a truthy value.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        True when the variable is set to ``1``, ``true``, or ``yes``
+        (case-insensitive).
+    """
+    return os.environ.get(name, "").lower() in ("1", "true", "yes")
+
+
+def is_client_analytics_debug_enabled() -> bool:
+    """Return whether client analytics events should be marked as debug.
+
+    Returns:
+        True when ``KITARU_CLIENT_ANALYTICS_DEBUG`` is set to a truthy value.
+    """
+    return _is_truthy_env(ENV_CLIENT_ANALYTICS_DEBUG)
+
+
 def get_analytics_id() -> uuid.UUID | None:
     """Return the id anonymous analytics events are attributed to.
 
@@ -205,12 +228,7 @@ def get_analytics_id() -> uuid.UUID | None:
         ``KITARU_DISABLE_CLIENT_ANALYTICS`` or ``DO_NOT_TRACK``, or when a
         generated id cannot be written.
     """
-    disabled = os.environ.get(ENV_DISABLE_CLIENT_ANALYTICS, "").lower() in (
-        "1",
-        "true",
-        "yes",
-    ) or os.environ.get(ENV_DO_NOT_TRACK, "").lower() in ("1", "true", "yes")
-    if disabled:
+    if _is_truthy_env(ENV_DISABLE_CLIENT_ANALYTICS) or _is_truthy_env(ENV_DO_NOT_TRACK):
         return None
     config = load_config()
     if config.analytics_id is not None:
