@@ -127,7 +127,7 @@ wheels = [
 
 [[package]]
 name = "arize-phoenix-client"
-version = "3.7.0"
+version = "3.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -139,9 +139,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/bb/2baef57a69187b85c00e57b0c439ad1836b634a36ff9dbe38ae3fe9bf43d/arize_phoenix_client-3.7.0.tar.gz", hash = "sha256:79e0e3f4351ff9a6fc30d05144adf9e17bb5ca07b7b0bbcb2a66dcf95d94f63b", size = 316341, upload-time = "2026-11-05T03:10:32.156Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/28/0f/0dfd5d484cfbc24e7c0bef19fe08b275c42504d3c39d404438bd61ad3db9/arize_phoenix_client-3.8.0.tar.gz", hash = "sha256:fa1f6848581f0fdd890e0375d737fcedfcc150d7e3a80d1cbe409cda90c72546", size = 320505, upload-time = "2026-11-23T20:18:21.944Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/61/7a011a51ef9b515fccbdb4e72326b0c1bdae009089ce24e25c14853de9bb/arize_phoenix_client-3.7.0-py3-none-any.whl", hash = "sha256:20a39e524a124ea48a61a6619f2997b938e9fe36996cf686ab2624aadbc3899b", size = 272051, upload-time = "2026-11-05T03:10:30.296Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/49/13112059c000209bbe0822d75d8b695fa0bfc0b483591115b35ca8da7df9/arize_phoenix_client-3.8.0-py3-none-any.whl", hash = "sha256:379f9bb937f0ee4d42d4447e659e2a024d17f2ba469c877e37f70f909ecb52b8", size = 275261, upload-time = "2026-11-23T20:18:20.714Z" },
 ]
 
 [[package]]
@@ -291,7 +291,7 @@ wheels = [
 
 [[package]]
 name = "braintrust"
-version = "0.50.0"
+version = "0.52.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -306,9 +306,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/eb/31/3a312d8aa7d17b7f64fd01c1ec914b1c4f97708d5b507db09380eaf1296a/braintrust-0.50.0.tar.gz", hash = "sha256:1a1cea33547db688c637ab01766ab427a32418ed11a705aeed3ce7734760e401", size = 674121, upload-time = "2026-11-11T18:18:14.958Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/df/3df9b4a03e867c0302a692199fe2a41eba362bcb4dcfca34252436c296f5/braintrust-0.52.0.tar.gz", hash = "sha256:b7bcc2fbf224fb2836c7bbaa55f120469e98600cc9c2380f7088cbb9079780ba", size = 701662, upload-time = "2026-11-19T18:13:16.553Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1f/f9/957f6e31af6ed5d5661363b502b238e7273a7653b16c92c485650525afc8/braintrust-0.50.0-py3-none-any.whl", hash = "sha256:1603c59f84d671b00102a25083594c321c929e4c6745c6be1165eb1190c1fb2f", size = 809881, upload-time = "2026-11-11T18:18:13.279Z" },
+    { url = "https://files.pythonhosted.org/packages/28/4b/2b19ea629d15fcc2ed31e1e60a3319d0225e7ed9b25b265152bd5cb36a8e/braintrust-0.52.0-py3-none-any.whl", hash = "sha256:b91e2a0635531b17ba46036c8088a1c02190186dcf7c9d317758d185c694bda4", size = 841568, upload-time = "2026-11-19T18:13:14.577Z" },
 ]
 
 [[package]]
