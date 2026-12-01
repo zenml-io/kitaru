@@ -219,7 +219,7 @@ The installer's `kitaru setup` run sends one anonymous event saying that an inst
 
 The CLI also attaches the first random id to its requests to your Kitaru server, so install, login, and later Kitaru usage group under one anonymous id without identifying you. The second id is the one `kitaru login` presents during device authorization.
 
-To turn all of these off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI (`DO_NOT_TRACK=1` is also respected):
+To turn all of these off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI:
 
 ```bash
 curl -fsSL https://kitaru.ai/install | KITARU_DISABLE_CLIENT_ANALYTICS=1 bash
