@@ -18,6 +18,10 @@ from collections.abc import Mapping
 
 from sqlalchemy import select
 
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
 from kitaru.server.adapters.db.orm.evaluator_expectation import (
@@ -46,6 +50,9 @@ EVALUATOR_EXPECTATION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": EvaluatorExpectationORM.id,
     "session_id": EvaluatorExpectationORM.session_id,
     "name": EvaluatorExpectationORM.name,
+    "status": EvaluatorExpectationORM.status,
+    "source": EvaluatorExpectationORM.source,
+    "split": EvaluatorExpectationORM.split,
 }
 
 
@@ -161,6 +168,8 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         row.passed = expectation.passed
         row.tolerance = expectation.tolerance
         row.note = expectation.note
+        row.status = expectation.status.value
+        row.split = expectation.split.value
         await self._flush()
         return row.to_domain()
 
@@ -176,18 +185,22 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         await self._delete_row(expectation_id)
 
     async def list_unscored_sessions(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[tuple[uuid.UUID, uuid.UUID]]:
         """List the expected sessions an evaluator version has not scored.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            (session_id, agent_id) of every session holding an expectation
-            of the evaluator and no evaluation of the version, in session
-            id order.
+            (session_id, agent_id) of every session holding a confirmed
+            expectation of the evaluator in the set and no evaluation of
+            the version, in session id order.
         """
         scored = (
             select(EvaluationORM.id)
@@ -204,7 +217,12 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
                 EvaluatorExpectationORM,
                 EvaluatorExpectationORM.session_id == SessionORM.id,
             )
-            .where(EvaluatorExpectationORM.evaluator_id == evaluator_id, ~scored)
+            .where(
+                EvaluatorExpectationORM.evaluator_id == evaluator_id,
+                EvaluatorExpectationORM.split == split.value,
+                EvaluatorExpectationORM.status == ExpectationStatus.CONFIRMED.value,
+                ~scored,
+            )
             .distinct()
             .order_by(SessionORM.id)
         )
@@ -212,17 +230,22 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         return [(row[0], row[1]) for row in rows]
 
     async def list_calibration_pairs(
-        self, evaluator_id: uuid.UUID, evaluator_version_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
     ) -> list[CalibrationPair]:
-        """Pair every expectation of an evaluator with a version's evaluation.
+        """Pair an evaluator's expectations in a set with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
 
         Returns:
-            Every expectation of the evaluator in id order, each paired with
-            the version's newest evaluation of the same session and name.
+            Every expectation of the evaluator in the set in id order, each
+            paired with the version's newest evaluation of the same session
+            and name.
         """
         # Order by the UUIDv7 id because it sorts by creation time, which
         # makes the first row the version's newest evaluation.
@@ -241,7 +264,10 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         statement = (
             select(EvaluatorExpectationORM, EvaluationORM)
             .outerjoin(EvaluationORM, EvaluationORM.id == newest)
-            .where(EvaluatorExpectationORM.evaluator_id == evaluator_id)
+            .where(
+                EvaluatorExpectationORM.evaluator_id == evaluator_id,
+                EvaluatorExpectationORM.split == split.value,
+            )
             .order_by(EvaluatorExpectationORM.id)
         )
         rows = (await self._session.execute(statement)).all()

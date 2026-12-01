@@ -25,6 +25,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSource,
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.server.adapters.db.orm.base import (
     Base,
     TimestampMixin,
@@ -37,6 +42,8 @@ from kitaru.server.adapters.db.orm.orm_utils import (
 )
 from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
 from kitaru.server.domain.names import MAX_NAME_LENGTH
+
+ENUM_LENGTH = 16
 
 EVALUATOR_EXPECTATION_OWNER_ID_FOREIGN_KEY = foreign_key_name(
     "evaluator_expectation", ["owner_id"]
@@ -99,6 +106,9 @@ class EvaluatorExpectationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     passed: Mapped[bool | None]
     tolerance: Mapped[float | None] = mapped_column(Double)
     note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(ENUM_LENGTH))
+    source: Mapped[str] = mapped_column(String(ENUM_LENGTH))
+    split: Mapped[str] = mapped_column(String(ENUM_LENGTH))
 
     @classmethod
     def column_values(cls, expectation: EvaluatorExpectation) -> dict[str, object]:
@@ -121,6 +131,9 @@ class EvaluatorExpectationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "passed": expectation.passed,
             "tolerance": expectation.tolerance,
             "note": expectation.note,
+            "status": expectation.status.value,
+            "source": expectation.source.value,
+            "split": expectation.split.value,
         }
 
     @classmethod
@@ -154,6 +167,9 @@ class EvaluatorExpectationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             passed=self.passed,
             tolerance=self.tolerance,
             note=self.note,
+            status=ExpectationStatus(self.status),
+            source=ExpectationSource(self.source),
+            split=ExpectationSplit(self.split),
             created=self.created,
             updated=self.updated,
         )

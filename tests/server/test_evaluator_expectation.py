@@ -18,12 +18,17 @@ import uuid
 import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
-from kitaru.api_models.v1.evaluator_expectation import ExpectationAgreement
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationAgreement,
+    ExpectationChange,
+    ExpectationStatus,
+)
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
     EvaluatorExpectation,
     InvalidEvaluatorExpectation,
+    get_expectation_change,
     summarize_calibration,
 )
 
@@ -152,10 +157,75 @@ def test_summarize_calibration() -> None:
             expectation=_expectation(passed=True), evaluation=_evaluation(score=0.5)
         ),
     ]
-    summary = summarize_calibration(pairs)
+    summary = summarize_calibration(pairs, proposed=2)
     assert summary.labeled == 6
+    assert summary.proposed == 2
     assert summary.scored == 5
     assert summary.compared == 4
+    assert summary.incomparable == 1
     assert summary.matches == 1
+    assert summary.agreement == 0.25
+    assert summary.true_pass == 1
     assert summary.false_pass == 1
+    assert summary.true_fail == 0
     assert summary.false_fail == 1
+    assert summary.pass_recall == 0.5
+    assert summary.failure_recall == 0.0
+    assert [(c.expected, c.returned, c.count) for c in summary.label_counts] == [
+        ("good", "bad", 1)
+    ]
+    assert summary.score_mean_absolute_difference is None
+
+
+def test_summarize_calibration_scores() -> None:
+    """Average the distance between expected and returned scores."""
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=0.8, tolerance=0.1),
+                evaluation=_evaluation(score=0.75),
+            ),
+            CalibrationPair(
+                expectation=_expectation(score=0.5), evaluation=_evaluation(score=0.9)
+            ),
+        ]
+    )
+    assert summary.matches == 1
+    assert summary.agreement == 0.5
+    assert summary.score_mean_absolute_difference == pytest.approx(0.225)
+    assert summary.pass_recall is None
+
+
+@pytest.mark.parametrize(
+    ("agreement", "compared", "change"),
+    [
+        ("match", "mismatch", "fixed"),
+        ("mismatch", "match", "regressed"),
+        ("mismatch", "mismatch", "still_wrong"),
+        ("match", "match", "still_right"),
+        ("match", None, "newly_scored"),
+        (None, "match", None),
+        ("incomparable", "match", None),
+        ("match", "incomparable", None),
+    ],
+)
+def test_get_expectation_change(
+    agreement: str | None, compared: str | None, change: str | None
+) -> None:
+    """Classify the change of an agreement between two versions."""
+    result = get_expectation_change(
+        ExpectationAgreement(agreement) if agreement else None,
+        ExpectationAgreement(compared) if compared else None,
+    )
+    assert result == (ExpectationChange(change) if change else None)
+
+
+def test_update_expected_confirms() -> None:
+    """Confirm a proposed expectation when its expected result changes."""
+    proposed = _expectation(passed=True).model_copy(
+        update={"status": ExpectationStatus.PROPOSED}
+    )
+    updated = proposed.update_expected(
+        score=None, value=None, passed=False, tolerance=None
+    )
+    assert updated.status is ExpectationStatus.CONFIRMED

@@ -45,6 +45,9 @@ def upgrade() -> None:
         sa.Column("passed", sa.Boolean(), nullable=True),
         sa.Column("tolerance", sa.Double(), nullable=True),
         sa.Column("note", sa.Text(), nullable=True),
+        sa.Column("status", sa.String(length=16), nullable=False),
+        sa.Column("source", sa.String(length=16), nullable=False),
+        sa.Column("split", sa.String(length=16), nullable=False),
         sa.ForeignKeyConstraint(
             ["owner_id"], ["account.id"], name="fk_evaluator_expectation_owner_id"
         ),
