@@ -396,15 +396,21 @@ def test_setup_output_option_is_compatible_with_older_releases(
     )
 
 
+@pytest.mark.parametrize("quiet", [False, True])
 @pytest.mark.parametrize(
     "opt_out", [None, "DO_NOT_TRACK", "KITARU_DISABLE_CLIENT_ANALYTICS"]
 )
-def test_setup_run_is_marked_as_install_and_disclosed(installer, tmp_path, opt_out):
+def test_setup_run_is_marked_as_install_and_disclosed(
+    installer, tmp_path, quiet, opt_out
+):
     script, env = installer
     if opt_out:
         env[opt_out] = "1"
+    args = ["bash", str(script), "--global", "--no-mcp", "--no-modify-path"]
+    if quiet:
+        args.append("--quiet")
     result = subprocess.run(
-        ["bash", str(script), "--global", "--no-mcp", "--no-modify-path"],
+        args,
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -412,7 +418,9 @@ def test_setup_run_is_marked_as_install_and_disclosed(installer, tmp_path, opt_o
     )
     assert result.returncode == 0, result.stderr
     assert Path(env["BINARY_CALLS"] + ".method").read_text().strip() == "script"
-    assert ("reports this install anonymously" in result.stdout) == (opt_out is None)
+    assert ("reports this install anonymously" in result.stderr) == (opt_out is None)
+    if opt_out is None:
+        assert "KITARU_DISABLE_CLIENT_ANALYTICS=1" in result.stderr
 
 
 def test_long_help_does_not_hide_output_option(installer, tmp_path):

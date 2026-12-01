@@ -23,13 +23,19 @@ import os
 from importlib.metadata import version
 
 from kitaru.analytics.client import AnalyticsClient
+from kitaru.analytics.environment import get_environment
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.analytics.source import (
     AnalyticsSource,
     EventContext,
     current_event_context,
 )
-from kitaru.client.config import get_analytics_id, get_client_id
+from kitaru.client.config import (
+    get_analytics_id,
+    get_client_id,
+    get_config_path,
+    is_client_analytics_debug_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,21 +56,30 @@ async def report_install(scope: str, client: AnalyticsClient | None = None) -> N
     if not method:
         return
     try:
+        config_existed = get_config_path().exists()
         analytics_id = get_analytics_id()
         if analytics_id is None:
             return
-        analytics = client or AnalyticsClient(timeout=_TIMEOUT)
+        analytics = client or AnalyticsClient(
+            debug=is_client_analytics_debug_enabled(),
+            timeout=_TIMEOUT,
+        )
         token = current_event_context.set(EventContext(source=AnalyticsSource.CLI))
         try:
             analytics.track(
                 analytics_id,
                 AnalyticsEvent.INSTALL_SCRIPT_COMPLETED,
                 {
-                    # Login presents this id, so it joins an install to a
-                    # later sign-in from the same machine.
-                    "client_id": str(get_client_id()),
+                    # Matches the server's client_id property so installs and
+                    # later server usage group under the same id.
+                    "client_id": str(analytics_id),
+                    # Login presents this id, so exports can join an install to
+                    # device authorization from the same machine.
+                    "login_client_id": str(get_client_id()),
                     "install_method": method,
                     "install_scope": scope,
+                    "environment": get_environment(),
+                    "new_config": not config_existed,
                     "version": version("kitaru"),
                 },
             )

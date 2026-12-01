@@ -40,7 +40,7 @@ on:
 permissions: {}
 # CI installs must not count as real installs in usage analytics.
 env:
-  DO_NOT_TRACK: '1'
+  KITARU_DISABLE_CLIENT_ANALYTICS: '1'
 concurrency:
   group: installer-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
