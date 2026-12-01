@@ -21,10 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
+from kitaru.api_models.v1.evaluation import EvaluationName
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
+    EvaluatorCalibrationResponse,
     SampleDataCreateRequest,
     SampleDataResponse,
     SessionDetailWithEvaluationsResponse,
@@ -33,12 +35,16 @@ from kitaru.api_models.v1.ui import (
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_evaluation_service,
+    get_evaluator_expectation_service,
     get_experiment_run_evaluation_service,
     get_sample_data_seeder,
     get_session,
     get_session_service,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
+from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
+    evaluator_calibration_to_response,
+)
 from kitaru.server.adapters.rest.mapping.experiment_runs import (
     evaluation_aggregate_to_response,
 )
@@ -49,12 +55,16 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 )
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, read_only
+from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.evaluation import EvaluationFilter
 from kitaru.server.application.services.evaluation_service import EvaluationService
+from kitaru.server.application.services.evaluator_expectation_service import (
+    EvaluatorExpectationService,
+)
 from kitaru.server.application.services.experiment_run_evaluation_service import (
     ExperimentRunEvaluationService,
 )
@@ -209,6 +219,56 @@ async def list_experiment_run_evaluation_aggregates(
         experiment_run_id, actor=actor
     )
     return [evaluation_aggregate_to_response(aggregate) for aggregate in aggregates]
+
+
+@router.get("/evaluators/{evaluator_id}/calibration", responses=error_responses(404))
+@read_only
+async def get_evaluator_calibration(
+    evaluator_id: uuid.UUID,
+    version: Annotated[
+        int, Query(ge=1, le=plugins.INT32_MAX, description="Version number.")
+    ],
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+    name: Annotated[
+        EvaluationName | None,
+        Query(description="Evaluation name, an omitted value covers every name."),
+    ] = None,
+    compare_to: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=plugins.INT32_MAX,
+            description="Second version number to compare alongside.",
+        ),
+    ] = None,
+) -> EvaluatorCalibrationResponse:
+    """Compare an evaluator version's evaluations with its expectations.
+
+    Every expectation of the evaluator is paired with the version's newest
+    evaluation of the same session and name. Rows are ordered mismatches
+    first, then incomparable, unscored, and matching ones, and capped at
+    1000. The summaries cover every expectation, including rows beyond the
+    cap. Clients observe HTTP 200 on success and 404 when the evaluator or
+    one of the versions does not exist.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator expectation service.
+        actor: Caller context.
+        name: Evaluation name, None covers every name.
+        compare_to: Second version number to compare alongside.
+
+    Returns:
+        Evaluator calibration.
+    """
+    calibration = await service.get_calibration(
+        evaluator_id, version, name, compare_to, actor=actor
+    )
+    return evaluator_calibration_to_response(calibration)
 
 
 @router.post(

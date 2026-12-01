@@ -1,0 +1,1 @@
+- Added evaluator expectations: record the expected result of an evaluator for a session with `POST /api/v1/evaluators/{evaluator_id}/expectations`, score the expected sessions with `POST /api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate`, and read how a version agrees with them from `GET /api/v1/ui/evaluators/{evaluator_id}/calibration`.

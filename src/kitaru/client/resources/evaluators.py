@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Evaluators resource."""
 
+import builtins
 import uuid
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
@@ -27,6 +28,14 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationCreateRequest,
+    EvaluatorExpectationCreateRequest,
+    EvaluatorExpectationListParams,
+    EvaluatorExpectationResponse,
+    EvaluatorExpectationUpdateRequest,
+)
+from kitaru.api_models.v1.job import JobResponse
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -281,3 +290,160 @@ class EvaluatorsResource:
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def create_expectation(
+        self,
+        evaluator_id: uuid.UUID,
+        request: EvaluatorExpectationCreateRequest,
+        idempotency_key: str | None = None,
+    ) -> EvaluatorExpectationResponse:
+        """Create an expectation of an evaluator for a session.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            request: Evaluator expectation create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed, including 404 when the evaluator
+                or the session does not exist and 409 when the evaluator
+                already has an expectation for the session and name.
+
+        Returns:
+            Created evaluator expectation.
+        """
+        response = await self._client.request(
+            "POST",
+            f"/api/v1/evaluators/{evaluator_id}/expectations",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return EvaluatorExpectationResponse.model_validate(response.json())
+
+    async def list_expectations(
+        self,
+        evaluator_id: uuid.UUID,
+        params: EvaluatorExpectationListParams | None = None,
+    ) -> Page[EvaluatorExpectationResponse]:
+        """List the expectations of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            params: Evaluator expectation list params.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                evaluator.
+
+        Returns:
+            Page of evaluator expectations.
+        """
+        params = params or EvaluatorExpectationListParams()
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/evaluators/{evaluator_id}/expectations",
+            params=params.model_dump(mode="json", exclude_unset=True),
+        )
+        return Page[EvaluatorExpectationResponse].model_validate(response.json())
+
+    async def iter_expectations(
+        self,
+        evaluator_id: uuid.UUID,
+        params: EvaluatorExpectationListParams | None = None,
+    ) -> AsyncIterator[EvaluatorExpectationResponse]:
+        """Iterate over all of an evaluator's expectations.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            params: Evaluator expectation list params.
+
+        Raises:
+            APIError: The request failed.
+
+        Returns:
+            Async iterator over every evaluator expectation.
+        """
+        async for item in iterate_pages(
+            params or EvaluatorExpectationListParams(),
+            lambda page_params: self.list_expectations(evaluator_id, page_params),
+        ):
+            yield item
+
+    async def update_expectation(
+        self,
+        evaluator_id: uuid.UUID,
+        expectation_id: uuid.UUID,
+        request: EvaluatorExpectationUpdateRequest,
+    ) -> EvaluatorExpectationResponse:
+        """Update an expectation of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            expectation_id: Id of the evaluator expectation.
+            request: Evaluator expectation update request, unset fields stay
+                unchanged.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                expectation.
+
+        Returns:
+            Updated evaluator expectation.
+        """
+        response = await self._client.request(
+            "PATCH",
+            f"/api/v1/evaluators/{evaluator_id}/expectations/{expectation_id}",
+            json=request.model_dump(mode="json", exclude_unset=True),
+        )
+        return EvaluatorExpectationResponse.model_validate(response.json())
+
+    async def delete_expectation(
+        self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID
+    ) -> None:
+        """Delete an expectation of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            expectation_id: Id of the evaluator expectation.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                expectation.
+        """
+        await self._client.request(
+            "DELETE",
+            f"/api/v1/evaluators/{evaluator_id}/expectations/{expectation_id}",
+        )
+
+    async def calibrate_version(
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        request: EvaluatorCalibrationCreateRequest | None = None,
+        idempotency_key: str | None = None,
+    ) -> builtins.list[JobResponse]:
+        """Score the expected sessions an evaluator version has not scored.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            request: Evaluator calibration create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                evaluator or version.
+
+        Returns:
+            Created jobs, one per agent.
+        """
+        request = request or EvaluatorCalibrationCreateRequest()
+        response = await self._client.request(
+            "POST",
+            f"/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return [JobResponse.model_validate(item) for item in response.json()]

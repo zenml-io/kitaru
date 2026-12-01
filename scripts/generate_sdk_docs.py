@@ -287,6 +287,18 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             }
         ),
     ),
+    "kitaru.api_models.v1.evaluator_expectation": ModuleSpec(
+        symbols=frozenset(
+            {
+                "ExpectationAgreement",
+                "EvaluatorExpectationCreateRequest",
+                "EvaluatorExpectationUpdateRequest",
+                "EvaluatorExpectationListParams",
+                "EvaluatorExpectationResponse",
+                "EvaluatorCalibrationCreateRequest",
+            }
+        ),
+    ),
     "kitaru.api_models.v1.evaluator": ModuleSpec(
         symbols=frozenset(
             {

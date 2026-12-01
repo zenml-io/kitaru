@@ -77,6 +77,8 @@ EXPECTED_IDEMPOTENT_ROUTES = {
     ("POST", "/api/v1/api-keys/{api_key_id}/rotate"),
     ("POST", "/api/v1/evaluators"),
     ("POST", "/api/v1/evaluators/{evaluator_id}/versions"),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/expectations"),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate"),
     ("POST", "/api/v1/importers"),
     ("POST", "/api/v1/importers/{importer_id}/versions"),
     ("POST", "/api/v1/analyzers"),

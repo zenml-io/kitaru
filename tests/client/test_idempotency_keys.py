@@ -69,6 +69,14 @@ MAPPING = {
         "evaluators",
         "create_version",
     ),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/expectations"): (
+        "evaluators",
+        "create_expectation",
+    ),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate"): (
+        "evaluators",
+        "calibrate_version",
+    ),
     ("POST", "/api/v1/importers"): ("importers", "create"),
     ("POST", "/api/v1/importers/{importer_id}/versions"): (
         "importers",
