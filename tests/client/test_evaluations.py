@@ -34,12 +34,15 @@ from kitaru.api_models.v1.session import (
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError, NotFoundError
+from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
+    get_auth_service,
     get_evaluation_service,
     get_job_service,
     get_session_service,
+    get_worker_service,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -50,6 +53,7 @@ from kitaru.server.application.services.evaluation_service import EvaluationServ
 from kitaru.server.application.services.job_service import JobService
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.application.services.task_transitions import TaskTransitions
+from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
@@ -63,6 +67,7 @@ from kitaru_test_support import (
     FakeReplayRepository,
     FakeSessionRepository,
     FakeTaskRepository,
+    FakeWorkerRepository,
     build_payload_store,
     create_plugin,
     override_idempotency,
@@ -79,7 +84,7 @@ def plugin_repository() -> FakePluginRepository:
 
 @pytest.fixture
 async def api_client(
-    plugin_repository: FakePluginRepository,
+    plugin_repository: FakePluginRepository, auth_service: AuthService
 ) -> AsyncGenerator[KitaruAPIClient, None]:
     """Provide an API client routed to the app with fake-backed services."""
     app = create_app(
@@ -122,6 +127,10 @@ async def api_client(
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_evaluation_service] = lambda: evaluation_service
     app.dependency_overrides[get_job_service] = lambda: job_service
+    app.dependency_overrides[get_worker_service] = lambda: WorkerService(
+        repository=FakeWorkerRepository(), liveness_timeout_seconds=60
+    )
+    app.dependency_overrides[get_auth_service] = lambda: auth_service
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
