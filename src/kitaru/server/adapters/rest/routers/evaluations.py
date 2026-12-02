@@ -75,7 +75,7 @@ async def create_evaluations(
     command = evaluation_batch_create_to_command(body)
     job = await service.create_evaluations(command, actor=actor)
     if not job.settled:
-        await starter.start(job.id, actor=actor)
+        await starter.start(job.id, trusted=False, actor=actor)
     return job_to_response(job)
 
 

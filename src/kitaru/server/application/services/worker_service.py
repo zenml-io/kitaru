@@ -173,7 +173,7 @@ class WorkerService:
             Stored worker.
         """
         return await self.register_worker(
-            name=f"job-{job_id}" if trusted else f"job-{job_id}-untrusted",
+            name=f"job-{job_id}",
             scope=get_ephemeral_scope(job_id, selectors, trusted),
             runtime=runtime,
             metadata={"ephemeral": "true"},

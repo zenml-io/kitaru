@@ -261,7 +261,6 @@ async def test_register_untrusted_ephemeral_worker(service: WorkerService) -> No
     worker = await service.register_ephemeral_worker(
         job_id, WorkerRuntime(platform="modal"), [], trusted=False, actor=ACTOR
     )
-    assert worker.name == f"job-{job_id}-untrusted"
     assert worker.scope.selectors is None
     for labels, covered in [
         ({"kitaru/plugin_namespace": "custom"}, True),

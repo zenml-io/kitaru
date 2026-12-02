@@ -133,6 +133,7 @@ async def _start(
     ephemeral_workers: FakeEphemeralWorkers,
     auth_service: AuthService,
     settings: APISettings = SETTINGS,
+    trusted: bool = True,
 ) -> None:
     """Schedule the start for a job and run the background tasks."""
     background_tasks = BackgroundTasks()
@@ -147,7 +148,7 @@ async def _start(
         server_id=SERVER_ID,
         background_tasks=background_tasks,
     )
-    await starter.start(job.id, actor=ACTOR)
+    await starter.start(job.id, trusted=trusted, actor=ACTOR)
     await background_tasks()
 
 
@@ -269,6 +270,21 @@ async def test_start_covers_a_task_needing_a_configured_provider(
     )
 
 
+async def test_start_skips_a_user_plugin(
+    services: JobAndTaskServices,
+    ephemeral_workers: FakeEphemeralWorkers,
+    stored_auth_service: AuthService,
+) -> None:
+    """Skip registering and starting a worker for a user importer."""
+    job = await _create_import(services)
+
+    await _start(job, services, ephemeral_workers, stored_auth_service)
+
+    assert ephemeral_workers.starts == []
+    workers, _ = await services.workers.query(WorkerFilter(include_stale=True), None)
+    assert workers == []
+
+
 CREDENTIAL_SETTINGS = local_settings(
     SERVER_URL="https://kitaru.example.com",
     EPHEMERAL_WORKER=EphemeralWorkerSettings(
@@ -281,37 +297,19 @@ CREDENTIAL_SETTINGS = local_settings(
 )
 
 
-async def _add_openai_analysis(services: JobAndTaskServices, job: Job) -> None:
-    """Add a reserved namespace analysis task needing OpenAI credentials."""
-    await services.tasks.create(
-        AnalysisTask(
-            job_id=job.id,
-            plugin_version_id=uuid.uuid4(),
-            agent_id=uuid.uuid4(),
-            import_id=uuid.uuid4(),
-            labels={
-                "kitaru/plugin_namespace": "kitaru",
-                "kitaru/requires-credentials": "openai",
-            },
-        )
-    )
-
-
 async def test_start_passes_the_env_to_a_trusted_worker(
     services: JobAndTaskServices,
     ephemeral_workers: FakeEphemeralWorkers,
     stored_auth_service: AuthService,
 ) -> None:
-    """Pass the configured env to a worker running only reserved plugins."""
+    """Pass the configured env to a trusted worker."""
     job = await _create_import(services, builtin=True)
-    await _add_openai_analysis(services, job)
 
     await _start(
         job, services, ephemeral_workers, stored_auth_service, CREDENTIAL_SETTINGS
     )
 
     [spec] = ephemeral_workers.starts
-    assert spec.name == f"job-{job.id}"
     assert {key: value.get_secret_value() for key, value in spec.env.items()} == {
         "OPENAI_API_KEY": "sk-test"
     }
@@ -322,39 +320,43 @@ async def test_start_starts_an_untrusted_worker_for_a_user_plugin(
     ephemeral_workers: FakeEphemeralWorkers,
     stored_auth_service: AuthService,
 ) -> None:
-    """Start a worker without env or selectors for a user importer."""
+    """Start an untrusted worker without the configured env or selectors."""
     job = await _create_import(services)
 
     await _start(
-        job, services, ephemeral_workers, stored_auth_service, CREDENTIAL_SETTINGS
+        job,
+        services,
+        ephemeral_workers,
+        stored_auth_service,
+        CREDENTIAL_SETTINGS,
+        trusted=False,
     )
 
     [spec] = ephemeral_workers.starts
     assert spec.job_id == job.id
-    assert spec.name == f"job-{job.id}-untrusted"
     assert spec.env == {}
     worker = await services.workers.get(spec.worker_id)
     assert worker.scope.selectors is None
 
 
-async def test_start_starts_two_workers_for_untrusted_and_credential_tasks(
+async def test_start_skips_an_untrusted_worker_for_a_task_needing_credentials(
     services: JobAndTaskServices,
     ephemeral_workers: FakeEphemeralWorkers,
     stored_auth_service: AuthService,
 ) -> None:
-    """Split a job into an untrusted worker and a trusted worker holding the env."""
-    job = await _create_import(services)
-    await _add_openai_analysis(services, job)
+    """Skip an untrusted worker for a task needing configured credentials."""
+    job = await _create_import(services, builtin=True, fetch=True)
 
     await _start(
-        job, services, ephemeral_workers, stored_auth_service, CREDENTIAL_SETTINGS
+        job,
+        services,
+        ephemeral_workers,
+        stored_auth_service,
+        CREDENTIAL_SETTINGS,
+        trusted=False,
     )
 
-    untrusted, trusted = ephemeral_workers.starts
-    assert untrusted.name == f"job-{job.id}-untrusted"
-    assert untrusted.env == {}
-    assert trusted.name == f"job-{job.id}"
-    assert set(trusted.env) == {"OPENAI_API_KEY"}
+    assert ephemeral_workers.starts == []
 
 
 @pytest.mark.parametrize("skipped_count", [1, 20])

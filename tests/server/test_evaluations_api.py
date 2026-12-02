@@ -301,8 +301,9 @@ async def test_create_evaluations_starts_an_ephemeral_worker(
     )
     assert response.status_code == 201
 
-    assert len(ephemeral_workers.starts) == 1
-    assert ephemeral_workers.starts[0].job_id == uuid.UUID(response.json()["id"])
+    [spec] = ephemeral_workers.starts
+    assert spec.job_id == uuid.UUID(response.json()["id"])
+    assert spec.env == {}
 
 
 async def test_create_evaluations_rejects_an_unknown_session(

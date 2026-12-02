@@ -1,2 +1,1 @@
-- Manual evaluations started with `POST /api/v1/evaluations` now start ephemeral workers when an ephemeral worker backend is configured.
-- Ephemeral workers now run user plugins. `KITARU_SERVER_EPHEMERAL_WORKER__ENV` and `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS` apply only to workers running built-in plugins, and a job mixing user plugins with built-in plugins that need those credentials starts one worker of each.
+- Manual evaluations started with `POST /api/v1/evaluations` now start an ephemeral worker when an ephemeral worker backend is configured. It runs any evaluator, without `KITARU_SERVER_EPHEMERAL_WORKER__ENV` or `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS`.

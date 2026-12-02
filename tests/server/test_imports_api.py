@@ -277,20 +277,21 @@ async def test_create_import_starts_an_ephemeral_worker(
     assert worker.metadata == {"ephemeral": "true"}
 
 
-async def test_create_import_starts_an_ephemeral_worker_for_a_user_importer(
+async def test_create_import_skips_the_ephemeral_worker_for_a_user_importer(
     ephemeral_client: httpx.AsyncClient,
     services: JobAndTaskServices,
     ephemeral_workers: FakeEphemeralWorkers,
 ) -> None:
-    """Start a worker for a job running a user importer."""
+    """Leave a job for a user importer to the account's own workers."""
     await _importer_version(services)
     body = await _import_request(services)
 
     response = await ephemeral_client.post("/api/v1/imports", json=body)
     assert response.status_code == 201
 
-    assert len(ephemeral_workers.starts) == 1
-    assert ephemeral_workers.starts[0].job_id == uuid.UUID(response.json()["job_id"])
+    assert ephemeral_workers.starts == []
+    workers, _ = await services.workers.query(WorkerFilter(), None)
+    assert workers == []
 
 
 async def test_create_import_registers_no_worker_without_a_backend(
@@ -799,7 +800,6 @@ async def test_analyze_import_starts_only_for_runnable_tasks(
 ) -> None:
     """Start a worker only when the analysis job has runnable tasks."""
     import_ = await _analyzable_import(ephemeral_client, services)
-    ephemeral_workers.starts.clear()
 
     response = await ephemeral_client.post(
         f"/api/v1/imports/{import_['id']}/analyze",

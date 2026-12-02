@@ -34,7 +34,7 @@ from kitaru.server.application.services.worker_service import (
     WorkerService,
     get_ephemeral_scope,
 )
-from kitaru.server.domain.task import TERMINAL_TASK_STATUSES, Task
+from kitaru.server.domain.task import TERMINAL_TASK_STATUSES
 from kitaru.server.domain.worker import Worker, scope_covers
 from kitaru.server.filtering import FilterCondition
 from kitaru.server.utils import paginate_all
@@ -77,20 +77,21 @@ class EphemeralWorkerStarter:
         self._server_id = server_id
         self._background_tasks = background_tasks
 
-    async def start(self, job_id: uuid.UUID, actor: AuthContext) -> None:
-        """Register workers for the job and start them after the response.
+    async def start(self, job_id: uuid.UUID, trusted: bool, actor: AuthContext) -> None:
+        """Register a worker for the job and start it after the response.
 
-        A trusted worker runs plugins in the reserved namespace with the
-        configured env and selectors. An untrusted worker runs any plugin
-        without them. Both start only when the job holds untrusted tasks
-        and trusted tasks the untrusted worker cannot claim.
+        A trusted worker runs only plugins in the reserved namespace and
+        gets the configured env and selectors. An untrusted worker runs any
+        plugin without them.
 
-        No configured backend suppresses the start, as does a task neither
-        worker would claim. A worker whose tasks a live worker covers is
-        not started.
+        No configured backend suppresses the start, as does a live worker
+        whose scope covers the job's tasks or any task the ephemeral scope
+        would not claim.
 
         Args:
-            job_id: Id of the job the workers drain.
+            job_id: Id of the job the worker drains.
+            trusted: Whether the worker runs only plugins in the reserved
+                namespace.
             actor: Caller context.
         """
         if self._ephemeral_workers is None:
@@ -115,54 +116,17 @@ class EphemeralWorkerStarter:
         )
         if not tasks:
             return
-        trusted_scope = get_ephemeral_scope(
-            job_id, self._settings.EPHEMERAL_WORKER.selectors, trusted=True
-        )
-        untrusted_scope = get_ephemeral_scope(job_id, [], trusted=False)
-        if not all(
-            scope_covers(trusted_scope, task) or scope_covers(untrusted_scope, task)
-            for task in tasks
-        ):
+        settings = self._settings.EPHEMERAL_WORKER
+        selectors = settings.selectors if trusted else []
+        scope = get_ephemeral_scope(job_id, selectors, trusted)
+        if not all(scope_covers(scope, task) for task in tasks):
             return
-        if all(scope_covers(trusted_scope, task) for task in tasks):
-            await self._start_worker(job_id, tasks, trusted=True, actor=actor)
-            return
-        await self._start_worker(
-            job_id,
-            [task for task in tasks if scope_covers(untrusted_scope, task)],
-            trusted=False,
-            actor=actor,
-        )
-        trusted_tasks = [
-            task for task in tasks if not scope_covers(untrusted_scope, task)
-        ]
-        if trusted_tasks:
-            await self._start_worker(job_id, trusted_tasks, trusted=True, actor=actor)
-
-    async def _start_worker(
-        self,
-        job_id: uuid.UUID,
-        tasks: list[Task],
-        trusted: bool,
-        actor: AuthContext,
-    ) -> None:
-        """Register a worker for the job and start it after the response.
-
-        Args:
-            job_id: Id of the job the worker drains.
-            tasks: Tasks the worker runs.
-            trusted: Whether the worker runs only plugins in the reserved
-                namespace.
-            actor: Caller context.
-        """
-        assert self._ephemeral_workers is not None
         if await self._worker_service.is_covered(tasks):
             return
-        settings = self._settings.EPHEMERAL_WORKER
         worker = await self._worker_service.register_ephemeral_worker(
             job_id,
             WorkerRuntime(platform=settings.backend.value),
-            settings.selectors if trusted else [],
+            selectors,
             trusted,
             actor=actor,
         )
