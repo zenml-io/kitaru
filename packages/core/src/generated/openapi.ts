@@ -1827,7 +1827,7 @@ export interface paths {
          *         job_service: Job service.
          *         actor: Caller context.
          *         body: Evaluator calibration create request, None scores the
-         *             validation set without params on the provider's default
+         *             train set without params on the provider's default
          *             connection.
          *
          *     Returns:
@@ -6597,7 +6597,7 @@ export interface components {
             };
             /**
              * @description Set to score.
-             * @default validation
+             * @default train
              */
             split: components["schemas"]["ExpectationSplit"];
         };

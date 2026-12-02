@@ -3874,7 +3874,7 @@
           },
           "split": {
             "$ref": "#/components/schemas/ExpectationSplit",
-            "default": "validation",
+            "default": "train",
             "description": "Set to score."
           }
         },
@@ -23619,7 +23619,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
       "post": {
-        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set and no evaluation of the version are scored, as one job\nper agent. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when an agent's sessions exceed the pair cap.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        validation set without params on the provider's default\n        connection.\n\nReturns:\n    Created jobs, one per agent.",
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set and no evaluation of the version are scored, as one job\nper agent. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when an agent's sessions exceed the pair cap.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set without params on the provider's default\n        connection.\n\nReturns:\n    Created jobs, one per agent.",
         "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
         "parameters": [
           {

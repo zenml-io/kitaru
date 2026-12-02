@@ -206,6 +206,21 @@ async def test_calibrate_creates_one_job_per_agent(
     assert len(jobs) == 2
     assert {job["kind"] for job in jobs} == {"evaluation"}
 
+    session_id = await _create_session(client, "trainer")
+    response = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/expectations",
+        json={
+            "session_id": session_id,
+            "name": "accuracy",
+            "passed": True,
+            "split": "train",
+        },
+    )
+    assert response.status_code == 201
+    response = await client.post(path)
+    assert response.status_code == 201
+    assert len(response.json()) == 1
+
     response = await client.post(
         f"/api/v1/evaluators/{evaluator_id}/versions/9/calibrate"
     )
