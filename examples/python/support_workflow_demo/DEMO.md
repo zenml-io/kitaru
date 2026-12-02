@@ -1,25 +1,14 @@
-# Demo Run Sheet (~6 minutes)
+# Walkthrough Guide
 
-This run sheet maps to the talk "Evals you can trust" and demonstrates Kitaru's five-step method: **Observe, Judge, Define, Replay, Compare**.
+This guide demonstrates Kitaru's five-step method: **Observe, Judge, Define, Replay, Compare**. The walkthrough takes approximately 6 minutes.
 
-**Prerequisites:** Complete the one-time setup from [README.md](README.md) the night before.
-
----
-
-## Demo Flow
-
-### 0:00–0:30 | Introduce the example
-
-**On screen:** Terminal in `kitaru/examples/python/support_workflow_demo`
-
-**Say:**
-> "This is a fixed customer-support workflow: classify the request, retrieve from the policy KB, optionally call a tool, then draft the response. The traces come from a Langfuse export—same format you're already using."
+**Prerequisites:** Complete the setup from [README.md](README.md).
 
 ---
 
-### 0:30–1:30 | Import traces (Observe)
+## Step 1: Import traces (Observe)
 
-**Type:**
+Import the pre-recorded Langfuse traces:
 
 ```bash
 uv run kitaru session import \
@@ -30,101 +19,86 @@ uv run kitaru session import \
   --wait
 ```
 
-**Say:**
-> "Import works on traces you already have. No code changes to your workflow. The importer reads Langfuse's JSON format and reconstructs the sessions with tool calls, reasoning, and outcomes."
+**What's happening:** The importer reads Langfuse's JSON format and reconstructs sessions with tool calls, reasoning, and outcomes. No code changes to the workflow are needed.
 
-**Wait for:** Import completes. You'll see `✓ Import completed: 10 sessions created`.
+**Expected output:** `✓ Import completed: 10 sessions created`
 
 ---
 
-### 1:30–2:30 | Insights across sessions (Observe)
+## Step 2: View insights (Observe)
 
-**Type:**
+Open the Kitaru UI:
 
 ```bash
-# Open Kitaru UI
 open http://localhost:8000
 ```
 
-**Navigate:**
-1. **Agents** → `support-resolver`
-2. Click **Insights** tab
+Navigate to **Agents** → `support-resolver` → **Insights** tab.
 
-**On screen:** Insights view showing:
+**What to look for:**
 - Outcome distribution (answer/escalate)
-- Tool call patterns (which tools were used)
+- Tool call patterns (which tools were used, failures, retries)
 - Session duration distribution
 - Failure clusters
 
-**Say:**
-> "Before writing a single eval, Kitaru shows patterns across every session. Here's how outcomes split, which tools failed or were repeated, and where retrieval missed. This is what 'read traces first' means—let the data surface the patterns."
+**Key insight:** Patterns across all sessions emerge before writing any evaluators. This is "read traces first"—let the data surface the patterns.
 
-**Point out:**
+**Example findings:**
 - 10 sessions total
 - 7 answered, 2 escalated, 1 pending
-- Highlight any clustering or anomalies
+- Some sessions show retrieval misses or router errors
 
 ---
 
-### 2:30–4:00 | Review sessions and define an evaluator (Judge + Define)
+## Step 3: Review sessions and define evaluator (Judge + Define)
 
-**Navigate:** Click **Sessions** tab
+Navigate to the **Sessions** tab.
 
-**Say:**
-> "Now let's review a few sessions and collect verdicts."
+### Review failure modes
 
-**Review 2-3 sessions with failure modes:**
+Open and review these sessions:
 
-1. **ticket-005** (states rule that doesn't exist):
-   - Open session
-   - Show output: "we offer a 20% student discount"
-   - Show reasoning: mentions discount policy
-   - Say: "Policy KB has no student discount rule. The agent hallucinated it."
-   - **Verdict:** ❌ Incorrect
+1. **ticket-005** (hallucinated policy):
+   - Output: "we offer a 20% student discount"
+   - Issue: Policy KB has no student discount rule
+   - Verdict: ❌ Incorrect
 
-2. **ticket-003** (answers only first part):
-   - Show input: "First, can I upgrade? Second, what are my rate limits?"
-   - Show output: only addresses upgrade, ignores rate limits
-   - Say: "Two-part question, one-part answer. Classic failure mode."
-   - **Verdict:** ❌ Incorrect
+2. **ticket-003** (partial answer):
+   - Input: "First, can I upgrade? Second, what are my rate limits?"
+   - Output: Only addresses upgrade, ignores rate limits
+   - Verdict: ❌ Incorrect
 
 3. **ticket-008** (retrieval miss):
-   - Show input: refund for inv-2010
-   - Show output: "processed your refund"
-   - Say: "Invoice doesn't exist. The agent should have caught that."
-   - **Verdict:** ❌ Incorrect
+   - Input: Refund for inv-2010
+   - Output: "processed your refund"
+   - Issue: Invoice doesn't exist in the system
+   - Verdict: ❌ Incorrect
 
-**Say:**
-> "These verdicts become training data. Now let's turn one finding into a deterministic evaluator."
+### Examine the evaluator
 
-**Talk point:** "Prefer a code check over an LLM judge when the trace has the evidence."
-
-**Show evaluator (pre-written):**
+Review the deterministic evaluator:
 
 ```bash
 cat tests/policy_hallucination_evaluator.py
 ```
 
-**On screen:** Simple evaluator that checks if response mentions policies that don't exist in the KB.
+**What it does:** Checks if the response mentions policies that don't exist in the knowledge base. This is a code-based check (not an LLM judge), so there's no model drift or prompt ambiguity.
 
-**Say:**
-> "This evaluator is deterministic code—no model calls, no prompt drift. It checks whether the response references a policy that exists in our knowledge base."
+**Test it:**
+
+```bash
+python tests/policy_hallucination_evaluator.py
+```
+
+**Key principle:** Prefer a code check over an LLM judge when the trace has the evidence.
 
 ---
 
-### 4:00–5:30 | Replay and compare (Replay + Compare)
+## Step 4: Replay with a change (Replay)
 
-**Say:**
-> "Now we change one thing—adjust the prompt to remind the agent to check the KB—and replay against the recorded sessions."
-
-**Type:**
+Change one thing—adjust the prompt to emphasize policy grounding—and replay against the recorded sessions:
 
 ```bash
-# Show the prompt change (optional, can skip if tight on time)
-# Original: "Be clear, helpful, and professional"
-# New: "Base your answer strictly on retrieved policies. If no policy covers it, say so."
-
-# Replay with the new prompt (this would trigger actual model calls)
 uv run kitaru replay run \
   --cohort support-baseline \
   --agent support-resolver@2 \
@@ -132,64 +106,63 @@ uv run kitaru replay run \
   --wait
 ```
 
-**Say:**
-> "Replay answers tool calls from the recording—lookup_account, lookup_invoice—so we're not hitting real systems. Only the LLM calls are live."
+**What's happening:** Replay uses tool call results from the recording (`lookup_account`, `lookup_invoice`), so you're not hitting real systems. Only the LLM calls are live.
 
-**Wait for:** Replay completes (or switch to pre-recorded results if network/model is slow).
-
-**Navigate:** Back to UI → **Experiments** or **Compare** view
-
-**On screen:** Side-by-side comparison:
-- **Fail-to-pass:** ticket-005 now says "I don't have a student discount policy" instead of hallucinating 20%
-- **Pass-to-fail:** (if any—e.g. a session that now over-escalates)
-- **Still failing:** ticket-003 still misses second question
-
-**Say:**
-> "Here's the compare view. Green means fail-to-pass. Red means pass-to-fail—regressions we caught before shipping. Gray means still failing. We fixed the hallucination issue but the two-part question still needs work."
+**Note:** This step requires `OPENAI_API_KEY` to be set (see README.md).
 
 ---
 
-### 5:30–6:00 | Wrap up and next steps
+## Step 5: Compare results (Compare)
 
-**Back to slides.**
+Navigate to **Experiments** or **Compare** view in the UI.
 
-**Say:**
-> "That's the loop from the last slide: import the traces you already have, surface insights before you write evals, turn findings into deterministic checks, change one thing, replay against the recording, and read fail-to-pass and pass-to-fail."
+**What to look for:**
 
-**Mention:**
-- Import works today for Langfuse (what you use)
-- Replay needs a PydanticAI adapter or similar framework support
-- For LlamaIndex workflows, you'd need adapter work (or stay at import + insights + evals)
-- Happy to go deeper separately on your own traces
+- **Fail-to-pass (green):** ticket-005 now says "I don't have a student discount policy" instead of hallucinating 20%
+- **Pass-to-fail (red):** Sessions that worked before but now fail (regressions caught before shipping)
+- **Still failing (gray):** ticket-003 still misses the second question (needs further work)
 
----
-
-## Timing Notes
-
-- **If ahead:** Spend more time in Insights (show specific patterns) or review a 4th session
-- **If behind:** Skip showing the evaluator code (just mention it exists) or use pre-recorded replay results
-- **If network fails:** Use pre-opened tabs from the night-before run; skip live replay and show stored comparison screenshots
+**Key insight:** You see exactly which sessions improved and which regressed before deploying the change.
 
 ---
 
-## Pre-recorded Fallback
+## Variations
 
-If live demo fails:
+**If you have more time:**
+- Explore the Insights tab patterns in detail
+- Review additional failure sessions (ticket-004, ticket-006, ticket-010)
+- Create evaluators for other failure modes
 
-1. Use pre-recorded screenshots in `screenshots/` folder
-2. Walk through the same 6 steps from the images
-3. Narrate: "This is from a local run this morning—same workflow, same results"
-4. Offer to send the full recording after the talk
+**If you have less time:**
+- Skip showing the evaluator code (just mention it exists)
+- Use pre-opened browser tabs instead of navigating live
+- Skip live replay and show pre-recorded comparison results
+
+**If network fails:**
+- Use screenshots from `screenshots/` directory
+- Narrate the same steps from the images
 
 ---
 
-## Screenshots to capture (for fallback)
+## Summary
 
-1. Import output (terminal)
-2. Insights view (outcome distribution, tool patterns)
-3. Session detail for ticket-005 (hallucinated policy)
-4. Session detail for ticket-003 (partial answer)
-5. Evaluator code (optional)
-6. Compare view (fail-to-pass, pass-to-fail)
+This walkthrough demonstrated:
+1. **Observe:** Import existing traces and surface insights across all sessions
+2. **Judge:** Review sessions and collect verdicts
+3. **Define:** Turn findings into deterministic evaluators
+4. **Replay:** Change one thing and replay against the recording
+5. **Compare:** See fail-to-pass, pass-to-fail, and still-failing sessions
 
-Store in `screenshots/` directory with descriptive names.
+## Next steps
+
+- Create evaluators for the other failure modes (partial answers, unsupported promises, unnecessary escalations)
+- Replay with different prompt variations
+- Experiment with retrieval settings (top_k, relevance thresholds)
+- Test router improvements
+
+For your own workflows, start with the `kitaru-investigation` skill.
+
+## Limitations
+
+- **Framework adapters:** Replay requires a recording adapter. PydanticAI has a first-class adapter. For other frameworks (e.g., LlamaIndex), import and evaluators work, but replay needs adapter work.
+- **LiteLLM compatibility:** Should work via `OPENAI_BASE_URL` but has not been extensively tested. Verify your specific setup.

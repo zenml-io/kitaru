@@ -14,5 +14,5 @@ uv run kitaru agent delete support-resolver --yes 2>/dev/null || true
 echo "✓ Reset complete!"
 echo ""
 echo "To restore baseline state, re-run:"
-echo "  1. uv run kitaru agent register ... (see README.md step 5)"
-echo "  2. uv run kitaru session import ... (see README.md step 7)"
+echo "  1. uv run kitaru agent register ... (see README.md step 4)"
+echo "  2. uv run kitaru session import ... (see README.md step 6)"
