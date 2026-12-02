@@ -25,6 +25,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationChanges,
     EvaluatorCalibrationLabelCount,
+    EvaluatorCalibrationLabelMetric,
     EvaluatorCalibrationResponse,
     EvaluatorCalibrationRow,
     EvaluatorCalibrationSplitSummary,
@@ -197,18 +198,53 @@ def _calibration_summary_to_response(
         incomparable=summary.incomparable,
         matches=summary.matches,
         agreement=summary.agreement,
+        coverage=summary.coverage,
         true_pass=summary.true_pass,
         false_pass=summary.false_pass,
         true_fail=summary.true_fail,
         false_fail=summary.false_fail,
         pass_recall=summary.pass_recall,
         failure_recall=summary.failure_recall,
+        pass_precision=summary.pass_precision,
+        failure_precision=summary.failure_precision,
+        pass_f1=summary.pass_f1,
+        failure_f1=summary.failure_f1,
+        verdict_balanced_accuracy=summary.verdict_balanced_accuracy,
+        verdict_macro_f1=summary.verdict_macro_f1,
+        verdict_kappa=summary.verdict_kappa,
+        verdict_mcc=summary.verdict_mcc,
+        score_compared=summary.score_compared,
+        score_within_tolerance=summary.score_within_tolerance,
+        score_exact=summary.score_exact,
         score_mean_absolute_difference=summary.score_mean_absolute_difference,
+        score_mean_difference=summary.score_mean_difference,
+        score_root_mean_squared_difference=summary.score_root_mean_squared_difference,
+        score_median_absolute_difference=summary.score_median_absolute_difference,
+        score_max_absolute_difference=summary.score_max_absolute_difference,
+        score_correlation=summary.score_correlation,
+        score_rank_correlation=summary.score_rank_correlation,
+        score_r_squared=summary.score_r_squared,
+        label_macro_precision=summary.label_macro_precision,
+        label_macro_recall=summary.label_macro_recall,
+        label_macro_f1=summary.label_macro_f1,
+        label_kappa=summary.label_kappa,
         label_counts=[
             EvaluatorCalibrationLabelCount(
                 expected=item.expected, returned=item.returned, count=item.count
             )
             for item in summary.label_counts
+        ],
+        label_metrics=[
+            EvaluatorCalibrationLabelMetric(
+                label=item.label,
+                expected=item.expected,
+                returned=item.returned,
+                matches=item.matches,
+                precision=item.precision,
+                recall=item.recall,
+                f1=item.f1,
+            )
+            for item in summary.label_metrics
         ],
     )
 

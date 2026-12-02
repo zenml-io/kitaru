@@ -6623,6 +6623,47 @@ export interface components {
             returned: string;
         };
         /**
+         * EvaluatorCalibrationLabelMetric
+         * @description Evaluator calibration label metric.
+         */
+        EvaluatorCalibrationLabelMetric: {
+            /**
+             * Expected
+             * @description Expectations expecting this label.
+             */
+            expected: number;
+            /**
+             * F1
+             * @description Harmonic mean of precision and recall.
+             */
+            f1?: number | null;
+            /**
+             * Label
+             * @description Label.
+             */
+            label: string;
+            /**
+             * Matches
+             * @description Expectations and evaluations with this label.
+             */
+            matches: number;
+            /**
+             * Precision
+             * @description Share of returned labels that were expected.
+             */
+            precision?: number | null;
+            /**
+             * Recall
+             * @description Share of expected labels that were returned.
+             */
+            recall?: number | null;
+            /**
+             * Returned
+             * @description Evaluations returning this label.
+             */
+            returned: number;
+        };
+        /**
          * EvaluatorCalibrationResponse
          * @description Evaluator calibration response.
          */
@@ -6713,6 +6754,21 @@ export interface components {
              */
             compared: number;
             /**
+             * Coverage
+             * @description Share of labeled expectations that were scored.
+             */
+            coverage?: number | null;
+            /**
+             * Failure F1
+             * @description Harmonic mean of failure precision and recall.
+             */
+            failure_f1?: number | null;
+            /**
+             * Failure Precision
+             * @description Share of returned fails that were expected.
+             */
+            failure_precision?: number | null;
+            /**
              * Failure Recall
              * @description Share of expected fails the evaluation failed.
              */
@@ -6738,6 +6794,31 @@ export interface components {
              */
             label_counts: components["schemas"]["EvaluatorCalibrationLabelCount"][];
             /**
+             * Label Kappa
+             * @description Cohen's kappa of expected and returned labels.
+             */
+            label_kappa?: number | null;
+            /**
+             * Label Macro F1
+             * @description Mean F1 over labels.
+             */
+            label_macro_f1?: number | null;
+            /**
+             * Label Macro Precision
+             * @description Mean precision over labels.
+             */
+            label_macro_precision?: number | null;
+            /**
+             * Label Macro Recall
+             * @description Mean recall over labels.
+             */
+            label_macro_recall?: number | null;
+            /**
+             * Label Metrics
+             * @description Expected, returned, and matching counts per label.
+             */
+            label_metrics: components["schemas"]["EvaluatorCalibrationLabelMetric"][];
+            /**
              * Labeled
              * @description Confirmed expectations.
              */
@@ -6747,6 +6828,16 @@ export interface components {
              * @description Compared expectations the evaluation agrees with.
              */
             matches: number;
+            /**
+             * Pass F1
+             * @description Harmonic mean of pass precision and recall.
+             */
+            pass_f1?: number | null;
+            /**
+             * Pass Precision
+             * @description Share of returned passes that were expected.
+             */
+            pass_precision?: number | null;
             /**
              * Pass Recall
              * @description Share of expected passes the evaluation passed.
@@ -6758,10 +6849,60 @@ export interface components {
              */
             proposed: number;
             /**
+             * Score Compared
+             * @description Expectations compared on a score.
+             */
+            score_compared: number;
+            /**
+             * Score Correlation
+             * @description Pearson correlation of expected and returned scores.
+             */
+            score_correlation?: number | null;
+            /**
+             * Score Exact
+             * @description Score comparisons returning the expected score.
+             */
+            score_exact: number;
+            /**
+             * Score Max Absolute Difference
+             * @description Largest distance between expected and returned scores.
+             */
+            score_max_absolute_difference?: number | null;
+            /**
              * Score Mean Absolute Difference
              * @description Mean distance between expected and returned scores.
              */
             score_mean_absolute_difference?: number | null;
+            /**
+             * Score Mean Difference
+             * @description Mean of returned minus expected scores.
+             */
+            score_mean_difference?: number | null;
+            /**
+             * Score Median Absolute Difference
+             * @description Median distance between expected and returned scores.
+             */
+            score_median_absolute_difference?: number | null;
+            /**
+             * Score R Squared
+             * @description Share of expected score variance the returned scores explain.
+             */
+            score_r_squared?: number | null;
+            /**
+             * Score Rank Correlation
+             * @description Spearman correlation of expected and returned scores.
+             */
+            score_rank_correlation?: number | null;
+            /**
+             * Score Root Mean Squared Difference
+             * @description Root of the mean squared distance between scores.
+             */
+            score_root_mean_squared_difference?: number | null;
+            /**
+             * Score Within Tolerance
+             * @description Score comparisons within the expected tolerance.
+             */
+            score_within_tolerance: number;
             /**
              * Scored
              * @description Confirmed expectations the version has an evaluation for.
@@ -6777,6 +6918,26 @@ export interface components {
              * @description Expectations of a pass the evaluation passed.
              */
             true_pass: number;
+            /**
+             * Verdict Balanced Accuracy
+             * @description Mean of pass and failure recall.
+             */
+            verdict_balanced_accuracy?: number | null;
+            /**
+             * Verdict Kappa
+             * @description Cohen's kappa of expected and returned verdicts.
+             */
+            verdict_kappa?: number | null;
+            /**
+             * Verdict Macro F1
+             * @description Mean of pass and failure F1.
+             */
+            verdict_macro_f1?: number | null;
+            /**
+             * Verdict Mcc
+             * @description Matthews correlation of expected and returned verdicts.
+             */
+            verdict_mcc?: number | null;
         };
         /**
          * EvaluatorCalibrationVersionSplitSummary
