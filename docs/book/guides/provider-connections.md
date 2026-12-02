@@ -137,7 +137,7 @@ kitaru worker start --claim evaluator --selector kitaru/requires-credentials=typ
 
 If the evaluator instead uses a server connection, ensure a worker is running with `--claim evaluator`; it does not need the credential selector. See [Judge evaluations](judge-evaluations.md).
 
-Ephemeral workers register under the same rule. Set `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS`, or `server.ephemeralWorker.selectors` in the Helm chart, to a list of selectors, such as a `kitaru/requires-credentials` selector naming the providers whose credentials `KITARU_SERVER_EPHEMERAL_WORKER__ENV` carries. Ephemeral workers started for manual evaluations get neither, so they run any evaluator but skip evaluations that need credentials from the worker.
+Ephemeral workers register under the same rule. Set `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS`, or `server.ephemeralWorker.selectors` in the Helm chart, to a list of selectors, such as a `kitaru/requires-credentials` selector naming the providers whose credentials `KITARU_SERVER_EPHEMERAL_WORKER__ENV` carries. Ephemeral workers started for manual evaluations get neither, so they run any evaluator but skip evaluation jobs that need credentials from the worker.
 
 ## SDK and MCP
 
