@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """PostgreSQL test for storing and restoring the control plane workspace."""
 
+import json
 import uuid
 from typing import Any
 
@@ -26,6 +27,7 @@ from conftest import (
     postgres_available,
 )
 from kitaru.analytics.client import AnalyticsClient
+from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.control_plane import ControlPlaneUser
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
@@ -40,13 +42,27 @@ from kitaru_test_support import FakeControlPlaneClient
 async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Follow a rename and back, write nothing unchanged, and name it on restart."""
+    """Store the workspace with a sign-in that commits and name it on restart.
+
+    The first sent event carries it, a rename and a rename back are each
+    stored, and an unchanged workspace is not written again.
+    """
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     contexts: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        AnalyticsClient, "set_context", lambda _, context: contexts.append(context)
-    )
+    set_context = AnalyticsClient.set_context
+
+    def record_context(client: AnalyticsClient, context: dict[str, Any]) -> None:
+        contexts.append(context)
+        set_context(client, context)
+
+    sent: list[dict[str, Any]] = []
+
+    def record_batch(request: httpx.Request) -> httpx.Response:
+        sent.extend(json.loads(request.content))
+        return httpx.Response(200)
+
+    monkeypatch.setattr(AnalyticsClient, "set_context", record_context)
     settings = control_plane_settings(use_db=True)
     workspace = WorkspaceIdentity(
         organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
@@ -55,7 +71,11 @@ async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
     user = ControlPlaneUser(id=uuid.uuid4(), username="alice")
     await DatabaseService.create_db(settings)
     try:
-        app = create_app(settings)
+        app = create_app(settings.model_copy(update={"ANALYTICS_OPT_IN": True}))
+        app.state.analytics._http = httpx.AsyncClient(
+            base_url="https://analytics.test",
+            transport=httpx.MockTransport(record_batch),
+        )
         async with app.router.lifespan_context(app):
             await app.state.control_plane_client.close()
             control_plane = FakeControlPlaneClient()
@@ -65,6 +85,16 @@ async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
                 base_url="http://test",
                 headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}key"},
             ) as client:
+                # Without a username the account mirror fails, and the request
+                # rolls back the workspace it wrote.
+                control_plane.user = user.model_copy(
+                    update={"username": None, "workspace": workspace.model_dump()}
+                )
+                response = await client.get("/api/v1/accounts/me")
+                assert response.status_code == 401, response.text
+                async for session in app.state.database.get_async_session():
+                    repository = SQLServerSettingsRepository(session)
+                    assert await repository.get_workspace_identity() is None
                 for identity in (workspace, renamed, workspace):
                     reported = {**identity.model_dump(mode="json"), "added_later": True}
                     control_plane.user = user.model_copy(update={"workspace": reported})
@@ -90,6 +120,8 @@ async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
     finally:
         await drop_test_database(settings)
 
+    created = next(m for m in sent if m.get("event") == AnalyticsEvent.ACCOUNT_CREATED)
+    assert created["properties"].items() >= workspace.model_dump(mode="json").items()
     restored, configured = contexts[-2:]
     assert restored.items() >= workspace.model_dump().items()
     assert configured["organization_name"] == "acme"

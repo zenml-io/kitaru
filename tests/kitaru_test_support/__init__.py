@@ -50,7 +50,6 @@ from kitaru_test_support.common import (
     UNSCOPED_WORKER_SCOPE,
     FakeControlPlaneClient,
     FakePasswordHasher,
-    FakeServerSettingsRepository,
     ListItemT,
 )
 from kitaru_test_support.evaluations import (
@@ -91,6 +90,7 @@ from kitaru_test_support.secrets_agents import (
     create_connection,
     create_secret,
 )
+from kitaru_test_support.server_settings import FakeServerSettingsRepository
 from kitaru_test_support.services import (
     FakeInsightRepository,
     JobAndTaskServices,

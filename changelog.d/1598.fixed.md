@@ -1,0 +1,1 @@
+- Helm installs that generate the JWT signing key or the secret encryption key no longer restart the server pods on their first upgrade.

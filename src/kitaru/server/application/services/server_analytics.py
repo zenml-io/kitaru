@@ -48,8 +48,9 @@ def build_analytics_context(
 ) -> dict[str, Any]:
     """Build the analytics context for this process.
 
-    The organization and workspace values win over ``workspace``, which fills
-    the ones left empty.
+    ``organization_id``, ``organization_name`` and ``workspace_name`` win
+    over the same fields of ``workspace``, which fills only the ones left
+    empty.
 
     Args:
         server_id: Persisted server id.

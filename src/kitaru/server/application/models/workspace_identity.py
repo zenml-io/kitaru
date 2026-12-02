@@ -17,6 +17,7 @@ import uuid
 
 from pydantic import Field
 
+from kitaru.api_models.v1.base import PlainStr
 from kitaru.server.base import FrozenModel
 from kitaru.server.domain.names import MAX_NAME_LENGTH
 
@@ -25,5 +26,5 @@ class WorkspaceIdentity(FrozenModel):
     """The control plane workspace a server serves, as analytics name it."""
 
     organization_id: uuid.UUID
-    organization_name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
-    workspace_name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
+    organization_name: PlainStr = Field(min_length=1, max_length=MAX_NAME_LENGTH)
+    workspace_name: PlainStr = Field(min_length=1, max_length=MAX_NAME_LENGTH)

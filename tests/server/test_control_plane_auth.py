@@ -513,7 +513,11 @@ async def test_authenticate_service_account_identifies_the_flag(
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("organization_id", "not-a-uuid"), ("workspace_name", "x" * 256)],
+    [
+        ("organization_id", "not-a-uuid"),
+        ("workspace_name", "x" * 256),
+        ("workspace_name", "a\x00b"),
+    ],
 )
 async def test_authenticate_ignores_an_invalid_workspace(
     account_repository: FakeAccountRepository,
@@ -546,52 +550,3 @@ async def test_authenticate_ignores_an_invalid_workspace(
     assert "Ignoring an invalid control plane workspace" in caplog.text
     assert field in caplog.text
     assert value not in caplog.text
-
-
-async def test_authenticate_names_the_workspace_before_the_account_exists(
-    account_repository: FakeAccountRepository, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Name the workspace in analytics ahead of the first tracked event."""
-    user = control_plane_user().model_copy(
-        update={"workspace": WORKSPACE.model_dump(mode="json")}
-    )
-    calls: list[Any] = []
-    monkeypatch.setattr(
-        AnalyticsClient, "set_context", lambda _, context: calls.append(context)
-    )
-    monkeypatch.setattr(
-        _RecordingAnalytics,
-        "track",
-        lambda _, user_id, event, *args: calls.append(event),
-    )
-    authenticator, _ = build_authenticator(
-        account_repository, user, _RecordingAnalytics()
-    )
-
-    await authenticator.authenticate("credential")
-
-    context, event = calls
-    assert event == AnalyticsEvent.ACCOUNT_CREATED
-    assert context["server_id"] == STORED_SERVER_ID
-    assert context.items() >= WORKSPACE.model_dump().items()
-
-
-async def test_authenticate_writes_the_workspace_again_after_a_rolled_back_write(
-    account_repository: FakeAccountRepository,
-) -> None:
-    """Store the workspace again when the request that wrote it failed."""
-    user = control_plane_user().model_copy(
-        update={"workspace": WORKSPACE.model_dump(mode="json")}
-    )
-    server_settings = FakeServerSettingsRepository()
-    authenticator, _ = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
-    )
-
-    await authenticator.authenticate("credential")
-    assert server_settings.workspace_identity == WORKSPACE
-
-    # The request that wrote it failed and rolled the write back.
-    server_settings.workspace_identity = None
-    await authenticator.authenticate("credential")
-    assert server_settings.workspace_identity == WORKSPACE

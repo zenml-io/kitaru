@@ -99,7 +99,11 @@ class SQLServerSettingsRepository:
                     ServerSettingsORM.organization_id,
                     ServerSettingsORM.organization_name,
                     ServerSettingsORM.workspace_name,
-                ).where(ServerSettingsORM.organization_id.is_not(None))
+                ).where(
+                    ServerSettingsORM.organization_id.is_not(None),
+                    ServerSettingsORM.organization_name.is_not(None),
+                    ServerSettingsORM.workspace_name.is_not(None),
+                )
             )
         ).one_or_none()
         if row is None:

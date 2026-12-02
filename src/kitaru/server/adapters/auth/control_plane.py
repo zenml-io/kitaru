@@ -306,8 +306,8 @@ class ControlPlaneAuthenticator:
         return AuthContext(account=account)
 
     async def _update_workspace(self, workspace: WorkspaceIdentity) -> None:
-        # Before the account is mirrored, so its first tracked events name
-        # the workspace.
+        # The events this request buffers take the context when it commits,
+        # so the first events of a new account name the workspace.
         self._analytics_client.set_context(
             build_analytics_context(
                 server_id=self._stored_server_id,
