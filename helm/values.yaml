@@ -363,16 +363,17 @@ server:
     # KITARU_WORKER_TIMEOUT and enforced by the backend.
     timeoutSeconds: 3600
 
-    # Extra environment variables set in every ephemeral worker started for an
-    # import and inherited by the task processes it runs. For production
-    # deployments, consider referencing an existing Kubernetes secret holding
-    # the JSON object through server.environmentSecretKeyRefs as
-    # KITARU_SERVER_EPHEMERAL_WORKER__ENV instead of setting values here.
+    # Extra environment variables set in every trusted ephemeral worker, which
+    # runs only built-in plugins, and inherited by the task processes it runs.
+    # Untrusted ephemeral workers, which run any plugin, never get them. For
+    # production deployments, consider referencing an existing Kubernetes
+    # secret holding the JSON object through server.environmentSecretKeyRefs
+    # as KITARU_SERVER_EPHEMERAL_WORKER__ENV instead of setting values here.
     env: {}
 
-    # Label selectors added to the scope of every ephemeral worker started for
-    # an import, such as a kitaru/requires-credentials selector naming the
-    # providers whose credentials env carries.
+    # Label selectors added to the scope of every trusted ephemeral worker,
+    # such as a kitaru/requires-credentials selector naming the providers whose
+    # credentials env carries. Untrusted ephemeral workers never get them.
     selectors: []
 
     # Settings for the modal backend. Only used when backend is set to modal.
