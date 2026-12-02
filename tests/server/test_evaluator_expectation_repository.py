@@ -322,7 +322,7 @@ async def test_list_unscored_sessions(setup: Setup) -> None:
 
 
 async def test_list_calibration_pairs(setup: Setup) -> None:
-    """Pair each expectation with the version's newest evaluation of its name."""
+    """Pair each expectation of every set with the newest evaluation of its name."""
     first = await _create_session(setup, 1)
     second = await _create_session(setup, 2)
     scored = await setup.repository.create(_expectation(setup, first))
@@ -338,9 +338,15 @@ async def test_list_calibration_pairs(setup: Setup) -> None:
         _expectation(setup, third).model_copy(update={"split": ExpectationSplit.TEST})
     )
     pairs = await setup.repository.list_calibration_pairs(
-        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
+        setup.evaluator_id, version.id
     )
-    assert [pair.expectation.id for pair in pairs] == [scored.id, unscored.id]
+    assert [pair.expectation.id for pair in pairs[:2]] == [scored.id, unscored.id]
+    assert [pair.expectation.split for pair in pairs] == [
+        ExpectationSplit.VALIDATION,
+        ExpectationSplit.VALIDATION,
+        ExpectationSplit.TEST,
+    ]
+    assert pairs[2].evaluation is None
     assert pairs[0].evaluation is not None
     assert pairs[0].evaluation.id == newest.id
     assert pairs[1].evaluation is None

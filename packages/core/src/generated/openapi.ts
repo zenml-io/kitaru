@@ -3921,12 +3921,13 @@ export interface paths {
          * Get Evaluator Calibration
          * @description Compare an evaluator version's evaluations with its expectations.
          *
-         *     Every confirmed expectation of the evaluator in the set is paired with
-         *     the version's newest evaluation of the same session and name. Rows are
-         *     ordered regressions first, then other mismatches, incomparable,
-         *     unscored, and matching ones, and capped at 1000. The summaries cover
-         *     every confirmed expectation, including rows beyond the cap, and one
-         *     summary is returned per version of the evaluator. Clients observe HTTP
+         *     Every confirmed expectation of the evaluator is paired with the
+         *     version's newest evaluation of the same session and name. Rows cover the
+         *     requested set or every set and are ordered regressions first, then other
+         *     mismatches, incomparable, unscored, and matching ones, and capped at
+         *     1000. The summaries cover every confirmed expectation of each set,
+         *     including rows beyond the cap, and are returned per set for the version
+         *     and for every version of the evaluator. Clients observe HTTP
          *     200 on success and 404 when the evaluator or one of the versions does
          *     not exist.
          *
@@ -3936,10 +3937,10 @@ export interface paths {
          *         service: Evaluator expectation service.
          *         actor: Caller context.
          *         name: Evaluation name, None covers every name.
-         *         split: Set to calibrate.
+         *         split: Set to list rows of, None covers every set.
          *         compare_to: Second version number to compare alongside, None
          *             resolves to the newest earlier version that scored an
-         *             expectation.
+         *             expectation in any set.
          *
          *     Returns:
          *         Evaluator calibration.
@@ -6626,10 +6627,6 @@ export interface components {
          * @description Evaluator calibration response.
          */
         EvaluatorCalibrationResponse: {
-            /** @description Agreement changes since the compared version. */
-            changes?: components["schemas"]["EvaluatorCalibrationChanges"] | null;
-            /** @description Summary over every confirmed expectation of the compared version. */
-            compared_summary?: components["schemas"]["EvaluatorCalibrationSummary"] | null;
             /**
              * Compared Version
              * @description Version number compared against.
@@ -6637,7 +6634,7 @@ export interface components {
             compared_version?: number | null;
             /**
              * Names
-             * @description Every evaluation name the set has an expectation for.
+             * @description Every evaluation name the evaluator has an expectation for.
              */
             names: string[];
             /**
@@ -6645,10 +6642,13 @@ export interface components {
              * @description Confirmed expectations, regressions and mismatches first.
              */
             rows: components["schemas"]["EvaluatorCalibrationRow"][];
-            /** @description Calibrated set. */
-            split: components["schemas"]["ExpectationSplit"];
-            /** @description Summary over every confirmed expectation of the version. */
-            summary: components["schemas"]["EvaluatorCalibrationSummary"];
+            /** @description Set the rows are limited to. */
+            split?: components["schemas"]["ExpectationSplit"] | null;
+            /**
+             * Splits
+             * @description Summary of each set in the order train, validation, test.
+             */
+            splits: components["schemas"]["EvaluatorCalibrationSplitSummary"][];
             /**
              * Truncated
              * @description Whether rows were left out.
@@ -6682,6 +6682,20 @@ export interface components {
             evaluation?: components["schemas"]["EvaluationResponse"] | null;
             /** @description Expectation. */
             expectation: components["schemas"]["EvaluatorExpectationResponse"];
+        };
+        /**
+         * EvaluatorCalibrationSplitSummary
+         * @description Evaluator calibration split summary.
+         */
+        EvaluatorCalibrationSplitSummary: {
+            /** @description Agreement changes since the compared version. */
+            changes?: components["schemas"]["EvaluatorCalibrationChanges"] | null;
+            /** @description Summary of the compared version over the same expectations. */
+            compared_summary?: components["schemas"]["EvaluatorCalibrationSummary"] | null;
+            /** @description Set. */
+            split: components["schemas"]["ExpectationSplit"];
+            /** @description Summary over every confirmed expectation of the set. */
+            summary: components["schemas"]["EvaluatorCalibrationSummary"];
         };
         /**
          * EvaluatorCalibrationSummary
@@ -6765,12 +6779,25 @@ export interface components {
             true_pass: number;
         };
         /**
+         * EvaluatorCalibrationVersionSplitSummary
+         * @description Evaluator calibration version split summary.
+         */
+        EvaluatorCalibrationVersionSplitSummary: {
+            /** @description Set. */
+            split: components["schemas"]["ExpectationSplit"];
+            /** @description Summary over every confirmed expectation of the set. */
+            summary: components["schemas"]["EvaluatorCalibrationSummary"];
+        };
+        /**
          * EvaluatorCalibrationVersionSummary
          * @description Evaluator calibration version summary.
          */
         EvaluatorCalibrationVersionSummary: {
-            /** @description Summary over every confirmed expectation of the version. */
-            summary: components["schemas"]["EvaluatorCalibrationSummary"];
+            /**
+             * Splits
+             * @description Summary of each set in the order train, validation, test.
+             */
+            splits: components["schemas"]["EvaluatorCalibrationVersionSplitSummary"][];
             /**
              * Version
              * @description Version number.
@@ -23963,8 +23990,8 @@ export interface operations {
                 version: number;
                 /** @description Evaluation name, an omitted value covers every name. */
                 name?: string | null;
-                /** @description Set to calibrate. */
-                split?: components["schemas"]["ExpectationSplit"];
+                /** @description Set to list rows of, an omitted value covers every set. */
+                split?: components["schemas"]["ExpectationSplit"] | null;
                 /** @description Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation. */
                 compare_to?: number | null;
             };

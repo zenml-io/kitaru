@@ -3911,28 +3911,6 @@
       "EvaluatorCalibrationResponse": {
         "description": "Evaluator calibration response.",
         "properties": {
-          "changes": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EvaluatorCalibrationChanges"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Agreement changes since the compared version."
-          },
-          "compared_summary": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EvaluatorCalibrationSummary"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Summary over every confirmed expectation of the compared version."
-          },
           "compared_version": {
             "anyOf": [
               {
@@ -3946,7 +3924,7 @@
             "title": "Compared Version"
           },
           "names": {
-            "description": "Every evaluation name the set has an expectation for.",
+            "description": "Every evaluation name the evaluator has an expectation for.",
             "items": {
               "type": "string"
             },
@@ -3962,12 +3940,23 @@
             "type": "array"
           },
           "split": {
-            "$ref": "#/components/schemas/ExpectationSplit",
-            "description": "Calibrated set."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set the rows are limited to."
           },
-          "summary": {
-            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
-            "description": "Summary over every confirmed expectation of the version."
+          "splits": {
+            "description": "Summary of each set in the order train, validation, test.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationSplitSummary"
+            },
+            "title": "Splits",
+            "type": "array"
           },
           "truncated": {
             "description": "Whether rows were left out.",
@@ -3990,9 +3979,8 @@
         },
         "required": [
           "version",
-          "split",
           "names",
-          "summary",
+          "splits",
           "versions",
           "rows",
           "truncated"
@@ -4067,6 +4055,47 @@
           "expectation"
         ],
         "title": "EvaluatorCalibrationRow",
+        "type": "object"
+      },
+      "EvaluatorCalibrationSplitSummary": {
+        "description": "Evaluator calibration split summary.",
+        "properties": {
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agreement changes since the compared version."
+          },
+          "compared_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Summary of the compared version over the same expectations."
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
+            "description": "Summary over every confirmed expectation of the set."
+          }
+        },
+        "required": [
+          "split",
+          "summary"
+        ],
+        "title": "EvaluatorCalibrationSplitSummary",
         "type": "object"
       },
       "EvaluatorCalibrationSummary": {
@@ -4195,12 +4224,35 @@
         "title": "EvaluatorCalibrationSummary",
         "type": "object"
       },
+      "EvaluatorCalibrationVersionSplitSummary": {
+        "description": "Evaluator calibration version split summary.",
+        "properties": {
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
+            "description": "Summary over every confirmed expectation of the set."
+          }
+        },
+        "required": [
+          "split",
+          "summary"
+        ],
+        "title": "EvaluatorCalibrationVersionSplitSummary",
+        "type": "object"
+      },
       "EvaluatorCalibrationVersionSummary": {
         "description": "Evaluator calibration version summary.",
         "properties": {
-          "summary": {
-            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
-            "description": "Summary over every confirmed expectation of the version."
+          "splits": {
+            "description": "Summary of each set in the order train, validation, test.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationVersionSplitSummary"
+            },
+            "title": "Splits",
+            "type": "array"
           },
           "version": {
             "description": "Version number.",
@@ -4210,7 +4262,7 @@
         },
         "required": [
           "version",
-          "summary"
+          "splits"
         ],
         "title": "EvaluatorCalibrationVersionSummary",
         "type": "object"
@@ -31689,7 +31741,7 @@
     },
     "/api/v1/ui/evaluators/{evaluator_id}/calibration": {
       "get": {
-        "description": "Compare an evaluator version's evaluations with its expectations.\n\nEvery confirmed expectation of the evaluator in the set is paired with\nthe version's newest evaluation of the same session and name. Rows are\nordered regressions first, then other mismatches, incomparable,\nunscored, and matching ones, and capped at 1000. The summaries cover\nevery confirmed expectation, including rows beyond the cap, and one\nsummary is returned per version of the evaluator. Clients observe HTTP\n200 on success and 404 when the evaluator or one of the versions does\nnot exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n    split: Set to calibrate.\n    compare_to: Second version number to compare alongside, None\n        resolves to the newest earlier version that scored an\n        expectation.\n\nReturns:\n    Evaluator calibration.",
+        "description": "Compare an evaluator version's evaluations with its expectations.\n\nEvery confirmed expectation of the evaluator is paired with the\nversion's newest evaluation of the same session and name. Rows cover the\nrequested set or every set and are ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. The summaries cover every confirmed expectation of each set,\nincluding rows beyond the cap, and are returned per set for the version\nand for every version of the evaluator. Clients observe HTTP\n200 on success and 404 when the evaluator or one of the versions does\nnot exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n    split: Set to list rows of, None covers every set.\n    compare_to: Second version number to compare alongside, None\n        resolves to the newest earlier version that scored an\n        expectation in any set.\n\nReturns:\n    Evaluator calibration.",
         "operationId": "get_evaluator_calibration_api_v1_ui_evaluators__evaluator_id__calibration_get",
         "parameters": [
           {
@@ -31734,14 +31786,21 @@
             }
           },
           {
-            "description": "Set to calibrate.",
+            "description": "Set to list rows of, an omitted value covers every set.",
             "in": "query",
             "name": "split",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/ExpectationSplit",
-              "default": "validation",
-              "description": "Set to calibrate."
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set to list rows of, an omitted value covers every set.",
+              "title": "Split"
             }
           },
           {
