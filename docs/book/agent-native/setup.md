@@ -18,7 +18,53 @@ Used the [one-line installer](../getting-started/installation.md)? It ran `kitar
 Installed a new coding agent since, or changed servers? Run `kitaru setup` again (`uv run kitaru setup` inside a project). It replaces the previous `kitaru` entry rather than adding a second one, and rewrites each installed skill directory from the current release (local edits under `~/.agents/skills/kitaru-*` are overwritten); `--mode read-only` and the global `--server URL` change the mode and target, and `--no-skills` / `--no-mcp` limit it to one half.
 {% endhint %}
 
+## Connect to a managed workspace
+
+If your workspace runs on ZenML Cloud, connect your assistant to the hosted MCP server at `https://mcp.zenml.io/mcp`. There is nothing to install and no API key: you sign in in the browser, and one connection reaches every workspace your account can use. Use [the local server](#install-the-mcp-server) for a local or self-hosted Kitaru server.
+
+{% tabs %}
+{% tab title="Claude Code" %}
+```bash
+claude mcp add --transport http zenml https://mcp.zenml.io/mcp
+```
+
+Then run `/mcp` inside Claude Code, select `zenml`, and authenticate.
+{% endtab %}
+
+{% tab title="Codex" %}
+```bash
+codex mcp add zenml --url https://mcp.zenml.io/mcp
+```
+
+A sign-in page opens in your browser.
+{% endtab %}
+
+{% tab title="Cursor" %}
+Add to `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "zenml": {
+      "url": "https://mcp.zenml.io/mcp"
+    }
+  }
+}
+```
+{% endtab %}
+
+{% tab title="Other clients" %}
+Add `https://mcp.zenml.io/mcp` as a remote Streamable HTTP server. The client must support OAuth.
+{% endtab %}
+{% endtabs %}
+
+{% hint style="info" %}
+Sign in with an account that has signed in to [ZenML Cloud](https://cloud.zenml.io) at least once. During sign-in you choose `read`, `write`, or `full` access, with `read` selected by default. These levels take the place of the [capability modes](#capability-modes-and-tools) below: `read` matches read-only, `write` standard, and `full` destructive, except that `kitaru_workflow_start` and `kitaru_session_import` need `full`. The tools take a `workspace` argument when your account can use more than one.
+{% endhint %}
+
 ## Install the MCP server
+
+Use this server with a local or self-hosted Kitaru server, or when your assistant cannot sign in with OAuth.
 
 Assistants that speak MCP, such as Claude Code and Cursor, get typed tools instead of relying on shell commands for every operation:
 
