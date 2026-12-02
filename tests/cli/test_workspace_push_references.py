@@ -17,10 +17,13 @@ import uuid
 from datetime import UTC, datetime
 
 from kitaru.api_models.v1.insight import (
-    CategoricalInsightData,
+    CategoricalArtifact,
     CategoryValue,
+    InsightAction,
+    InsightFinding,
+    InsightHighlight,
     InsightResponse,
-    TextInsightData,
+    TextArtifact,
 )
 from kitaru.cli.workspace_push_references import (
     PUSH_METADATA_KEY,
@@ -51,8 +54,7 @@ def _build_insight(**overrides: object) -> InsightResponse:
         "agent_id": uuid.uuid4(),
         "name": "tool-retries",
         "title": "Tool retries",
-        "description": None,
-        "data": TextInsightData(content="Retries cluster in one tool."),
+        "findings": [InsightFinding(id="retries", title="Retries")],
         "metadata": {},
     }
     fields.update(overrides)
@@ -152,8 +154,16 @@ def test_build_pushed_insight_rewrites_and_marks_the_copy() -> None:
         analyzer_version_id=analyzer_version_id,
         analyzer_params={"min_count": 5},
         title=f"Session {source_session} retries",
-        description=f"Open {SOURCE_URL}",
-        data=TextInsightData(content=f"See {source_session}."),
+        summary=f"Open {SOURCE_URL}",
+        findings=[
+            InsightFinding(
+                id="retries",
+                title="Retries",
+                artifacts=[TextArtifact(content=f"See {source_session}.")],
+            )
+        ],
+        highlight=InsightHighlight(finding_id="retries"),
+        next_step=InsightAction(label="Inspect", prompt=f"Inspect {source_session}."),
         metadata={
             "kitaru.insights/v1": {
                 "contributing_session_ids": [str(source_session)],
@@ -167,8 +177,14 @@ def test_build_pushed_insight_rewrites_and_marks_the_copy() -> None:
 
     assert pushed.name == "tool-retries"
     assert pushed.title == f"Session {destination_session} retries"
-    assert pushed.description == f"Open {DESTINATION_URL}"
-    assert pushed.data == TextInsightData(content=f"See {destination_session}.")
+    assert pushed.summary == f"Open {DESTINATION_URL}"
+    assert pushed.findings[0].artifacts == [
+        TextArtifact(content=f"See {destination_session}.")
+    ]
+    assert pushed.highlight == InsightHighlight(finding_id="retries")
+    assert pushed.next_step == InsightAction(
+        label="Inspect", prompt=f"Inspect {destination_session}."
+    )
     assert pushed.metadata["kitaru.insights/v1"] == {
         "contributing_session_ids": [str(destination_session)],
         "context": {"source_import": {"import_id": str(import_id)}},
@@ -187,12 +203,19 @@ def test_build_pushed_insight_rewrites_and_marks_the_copy() -> None:
 
 def test_build_pushed_insight_keeps_chart_data_unchanged() -> None:
     """Chart data carries no references and is copied as it is."""
-    data = CategoricalInsightData(values=[CategoryValue(label="ok", value=3)])
-    insight = _build_insight(data=data)
+    chart = CategoricalArtifact(
+        values=[
+            CategoryValue(label="ok", value=3),
+            CategoryValue(label="retry", value=1),
+        ]
+    )
+    insight = _build_insight(
+        findings=[InsightFinding(id="chart", title="Chart", artifacts=[chart])]
+    )
 
     pushed, unmapped = build_pushed_insight(insight, _build_references())
 
-    assert pushed.data == data
+    assert pushed.findings[0].artifacts == [chart]
     assert unmapped == []
     assert pushed.metadata == {
         PUSH_METADATA_KEY: {

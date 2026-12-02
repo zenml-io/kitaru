@@ -830,15 +830,15 @@ wheels = [
 
 [[package]]
 name = "kitaru"
-version = "0.27.8"
+version = "0.28.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3c/58/626888e772b140729e759eff54c6676f261412ed33a58c1c565e7b289f40/kitaru-0.27.8.tar.gz", hash = "sha256:44c98057bbf3dc7e2e449cc701e53b28ed8d42b0407a3f8db6e6d06e41ca7f89", size = 7523311, upload-time = "2026-11-25T15:28:11.993Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b9/cd/35a0c65ac1994df97dd00d49ee1b3dc5b3af6546a5187ab782affe954e74/kitaru-0.28.0.tar.gz", hash = "sha256:495e23c33dec9d08f6a94759d1ce791948b5391eca06a9a455ef55ce08556d72", size = 7546592, upload-time = "2026-11-30T14:59:41.13Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/ae/b49318bb74ba3029e60c3c521bf7c2d8d9d54b0a9465fefcb3639896f8fa/kitaru-0.27.8-py3-none-any.whl", hash = "sha256:ea332f5480cec7ca992fcdff96c4d46830a72656639b3167f15f6e2f125d0f27", size = 3824405, upload-time = "2026-11-25T15:28:09.883Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/29/563bb5c5b512e1a94707fdaac385bfd79eee4889c76172561ecaa599afa3/kitaru-0.28.0-py3-none-any.whl", hash = "sha256:cd8d920ce37ffcb2bda2f53d9e0cff35c570ba14c760123b9e658ad5cab2919b", size = 3842655, upload-time = "2026-11-30T14:59:39.402Z" },
 ]
 
 [package.optional-dependencies]
@@ -921,7 +921,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "kitaru", extras = ["cli", "mcp", "server", "worker"], specifier = ">=0.27.8" },
+    { name = "kitaru", extras = ["cli", "mcp", "server", "worker"], specifier = ">=0.28.0" },
     { name = "kitaru-langfuse-importer", specifier = ">=0.6.0" },
     { name = "kitaru-pydantic-ai", extras = ["openai"], specifier = ">=0.5.0" },
     { name = "langfuse", specifier = ">=5,<6" },

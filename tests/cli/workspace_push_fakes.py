@@ -27,8 +27,10 @@ from kitaru.api_models.v1.connection import (
     ConnectionCreateRequest,
 )
 from kitaru.api_models.v1.insight import (
+    EvidenceArtifact,
+    EvidenceRow,
+    InsightFinding,
     InsightInput,
-    TextInsightData,
 )
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
@@ -286,8 +288,31 @@ async def seed_workspace(source: KitaruAPIClient) -> Seed:
             InsightInput(
                 name="tool-retries",
                 title="Tool retries",
-                description=f"Seen in {imported.id}.",
-                data=TextInsightData(content=f"Start with session {recorded.id}."),
+                summary=f"Seen in {imported.id}.",
+                findings=[
+                    InsightFinding(
+                        id="retry",
+                        title="Retries",
+                        body=f"Start with session {recorded.id}.",
+                        contributing_session_ids=[
+                            imported.id,
+                            recorded.id,
+                            in_progress.id,
+                        ],
+                        artifacts=[
+                            EvidenceArtifact(
+                                total_sessions=1,
+                                rows=[
+                                    EvidenceRow(
+                                        session_id=imported.id,
+                                        node_id=child.id,
+                                        signal="retry",
+                                    )
+                                ],
+                            )
+                        ],
+                    )
+                ],
                 metadata={
                     INSIGHT_NAMESPACE: {
                         "contributing_session_ids": [
