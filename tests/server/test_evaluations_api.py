@@ -16,16 +16,21 @@
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 
 from kitaru.api_models.v1.session import SessionStatus
+from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
+    get_auth_service,
+    get_ephemeral_workers,
     get_evaluation_service,
     get_job_service,
+    get_worker_service,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -35,17 +40,25 @@ from kitaru.server.application.models.task import TaskPolicy
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.job_service import JobService
 from kitaru.server.application.services.task_transitions import TaskTransitions
+from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru.server.ephemeral_worker_settings import (
+    EphemeralWorkerBackend,
+    EphemeralWorkerSettings,
+    ModalEphemeralWorkerSettings,
+)
 from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
     FakeConnectionRepository,
+    FakeEphemeralWorkers,
     FakeEvaluationRepository,
     FakeJobRepository,
     FakePluginRepository,
     FakeSessionRepository,
     FakeTaskRepository,
+    FakeWorkerRepository,
     create_plugin,
     create_session,
     override_idempotency,
@@ -73,17 +86,36 @@ def plugin_repository() -> FakePluginRepository:
 
 
 @pytest.fixture
-async def client(
+def ephemeral_workers() -> FakeEphemeralWorkers:
+    """Provide a fake ephemeral worker backend recording starts."""
+    return FakeEphemeralWorkers()
+
+
+@asynccontextmanager
+async def _client(
     evaluation_repository: FakeEvaluationRepository,
     session_repository: FakeSessionRepository,
     plugin_repository: FakePluginRepository,
+    auth_service: AuthService,
+    ephemeral_workers: FakeEphemeralWorkers | None = None,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client with fake-backed evaluation and job services."""
+    ephemeral_worker_settings = EphemeralWorkerSettings()
+    if ephemeral_workers is not None:
+        ephemeral_worker_settings = EphemeralWorkerSettings(
+            backend=EphemeralWorkerBackend.MODAL,
+            image="zenmldocker/kitaru-worker:1.0.0",
+            modal=ModalEphemeralWorkerSettings(
+                token_id="ak-test", token_secret="as-test"
+            ),
+        )
     app = create_app(
         APISettings(
             DB_HOST="localhost",
             SECRET_ENCRYPTION_KEY="test-encryption-key",
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+            SERVER_URL="https://kitaru.example.com",
+            EPHEMERAL_WORKER=ephemeral_worker_settings,
         )
     )
     evaluation_service = EvaluationService(
@@ -105,13 +137,52 @@ async def client(
         transitions=transitions,
         policy=TaskPolicy(),
     )
+    workers = FakeWorkerRepository()
     app.dependency_overrides[get_evaluation_service] = lambda: evaluation_service
     app.dependency_overrides[get_job_service] = lambda: job_service
+    app.dependency_overrides[get_worker_service] = lambda: WorkerService(
+        repository=workers, liveness_timeout_seconds=60
+    )
+    app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_ephemeral_workers] = lambda: ephemeral_workers
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+@pytest.fixture
+async def client(
+    evaluation_repository: FakeEvaluationRepository,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    auth_service: AuthService,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client for the app without an ephemeral worker backend."""
+    async with _client(
+        evaluation_repository, session_repository, plugin_repository, auth_service
+    ) as client:
+        yield client
+
+
+@pytest.fixture
+async def ephemeral_client(
+    evaluation_repository: FakeEvaluationRepository,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    auth_service: AuthService,
+    ephemeral_workers: FakeEphemeralWorkers,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client for the app with a fake ephemeral worker backend."""
+    async with _client(
+        evaluation_repository,
+        session_repository,
+        plugin_repository,
+        auth_service,
+        ephemeral_workers,
+    ) as client:
         yield client
 
 
@@ -202,6 +273,36 @@ async def test_create_evaluations(
     assert response.status_code == 201
     body = response.json()
     assert body["status"] == "pending"
+
+
+async def test_create_evaluations_starts_an_ephemeral_worker(
+    ephemeral_client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    ephemeral_workers: FakeEphemeralWorkers,
+) -> None:
+    """Start a worker pinned to the evaluation job after the response."""
+    session_id = await _create_session(session_repository)
+    plugin = await create_plugin(
+        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name="scorer"
+    )
+    await plugin_repository.create_version(
+        plugin.id,
+        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
+        display_version=None,
+    )
+
+    response = await ephemeral_client.post(
+        "/api/v1/evaluations",
+        json={
+            "input_session_ids": [session_id],
+            "evaluators": [{"evaluator": "scorer"}],
+        },
+    )
+    assert response.status_code == 201
+
+    assert len(ephemeral_workers.starts) == 1
+    assert ephemeral_workers.starts[0].job_id == uuid.UUID(response.json()["id"])
 
 
 async def test_create_evaluations_rejects_an_unknown_session(

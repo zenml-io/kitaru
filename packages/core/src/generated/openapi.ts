@@ -1422,6 +1422,7 @@ export interface paths {
          *     Args:
          *         body: Evaluation batch create request.
          *         service: Job service.
+         *         starter: Ephemeral worker starter.
          *         actor: Caller context.
          *
          *     Returns:
