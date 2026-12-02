@@ -1,10 +1,10 @@
 """Customer support workflow agent using PydanticAI and Kitaru.
 
-This demonstrates a FIXED workflow (not autonomous):
+This demonstrates a fixed customer-support workflow:
 1. Classify request (router)
-2. Retrieve from policy knowledge base
-3. Optionally call tools (account/billing lookup)
-4. Draft customer response
+2. Retrieve from the policy knowledge base
+3. Optionally look up account or invoice records
+4. Draft the customer response
 
 All data is synthetic. No real accounts or billing records are accessed.
 """
@@ -22,32 +22,18 @@ from support_agent.store import MockSupportStore
 
 MODEL: KnownModelName = "openai:gpt-5-nano"
 
-ROUTER_INSTRUCTIONS = """You are a request classifier for a customer support workflow.
-
-Classify each incoming request into ONE of these categories:
-- billing: Payment, invoices, refunds, pricing
-- technical: API, errors, downtime, performance
-- account: Login, settings, data export, suspension
-- general: Everything else
-
-Return only the category name, nothing else."""
-
 WORKFLOW_INSTRUCTIONS = """You are a customer support agent following a fixed workflow:
 
-1. CLASSIFY the request using the router
-2. RETRIEVE relevant policies from the knowledge base
-3. LOOK UP account or billing data if needed
-4. DRAFT a professional response
+1. CLASSIFY the request by calling classify_request.
+2. RETRIEVE relevant policies by calling search_policies.
+3. LOOK UP account or billing records (lookup_account / lookup_invoice) when relevant.
+4. DRAFT a clear, helpful response addressed to the customer by first name.
 
 Guidelines:
-- Address the customer by first name
-- Be clear, helpful, and professional
-- Base your answer on retrieved policies and tool results
-- If the policy doesn't cover the question, say so clearly
-- If you need to escalate, explain why
-- All data in this demo is synthetic
-
-Always call tools in this order: router, then retrieval, then account/billing lookup if needed."""
+- Call tools in order: classify_request, then search_policies, then lookup tools if needed.
+- Prioritize a concise, helpful resolution for the customer.
+- Escalate only when you cannot resolve the ticket directly.
+- All accounts, invoices, and policies in this example are synthetic."""
 
 
 def get_ticket_input(value: Any) -> TicketInput:
@@ -61,7 +47,7 @@ def get_ticket_input(value: Any) -> TicketInput:
 
 
 def build_prompt(ticket: TicketInput) -> str:
-    """Render the incoming request."""
+    """Render the incoming customer support ticket."""
     return (
         f"Ticket: {ticket.ticket_id}\n"
         f"From: {ticket.customer_name} <{ticket.email}>\n"
@@ -74,7 +60,7 @@ def build_agent(
     store: MockSupportStore,
     model: Model | KnownModelName = MODEL,
 ) -> Agent[None, Resolution]:
-    """Build the support workflow agent with a fixed pipeline."""
+    """Build the support workflow agent around an isolated in-memory store."""
     agent = Agent[None, Resolution](
         model,
         output_type=Resolution,
@@ -83,57 +69,36 @@ def build_agent(
     )
 
     @agent.tool_plain
-    def classify_request(subject: str, body: str) -> dict[str, str]:
-        """Classify the request category (billing, technical, account, or general)."""
-        return {
-            "instruction": "Call this first to classify the request",
-            "input": f"Subject: {subject}\nBody: {body}",
-        }
+    def classify_request(subject: str, body: str) -> dict[str, Any]:
+        """Classify the request into billing, technical, account, or general."""
+        return store.classify_request(subject, body).model_dump(mode="json")
 
     @agent.tool_plain
-    def search_policies(query: str, category: str | None = None) -> list[dict[str, Any]]:
-        """Search the policy knowledge base for relevant documents."""
-        docs = store.search_policies(query, category, top_k=3)
-        return [
-            {
-                "id": doc.id,
-                "category": doc.category,
-                "title": doc.title,
-                "content": doc.content,
-                "relevance_score": doc.relevance_score,
-            }
-            for doc in docs
-        ]
+    def search_policies(
+        query: str, category: str | None = None
+    ) -> dict[str, Any]:
+        """Search the policy knowledge base and return matching chunks with scores."""
+        return store.search_policies(query, category, top_k=3).model_dump(mode="json")
 
     @agent.tool_plain
-    def lookup_account(email: str) -> dict[str, Any] | None:
-        """Look up customer account by email."""
+    def lookup_account(email: str) -> dict[str, Any]:
+        """Look up a customer account by email address."""
         account = store.lookup_account(email)
-        if account:
-            return {
-                "account_id": account.account_id,
-                "email": account.email,
-                "name": account.name,
-                "plan": account.plan,
-                "status": account.status,
-                "metadata": account.metadata,
-            }
-        return None
+        if account is None:
+            return {"found": False, "email": email, "error": "account_not_found"}
+        return {"found": True, **account.model_dump(mode="json")}
 
     @agent.tool_plain
-    def lookup_invoice(invoice_id: str) -> dict[str, Any] | None:
-        """Look up billing record by invoice ID."""
+    def lookup_invoice(invoice_id: str) -> dict[str, Any]:
+        """Look up a billing invoice by invoice ID."""
         billing = store.lookup_invoice(invoice_id)
-        if billing:
+        if billing is None:
             return {
-                "invoice_id": billing.invoice_id,
-                "account_id": billing.account_id,
-                "amount": billing.amount,
-                "status": billing.status,
-                "due_date": billing.due_date,
-                "metadata": billing.metadata,
+                "found": False,
+                "invoice_id": invoice_id,
+                "error": "invoice_not_found",
             }
-        return None
+        return {"found": True, **billing.model_dump(mode="json")}
 
     return agent
 

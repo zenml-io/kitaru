@@ -25,6 +25,15 @@ class TicketInput(BaseModel):
     body: str = Field(description="Request body")
 
 
+class RouterDecision(BaseModel):
+    """Structured output returned by the deterministic request router."""
+
+    category: RequestCategory
+    confidence: float = Field(ge=0.0, le=1.0)
+    matched_signals: list[str] = Field(default_factory=list)
+    router_version: str = "keyword-router-v1"
+
+
 class PolicyDocument(BaseModel):
     """Policy knowledge base document."""
 
@@ -33,6 +42,17 @@ class PolicyDocument(BaseModel):
     title: str
     content: str
     relevance_score: float = 0.0
+
+
+class PolicySearchResult(BaseModel):
+    """Retrieved policy chunks together with retriever metadata."""
+
+    query: str
+    category_filter: str | None = None
+    top_k: int = 3
+    index_version: str = "support-kb-v1"
+    retriever: str = "keyword-overlap-v1"
+    documents: list[PolicyDocument] = Field(default_factory=list)
 
 
 class AccountInfo(BaseModel):

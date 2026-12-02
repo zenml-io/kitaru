@@ -13,7 +13,6 @@ build/
 
 # uv
 .uv/
-uv.lock
 
 # Kitaru local data
 .kitaru/

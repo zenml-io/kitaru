@@ -4,53 +4,51 @@ A self-contained Kitaru example showcasing a fixed customer-support workflow bui
 
 ## What this example shows
 
-**Workflow structure:** A fixed pipeline (not autonomous):
-1. **Classify** the request (router determines category)
-2. **Retrieve** from policy knowledge base
-3. **Call tools** (account/billing lookup) if needed
-4. **Draft** the customer response
+**Workflow structure:** A four-step support workflow:
+1. **Classify** the request (`classify_request` deterministic router with confidence and matched signals)
+2. **Retrieve** from the policy knowledge base (`search_policies` with chunk IDs, relevance scores, and retriever metadata)
+3. **Call tools** (`lookup_account` / `lookup_invoice`) when needed
+4. **Draft** the structured customer response (`Resolution`)
 
-**Failure modes included:**
-- States a rule the policy doesn't contain (ticket-005)
-- Answers only first part of two-part request (ticket-003)
-- Promises outcome tool result doesn't support (ticket-004)
-- Escalates case it could resolve (ticket-006)
-- Retrieval miss: invoice doesn't exist (ticket-008)
-- Router misroute: wrong category (ticket-010)
+**Failure modes seeded in the 10 checked-in traces:**
+- `ticket-003`: Answers only the first part of a two-part question (misses API rate limits)
+- `ticket-004`: Promises immediate reactivation despite `status: "suspended"` (`payment_failure`)
+- `ticket-005`: Invents a 20% student discount rule when `search_policies` returns zero documents
+- `ticket-006`: Escalates a technical ticket immediately without checking account or SLA policy
+- `ticket-008`: Claims a refund was processed after `lookup_invoice("inv-2010")` returns `invoice_not_found`
+- `ticket-010`: Router misroutes a maintenance-window question to `general`, missing `pol-006` (Downtime SLA)
 
 **Components:**
-- 10 pre-recorded Langfuse traces (synthetic data)
-- Simple keyword-based policy knowledge base
-- Mock account and billing lookups
-- Deterministic evaluator example
-- Walkthrough guide (see [DEMO.md](DEMO.md))
+- 10 pre-recorded Langfuse JSONL traces with complete `AGENT`, `GENERATION`, and `TOOL` observation trees (`traces/langfuse-traces.jsonl`)
+- Deterministic keyword router and policy knowledge base (`support_agent/store.py`)
+- Mock account and invoice lookups (`support_agent/fixtures.py`)
+- Deterministic Kitaru evaluator (`tests/policy_hallucination_evaluator.py`) plus unit tests (`tests/test_policy_hallucination_evaluator.py`) covering fail, pass, paraphrase, and negation cases
+- 6-minute walkthrough guide ([DEMO.md](DEMO.md))
 
-All data is synthetic. No real customer accounts, billing records, or systems are accessed.
+All data is synthetic. No real customer accounts, billing records, or external systems are accessed.
 
 ## Requirements
 
 - **macOS** or **Linux**
 - [uv](https://docs.astral.sh/uv/) for Python dependency management
-- [Docker Desktop](https://www.docker.com/products/docker-desktop) or [OrbStack](https://orbstack.dev/)
-- Node.js and npm (optional, for Kitaru skills)
+- [Docker Desktop](https://www.docker.com/products/docker-desktop) or [OrbStack](https://orbstack.dev/) (only for the local Kitaru server)
 
 **For replay only:**
-- OpenAI-compatible API key (OpenAI, or a LiteLLM proxy)
-- Set `OPENAI_API_KEY` environment variable
-- Optionally set `OPENAI_BASE_URL` for LiteLLM proxy or other OpenAI-compatible endpoint
+- OpenAI-compatible API key (`OPENAI_API_KEY`)
+- Optionally `OPENAI_BASE_URL` for a LiteLLM proxy or another OpenAI-compatible endpoint
 
 ## Setup
 
-### 1. Install dependencies
+### 1. Install `uv`
 
 ```bash
-# macOS (using Homebrew)
+# macOS (Homebrew)
 brew install uv
 
-# Or follow https://docs.astral.sh/uv/ for other platforms
+# Or see https://docs.astral.sh/uv/ for other platforms
 ```
 
-### 2. Clone and prepare
+### 2. Clone and install the frozen environment
 
 ```bash
 git clone https://github.com/zenml-io/kitaru.git
@@ -58,14 +56,14 @@ cd kitaru/examples/python/support_workflow_demo
 uv sync --frozen
 ```
 
-### 3. Start local Kitaru server
+### 3. Start a local Kitaru server
 
 ```bash
 uv run kitaru login --local
-uv run kitaru status  # Verify healthy
+uv run kitaru status
 ```
 
-The local server runs at `http://localhost:8000`. It needs no internet connection except for replay.
+The local server runs at `http://localhost:8000`. Import, deterministic post-import insights, and code evaluators run locally without model-provider credentials.
 
 ### 4. Register the agent
 
@@ -91,9 +89,9 @@ Open a second terminal in this directory:
 uv run kitaru worker start --name support-worker --concurrency 5
 ```
 
-Leave this running. It needs no API keys for import and insights.
+Leave this running. It requires no API keys for import, deterministic insights, or code evaluators.
 
-### 6. Import pre-recorded sessions
+### 6. Import pre-recorded traces and generate insights
 
 Back in the first terminal:
 
@@ -102,90 +100,86 @@ uv run kitaru session import \
   traces/langfuse-traces.jsonl \
   --importer kitaru/langfuse@latest \
   --agent support-resolver@1 \
+  --analyzer kitaru/post-import-insights@latest \
   --tag support-baseline \
   --params '{"source_instance":"support-demo"}' \
   --media-type application/x-ndjson \
   --wait
 ```
 
-### 7. Verify sessions
+Passing `--analyzer kitaru/post-import-insights@latest` runs Kitaru's built-in deterministic post-import insights analyzer as part of the import job so the **Insights** tab is populated immediately with no API keys required.
+
+### 7. Verify imported sessions and insights
 
 ```bash
 uv run kitaru session list \
+  --agent support-resolver \
   --tag support-baseline \
   --origin imported \
   --size 15
+
+uv run kitaru insight list --agent support-resolver
 ```
 
-You should see 10 imported sessions.
+You should see 10 imported sessions (each with full LLM and tool spans) and a generated insight report.
 
 ### 8. Open the UI
 
-```bash
-open http://localhost:8000
-```
+Open `http://localhost:8000` in your browser (macOS: `open http://localhost:8000`, Linux: `xdg-open http://localhost:8000`).
 
-Navigate to **Agents** → **support-resolver** → **Sessions** to see the imported traces.
+Navigate to **Agents** → **support-resolver** → **Insights** and **Sessions**.
 
 ## Walkthrough
 
-See [DEMO.md](DEMO.md) for a guided walkthrough of the example (approximately 6 minutes).
+See [DEMO.md](DEMO.md) for the full 6-minute walkthrough (Observe, Judge, Define, Replay, Compare).
+
+## Running tests and regenerating traces
+
+Run the unit tests (covering fail, pass, paraphrase, negation, store router, and trace observations):
+
+```bash
+uv run pytest
+```
+
+To regenerate `traces/langfuse-traces.jsonl` deterministically from `support_agent/generate_traces.py`:
+
+```bash
+uv run python -m support_agent.generate_traces
+```
 
 ## Replay setup
 
-Replay requires an OpenAI-compatible API endpoint. Set environment variables before starting the worker:
+Replay runs the workflow's LLM calls live against `openai:gpt-5-nano` by default. Stop the worker (`Ctrl-C`), export your API key in that same terminal, and restart the worker before starting an experiment run:
 
 ```bash
 # Option 1: OpenAI directly
 export OPENAI_API_KEY="sk-..."
 
-# Option 2: LiteLLM proxy or other OpenAI-compatible endpoint
+# Option 2: LiteLLM proxy or another OpenAI-compatible endpoint
 export OPENAI_API_KEY="your-key"
 export OPENAI_BASE_URL="http://localhost:4000/v1"
-```
 
-**Note:** The workflow calls `openai:gpt-5-nano` by default. If using a LiteLLM proxy, ensure it routes this model to your provider.
+uv run kitaru worker start --name support-worker --concurrency 5
+```
 
 ## Reset
 
-To reset to a clean state:
+To reset the demo agent, sessions, insights, cohort, and experiment while keeping the local server and worker running:
 
 ```bash
 ./reset.sh
 ```
 
-This deletes the agent and all sessions but leaves the worker and server running. Re-run steps 4-7 to restore the baseline state.
+Then re-run steps 4 and 6 to restore the baseline state.
 
 ## Troubleshooting
 
-**Import fails with "agent not found":**
-- Re-run step 4 (register agent)
-- Check `uv run kitaru agent list`
-
-**Worker fails to start:**
-- Check no other worker is running on the same name
-- Verify `uv run kitaru status` shows healthy server
-
-**Replay fails:**
-- Verify `OPENAI_API_KEY` is set
-- Check `echo $OPENAI_API_KEY` returns your key
-- For LiteLLM: verify proxy is running and `OPENAI_BASE_URL` is correct
-
-**UI doesn't open:**
-- Check Docker is running: `docker ps`
-- Restart: `uv run kitaru logout && uv run kitaru login --local`
-
-## What's next
-
-After completing the walkthrough:
-- Review sessions in the UI
-- Create evaluators for the failure modes
-- Replay with prompt changes
-- Compare fail-to-pass and pass-to-fail sessions
-
-For your own workflows, start with the `kitaru-investigation` skill.
+- **Import fails with "agent not found":** Re-run step 4 (`kitaru agent register`) and check `uv run kitaru agent list`.
+- **Insights tab is empty after import:** Verify `--analyzer kitaru/post-import-insights@latest` was included on `kitaru session import` (or run `uv run kitaru session analyze --agent support-resolver --tag support-baseline --analyzer kitaru/post-import-insights@latest --wait`).
+- **Replay fails with authentication error:** Make sure `OPENAI_API_KEY` was exported in the **worker** terminal before starting `kitaru worker start`.
+- **UI does not open:** Verify Docker is running (`docker ps`) and restart with `uv run kitaru logout && uv run kitaru login --local`.
 
 ## Limitations
 
-- **Framework adapters:** Replay requires a recording adapter. PydanticAI has a first-class adapter. For other frameworks (e.g., LlamaIndex), import and evaluators work, but replay needs adapter work.
-- **LiteLLM compatibility:** Should work via `OPENAI_BASE_URL` but has not been extensively tested. Verify your specific setup.
+- **Framework adapters:** Replay requires a recording adapter. PydanticAI has a first-class Kitaru adapter (`kitaru-pydantic-ai`). For other frameworks, trace import, insights, and evaluators work immediately, while replay requires an adapter for that framework.
+- **LiteLLM compatibility:** Works via `OPENAI_BASE_URL` when the proxy exposes an OpenAI-compatible chat endpoint for the configured model; verify your specific proxy setup before a live demo.

@@ -1,18 +1,53 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-echo "🧹 Resetting support workflow demo..."
+# Optional extra CLI flags (for example: ./reset.sh --server http://localhost:8000)
+KITARU=(uv run kitaru "$@")
 
-# Delete all sessions with the tag
-echo "Deleting sessions..."
-uv run kitaru session delete --tag support-baseline --yes 2>/dev/null || true
+echo "Checking Kitaru server connection..."
+"${KITARU[@]}" status >/dev/null
 
-# Delete the agent
-echo "Deleting agent..."
-uv run kitaru agent delete support-resolver --yes 2>/dev/null || true
+echo "Resetting support workflow demo..."
 
-echo "✓ Reset complete!"
+if "${KITARU[@]}" experiment get support-policy-grounding >/dev/null 2>&1; then
+  echo "Deleting experiment support-policy-grounding..."
+  "${KITARU[@]}" experiment delete support-policy-grounding --force >/dev/null
+fi
+
+if "${KITARU[@]}" cohort get support-baseline >/dev/null 2>&1; then
+  echo "Deleting cohort support-baseline..."
+  "${KITARU[@]}" cohort delete support-baseline --force >/dev/null
+fi
+
+if "${KITARU[@]}" agent get support-resolver >/dev/null 2>&1; then
+  echo "Deleting insights for support-resolver..."
+  while true; do
+    INSIGHT_IDS="$(
+      "${KITARU[@]}" --output json insight list --agent support-resolver --size 100 \
+        | uv run python -c 'import json, sys; print("\n".join(item["id"] for item in json.load(sys.stdin).get("items", [])))'
+    )"
+    [ -z "$INSIGHT_IDS" ] && break
+    for insight_id in $INSIGHT_IDS; do
+      "${KITARU[@]}" insight delete "$insight_id" --force >/dev/null
+    done
+  done
+
+  echo "Deleting sessions for support-resolver..."
+  while true; do
+    SESSION_IDS="$(
+      "${KITARU[@]}" --output json session list --agent support-resolver --size 100 \
+        | uv run python -c 'import json, sys; print("\n".join(item["id"] for item in json.load(sys.stdin).get("items", [])))'
+    )"
+    [ -z "$SESSION_IDS" ] && break
+    # shellcheck disable=SC2086
+    "${KITARU[@]}" session delete $SESSION_IDS --force >/dev/null
+  done
+
+  echo "Deleting agent support-resolver..."
+  "${KITARU[@]}" agent delete support-resolver --force >/dev/null
+fi
+
+echo "Reset complete."
 echo ""
-echo "To restore baseline state, re-run:"
-echo "  1. uv run kitaru agent register ... (see README.md step 4)"
-echo "  2. uv run kitaru session import ... (see README.md step 6)"
+echo "Note: registered evaluator versions (such as policy-grounding@1) stay registered across resets."
+echo "To restore the baseline state, re-run the agent register and session import steps in README.md."

@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "kitaru[cli,mcp,server,worker]>=0.28.0",
     "kitaru-langfuse-importer>=0.6.0",
+    "kitaru-post-import-insights>=0.6.0",
     "kitaru-pydantic-ai[openai]>=0.5.0",
     "langfuse>=5,<6",
 ]
@@ -22,6 +23,7 @@ kitaru-langfuse-importer = false
 kitaru-langgraph = false
 kitaru-langsmith-importer = false
 kitaru-openai-agents = false
+kitaru-post-import-insights = false
 kitaru-pydantic-ai = false
 
 [dependency-groups]

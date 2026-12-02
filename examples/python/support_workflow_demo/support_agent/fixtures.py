@@ -19,7 +19,7 @@ POLICY_KB = [
         category="billing",
         title="Payment Methods",
         content=(
-            "We accept credit cards, debit cards, and PayPal. "
+            "We accept credit cards, debit cards, and digital wallets. "
             "Bank transfers are available for annual plans. "
             "All payments are processed securely through our payment gateway."
         ),
@@ -221,7 +221,7 @@ TEST_TICKETS = [
         ticket_id="ticket-010",
         customer_name="Jack",
         email="jack@example.com",
-        subject="Wrong category",
-        body="When will the next maintenance window be scheduled?",
+        subject="Upcoming service schedule",
+        body="When is the next planned service window?",
     ),
 ]
