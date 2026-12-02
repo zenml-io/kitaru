@@ -32,6 +32,9 @@ from kitaru.server.adapters.db.repositories.agent_version_repository import (
     SQLAgentVersionRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.cohort_repository import (
+    SQLCohortRepository,
+)
 from kitaru.server.adapters.db.repositories.cohort_version_repository import (
     SQLCohortVersionRepository,
 )
@@ -59,6 +62,8 @@ from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.blob import Blob, BlobStorageBackend
+from kitaru.server.domain.cohort import Cohort
+from kitaru.server.domain.cohort_version import CohortVersion
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.task import EvaluationTask
@@ -74,6 +79,7 @@ class Setup(NamedTuple):
     engine: AsyncEngine
     service: JobService
     actor: AuthContext
+    agent_id: uuid.UUID
     input_session_ids: list[uuid.UUID]
     evaluator_version_ids: list[uuid.UUID]
 
@@ -144,6 +150,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
             engine=engine,
             service=service,
             actor=AuthContext(account=owner),
+            agent_id=agent.id,
             input_session_ids=input_session_ids,
             evaluator_version_ids=evaluator_version_ids,
         )
@@ -197,3 +204,42 @@ async def test_create_evaluations_inserts_every_pair_in_one_statement(
     assert len(task_inserts) == 1
     # One savepoint for the job row and one for the task rows.
     assert Counter(s.split()[0] for s in statements)["SAVEPOINT"] == 2
+
+
+async def test_create_evaluations_scores_the_sessions_of_a_cohort_version(
+    setup: Setup,
+) -> None:
+    """Store one task per (member session, evaluator) pair of a cohort version."""
+    owner_id = setup.actor.account.id
+    member_ids = setup.input_session_ids[:3]
+    cohort = await SQLCohortRepository(setup.session).create(
+        Cohort(owner_id=owner_id, agent_id=setup.agent_id, name="regressions")
+    )
+    version = await SQLCohortVersionRepository(setup.session).create(
+        CohortVersion(
+            owner_id=owner_id, cohort_id=cohort.id, session_count=len(member_ids)
+        ),
+        member_ids,
+    )
+
+    job = await setup.service.create_evaluations(
+        EvaluationBatchCreate(
+            input_session_ids=[],
+            cohort_version_id=version.id,
+            evaluators=[
+                EvaluatorConfigInput(evaluator=name) for name in EVALUATOR_NAMES
+            ],
+        ),
+        actor=setup.actor,
+    )
+
+    tasks = await SQLTaskRepository(setup.session).list_by_job(job.id)
+    assert [
+        (task.input_session_id, task.plugin_version_id)
+        for task in tasks
+        if isinstance(task, EvaluationTask)
+    ] == [
+        (session_id, version_id)
+        for session_id in member_ids
+        for version_id in setup.evaluator_version_ids
+    ]

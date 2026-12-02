@@ -386,11 +386,7 @@ class JobService:
         """
         session_count = len(command.input_session_ids)
         if command.cohort_version_id is not None:
-            # Locked so a concurrent delete of this version cannot land between
-            # the cap check and the read of its member sessions.
-            cohort_version = await self._cohort_versions.get(
-                command.cohort_version_id, exclusive=True
-            )
+            cohort_version = await self._cohort_versions.get(command.cohort_version_id)
             if cohort_version.session_count == 0:
                 raise ValidationError(
                     f"Cohort version {cohort_version.id} has no sessions"
