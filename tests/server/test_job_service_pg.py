@@ -32,6 +32,9 @@ from kitaru.server.adapters.db.repositories.agent_version_repository import (
     SQLAgentVersionRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.cohort_version_repository import (
+    SQLCohortVersionRepository,
+)
 from kitaru.server.adapters.db.repositories.connection_repository import (
     SQLConnectionRepository,
 )
@@ -126,6 +129,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
             task_repository=SQLTaskRepository(session),
             session_repository=sessions,
             agent_version_repository=SQLAgentVersionRepository(session),
+            cohort_version_repository=SQLCohortVersionRepository(session),
             plugin_repository=plugins,
             connection_repository=SQLConnectionRepository(session),
             transitions=TaskTransitions(

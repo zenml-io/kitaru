@@ -1415,9 +1415,10 @@ export interface paths {
          * Create Evaluations
          * @description Score every input session with every evaluator, as one job.
          *
-         *     Clients observe HTTP 201 on success, 404 when an evaluator or version
-         *     does not exist, 409 when an input session is not finished, and 422 when
-         *     the pair count exceeds the cap or an input session does not exist.
+         *     Clients observe HTTP 201 on success, 404 when an evaluator, version, or
+         *     cohort version does not exist, 409 when an input session is not
+         *     finished, and 422 when the pair count exceeds the cap, an input session
+         *     does not exist, or the cohort version has no sessions.
          *
          *     Args:
          *         body: Evaluation batch create request.
@@ -6036,6 +6037,11 @@ export interface components {
          */
         EvaluationBatchCreateRequest: {
             /**
+             * Cohort Version Id
+             * @description Cohort version whose sessions are scored.
+             */
+            cohort_version_id?: string | null;
+            /**
              * Evaluators
              * @description Evaluators run against every session.
              */
@@ -6044,7 +6050,7 @@ export interface components {
              * Input Session Ids
              * @description Sessions to score, all belonging to one agent.
              */
-            input_session_ids: string[];
+            input_session_ids?: string[];
         };
         /**
          * EvaluationDataType

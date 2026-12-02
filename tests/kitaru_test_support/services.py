@@ -318,6 +318,9 @@ def build_job_and_task_services(
         task_repository=substrate.tasks,
         session_repository=substrate.sessions,
         agent_version_repository=substrate.agent_versions,
+        cohort_version_repository=FakeCohortVersionRepository(
+            cohorts=FakeCohortRepository(), sessions=substrate.sessions
+        ),
         plugin_repository=substrate.plugins,
         connection_repository=substrate.connections,
         transitions=transitions,
@@ -477,6 +480,7 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
         task_repository=tasks,
         session_repository=sessions,
         agent_version_repository=agent_versions,
+        cohort_version_repository=cohort_versions,
         plugin_repository=plugins,
         connection_repository=connections,
         transitions=transitions,
