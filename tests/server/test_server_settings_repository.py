@@ -94,5 +94,5 @@ async def test_workspace_identity_round_trips() -> None:
         await repository.ensure_server_id(uuid.uuid4())
         assert await repository.get_workspace_identity() is None
 
-        await repository.save_workspace_identity(identity)
+        await repository.update_workspace_identity(identity)
         assert await repository.get_workspace_identity() == identity

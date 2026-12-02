@@ -99,18 +99,18 @@ class SQLServerSettingsRepository:
                     ServerSettingsORM.organization_id,
                     ServerSettingsORM.organization_name,
                     ServerSettingsORM.workspace_name,
-                )
+                ).where(ServerSettingsORM.organization_id.is_not(None))
             )
         ).one_or_none()
-        if row is None or row.organization_id is None:
+        if row is None:
             return None
         return WorkspaceIdentity(
             organization_id=row.organization_id,
-            organization_name=row.organization_name or "",
-            workspace_name=row.workspace_name or "",
+            organization_name=row.organization_name,
+            workspace_name=row.workspace_name,
         )
 
-    async def save_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
         """Store the control plane workspace of this server.
 
         Args:

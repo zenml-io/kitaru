@@ -58,7 +58,7 @@ class ServerSettingsRepository(Protocol):
         """
         ...
 
-    async def save_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
         """Store the control plane workspace of this server.
 
         Args:

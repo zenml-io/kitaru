@@ -33,8 +33,8 @@ class ServerSettingsORM(TimestampMixin, Base):
     singleton: Mapped[bool] = mapped_column(primary_key=True, default=True)
     server_id: Mapped[uuid.UUID]
     last_user_activity: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # The control plane workspace this server serves, for analytics. Kept here
-    # because a warm workspace's server starts before anyone owns it.
+    # The control plane workspace this server serves. Stored, so a restarted
+    # server names it in analytics before anyone signs in.
     organization_id: Mapped[uuid.UUID | None]
     organization_name: Mapped[str | None] = mapped_column(String(MAX_NAME_LENGTH))
     workspace_name: Mapped[str | None] = mapped_column(String(MAX_NAME_LENGTH))

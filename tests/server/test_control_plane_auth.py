@@ -28,7 +28,6 @@ from kitaru.server.adapters.auth.control_plane import (
     SERVER_ID_HEADER,
     SERVER_URL_HEADER,
     SERVER_VERSION_HEADER,
-    ConfirmedWorkspace,
     ControlPlaneAuthenticator,
     ControlPlaneClient,
     ControlPlaneError,
@@ -44,6 +43,10 @@ from kitaru_test_support import (
 )
 
 SERVER_ID = uuid.uuid4()
+STORED_SERVER_ID = uuid.uuid4()
+WORKSPACE = WorkspaceIdentity(
+    organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
+)
 
 
 class _RecordingAnalytics(ServerAnalytics):
@@ -51,10 +54,8 @@ class _RecordingAnalytics(ServerAnalytics):
 
     def __init__(self) -> None:
         """Initialize the tracker."""
-        self._client = AnalyticsClient(enabled=False)
         self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
         self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-        self.tracked_contexts: list[dict[str, Any]] = []
         self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
 
     def track(
@@ -71,7 +72,6 @@ class _RecordingAnalytics(ServerAnalytics):
             properties: Event properties.
         """
         self.tracked.append((user_id, event, properties or {}))
-        self.tracked_contexts.append(dict(self._client._context))
 
     def identify(
         self, user_id: uuid.UUID, traits: dict[str, Any] | None = None
@@ -148,8 +148,9 @@ def build_authenticator(
         account_repository=account_repository,
         server_settings_repository=server_settings_repository
         or FakeServerSettingsRepository(),
-        confirmed_workspace=ConfirmedWorkspace(),
+        analytics_client=AnalyticsClient(enabled=False),
         server_id=SERVER_ID,
+        stored_server_id=STORED_SERVER_ID,
         analytics=analytics,
     )
     return authenticator, client
@@ -510,133 +511,87 @@ async def test_authenticate_service_account_identifies_the_flag(
     assert traits["is_service_account"] is True
 
 
-class CountingServerSettingsRepository(FakeServerSettingsRepository):
-    """Fake server settings repository counting workspace identity reads."""
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("organization_id", "not-a-uuid"), ("workspace_name", "x" * 256)],
+)
+async def test_authenticate_ignores_an_invalid_workspace(
+    account_repository: FakeAccountRepository,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    value: str,
+) -> None:
+    """Sign the user in and warn, without storing or logging an invalid workspace."""
+    client = _client_routed_to(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "id": str(uuid.uuid4()),
+                "username": "alice",
+                "workspace": {**WORKSPACE.model_dump(mode="json"), field: value},
+            },
+        )
+    )
+    user = await client.authorize_user("credential", SERVER_ID)
+    await client.close()
+    server_settings = FakeServerSettingsRepository()
+    authenticator, _ = build_authenticator(
+        account_repository, user, server_settings_repository=server_settings
+    )
 
-    def __init__(self) -> None:
-        """Create an empty repository with no reads counted."""
-        super().__init__()
-        self.workspace_identity_reads = 0
+    context = await authenticator.authenticate("credential")
 
-    async def get_workspace_identity(self) -> WorkspaceIdentity | None:
-        """Count the read and load the stored workspace identity.
-
-        Returns:
-            Stored workspace identity, or ``None`` when none was stored yet.
-        """
-        self.workspace_identity_reads += 1
-        return await super().get_workspace_identity()
+    assert context.account.name == "alice"
+    assert server_settings.workspace_identity is None
+    assert "Ignoring an invalid control plane workspace" in caplog.text
+    assert field in caplog.text
+    assert value not in caplog.text
 
 
 async def test_authenticate_names_the_workspace_before_the_account_exists(
+    account_repository: FakeAccountRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Name the workspace in analytics ahead of the first tracked event."""
+    user = control_plane_user().model_copy(
+        update={"workspace": WORKSPACE.model_dump(mode="json")}
+    )
+    calls: list[Any] = []
+    monkeypatch.setattr(
+        AnalyticsClient, "set_context", lambda _, context: calls.append(context)
+    )
+    monkeypatch.setattr(
+        _RecordingAnalytics,
+        "track",
+        lambda _, user_id, event, *args: calls.append(event),
+    )
+    authenticator, _ = build_authenticator(
+        account_repository, user, _RecordingAnalytics()
+    )
+
+    await authenticator.authenticate("credential")
+
+    context, event = calls
+    assert event == AnalyticsEvent.ACCOUNT_CREATED
+    assert context["server_id"] == STORED_SERVER_ID
+    assert context.items() >= WORKSPACE.model_dump().items()
+
+
+async def test_authenticate_writes_the_workspace_again_after_a_rolled_back_write(
     account_repository: FakeAccountRepository,
 ) -> None:
-    """Name the workspace in the first events, and store it."""
-    workspace = WorkspaceIdentity(
-        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
+    """Store the workspace again when the request that wrote it failed."""
+    user = control_plane_user().model_copy(
+        update={"workspace": WORKSPACE.model_dump(mode="json")}
     )
-    user = control_plane_user().model_copy(update={"workspace": workspace})
-    analytics = _RecordingAnalytics()
     server_settings = FakeServerSettingsRepository()
     authenticator, _ = build_authenticator(
-        account_repository, user, analytics, server_settings
+        account_repository, user, server_settings_repository=server_settings
     )
 
     await authenticator.authenticate("credential")
-
-    (created_context,) = [
-        context
-        for (_, event, _), context in zip(
-            analytics.tracked, analytics.tracked_contexts, strict=True
-        )
-        if event == AnalyticsEvent.ACCOUNT_CREATED
-    ]
-    assert created_context["organization_id"] == workspace.organization_id
-    assert created_context["organization_name"] == "acme"
-    assert created_context["workspace_name"] == "ml"
-    assert server_settings.saved_workspace_identities == [workspace]
-
-
-async def test_authenticate_reads_the_stored_workspace_until_it_is_confirmed(
-    account_repository: FakeAccountRepository,
-) -> None:
-    """Stop reading the workspace once a read finds it stored, not when written."""
-    workspace = WorkspaceIdentity(
-        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
-    )
-    user = control_plane_user().model_copy(update={"workspace": workspace})
-    analytics = _RecordingAnalytics()
-    server_settings = CountingServerSettingsRepository()
-    authenticator, client = build_authenticator(
-        account_repository, user, analytics, server_settings
-    )
-
-    await authenticator.authenticate("credential")
-    assert server_settings.saved_workspace_identities == [workspace]
+    assert server_settings.workspace_identity == WORKSPACE
 
     # The request that wrote it failed and rolled the write back.
     server_settings.workspace_identity = None
     await authenticator.authenticate("credential")
-    assert server_settings.saved_workspace_identities == [workspace, workspace]
-
-    await authenticator.authenticate("credential")
-    assert server_settings.saved_workspace_identities == [workspace, workspace]
-    assert server_settings.workspace_identity_reads == 3
-
-    await authenticator.authenticate("credential")
-    await authenticator.authenticate("credential")
-    assert server_settings.saved_workspace_identities == [workspace, workspace]
-    assert server_settings.workspace_identity_reads == 3
-
-    renamed = workspace.model_copy(update={"workspace_name": "renamed"})
-    client.user = user.model_copy(update={"workspace": renamed})
-    await authenticator.authenticate("credential")
-    await authenticator.authenticate("credential")
-    await authenticator.authenticate("credential")
-
-    assert analytics._client._context["workspace_name"] == "renamed"
-    assert server_settings.saved_workspace_identities == [
-        workspace,
-        workspace,
-        renamed,
-    ]
-    assert server_settings.workspace_identity_reads == 5
-
-
-async def test_authenticate_restores_a_workspace_renamed_back(
-    account_repository: FakeAccountRepository,
-) -> None:
-    """Store the first workspace again after a rename away from it and back."""
-    first = WorkspaceIdentity(
-        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
-    )
-    renamed = first.model_copy(update={"workspace_name": "renamed"})
-    user = control_plane_user()
-    server_settings = FakeServerSettingsRepository()
-    authenticator, client = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
-    )
-
-    for workspace in (first, first, renamed, first):
-        client.user = user.model_copy(update={"workspace": workspace})
-        await authenticator.authenticate("credential")
-
-    assert server_settings.workspace_identity == first
-    assert server_settings.saved_workspace_identities == [first, renamed, first]
-
-
-def test_user_without_a_workspace_parses_from_an_older_control_plane() -> None:
-    """Accept a user reply without the workspace, or with unknown fields in it."""
-    assert ControlPlaneUser.model_validate({"id": str(uuid.uuid4())}).workspace is None
-    workspace = ControlPlaneUser.model_validate(
-        {
-            "id": str(uuid.uuid4()),
-            "workspace": {
-                "organization_id": str(uuid.uuid4()),
-                "organization_name": "acme",
-                "workspace_name": "ml",
-                "added_later": True,
-            },
-        }
-    ).workspace
-    assert workspace is not None and workspace.workspace_name == "ml"
+    assert server_settings.workspace_identity == WORKSPACE

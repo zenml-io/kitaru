@@ -15,15 +15,15 @@
 
 import uuid
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
+
+from kitaru.server.base import FrozenModel
+from kitaru.server.domain.names import MAX_NAME_LENGTH
 
 
-class WorkspaceIdentity(BaseModel):
+class WorkspaceIdentity(FrozenModel):
     """The control plane workspace a server serves, as analytics name it."""
 
-    # The control plane may add fields that older servers don't know.
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
     organization_id: uuid.UUID
-    organization_name: str
-    workspace_name: str
+    organization_name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
+    workspace_name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)

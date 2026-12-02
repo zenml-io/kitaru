@@ -35,10 +35,7 @@ from kitaru.analytics.source import (
 from kitaru.api_models.v1.base import ValidationErrorBody
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER
-from kitaru.server.adapters.auth.control_plane import (
-    ConfirmedWorkspace,
-    ControlPlaneClient,
-)
+from kitaru.server.adapters.auth.control_plane import ControlPlaneClient
 from kitaru.server.adapters.db.errors import (
     is_connection_unavailable,
     is_deadlock,
@@ -332,7 +329,6 @@ def create_app(settings: APISettings) -> FastAPI:
         app.state.database = database
         if settings.AUTH_SCHEME is AuthScheme.CONTROL_PLANE:
             app.state.control_plane_client = ControlPlaneClient(settings)
-            app.state.confirmed_workspace = ConfirmedWorkspace()
         if settings.BLOB_STORAGE.s3 is not None:
             from kitaru.server.adapters.blobstore.s3 import S3BlobDataStore
 
@@ -346,23 +342,19 @@ def create_app(settings: APISettings) -> FastAPI:
                 settings.EPHEMERAL_WORKER
             )
         async for session in database.get_async_session():
-            server_settings = SQLServerSettingsRepository(session)
-            server_id = await ensure_server_id(server_settings, settings.SERVER_ID)
-            # A warm workspace's server is built without the names, and
-            # stores them when its first user signs in.
-            stored = await server_settings.get_workspace_identity()
+            repository = SQLServerSettingsRepository(session)
+            server_id = await ensure_server_id(repository, settings.SERVER_ID)
+            workspace = await repository.get_workspace_identity()
             await session.commit()
             app.state.server_id = server_id
             analytics.set_context(
                 build_analytics_context(
                     server_id=server_id,
                     auth_scheme=settings.AUTH_SCHEME,
-                    organization_id=settings.ORGANIZATION_ID
-                    or (stored.organization_id if stored else None),
-                    organization_name=settings.ORGANIZATION_NAME
-                    or (stored.organization_name if stored else ""),
-                    workspace_name=settings.WORKSPACE_NAME
-                    or (stored.workspace_name if stored else ""),
+                    organization_id=settings.ORGANIZATION_ID,
+                    organization_name=settings.ORGANIZATION_NAME,
+                    workspace_name=settings.WORKSPACE_NAME,
+                    workspace=workspace,
                 )
             )
         # The control plane owns every account under its auth scheme, so there
@@ -412,7 +404,6 @@ def create_app(settings: APISettings) -> FastAPI:
     app.state.analytics = analytics
     # Replaced with a live client at startup under the control plane scheme.
     app.state.control_plane_client = None
-    app.state.confirmed_workspace = None
     # Replaced with the persisted server id at startup.
     app.state.server_id = None
     # Replaced with a live recorder at startup.

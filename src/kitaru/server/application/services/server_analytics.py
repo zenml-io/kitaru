@@ -44,8 +44,12 @@ def build_analytics_context(
     organization_id: uuid.UUID | None = None,
     organization_name: str = "",
     workspace_name: str = "",
+    workspace: WorkspaceIdentity | None = None,
 ) -> dict[str, Any]:
     """Build the analytics context for this process.
+
+    The organization and workspace values win over ``workspace``, which fills
+    the ones left empty.
 
     Args:
         server_id: Persisted server id.
@@ -53,6 +57,7 @@ def build_analytics_context(
         organization_id: Control plane organization id.
         organization_name: Control plane organization name.
         workspace_name: Control plane workspace name.
+        workspace: Workspace identity the control plane reported.
 
     Returns:
         Context values merged into every message.
@@ -69,6 +74,8 @@ def build_analytics_context(
     # id assigned by the control plane.
     if auth_scheme is AuthScheme.CONTROL_PLANE:
         context["workspace_id"] = server_id
+        if workspace is not None:
+            context.update(workspace.model_dump())
         if organization_id:
             context["organization_id"] = organization_id
         if organization_name:
@@ -183,14 +190,6 @@ class ServerAnalytics:
         self._get_buffer().messages.append(
             _BufferedAlias(user_id=user_id, previous_id=previous_id)
         )
-
-    def set_workspace(self, workspace: WorkspaceIdentity) -> None:
-        """Name a control plane workspace in track properties from now on.
-
-        Args:
-            workspace: Workspace this server serves.
-        """
-        self._client.update_context(workspace.model_dump())
 
     def _get_buffer(self) -> _AnalyticsBuffer:
         """Get the session's buffer, creating it on first use.

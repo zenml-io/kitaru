@@ -11,16 +11,21 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Storing and restoring the workspace a server built without its names serves."""
+"""PostgreSQL test for storing and restoring the control plane workspace."""
 
 import uuid
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import event
 
-from conftest import control_plane_settings, drop_test_database, postgres_available
+from conftest import (
+    capture_statements,
+    control_plane_settings,
+    drop_test_database,
+    postgres_available,
+)
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.control_plane import ControlPlaneUser
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
@@ -31,113 +36,61 @@ from kitaru.server.application.models.workspace_identity import WorkspaceIdentit
 from kitaru.server.database.service import DatabaseService
 from kitaru_test_support import FakeControlPlaneClient
 
-ACCOUNT_ID = uuid.uuid4()
 
-
-async def test_restarted_server_names_the_stored_workspace() -> None:
-    """Fall back to the stored workspace when the settings leave it blank."""
+async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow a rename and back, write nothing unchanged, and name it on restart."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
+    contexts: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        AnalyticsClient, "set_context", lambda _, context: contexts.append(context)
+    )
     settings = control_plane_settings(use_db=True)
-    identity = WorkspaceIdentity(
+    workspace = WorkspaceIdentity(
         organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
     )
+    renamed = workspace.model_copy(update={"workspace_name": "renamed"})
+    user = ControlPlaneUser(id=uuid.uuid4(), username="alice")
     await DatabaseService.create_db(settings)
     try:
         app = create_app(settings)
         async with app.router.lifespan_context(app):
-            async for session in app.state.database.get_async_session():
-                await SQLServerSettingsRepository(session).save_workspace_identity(
-                    identity
-                )
-                await session.commit()
-
-        restarted = create_app(settings)
-        async with restarted.router.lifespan_context(restarted):
-            context = restarted.state.analytics._context
-    finally:
-        await drop_test_database(settings)
-
-    assert context["organization_id"] == identity.organization_id
-    assert context["organization_name"] == "acme"
-    assert context["workspace_name"] == "ml"
-
-
-async def _authenticate_requests(
-    workspaces: list[WorkspaceIdentity],
-) -> tuple[list[list[str]], WorkspaceIdentity | None]:
-    """Send one authenticated request per workspace the control plane names.
-
-    Args:
-        workspaces: Workspace the control plane names on each request.
-
-    Returns:
-        Workspace statements each request ran, and the workspace stored after.
-    """
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    settings = control_plane_settings(use_db=True)
-    statements: list[str] = []
-
-    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
-        if "workspace_name" in statement:
-            statements.append(statement.split(maxsplit=1)[0].upper())
-
-    per_request: list[list[str]] = []
-    stored = None
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            live_client = app.state.control_plane_client
-            fake_client = FakeControlPlaneClient()
-            app.state.control_plane_client = fake_client
-            engine = app.state.database.engine.sync_engine
-            event.listen(engine, "before_cursor_execute", record)
+            await app.state.control_plane_client.close()
+            control_plane = FakeControlPlaneClient()
+            app.state.control_plane_client = control_plane
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://test",
                 headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}key"},
             ) as client:
-                for workspace in workspaces:
-                    fake_client.user = ControlPlaneUser(
-                        id=ACCOUNT_ID, username="alice", workspace=workspace
-                    )
+                for identity in (workspace, renamed, workspace):
+                    reported = {**identity.model_dump(mode="json"), "added_later": True}
+                    control_plane.user = user.model_copy(update={"workspace": reported})
                     response = await client.get("/api/v1/accounts/me")
                     assert response.status_code == 200, response.text
-                    per_request.append(statements.copy())
-                    statements.clear()
-            event.remove(engine, "before_cursor_execute", record)
-            await live_client.close()
-            async for session in app.state.database.get_async_session():
-                stored = await SQLServerSettingsRepository(
-                    session
-                ).get_workspace_identity()
+                    assert contexts[-1].items() >= identity.model_dump().items()
+                    async for session in app.state.database.get_async_session():
+                        repository = SQLServerSettingsRepository(session)
+                        assert await repository.get_workspace_identity() == identity
+                with capture_statements(app.state.database.engine) as statements:
+                    response = await client.get("/api/v1/accounts/me")
+                assert response.status_code == 200, response.text
+        assert not [
+            statement
+            for statement in statements
+            if statement.startswith("UPDATE") and "workspace_name" in statement
+        ]
+
+        for overrides in ({}, {"WORKSPACE_NAME": "configured"}):
+            restarted = create_app(settings.model_copy(update=overrides))
+            async with restarted.router.lifespan_context(restarted):
+                pass
     finally:
         await drop_test_database(settings)
-    return per_request, stored
 
-
-async def test_the_stored_workspace_is_read_until_a_later_request_confirms_it() -> None:
-    """Write the workspace once, read it back once, then skip it on every call."""
-    workspace = WorkspaceIdentity(
-        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
-    )
-
-    per_request, stored = await _authenticate_requests([workspace] * 4)
-
-    assert per_request == [["SELECT", "UPDATE"], ["SELECT"], [], []]
-    assert stored == workspace
-
-
-async def test_a_workspace_renamed_back_is_stored_again() -> None:
-    """Store the first workspace again after a rename away from it and back."""
-    first = WorkspaceIdentity(
-        organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
-    )
-    renamed = first.model_copy(update={"workspace_name": "renamed"})
-
-    per_request, stored = await _authenticate_requests([first, first, renamed, first])
-
-    assert per_request[2:] == [["SELECT", "UPDATE"], ["SELECT", "UPDATE"]]
-    assert stored == first
+    restored, configured = contexts[-2:]
+    assert restored.items() >= workspace.model_dump().items()
+    assert configured["organization_name"] == "acme"
+    assert configured["workspace_name"] == "configured"

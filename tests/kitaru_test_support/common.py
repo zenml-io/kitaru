@@ -302,7 +302,6 @@ class FakeServerSettingsRepository:
         self.server_id: uuid.UUID | None = None
         self.last_user_activity: datetime | None = None
         self.workspace_identity: WorkspaceIdentity | None = None
-        self.saved_workspace_identities: list[WorkspaceIdentity] = []
 
     async def ensure_server_id(self, server_id: uuid.UUID) -> uuid.UUID:
         """Persist the server id when none is stored yet.
@@ -342,11 +341,10 @@ class FakeServerSettingsRepository:
         """
         return self.workspace_identity
 
-    async def save_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
         """Store the control plane workspace of this server.
 
         Args:
             identity: Workspace identity to store.
         """
         self.workspace_identity = identity
-        self.saved_workspace_identities.append(identity)
