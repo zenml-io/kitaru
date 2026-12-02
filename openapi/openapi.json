@@ -3908,6 +3908,75 @@
         "title": "EvaluatorCalibrationLabelCount",
         "type": "object"
       },
+      "EvaluatorCalibrationLabelMetric": {
+        "description": "Evaluator calibration label metric.",
+        "properties": {
+          "expected": {
+            "description": "Expectations expecting this label.",
+            "title": "Expected",
+            "type": "integer"
+          },
+          "f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of precision and recall.",
+            "title": "F1"
+          },
+          "label": {
+            "description": "Label.",
+            "title": "Label",
+            "type": "string"
+          },
+          "matches": {
+            "description": "Expectations and evaluations with this label.",
+            "title": "Matches",
+            "type": "integer"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned labels that were expected.",
+            "title": "Precision"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected labels that were returned.",
+            "title": "Recall"
+          },
+          "returned": {
+            "description": "Evaluations returning this label.",
+            "title": "Returned",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "expected",
+          "returned",
+          "matches"
+        ],
+        "title": "EvaluatorCalibrationLabelMetric",
+        "type": "object"
+      },
       "EvaluatorCalibrationResponse": {
         "description": "Evaluator calibration response.",
         "properties": {
@@ -4118,6 +4187,42 @@
             "title": "Compared",
             "type": "integer"
           },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of labeled expectations that were scored.",
+            "title": "Coverage"
+          },
+          "failure_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of failure precision and recall.",
+            "title": "Failure F1"
+          },
+          "failure_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned fails that were expected.",
+            "title": "Failure Precision"
+          },
           "failure_recall": {
             "anyOf": [
               {
@@ -4153,6 +4258,62 @@
             "title": "Label Counts",
             "type": "array"
           },
+          "label_kappa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohen's kappa of expected and returned labels.",
+            "title": "Label Kappa"
+          },
+          "label_macro_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean F1 over labels.",
+            "title": "Label Macro F1"
+          },
+          "label_macro_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean precision over labels.",
+            "title": "Label Macro Precision"
+          },
+          "label_macro_recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean recall over labels.",
+            "title": "Label Macro Recall"
+          },
+          "label_metrics": {
+            "description": "Expected, returned, and matching counts per label.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationLabelMetric"
+            },
+            "title": "Label Metrics",
+            "type": "array"
+          },
           "labeled": {
             "description": "Confirmed expectations.",
             "title": "Labeled",
@@ -4162,6 +4323,30 @@
             "description": "Compared expectations the evaluation agrees with.",
             "title": "Matches",
             "type": "integer"
+          },
+          "pass_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of pass precision and recall.",
+            "title": "Pass F1"
+          },
+          "pass_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned passes that were expected.",
+            "title": "Pass Precision"
           },
           "pass_recall": {
             "anyOf": [
@@ -4180,6 +4365,40 @@
             "title": "Proposed",
             "type": "integer"
           },
+          "score_compared": {
+            "description": "Expectations compared on a score.",
+            "title": "Score Compared",
+            "type": "integer"
+          },
+          "score_correlation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pearson correlation of expected and returned scores.",
+            "title": "Score Correlation"
+          },
+          "score_exact": {
+            "description": "Score comparisons returning the expected score.",
+            "title": "Score Exact",
+            "type": "integer"
+          },
+          "score_max_absolute_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Largest distance between expected and returned scores.",
+            "title": "Score Max Absolute Difference"
+          },
           "score_mean_absolute_difference": {
             "anyOf": [
               {
@@ -4191,6 +4410,71 @@
             ],
             "description": "Mean distance between expected and returned scores.",
             "title": "Score Mean Absolute Difference"
+          },
+          "score_mean_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of returned minus expected scores.",
+            "title": "Score Mean Difference"
+          },
+          "score_median_absolute_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Median distance between expected and returned scores.",
+            "title": "Score Median Absolute Difference"
+          },
+          "score_r_squared": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected score variance the returned scores explain.",
+            "title": "Score R Squared"
+          },
+          "score_rank_correlation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Spearman correlation of expected and returned scores.",
+            "title": "Score Rank Correlation"
+          },
+          "score_root_mean_squared_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root of the mean squared distance between scores.",
+            "title": "Score Root Mean Squared Difference"
+          },
+          "score_within_tolerance": {
+            "description": "Score comparisons within the expected tolerance.",
+            "title": "Score Within Tolerance",
+            "type": "integer"
           },
           "scored": {
             "description": "Confirmed expectations the version has an evaluation for.",
@@ -4206,6 +4490,54 @@
             "description": "Expectations of a pass the evaluation passed.",
             "title": "True Pass",
             "type": "integer"
+          },
+          "verdict_balanced_accuracy": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of pass and failure recall.",
+            "title": "Verdict Balanced Accuracy"
+          },
+          "verdict_kappa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohen's kappa of expected and returned verdicts.",
+            "title": "Verdict Kappa"
+          },
+          "verdict_macro_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of pass and failure F1.",
+            "title": "Verdict Macro F1"
+          },
+          "verdict_mcc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Matthews correlation of expected and returned verdicts.",
+            "title": "Verdict Mcc"
           }
         },
         "required": [
@@ -4219,7 +4551,11 @@
           "false_pass",
           "true_fail",
           "false_fail",
-          "label_counts"
+          "score_compared",
+          "score_within_tolerance",
+          "score_exact",
+          "label_counts",
+          "label_metrics"
         ],
         "title": "EvaluatorCalibrationSummary",
         "type": "object"

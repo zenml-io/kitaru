@@ -80,6 +80,24 @@ class EvaluatorCalibrationLabelCount(ResponseModel):
     count: int = Field(description="Expectations with this pair of labels.")
 
 
+class EvaluatorCalibrationLabelMetric(ResponseModel):
+    """Evaluator calibration label metric."""
+
+    label: str = Field(description="Label.")
+    expected: int = Field(description="Expectations expecting this label.")
+    returned: int = Field(description="Evaluations returning this label.")
+    matches: int = Field(description="Expectations and evaluations with this label.")
+    precision: float | None = Field(
+        default=None, description="Share of returned labels that were expected."
+    )
+    recall: float | None = Field(
+        default=None, description="Share of expected labels that were returned."
+    )
+    f1: float | None = Field(
+        default=None, description="Harmonic mean of precision and recall."
+    )
+
+
 class EvaluatorCalibrationSummary(ResponseModel):
     """Evaluator calibration summary."""
 
@@ -100,6 +118,9 @@ class EvaluatorCalibrationSummary(ResponseModel):
     agreement: float | None = Field(
         default=None, description="Share of compared expectations that match."
     )
+    coverage: float | None = Field(
+        default=None, description="Share of labeled expectations that were scored."
+    )
     true_pass: int = Field(description="Expectations of a pass the evaluation passed.")
     false_pass: int = Field(description="Expectations of a fail the evaluation passed.")
     true_fail: int = Field(description="Expectations of a fail the evaluation failed.")
@@ -110,12 +131,87 @@ class EvaluatorCalibrationSummary(ResponseModel):
     failure_recall: float | None = Field(
         default=None, description="Share of expected fails the evaluation failed."
     )
+    pass_precision: float | None = Field(
+        default=None, description="Share of returned passes that were expected."
+    )
+    failure_precision: float | None = Field(
+        default=None, description="Share of returned fails that were expected."
+    )
+    pass_f1: float | None = Field(
+        default=None, description="Harmonic mean of pass precision and recall."
+    )
+    failure_f1: float | None = Field(
+        default=None, description="Harmonic mean of failure precision and recall."
+    )
+    verdict_balanced_accuracy: float | None = Field(
+        default=None, description="Mean of pass and failure recall."
+    )
+    verdict_macro_f1: float | None = Field(
+        default=None, description="Mean of pass and failure F1."
+    )
+    verdict_kappa: float | None = Field(
+        default=None, description="Cohen's kappa of expected and returned verdicts."
+    )
+    verdict_mcc: float | None = Field(
+        default=None,
+        description="Matthews correlation of expected and returned verdicts.",
+    )
+    score_compared: int = Field(description="Expectations compared on a score.")
+    score_within_tolerance: int = Field(
+        description="Score comparisons within the expected tolerance."
+    )
+    score_exact: int = Field(
+        description="Score comparisons returning the expected score."
+    )
     score_mean_absolute_difference: float | None = Field(
         default=None,
         description="Mean distance between expected and returned scores.",
     )
+    score_mean_difference: float | None = Field(
+        default=None,
+        description="Mean of returned minus expected scores.",
+    )
+    score_root_mean_squared_difference: float | None = Field(
+        default=None,
+        description="Root of the mean squared distance between scores.",
+    )
+    score_median_absolute_difference: float | None = Field(
+        default=None,
+        description="Median distance between expected and returned scores.",
+    )
+    score_max_absolute_difference: float | None = Field(
+        default=None,
+        description="Largest distance between expected and returned scores.",
+    )
+    score_correlation: float | None = Field(
+        default=None,
+        description="Pearson correlation of expected and returned scores.",
+    )
+    score_rank_correlation: float | None = Field(
+        default=None,
+        description="Spearman correlation of expected and returned scores.",
+    )
+    score_r_squared: float | None = Field(
+        default=None,
+        description="Share of expected score variance the returned scores explain.",
+    )
+    label_macro_precision: float | None = Field(
+        default=None, description="Mean precision over labels."
+    )
+    label_macro_recall: float | None = Field(
+        default=None, description="Mean recall over labels."
+    )
+    label_macro_f1: float | None = Field(
+        default=None, description="Mean F1 over labels."
+    )
+    label_kappa: float | None = Field(
+        default=None, description="Cohen's kappa of expected and returned labels."
+    )
     label_counts: list[EvaluatorCalibrationLabelCount] = Field(
         description="Expectations compared on a label, by expected and returned label."
+    )
+    label_metrics: list[EvaluatorCalibrationLabelMetric] = Field(
+        description="Expected, returned, and matching counts per label."
     )
 
 

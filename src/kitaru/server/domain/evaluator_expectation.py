@@ -248,6 +248,18 @@ class CalibrationLabelCount(DomainModel):
     count: int
 
 
+class CalibrationLabelMetric(DomainModel):
+    """Calibration metrics of one label."""
+
+    label: str
+    expected: int = 0
+    returned: int = 0
+    matches: int = 0
+    precision: float | None = None
+    recall: float | None = None
+    f1: float | None = None
+
+
 class CalibrationSummary(DomainModel):
     """Calibration summary."""
 
@@ -258,14 +270,38 @@ class CalibrationSummary(DomainModel):
     incomparable: int = 0
     matches: int = 0
     agreement: float | None = None
+    coverage: float | None = None
     true_pass: int = 0
     false_pass: int = 0
     true_fail: int = 0
     false_fail: int = 0
     pass_recall: float | None = None
     failure_recall: float | None = None
+    pass_precision: float | None = None
+    failure_precision: float | None = None
+    pass_f1: float | None = None
+    failure_f1: float | None = None
+    verdict_balanced_accuracy: float | None = None
+    verdict_macro_f1: float | None = None
+    verdict_kappa: float | None = None
+    verdict_mcc: float | None = None
+    score_compared: int = 0
+    score_within_tolerance: int = 0
+    score_exact: int = 0
     score_mean_absolute_difference: float | None = None
+    score_mean_difference: float | None = None
+    score_root_mean_squared_difference: float | None = None
+    score_median_absolute_difference: float | None = None
+    score_max_absolute_difference: float | None = None
+    score_correlation: float | None = None
+    score_rank_correlation: float | None = None
+    score_r_squared: float | None = None
+    label_macro_precision: float | None = None
+    label_macro_recall: float | None = None
+    label_macro_f1: float | None = None
+    label_kappa: float | None = None
     label_counts: list[CalibrationLabelCount] = Field(default_factory=list)
+    label_metrics: list[CalibrationLabelMetric] = Field(default_factory=list)
 
 
 class CalibrationPair(DomainModel):
@@ -299,6 +335,254 @@ def _ratio(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
 
 
+def _get_f1(precision: float | None, recall: float | None) -> float | None:
+    """Combine precision and recall into their harmonic mean.
+
+    Args:
+        precision: Precision.
+        recall: Recall.
+
+    Returns:
+        F1, None when either input is None or both are zero.
+    """
+    if precision is None or recall is None or precision + recall == 0:
+        return None
+    return 2 * precision * recall / (precision + recall)
+
+
+def _get_correlation(expected: list[float], returned: list[float]) -> float | None:
+    """Compute the Pearson correlation of two series.
+
+    Args:
+        expected: Expected values.
+        returned: Returned values, one per expected value.
+
+    Returns:
+        Correlation, None with fewer than two points or no variance on a side.
+    """
+    if len(expected) < 2:
+        return None
+    expected_mean = sum(expected) / len(expected)
+    returned_mean = sum(returned) / len(returned)
+    covariance = sum(
+        (x - expected_mean) * (y - returned_mean)
+        for x, y in zip(expected, returned, strict=True)
+    )
+    expected_variance = sum((x - expected_mean) ** 2 for x in expected)
+    returned_variance = sum((y - returned_mean) ** 2 for y in returned)
+    if expected_variance == 0 or returned_variance == 0:
+        return None
+    return covariance / (expected_variance * returned_variance) ** 0.5
+
+
+def _get_ranks(values: list[float]) -> list[float]:
+    """Rank values from one, giving tied values their mean rank.
+
+    Args:
+        values: Values.
+
+    Returns:
+        Rank of each value.
+    """
+    order = sorted(range(len(values)), key=lambda index: values[index])
+    ranks = [0.0] * len(values)
+    start = 0
+    while start < len(order):
+        end = start
+        while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
+            end += 1
+        for position in range(start, end + 1):
+            ranks[order[position]] = (start + end) / 2 + 1
+        start = end + 1
+    return ranks
+
+
+def _get_mean(values: list[float]) -> float | None:
+    """Average values.
+
+    Args:
+        values: Values.
+
+    Returns:
+        Mean, None without values.
+    """
+    return sum(values) / len(values) if values else None
+
+
+def _get_kappa(counts: dict[tuple[str, str], int]) -> float | None:
+    """Compute Cohen's kappa of expected and returned labels.
+
+    Args:
+        counts: Count per pair of expected and returned label.
+
+    Returns:
+        Kappa, None without counts or when chance agreement is certain.
+    """
+    total = sum(counts.values())
+    if not total:
+        return None
+    expected_totals: dict[str, int] = {}
+    returned_totals: dict[str, int] = {}
+    observed = 0
+    for (expected, returned), count in counts.items():
+        expected_totals[expected] = expected_totals.get(expected, 0) + count
+        returned_totals[returned] = returned_totals.get(returned, 0) + count
+        if expected == returned:
+            observed += count
+    chance = (
+        sum(
+            count * returned_totals.get(label, 0)
+            for label, count in expected_totals.items()
+        )
+        / total**2
+    )
+    if chance == 1:
+        return None
+    return (observed / total - chance) / (1 - chance)
+
+
+def _get_mcc(summary: CalibrationSummary) -> float | None:
+    """Compute the Matthews correlation of the verdicts.
+
+    Args:
+        summary: Summary with the verdict counts.
+
+    Returns:
+        Correlation, None when a row or column of the matrix is empty.
+    """
+    tp, tn = summary.true_pass, summary.true_fail
+    fp, fn = summary.false_pass, summary.false_fail
+    denominator = ((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)) ** 0.5
+    if denominator == 0:
+        return None
+    return (tp * tn - fp * fn) / denominator
+
+
+def _summarize_verdicts(summary: CalibrationSummary) -> None:
+    """Fill the verdict metrics from the verdict counts.
+
+    Args:
+        summary: Summary with the verdict counts.
+    """
+    summary.pass_recall = _ratio(
+        summary.true_pass, summary.true_pass + summary.false_fail
+    )
+    summary.failure_recall = _ratio(
+        summary.true_fail, summary.true_fail + summary.false_pass
+    )
+    summary.pass_precision = _ratio(
+        summary.true_pass, summary.true_pass + summary.false_pass
+    )
+    summary.failure_precision = _ratio(
+        summary.true_fail, summary.true_fail + summary.false_fail
+    )
+    summary.pass_f1 = _get_f1(summary.pass_precision, summary.pass_recall)
+    summary.failure_f1 = _get_f1(summary.failure_precision, summary.failure_recall)
+    if summary.pass_recall is not None and summary.failure_recall is not None:
+        summary.verdict_balanced_accuracy = (
+            summary.pass_recall + summary.failure_recall
+        ) / 2
+    if summary.pass_f1 is not None and summary.failure_f1 is not None:
+        summary.verdict_macro_f1 = (summary.pass_f1 + summary.failure_f1) / 2
+    summary.verdict_kappa = _get_kappa(
+        {
+            ("pass", "pass"): summary.true_pass,
+            ("pass", "fail"): summary.false_fail,
+            ("fail", "pass"): summary.false_pass,
+            ("fail", "fail"): summary.true_fail,
+        }
+    )
+    summary.verdict_mcc = _get_mcc(summary)
+
+
+def _summarize_scores(
+    summary: CalibrationSummary, expected: list[float], returned: list[float]
+) -> None:
+    """Fill the score metrics from the compared scores.
+
+    Args:
+        summary: Summary to fill.
+        expected: Expected scores.
+        returned: Returned scores, one per expected score.
+    """
+    summary.score_compared = len(expected)
+    if not expected:
+        return
+    differences = [y - x for x, y in zip(expected, returned, strict=True)]
+    distances = sorted(abs(difference) for difference in differences)
+    summary.score_exact = distances.count(0)
+    summary.score_mean_difference = _get_mean(differences)
+    summary.score_mean_absolute_difference = _get_mean(distances)
+    summary.score_root_mean_squared_difference = (
+        sum(distance**2 for distance in distances) / len(distances)
+    ) ** 0.5
+    middle = len(distances) // 2
+    summary.score_median_absolute_difference = (
+        distances[middle]
+        if len(distances) % 2
+        else (distances[middle - 1] + distances[middle]) / 2
+    )
+    summary.score_max_absolute_difference = distances[-1]
+    summary.score_correlation = _get_correlation(expected, returned)
+    summary.score_rank_correlation = _get_correlation(
+        _get_ranks(expected), _get_ranks(returned)
+    )
+    expected_mean = sum(expected) / len(expected)
+    total = sum((x - expected_mean) ** 2 for x in expected)
+    if total:
+        summary.score_r_squared = (
+            1 - sum(difference**2 for difference in differences) / total
+        )
+
+
+def _summarize_labels(
+    summary: CalibrationSummary, labels: dict[tuple[str, str], int]
+) -> None:
+    """Fill the label metrics from the label pair counts.
+
+    Args:
+        summary: Summary to fill.
+        labels: Count per pair of expected and returned label.
+    """
+    summary.label_counts = [
+        CalibrationLabelCount(expected=expected, returned=returned, count=count)
+        for (expected, returned), count in sorted(labels.items())
+    ]
+    expected_counts: dict[str, int] = {}
+    returned_counts: dict[str, int] = {}
+    match_counts: dict[str, int] = {}
+    for (expected, returned), count in labels.items():
+        expected_counts[expected] = expected_counts.get(expected, 0) + count
+        returned_counts[returned] = returned_counts.get(returned, 0) + count
+        if expected == returned:
+            match_counts[expected] = count
+    for label in sorted(expected_counts.keys() | returned_counts.keys()):
+        matches = match_counts.get(label, 0)
+        precision = _ratio(matches, returned_counts.get(label, 0))
+        recall = _ratio(matches, expected_counts.get(label, 0))
+        summary.label_metrics.append(
+            CalibrationLabelMetric(
+                label=label,
+                expected=expected_counts.get(label, 0),
+                returned=returned_counts.get(label, 0),
+                matches=matches,
+                precision=precision,
+                recall=recall,
+                f1=_get_f1(precision, recall),
+            )
+        )
+    metrics = summary.label_metrics
+    summary.label_macro_precision = _get_mean(
+        [item.precision for item in metrics if item.precision is not None]
+    )
+    summary.label_macro_recall = _get_mean(
+        [item.recall for item in metrics if item.recall is not None]
+    )
+    if metrics:
+        summary.label_macro_f1 = _get_mean([item.f1 or 0.0 for item in metrics])
+    summary.label_kappa = _get_kappa(labels)
+
+
 def summarize_calibration(
     pairs: list[CalibrationPair], proposed: int = 0
 ) -> CalibrationSummary:
@@ -312,7 +596,8 @@ def summarize_calibration(
         Calibration summary.
     """
     summary = CalibrationSummary(labeled=len(pairs), proposed=proposed)
-    differences: list[float] = []
+    expected_scores: list[float] = []
+    returned_scores: list[float] = []
     labels: dict[tuple[str, str], int] = {}
     for pair in pairs:
         expectation, evaluation = pair.expectation, pair.evaluation
@@ -344,20 +629,15 @@ def summarize_calibration(
         else:
             assert expectation.score is not None
             assert evaluation.score is not None
-            differences.append(abs(expectation.score - evaluation.score))
+            expected_scores.append(expectation.score)
+            returned_scores.append(evaluation.score)
+            if expectation.get_agreement(evaluation) is ExpectationAgreement.MATCH:
+                summary.score_within_tolerance += 1
     summary.agreement = _ratio(summary.matches, summary.compared)
-    summary.pass_recall = _ratio(
-        summary.true_pass, summary.true_pass + summary.false_fail
-    )
-    summary.failure_recall = _ratio(
-        summary.true_fail, summary.true_fail + summary.false_pass
-    )
-    if differences:
-        summary.score_mean_absolute_difference = sum(differences) / len(differences)
-    summary.label_counts = [
-        CalibrationLabelCount(expected=expected, returned=returned, count=count)
-        for (expected, returned), count in sorted(labels.items())
-    ]
+    summary.coverage = _ratio(summary.scored, summary.labeled)
+    _summarize_verdicts(summary)
+    _summarize_scores(summary, expected_scores, returned_scores)
+    _summarize_labels(summary, labels)
     return summary
 
 

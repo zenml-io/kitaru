@@ -175,6 +175,18 @@ def test_summarize_calibration() -> None:
         ("good", "bad", 1)
     ]
     assert summary.score_mean_absolute_difference is None
+    assert summary.pass_precision == 0.5
+    assert summary.failure_precision == 0.0
+    assert summary.pass_f1 == 0.5
+    assert summary.failure_f1 is None
+    assert summary.score_compared == 0
+    assert summary.score_within_tolerance == 0
+    assert summary.score_mean_difference is None
+    assert summary.score_correlation is None
+    assert [
+        (m.label, m.expected, m.returned, m.matches, m.precision, m.recall)
+        for m in summary.label_metrics
+    ] == [("bad", 0, 1, 0, 0.0, None), ("good", 1, 0, 0, None, 0.0)]
 
 
 def test_summarize_calibration_scores() -> None:
@@ -194,6 +206,117 @@ def test_summarize_calibration_scores() -> None:
     assert summary.agreement == 0.5
     assert summary.score_mean_absolute_difference == pytest.approx(0.225)
     assert summary.pass_recall is None
+    assert summary.score_compared == 2
+    assert summary.score_within_tolerance == 1
+    assert summary.score_mean_difference == pytest.approx((-0.05 + 0.4) / 2)
+    assert summary.score_correlation == pytest.approx(-1.0)
+    assert summary.label_metrics == []
+
+
+def test_summarize_calibration_score_correlation() -> None:
+    """Correlate expected and returned scores, hand checked."""
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=expected),
+                evaluation=_evaluation(score=returned),
+            )
+            for expected, returned in [(1.0, 2.0), (2.0, 1.0), (3.0, 4.0)]
+        ]
+    )
+    # Means are 2 and 7/3, covariance 2, variances 2 and 14/3.
+    assert summary.score_correlation == pytest.approx(0.6546536707)
+    # Ranks are 1 2 3 and 2 1 3, covariance 1, variances 2 and 2.
+    assert summary.score_rank_correlation == pytest.approx(0.5)
+    assert summary.score_exact == 0
+    assert summary.score_root_mean_squared_difference == pytest.approx(1.0)
+    assert summary.score_median_absolute_difference == pytest.approx(1.0)
+    assert summary.score_max_absolute_difference == pytest.approx(1.0)
+    # Squared differences sum to 3 against an expected variance sum of 2.
+    assert summary.score_r_squared == pytest.approx(-0.5)
+    assert summary.coverage == 1.0
+
+
+def test_summarize_calibration_score_correlation_undefined() -> None:
+    """Leave the correlation empty with one point or no variance."""
+    single = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=1.0), evaluation=_evaluation(score=2.0)
+            )
+        ]
+    )
+    assert single.score_correlation is None
+    assert single.score_mean_difference == pytest.approx(1.0)
+    flat = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=expected),
+                evaluation=_evaluation(score=0.5),
+            )
+            for expected in (0.1, 0.9)
+        ]
+    )
+    assert flat.score_correlation is None
+
+
+def test_summarize_calibration_verdict_statistics() -> None:
+    """Derive precision and F1 per class, None on zero denominators."""
+    cases = [(True, True)] * 3 + [(False, True)] + [(True, False)] * 2
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(passed=expected),
+                evaluation=_evaluation(score=1.0, passed=returned),
+            )
+            for expected, returned in cases
+        ]
+    )
+    assert summary.pass_precision == pytest.approx(0.75)
+    assert summary.pass_recall == pytest.approx(0.6)
+    assert summary.pass_f1 == pytest.approx(2 * 0.75 * 0.6 / 1.35)
+    assert summary.failure_precision == 0.0
+    assert summary.failure_recall == 0.0
+    assert summary.failure_f1 is None
+    assert summary.verdict_balanced_accuracy == pytest.approx(0.3)
+    assert summary.verdict_macro_f1 is None
+    # Observed 1/2 against chance 22/36.
+    assert summary.verdict_kappa == pytest.approx(-2 / 7)
+    assert summary.verdict_mcc == pytest.approx(-2 / 40**0.5)
+    empty = summarize_calibration([])
+    assert empty.pass_precision is None
+    assert empty.pass_f1 is None
+    assert empty.verdict_kappa is None
+    assert empty.verdict_mcc is None
+    assert empty.coverage is None
+
+
+def test_summarize_calibration_label_metrics() -> None:
+    """Count expected, returned, and matching labels."""
+    cases = [("a", "a"), ("a", "b"), ("b", "b"), ("b", "b"), ("c", "a")]
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(value=expected),
+                evaluation=_evaluation(value=returned),
+            )
+            for expected, returned in cases
+        ]
+    )
+    assert [
+        (m.label, m.expected, m.returned, m.matches, m.precision, m.recall)
+        for m in summary.label_metrics
+    ] == [
+        ("a", 2, 2, 1, 0.5, 0.5),
+        ("b", 2, 3, 2, 2 / 3, 1.0),
+        ("c", 1, 0, 0, None, 0.0),
+    ]
+    assert [m.f1 for m in summary.label_metrics] == pytest.approx([0.5, 0.8, None])
+    assert summary.label_macro_precision == pytest.approx((0.5 + 2 / 3) / 2)
+    assert summary.label_macro_recall == pytest.approx(0.5)
+    assert summary.label_macro_f1 == pytest.approx(1.3 / 3)
+    # Observed 3/5 against chance 10/25.
+    assert summary.label_kappa == pytest.approx(1 / 3)
 
 
 @pytest.mark.parametrize(
