@@ -39,6 +39,8 @@ from kitaru.server.domain.account import Account
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import (
+    CalibrationSplitSummary,
+    EvaluatorCalibration,
     EvaluatorExpectationNotFound,
     InvalidEvaluatorExpectation,
 )
@@ -135,6 +137,13 @@ def _create(session_id: uuid.UUID, passed: bool = True) -> EvaluatorExpectationC
         passed=passed,
         split=ExpectationSplit.VALIDATION,
     )
+
+
+def _get_split(
+    calibration: EvaluatorCalibration, split: ExpectationSplit
+) -> CalibrationSplitSummary:
+    """Pick the summary of a set."""
+    return next(item for item in calibration.splits if item.split is split)
 
 
 async def test_create_requires_an_evaluator(harness: Harness) -> None:
@@ -299,24 +308,26 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
         ExpectationAgreement.MATCH,
     ]
     assert calibration.rows[0].compared_agreement is ExpectationAgreement.MATCH
-    assert calibration.summary.labeled == 3
-    assert calibration.summary.scored == 2
-    assert calibration.summary.matches == 1
-    assert calibration.summary.false_fail == 1
-    assert calibration.compared_summary is not None
-    assert calibration.compared_summary.scored == 1
-    assert calibration.compared_summary.matches == 1
+    summary = _get_split(calibration, ExpectationSplit.VALIDATION)
+    assert summary.summary.labeled == 3
+    assert summary.summary.scored == 2
+    assert summary.summary.matches == 1
+    assert summary.summary.false_fail == 1
+    assert summary.compared_summary is not None
+    assert summary.compared_summary.scored == 1
+    assert summary.compared_summary.matches == 1
     assert calibration.truncated is False
     assert [row.change for row in calibration.rows] == [
         ExpectationChange.REGRESSED,
         None,
         ExpectationChange.NEWLY_SCORED,
     ]
-    assert calibration.changes is not None
-    assert calibration.changes.regressed == 1
-    assert calibration.changes.newly_scored == 1
+    assert summary.changes is not None
+    assert summary.changes.regressed == 1
+    assert summary.changes.newly_scored == 1
     assert [item.version for item in calibration.versions] == [1, 2]
-    assert calibration.versions[0].summary.matches == 1
+    assert calibration.versions[0].splits[1].summary.matches == 1
+    assert calibration.versions[0].splits[1].summary.scored == 1
 
     every_name = await harness.service.get_calibration(
         evaluator.id,
@@ -326,7 +337,7 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
         None,
         ACTOR,
     )
-    assert every_name.summary.labeled == 4
+    assert _get_split(every_name, ExpectationSplit.VALIDATION).summary.labeled == 4
     assert every_name.compared_version == first_version.version
 
     oldest = await harness.service.get_calibration(
@@ -338,7 +349,7 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
         ACTOR,
     )
     assert oldest.compared_version is None
-    assert oldest.changes is None
+    assert all(item.changes is None for item in oldest.splits)
     assert all(row.change is None for row in oldest.rows)
 
 
@@ -364,8 +375,9 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     calibration = await harness.service.get_calibration(
         evaluator.id, version.version, None, ExpectationSplit.VALIDATION, None, ACTOR
     )
-    assert calibration.summary.labeled == 1
-    assert calibration.summary.proposed == 1
+    validation = _get_split(calibration, ExpectationSplit.VALIDATION)
+    assert validation.summary.labeled == 1
+    assert validation.summary.proposed == 1
     assert [row.expectation.session_id for row in calibration.rows] == [confirmed]
     _, grouped = await harness.service.list_unscored_sessions(
         evaluator.id, version.version, ExpectationSplit.VALIDATION, ACTOR
@@ -380,8 +392,9 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     calibration = await harness.service.get_calibration(
         evaluator.id, version.version, None, ExpectationSplit.VALIDATION, None, ACTOR
     )
-    assert calibration.summary.labeled == 2
-    assert calibration.summary.proposed == 0
+    validation = _get_split(calibration, ExpectationSplit.VALIDATION)
+    assert validation.summary.labeled == 2
+    assert validation.summary.proposed == 0
 
 
 async def test_sets_are_calibrated_separately(harness: Harness) -> None:
@@ -410,8 +423,8 @@ async def test_sets_are_calibrated_separately(harness: Harness) -> None:
     validation_set = await harness.service.get_calibration(
         evaluator.id, version.version, None, ExpectationSplit.VALIDATION, None, ACTOR
     )
-    assert test_set.summary.labeled == 1
-    assert validation_set.summary.labeled == 0
+    assert _get_split(test_set, ExpectationSplit.TEST).summary.labeled == 1
+    assert _get_split(validation_set, ExpectationSplit.VALIDATION).summary.labeled == 0
 
 
 async def test_get_calibration_caps_the_rows(
@@ -430,4 +443,87 @@ async def test_get_calibration_caps_the_rows(
     )
     assert len(calibration.rows) == 2
     assert calibration.truncated is True
-    assert calibration.summary.labeled == 3
+    assert _get_split(calibration, ExpectationSplit.VALIDATION).summary.labeled == 3
+
+
+async def test_get_calibration_summarizes_every_set(harness: Harness) -> None:
+    """Return three ordered sets with their own summaries, versions, and changes."""
+    evaluator = await harness.create_evaluator()
+    first_version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    second_version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    train = await harness.create_session()
+    validation = await harness.create_session()
+    test = await harness.create_session()
+    for session_id, split in (
+        (train, ExpectationSplit.TRAIN),
+        (validation, ExpectationSplit.VALIDATION),
+        (test, ExpectationSplit.TEST),
+    ):
+        await harness.service.create_expectation(
+            evaluator.id,
+            EvaluatorExpectationCreate(
+                session_id=session_id, name="accuracy", passed=True, split=split
+            ),
+            ACTOR,
+        )
+    await harness.service.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(
+            session_id=test,
+            name="tone",
+            value="kind",
+            split=ExpectationSplit.TEST,
+        ),
+        ACTOR,
+    )
+    await harness.score(first_version.id, train, False)
+    await harness.score(first_version.id, validation, True)
+    await harness.score(second_version.id, train, True)
+    await harness.score(second_version.id, validation, False)
+
+    calibration = await harness.service.get_calibration(
+        evaluator.id, second_version.version, None, None, None, ACTOR
+    )
+    assert calibration.split is None
+    assert calibration.compared_version == first_version.version
+    assert calibration.names == ["accuracy", "tone"]
+    assert [item.split for item in calibration.splits] == list(ExpectationSplit)
+    train_set, validation_set, test_set = calibration.splits
+    assert (train_set.summary.labeled, train_set.summary.matches) == (1, 1)
+    assert (validation_set.summary.labeled, validation_set.summary.matches) == (1, 0)
+    assert (test_set.summary.labeled, test_set.summary.scored) == (2, 0)
+    assert train_set.compared_summary is not None
+    assert train_set.compared_summary.matches == 0
+    assert train_set.changes is not None
+    assert train_set.changes.fixed == 1
+    assert validation_set.changes is not None
+    assert validation_set.changes.regressed == 1
+    assert test_set.changes is not None
+    assert test_set.changes.newly_scored == 0
+    assert {row.expectation.split for row in calibration.rows} == set(ExpectationSplit)
+    assert len(calibration.rows) == 4
+    assert [item.version for item in calibration.versions] == [1, 2]
+    for version_summary in calibration.versions:
+        assert [item.split for item in version_summary.splits] == list(ExpectationSplit)
+    first = calibration.versions[0].splits
+    assert [item.summary.matches for item in first] == [0, 1, 0]
+
+    only_train = await harness.service.get_calibration(
+        evaluator.id,
+        second_version.version,
+        None,
+        ExpectationSplit.TRAIN,
+        None,
+        ACTOR,
+    )
+    assert only_train.split is ExpectationSplit.TRAIN
+    assert [row.expectation.session_id for row in only_train.rows] == [train]
+    assert [item.summary.labeled for item in only_train.splits] == [1, 1, 2]
+
+    filtered = await harness.service.get_calibration(
+        evaluator.id, second_version.version, "tone", None, None, ACTOR
+    )
+    assert filtered.names == ["accuracy", "tone"]
+    assert [item.summary.labeled for item in filtered.splits] == [0, 0, 1]
+    assert [item.summary.labeled for item in filtered.versions[0].splits] == [0, 0, 1]
+    assert len(filtered.rows) == 1

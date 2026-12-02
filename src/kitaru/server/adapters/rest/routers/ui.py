@@ -238,8 +238,9 @@ async def get_evaluator_calibration(
         Query(description="Evaluation name, an omitted value covers every name."),
     ] = None,
     split: Annotated[
-        ExpectationSplit, Query(description="Set to calibrate.")
-    ] = ExpectationSplit.VALIDATION,
+        ExpectationSplit | None,
+        Query(description="Set to list rows of, an omitted value covers every set."),
+    ] = None,
     compare_to: Annotated[
         int | None,
         Query(
@@ -255,12 +256,13 @@ async def get_evaluator_calibration(
 ) -> EvaluatorCalibrationResponse:
     """Compare an evaluator version's evaluations with its expectations.
 
-    Every confirmed expectation of the evaluator in the set is paired with
-    the version's newest evaluation of the same session and name. Rows are
-    ordered regressions first, then other mismatches, incomparable,
-    unscored, and matching ones, and capped at 1000. The summaries cover
-    every confirmed expectation, including rows beyond the cap, and one
-    summary is returned per version of the evaluator. Clients observe HTTP
+    Every confirmed expectation of the evaluator is paired with the
+    version's newest evaluation of the same session and name. Rows cover the
+    requested set or every set and are ordered regressions first, then other
+    mismatches, incomparable, unscored, and matching ones, and capped at
+    1000. The summaries cover every confirmed expectation of each set,
+    including rows beyond the cap, and are returned per set for the version
+    and for every version of the evaluator. Clients observe HTTP
     200 on success and 404 when the evaluator or one of the versions does
     not exist.
 
@@ -270,10 +272,10 @@ async def get_evaluator_calibration(
         service: Evaluator expectation service.
         actor: Caller context.
         name: Evaluation name, None covers every name.
-        split: Set to calibrate.
+        split: Set to list rows of, None covers every set.
         compare_to: Second version number to compare alongside, None
             resolves to the newest earlier version that scored an
-            expectation.
+            expectation in any set.
 
     Returns:
         Evaluator calibration.

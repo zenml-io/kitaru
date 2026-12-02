@@ -431,11 +431,27 @@ class CalibrationRow(DomainModel):
     change: ExpectationChange | None = None
 
 
+class CalibrationSplitSummary(DomainModel):
+    """Calibration summary of one set."""
+
+    split: ExpectationSplit
+    summary: CalibrationSummary
+    compared_summary: CalibrationSummary | None = None
+    changes: CalibrationChanges | None = None
+
+
+class CalibrationVersionSplitSummary(DomainModel):
+    """Calibration summary of one set of an evaluator version."""
+
+    split: ExpectationSplit
+    summary: CalibrationSummary
+
+
 class CalibrationVersionSummary(DomainModel):
-    """Calibration summary of one evaluator version."""
+    """Calibration summaries of one evaluator version."""
 
     version: int
-    summary: CalibrationSummary
+    splits: list[CalibrationVersionSplitSummary]
 
 
 class EvaluatorCalibration(DomainModel):
@@ -444,11 +460,9 @@ class EvaluatorCalibration(DomainModel):
     evaluator_name: str
     version: int
     compared_version: int | None = None
-    split: ExpectationSplit
+    split: ExpectationSplit | None = None
     names: list[str]
-    summary: CalibrationSummary
-    compared_summary: CalibrationSummary | None = None
-    changes: CalibrationChanges | None = None
+    splits: list[CalibrationSplitSummary]
     versions: list[CalibrationVersionSummary]
     rows: list[CalibrationRow]
     truncated: bool = False

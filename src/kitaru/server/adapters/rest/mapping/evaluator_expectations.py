@@ -27,7 +27,9 @@ from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationResponse,
     EvaluatorCalibrationRow,
+    EvaluatorCalibrationSplitSummary,
     EvaluatorCalibrationSummary,
+    EvaluatorCalibrationVersionSplitSummary,
     EvaluatorCalibrationVersionSummary,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
@@ -222,29 +224,40 @@ def evaluator_calibration_to_response(
     Returns:
         Evaluator calibration response.
     """
-    changes = calibration.changes
     return EvaluatorCalibrationResponse(
         version=calibration.version,
         compared_version=calibration.compared_version,
         split=calibration.split,
         names=calibration.names,
-        summary=_calibration_summary_to_response(calibration.summary),
-        compared_summary=_calibration_summary_to_response(calibration.compared_summary)
-        if calibration.compared_summary is not None
-        else None,
-        changes=EvaluatorCalibrationChanges(
-            fixed=changes.fixed,
-            regressed=changes.regressed,
-            still_wrong=changes.still_wrong,
-            still_right=changes.still_right,
-            newly_scored=changes.newly_scored,
-        )
-        if changes is not None
-        else None,
+        splits=[
+            EvaluatorCalibrationSplitSummary(
+                split=item.split,
+                summary=_calibration_summary_to_response(item.summary),
+                compared_summary=_calibration_summary_to_response(item.compared_summary)
+                if item.compared_summary is not None
+                else None,
+                changes=EvaluatorCalibrationChanges(
+                    fixed=item.changes.fixed,
+                    regressed=item.changes.regressed,
+                    still_wrong=item.changes.still_wrong,
+                    still_right=item.changes.still_right,
+                    newly_scored=item.changes.newly_scored,
+                )
+                if item.changes is not None
+                else None,
+            )
+            for item in calibration.splits
+        ],
         versions=[
             EvaluatorCalibrationVersionSummary(
                 version=item.version,
-                summary=_calibration_summary_to_response(item.summary),
+                splits=[
+                    EvaluatorCalibrationVersionSplitSummary(
+                        split=entry.split,
+                        summary=_calibration_summary_to_response(entry.summary),
+                    )
+                    for entry in item.splits
+                ],
             )
             for item in calibration.versions
         ],

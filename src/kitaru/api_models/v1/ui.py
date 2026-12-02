@@ -131,12 +131,37 @@ class EvaluatorCalibrationChanges(ResponseModel):
     )
 
 
+class EvaluatorCalibrationSplitSummary(ResponseModel):
+    """Evaluator calibration split summary."""
+
+    split: ExpectationSplit = Field(description="Set.")
+    summary: EvaluatorCalibrationSummary = Field(
+        description="Summary over every confirmed expectation of the set."
+    )
+    compared_summary: EvaluatorCalibrationSummary | None = Field(
+        default=None,
+        description="Summary of the compared version over the same expectations.",
+    )
+    changes: EvaluatorCalibrationChanges | None = Field(
+        default=None, description="Agreement changes since the compared version."
+    )
+
+
+class EvaluatorCalibrationVersionSplitSummary(ResponseModel):
+    """Evaluator calibration version split summary."""
+
+    split: ExpectationSplit = Field(description="Set.")
+    summary: EvaluatorCalibrationSummary = Field(
+        description="Summary over every confirmed expectation of the set."
+    )
+
+
 class EvaluatorCalibrationVersionSummary(ResponseModel):
     """Evaluator calibration version summary."""
 
     version: int = Field(description="Version number.")
-    summary: EvaluatorCalibrationSummary = Field(
-        description="Summary over every confirmed expectation of the version."
+    splits: list[EvaluatorCalibrationVersionSplitSummary] = Field(
+        description="Summary of each set in the order train, validation, test."
     )
 
 
@@ -173,19 +198,14 @@ class EvaluatorCalibrationResponse(ResponseModel):
     compared_version: int | None = Field(
         default=None, description="Version number compared against."
     )
-    split: ExpectationSplit = Field(description="Calibrated set.")
+    split: ExpectationSplit | None = Field(
+        default=None, description="Set the rows are limited to."
+    )
     names: list[str] = Field(
-        description="Every evaluation name the set has an expectation for."
+        description="Every evaluation name the evaluator has an expectation for."
     )
-    summary: EvaluatorCalibrationSummary = Field(
-        description="Summary over every confirmed expectation of the version."
-    )
-    compared_summary: EvaluatorCalibrationSummary | None = Field(
-        default=None,
-        description="Summary over every confirmed expectation of the compared version.",
-    )
-    changes: EvaluatorCalibrationChanges | None = Field(
-        default=None, description="Agreement changes since the compared version."
+    splits: list[EvaluatorCalibrationSplitSummary] = Field(
+        description="Summary of each set in the order train, validation, test."
     )
     versions: list[EvaluatorCalibrationVersionSummary] = Field(
         description="Summary of every version of the evaluator, oldest first."

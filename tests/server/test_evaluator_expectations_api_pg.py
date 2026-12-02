@@ -245,14 +245,28 @@ async def test_calibration_lists_unscored_expectations(
     body = response.json()
     assert body["version"] == 1
     assert body["compared_version"] is None
-    assert body["split"] == "validation"
+    assert body["split"] is None
     assert body["names"] == ["accuracy"]
-    assert body["summary"]["labeled"] == 1
-    assert body["summary"]["proposed"] == 1
-    assert body["summary"]["scored"] == 0
-    assert body["summary"]["agreement"] is None
-    assert body["changes"] is None
+    assert [item["split"] for item in body["splits"]] == [
+        "train",
+        "validation",
+        "test",
+    ]
+    validation = body["splits"][1]
+    assert validation["summary"]["labeled"] == 1
+    assert validation["summary"]["proposed"] == 1
+    assert validation["summary"]["scored"] == 0
+    assert validation["summary"]["agreement"] is None
+    assert validation["compared_summary"] is None
+    assert validation["changes"] is None
+    assert [item["summary"]["labeled"] for item in body["splits"]] == [0, 1, 0]
+    assert "summary" not in body
     assert [item["version"] for item in body["versions"]] == [1]
+    assert [item["split"] for item in body["versions"][0]["splits"]] == [
+        "train",
+        "validation",
+        "test",
+    ]
     assert body["rows"] == [
         {
             "expectation": created,
@@ -266,7 +280,9 @@ async def test_calibration_lists_unscored_expectations(
     assert body["truncated"] is False
 
     response = await client.get(path, params={"version": 1, "split": "test"})
-    assert response.json()["summary"]["labeled"] == 0
+    assert response.json()["split"] == "test"
+    assert response.json()["rows"] == []
+    assert response.json()["splits"][1]["summary"]["labeled"] == 1
     response = await client.get(path, params={"version": 1, "compare_to": 9})
     assert response.status_code == 404
     response = await client.get(path)

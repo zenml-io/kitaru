@@ -122,17 +122,15 @@ class EvaluatorExpectationRepository(Protocol):
         self,
         evaluator_id: uuid.UUID,
         evaluator_version_id: uuid.UUID,
-        split: ExpectationSplit,
     ) -> list[CalibrationPair]:
-        """Pair an evaluator's expectations in a set with a version's evaluation.
+        """Pair an evaluator's expectations with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
             evaluator_version_id: Id of the evaluator version.
-            split: Set the expectations belong to.
 
         Returns:
-            Every expectation of the evaluator in the set in id order, each
+            Every expectation of the evaluator in every set in id order, each
             paired with the version's newest evaluation of the same session
             and name.
         """
