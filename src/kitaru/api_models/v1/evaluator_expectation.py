@@ -170,7 +170,7 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
     """Evaluator calibration create request."""
 
     split: ExpectationSplit = Field(
-        default=ExpectationSplit.VALIDATION, description="Set to score."
+        default=ExpectationSplit.TRAIN, description="Set to score."
     )
     params: dict[str, JsonValue] = Field(
         default_factory=dict, description="Parameters passed to the evaluator."

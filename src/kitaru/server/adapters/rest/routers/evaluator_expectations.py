@@ -248,13 +248,13 @@ async def calibrate_evaluator_version(
         job_service: Job service.
         actor: Caller context.
         body: Evaluator calibration create request, None scores the
-            validation set without params on the provider's default
+            train set without params on the provider's default
             connection.
 
     Returns:
         Created jobs, one per agent.
     """
-    split = body.split if body is not None else ExpectationSplit.VALIDATION
+    split = body.split if body is not None else ExpectationSplit.TRAIN
     evaluator, sessions = await service.list_unscored_sessions(
         evaluator_id, version, split, actor=actor
     )
