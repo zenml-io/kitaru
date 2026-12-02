@@ -1,0 +1,1 @@
+- Manual evaluations started with `POST /api/v1/evaluations` now start an ephemeral worker when an ephemeral worker backend is configured. It runs any evaluator, without `KITARU_SERVER_EPHEMERAL_WORKER__ENV` or `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS`.

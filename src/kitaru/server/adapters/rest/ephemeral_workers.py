@@ -77,8 +77,12 @@ class EphemeralWorkerStarter:
         self._server_id = server_id
         self._background_tasks = background_tasks
 
-    async def start(self, job_id: uuid.UUID, actor: AuthContext) -> None:
+    async def start(self, job_id: uuid.UUID, trusted: bool, actor: AuthContext) -> None:
         """Register a worker for the job and start it after the response.
+
+        A trusted worker runs only plugins in the reserved namespace and
+        gets the configured env and selectors. An untrusted worker runs any
+        plugin without them.
 
         No configured backend suppresses the start, as does a live worker
         whose scope covers the job's tasks or any task the ephemeral scope
@@ -86,6 +90,8 @@ class EphemeralWorkerStarter:
 
         Args:
             job_id: Id of the job the worker drains.
+            trusted: Whether the worker runs only plugins in the reserved
+                namespace.
             actor: Caller context.
         """
         if self._ephemeral_workers is None:
@@ -110,21 +116,24 @@ class EphemeralWorkerStarter:
         )
         if not tasks:
             return
-        scope = get_ephemeral_scope(job_id, self._settings.EPHEMERAL_WORKER.selectors)
+        settings = self._settings.EPHEMERAL_WORKER
+        selectors = settings.selectors if trusted else []
+        scope = get_ephemeral_scope(job_id, selectors, trusted)
         if not all(scope_covers(scope, task) for task in tasks):
             return
         if await self._worker_service.is_covered(tasks):
             return
         worker = await self._worker_service.register_ephemeral_worker(
             job_id,
-            WorkerRuntime(platform=self._settings.EPHEMERAL_WORKER.backend.value),
-            self._settings.EPHEMERAL_WORKER.selectors,
+            WorkerRuntime(platform=settings.backend.value),
+            selectors,
+            trusted,
             actor=actor,
         )
         issued_token = self._auth_service.issue_worker_token(
             worker_id=worker.id,
             account_id=actor.account.id,
-            timeout_seconds=self._settings.EPHEMERAL_WORKER.timeout_seconds,
+            timeout_seconds=settings.timeout_seconds,
         )
         spec = EphemeralWorkerSpec(
             worker_id=worker.id,
@@ -133,6 +142,7 @@ class EphemeralWorkerStarter:
             server_url=self._settings.SERVER_URL,
             job_id=job_id,
             tags=_get_tags(worker, actor, self._server_id),
+            env=settings.env if trusted else {},
         )
         # Background tasks run after the route commits, so the worker is
         # persisted in the DB by then.
