@@ -155,19 +155,49 @@ class SessionNodeRepository(Protocol):
         ...
 
     async def list_finished_tool_calls_in_session(
-        self, session_id: uuid.UUID, tool_name: str
+        self,
+        session_id: uuid.UUID,
+        tool_name: str,
+        *,
+        offset: int = 0,
+        limit: int = 100,
+        completed_only: bool = False,
+        newest_first: bool = False,
     ) -> list[SessionNode]:
-        """Read a session's finished calls of one tool, in position order.
+        """Read a page of finished calls of one tool for input rehashing.
 
-        Only completed and failed calls with a cache key are listed, with
-        their payloads, so a lookup can rehash their inputs.
+        Only completed (and failed, unless ``completed_only`` is set) calls
+        with a cache key are returned. ``outputs`` and ``attributes`` payloads
+        are deferred so candidate scanning reads inputs only.
 
         Args:
             session_id: Id of the session to search.
             tool_name: Tool whose calls to list.
+            offset: Zero-based row offset within the ordered candidates.
+            limit: Maximum number of candidate rows to return.
+            completed_only: Whether to restrict results to completed calls.
+            newest_first: Whether to order newest-first instead of position order.
 
         Returns:
-            Matching nodes in position order.
+            Candidate nodes with ``inputs`` populated and ``outputs`` /
+            ``attributes`` omitted.
+        """
+        ...
+
+    async def get_tool_lookup_node(
+        self, session_id: uuid.UUID, node_id: uuid.UUID
+    ) -> SessionNode | None:
+        """Load one matched tool-call node with its lookup payloads.
+
+        Only ``outputs`` and ``attributes`` payloads are read; ``inputs`` is
+        deferred.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the matched node.
+
+        Returns:
+            Matched node, or ``None`` if absent.
         """
         ...
 

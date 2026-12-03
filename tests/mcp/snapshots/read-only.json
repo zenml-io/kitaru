@@ -1364,9 +1364,11 @@
             "ignore_args": {
               "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
               "items": {
+                "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
               },
+              "maxItems": 64,
               "title": "Ignore Args",
               "type": "array"
             },
@@ -3757,9 +3759,11 @@
             "ignore_args": {
               "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
               "items": {
+                "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
               },
+              "maxItems": 64,
               "title": "Ignore Args",
               "type": "array"
             },

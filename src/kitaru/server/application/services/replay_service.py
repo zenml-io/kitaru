@@ -14,10 +14,10 @@
 """Replay use cases."""
 
 import uuid
+from collections.abc import Sequence
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.replay_config import HistoryScope
-from kitaru.api_models.v1.session_node import NodeStatus
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.server.application.interfaces.agent_version_repository import (
     AgentVersionRepository,
@@ -300,6 +300,9 @@ class ReplayService:
             raise ReplayInUse(replay_id)
         await self._repository.delete(replay_id)
 
+    _IGNORE_ARGS_SCAN_BATCH_SIZE = 100
+    _MAX_IGNORE_ARGS_SCAN_NODES = 10_000
+
     async def tool_lookup(
         self,
         replay_id: uuid.UUID,
@@ -307,6 +310,7 @@ class ReplayService:
         cache_key: str,
         occurrence: int | None,
         actor: AuthContext,
+        ignored_args: Sequence[str] | None = None,
     ) -> ToolLookupResult | None:
         """Search recorded tool-call history for a cached result.
 
@@ -320,13 +324,17 @@ class ReplayService:
             occurrence: Zero-based match position in baseline order, the
                 newest match when None.
             actor: Caller context.
+            ignored_args: Top-level argument names the caller left out when
+                computing ``cache_key``; must match the tool's configured
+                ``ignore_args`` when set.
 
         Raises:
             ReplayAccessDenied: The caller's task token names a task outside
                 this replay's job.
             ReplayNotFound: No replay has this id.
-            ValidationError: The tool's config is not a history config, or
-                an occurrence was given for a non-baseline history scope.
+            ValidationError: The tool's config is not a history config, an
+                occurrence was given for a non-baseline history scope, or
+                ``ignored_args`` disagrees with the tool's ``ignore_args``.
 
         Returns:
             Matching result (possibly rejected), or ``None`` on an absent match.
@@ -344,14 +352,23 @@ class ReplayService:
                 f"Tool '{tool_name}' history scope '{tool_config.scope}' does "
                 "not support occurrence"
             )
-        if tool_config.ignore_args:
-            if tool_config.scope is not HistoryScope.BASELINE:
+        configured_ignored = frozenset(tool_config.ignore_args)
+        requested_ignored = frozenset(ignored_args or ())
+        if configured_ignored != requested_ignored:
+            if configured_ignored and not requested_ignored:
                 raise ValidationError(
-                    f"Tool '{tool_name}' history scope '{tool_config.scope}' does "
-                    "not support ignore_args"
+                    f"Tool '{tool_name}' requires ignoring arguments "
+                    f"{sorted(configured_ignored)}, but the lookup omitted "
+                    "ignored_args; upgrade the adapter before using ignore_args"
                 )
+            raise ValidationError(
+                f"Tool '{tool_name}' lookup ignored_args "
+                f"{sorted(requested_ignored)} does not match configured "
+                f"ignore_args {sorted(configured_ignored)}"
+            )
+        if configured_ignored:
             node = await self._find_baseline_node_ignoring_args(
-                replay, tool_name, tool_config.ignore_args, cache_key, occurrence
+                replay, tool_name, configured_ignored, cache_key, occurrence
             )
         else:
             node = await self._find_history_node(
@@ -442,16 +459,17 @@ class ReplayService:
         self,
         replay: Replay,
         tool_name: str,
-        ignore_args: tuple[str, ...],
+        ignore_args: frozenset[str],
         cache_key: str,
         occurrence: int | None,
     ) -> SessionNode | None:
         """Search the baseline for a call matching on all but the ignored arguments.
 
         Stored cache keys cover every argument, so the baseline's calls of the
-        tool are rehashed without the ignored ones. Selection mirrors the
-        cache-key searches: the nth finished match for an occurrence, the
-        newest completed match otherwise.
+        tool are scanned in bounded pages and rehashed without the ignored ones.
+        Only the winning node's outputs and attributes are loaded. Selection
+        mirrors the cache-key searches: the nth finished match for an
+        occurrence, the newest completed match otherwise.
 
         Args:
             replay: Replay to search history for.
@@ -464,20 +482,43 @@ class ReplayService:
         Returns:
             Matching node, or ``None`` on a miss.
         """
-        nodes = await self._session_nodes.list_finished_tool_calls_in_session(
-            replay.baseline_session_id, tool_name
-        )
-        await self._payload_store.resolve(
-            [node.inputs for node in nodes if node.inputs is not None]
-        )
-        matches = [
-            node
-            for node in nodes
-            if node.inputs is not None
-            and compute_tool_cache_key(tool_name, node.inputs.value, ignore_args)
-            == cache_key
-        ]
-        if occurrence is not None:
-            return matches[occurrence] if occurrence < len(matches) else None
-        completed = [node for node in matches if node.status is NodeStatus.COMPLETED]
-        return completed[-1] if completed else None
+        newest_first = occurrence is None
+        completed_only = occurrence is None
+        target_match = 0 if occurrence is None else occurrence
+        matched = 0
+        offset = 0
+        batch_size = self._IGNORE_ARGS_SCAN_BATCH_SIZE
+
+        while offset < self._MAX_IGNORE_ARGS_SCAN_NODES:
+            remaining = self._MAX_IGNORE_ARGS_SCAN_NODES - offset
+            page_limit = min(batch_size, remaining)
+            candidates = await self._session_nodes.list_finished_tool_calls_in_session(
+                replay.baseline_session_id,
+                tool_name,
+                offset=offset,
+                limit=page_limit,
+                completed_only=completed_only,
+                newest_first=newest_first,
+            )
+            if not candidates:
+                return None
+            await self._payload_store.resolve(
+                [node.inputs for node in candidates if node.inputs is not None]
+            )
+            for node in candidates:
+                if (
+                    node.inputs is not None
+                    and compute_tool_cache_key(
+                        tool_name, node.inputs.value, ignore_args
+                    )
+                    == cache_key
+                ):
+                    if matched == target_match:
+                        return await self._session_nodes.get_tool_lookup_node(
+                            replay.baseline_session_id, node.id
+                        )
+                    matched += 1
+            if len(candidates) < page_limit:
+                return None
+            offset += len(candidates)
+        return None

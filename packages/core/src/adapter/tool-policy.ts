@@ -151,10 +151,16 @@ function missMessage(
   policy: "history" | "static",
 ): string {
   const message = `No ${policy} result for tool '${entry.toolName}'`;
+  if (policy !== "history") {
+    return message;
+  }
   const called = JSON.stringify(entry.inputs);
-  return called === undefined
-    ? message
-    : `${message} called with ${called.slice(0, MISS_ARGS_PREVIEW_CHARS)}`;
+  const chars = Array.from(called);
+  const preview =
+    chars.length > MISS_ARGS_PREVIEW_CHARS
+      ? `${chars.slice(0, MISS_ARGS_PREVIEW_CHARS).join("")}...`
+      : called;
+  return `${message} called with ${preview}`;
 }
 
 function policyMiss(
@@ -265,6 +271,9 @@ export async function decideToolCall(
       cache_key: cacheKey,
       tool_name: input.toolName,
     };
+    if (policy.ignore_args && policy.ignore_args.length > 0) {
+      request.ignored_args = policy.ignore_args;
+    }
     // Baseline lookups walk repeated identical calls through the recorded
     // occurrences in order; other scopes have no stable per-run ordering, so
     // they take the server's default (newest match) instead.

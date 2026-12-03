@@ -184,8 +184,9 @@ export function computeToolCacheKey(
     typeof inputs === "object" &&
     !Array.isArray(inputs)
   ) {
+    const ignored = new Set(ignoreArgs);
     inputs = Object.fromEntries(
-      Object.entries(inputs).filter(([name]) => !ignoreArgs.includes(name)),
+      Object.entries(inputs).filter(([name]) => !ignored.has(name)),
     ) as JsonValue;
   }
   const canonical = canonicalJson(inputs);

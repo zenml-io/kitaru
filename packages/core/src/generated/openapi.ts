@@ -11538,6 +11538,11 @@ export interface components {
              */
             cache_key: string;
             /**
+             * Ignored Args
+             * @description Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.
+             */
+            ignored_args?: string[] | null;
+            /**
              * Occurrence
              * @description Zero-based match position in baseline order, the newest match when unset.
              */

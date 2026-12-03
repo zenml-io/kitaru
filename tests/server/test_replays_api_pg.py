@@ -434,11 +434,22 @@ async def test_tool_lookup_ignore_args_matches_reworded_calls_in_order(
     reworded = compute_tool_cache_key(
         "escalate", {"queue": "billing", "reason": "anything"}, ["reason"]
     )
+    omitted = await client.post(
+        f"/api/v1/replays/{replay['id']}/tool-lookup",
+        json={"tool_name": "escalate", "cache_key": reworded, "occurrence": 0},
+    )
+    assert omitted.status_code == 422
+
     tickets = [
         (
             await client.post(
                 f"/api/v1/replays/{replay['id']}/tool-lookup",
-                json={"tool_name": "escalate", "cache_key": reworded, "occurrence": n},
+                json={
+                    "tool_name": "escalate",
+                    "cache_key": reworded,
+                    "occurrence": n,
+                    "ignored_args": ["reason"],
+                },
             )
         ).json()["match"]
         for n in range(3)
@@ -450,7 +461,11 @@ async def test_tool_lookup_ignore_args_matches_reworded_calls_in_order(
     )
     miss = await client.post(
         f"/api/v1/replays/{replay['id']}/tool-lookup",
-        json={"tool_name": "escalate", "cache_key": other_queue},
+        json={
+            "tool_name": "escalate",
+            "cache_key": other_queue,
+            "ignored_args": ["reason"],
+        },
     )
     assert miss.json()["match"] is None
 

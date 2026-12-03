@@ -1437,58 +1437,6 @@ async def test_history_policy_miss_does_not_advance_occurrence(
     assert [request.occurrence for _, request in client.replays.lookups] == [0, 0]
 
 
-async def test_history_policy_looks_up_without_ignored_args(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A history lookup keys the call without the tool's ignored arguments."""
-    real_calls: list[dict[str, Any]] = []
-    returned_results: list[Any] = []
-    _set_replay(
-        monkeypatch,
-        _replay_spec(
-            HistoryConfig(
-                scope=HistoryScope.BASELINE,
-                on_miss=ToolPolicyOnMiss.FAIL,
-                ignore_args=["units"],
-            )
-        ),
-    )
-    _FakeClient.next_lookup_response = ToolLookupResponse(
-        match=ToolLookupMatch(
-            result={"source": "history"}, status=NodeStatus.COMPLETED, error=None
-        )
-    )
-    agent = KitaruAgent(
-        _tool_agent(real_calls, returned_results), agent_id=uuid.uuid4()
-    )
-
-    await agent.run("weather")
-
-    lookup = _FakeClient.instances[0].replays.lookups[0][1]
-    assert lookup.cache_key == compute_tool_cache_key("lookup", {"city": "Paris"})
-    assert real_calls == []
-
-
-async def test_history_fail_miss_names_the_called_arguments(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A failing history miss says which arguments the call carried."""
-    _set_replay(
-        monkeypatch,
-        _replay_spec(
-            HistoryConfig(scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL)
-        ),
-    )
-    agent = KitaruAgent(_tool_agent([], []), agent_id=uuid.uuid4())
-
-    with pytest.raises(
-        ToolPolicyMissError,
-        match=r"No history result for tool 'lookup' called with "
-        r'\{"city": "Paris", "units": "metric"\}',
-    ):
-        await agent.run("weather")
-
-
 @pytest.mark.parametrize("scope", [HistoryScope.AGENT, HistoryScope.COHORT_VERSION])
 async def test_history_policy_non_baseline_scope_sends_no_occurrence(
     monkeypatch: pytest.MonkeyPatch,

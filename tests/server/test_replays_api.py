@@ -362,7 +362,7 @@ async def test_create_replay_rejects_ignore_args_off_baseline(
 async def test_create_replay_round_trips_ignore_args(
     client: httpx.AsyncClient, baseline_session_id: uuid.UUID
 ) -> None:
-    """Return a baseline history config's ignore_args unchanged."""
+    """Return non-empty ignore_args deduplicated and omit empty ignore_args."""
     history = {"type": "history", "scope": "baseline", "on_miss": "fail"}
     response = await client.post(
         "/api/v1/replays",
@@ -371,14 +371,56 @@ async def test_create_replay_round_trips_ignore_args(
             "evaluators": [{"evaluator": "accuracy"}],
             "tool_policy": {
                 "default": history,
-                "tools": {"search": {**history, "ignore_args": ["query"]}},
+                "tools": {
+                    "escalate": {**history, "ignore_args": ["reason", "reason", "note"]}
+                },
             },
         },
     )
     assert response.status_code == 201
     policy = response.json()["tool_policy"]
-    assert policy["tools"]["search"]["ignore_args"] == ["query"]
-    assert policy["default"]["ignore_args"] == []
+    assert policy["tools"]["escalate"]["ignore_args"] == ["reason", "note"]
+    # Omitting empty ignore_args preserves wire compatibility with older clients.
+    assert "ignore_args" not in policy["default"]
+
+
+async def test_create_replay_rejects_unbounded_or_control_char_ignore_args(
+    client: httpx.AsyncClient, baseline_session_id: uuid.UUID
+) -> None:
+    """Reject overly long lists and control characters in ignore_args."""
+    too_many = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": str(baseline_session_id),
+            "evaluators": [{"evaluator": "accuracy"}],
+            "tool_policy": {
+                "default": {
+                    "type": "history",
+                    "scope": "baseline",
+                    "on_miss": "fail",
+                    "ignore_args": [f"arg_{i}" for i in range(65)],
+                }
+            },
+        },
+    )
+    assert too_many.status_code == 422
+
+    control_char = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": str(baseline_session_id),
+            "evaluators": [{"evaluator": "accuracy"}],
+            "tool_policy": {
+                "default": {
+                    "type": "history",
+                    "scope": "baseline",
+                    "on_miss": "fail",
+                    "ignore_args": ["bad\x00arg"],
+                }
+            },
+        },
+    )
+    assert control_char.status_code == 422
 
 
 async def test_tool_lookup_invalid_cache_key_length(

@@ -55,7 +55,10 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 
 from . import recording as recording_module
 from .capability import (
@@ -596,7 +599,14 @@ async def _handle_miss(
         return cast(dict[str, Any], await original(arguments))
     if on_miss is ToolPolicyOnMiss.ERROR_RESULT:
         return _create_error_result(policy_name, identity)
-    error = ToolPolicyMissError(f"No {policy_name} result for tool '{identity}'")
+    error = ToolPolicyMissError(
+        format_tool_policy_miss_message(
+            policy_name,
+            identity,
+            arguments,
+            include_arguments=policy_name == "history",
+        )
+    )
     replay_abort.capture(error)
     raise error
 
@@ -713,10 +723,21 @@ async def _history_result(
     if track_occurrence:
         async with state.lock:
             if cache_key in state.active_keys:
-                error = ToolPolicyError(
-                    f"Concurrent identical history calls for tool '{identity}' are "
-                    "ambiguous; use static replay or distinct identities or arguments"
-                )
+                if policy.ignore_args:
+                    ignored = ", ".join(policy.ignore_args)
+                    detail = (
+                        f"Concurrent history calls for tool '{identity}' share "
+                        f"the same key after ignoring ({ignored}) and are "
+                        "ambiguous; use static replay or distinct non-ignored "
+                        "arguments"
+                    )
+                else:
+                    detail = (
+                        f"Concurrent identical history calls for tool "
+                        f"'{identity}' are ambiguous; use static replay or "
+                        "distinct identities or arguments"
+                    )
+                error = ToolPolicyError(detail)
                 replay_abort.capture(error)
                 raise error
             state.active_keys.add(cache_key)
@@ -724,15 +745,22 @@ async def _history_result(
     else:
         occurrence = None
     try:
-        response = await replay_abort.run_kitaru(
-            client.replays.tool_lookup(
-                replay.id,
-                ToolLookupRequest(
-                    tool_name=identity,
-                    cache_key=cache_key,
-                    occurrence=occurrence,
-                ),
+        request = (
+            ToolLookupRequest(
+                tool_name=identity,
+                cache_key=cache_key,
+                occurrence=occurrence,
+                ignored_args=list(policy.ignore_args),
             )
+            if policy.ignore_args
+            else ToolLookupRequest(
+                tool_name=identity,
+                cache_key=cache_key,
+                occurrence=occurrence,
+            )
+        )
+        response = await replay_abort.run_kitaru(
+            client.replays.tool_lookup(replay.id, request)
         )
         if "match" not in response.model_fields_set:
             error = ToolPolicyError(

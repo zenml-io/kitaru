@@ -172,7 +172,7 @@ describe("normalized replay policy decisions", () => {
     expect(run.failure).toBeInstanceOf(ToolPolicyMissError);
   });
 
-  it("names the called arguments in a fail miss", async () => {
+  it("names the called arguments in a history fail miss and truncates safely on emoji", async () => {
     const run = state(
       {
         default: { on_miss: "fail", scope: "baseline", type: "history" },
@@ -189,34 +189,78 @@ describe("normalized replay policy decisions", () => {
     ).rejects.toThrow(
       `No history result for tool 'refund' called with {"amount":100}`,
     );
+
+    const emojiRun = state(
+      {
+        default: { on_miss: "fail", scope: "baseline", type: "history" },
+        tools: {},
+      },
+      () => ({ match: null }),
+    );
+    let caught: unknown;
+    try {
+      await decideToolCall(emojiRun, {
+        callId: "call-2",
+        inputs: { note: "😀".repeat(520) },
+        toolName: "escalate",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ToolPolicyMissError);
+    const message = (caught as Error).message;
+    expect(message.endsWith("...")).toBe(true);
+    expect(new TextDecoder().decode(new TextEncoder().encode(message))).toBe(
+      message,
+    );
   });
 
-  it("looks up history without the ignored arguments", async () => {
+  it("keeps static fail misses free of argument previews", async () => {
+    const run = state({
+      default: { cases: [], on_miss: "fail", type: "static" },
+      tools: {},
+    });
+    await expect(
+      decideToolCall(run, {
+        callId: "call-1",
+        inputs: { amount: 100 },
+        toolName: "refund",
+      }),
+    ).rejects.toThrow(/^No static result for tool 'refund'$/);
+  });
+
+  it("looks up history without the ignored arguments and echoes ignored_args", async () => {
     const { client, run } = runState(
       {
         default: {
-          ignore_args: ["query"],
+          ignore_args: ["note"],
           on_miss: "fail",
           scope: "baseline",
           type: "history",
         },
         tools: {},
       },
-      () => ({ match: { error: null, result: "doc-7", status: "completed" } }),
+      () => ({
+        match: { error: null, result: "ticket-7", status: "completed" },
+      }),
     );
-    for (const [index, query] of [
-      "rotate api key",
-      "how do i rotate",
+    for (const [index, note] of [
+      "customer asked nicely",
+      "user requested exception",
     ].entries()) {
       await decideToolCall(run, {
         callId: `call-${index}`,
-        inputs: { limit: 3, query },
-        toolName: "search",
+        inputs: { priority: 1, note },
+        toolName: "escalate",
       });
     }
     expect(client.lookups.map((lookup) => lookup.cache_key)).toEqual([
-      computeToolCacheKey("search", { limit: 3 }),
-      computeToolCacheKey("search", { limit: 3 }),
+      computeToolCacheKey("escalate", { priority: 1 }),
+      computeToolCacheKey("escalate", { priority: 1 }),
+    ]);
+    expect(client.lookups.map((lookup) => lookup.ignored_args)).toEqual([
+      ["note"],
+      ["note"],
     ]);
     expect(client.lookups.map((lookup) => lookup.occurrence)).toEqual([0, 1]);
   });

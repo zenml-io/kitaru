@@ -5113,9 +5113,11 @@
           "ignore_args": {
             "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
             "items": {
+              "maxLength": 256,
               "minLength": 1,
               "type": "string"
             },
+            "maxItems": 64,
             "title": "Ignore Args",
             "type": "array"
           },
@@ -13755,6 +13757,24 @@
             "minLength": 64,
             "title": "Cache Key",
             "type": "string"
+          },
+          "ignored_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.",
+            "title": "Ignored Args"
           },
           "occurrence": {
             "anyOf": [
