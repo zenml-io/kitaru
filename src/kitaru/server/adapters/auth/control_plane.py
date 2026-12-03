@@ -301,23 +301,24 @@ class ControlPlaneAuthenticator:
         user = await self._client.authorize_user(credential, self._server_id)
         identity = self._parse_workspace_identity(user)
         if identity is not None:
-            await self._apply_workspace_identity(identity)
+            stored = await self._server_settings_repository.get_workspace_identity()
+            if stored != identity:
+                await self._server_settings_repository.update_workspace_identity(
+                    identity
+                )
         account = await self._mirror_account(user)
-        return AuthContext(account=account)
-
-    async def _apply_workspace_identity(self, identity: WorkspaceIdentity) -> None:
-        # The events this request buffers take the context when it commits,
-        # so the first events of a new account name the workspace.
-        self._analytics_client.set_context(
-            build_analytics_context(
-                server_id=self._stored_server_id,
-                auth_scheme=AuthScheme.CONTROL_PLANE,
-                workspace=identity,
+        if identity is not None:
+            # Set last, so a request that fails leaves the process context
+            # alone. The events this request buffers take the context when it
+            # commits, so the first events of a new account name the workspace.
+            self._analytics_client.set_context(
+                build_analytics_context(
+                    server_id=self._stored_server_id,
+                    auth_scheme=AuthScheme.CONTROL_PLANE,
+                    workspace=identity,
+                )
             )
-        )
-        stored = await self._server_settings_repository.get_workspace_identity()
-        if stored != identity:
-            await self._server_settings_repository.update_workspace_identity(identity)
+        return AuthContext(account=account)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:
         name = self._get_account_name(user)

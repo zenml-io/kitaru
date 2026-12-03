@@ -86,12 +86,14 @@ async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
                 headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}key"},
             ) as client:
                 # Without a username the account mirror fails, and the request
-                # rolls back the workspace it wrote.
+                # rolls back the workspace it wrote and leaves the context alone.
                 control_plane.user = user.model_copy(
                     update={"username": None, "workspace": workspace.model_dump()}
                 )
+                context_count = len(contexts)
                 response = await client.get("/api/v1/accounts/me")
                 assert response.status_code == 401, response.text
+                assert len(contexts) == context_count
                 async for session in app.state.database.get_async_session():
                     repository = SQLServerSettingsRepository(session)
                     assert await repository.get_workspace_identity() is None
@@ -122,7 +124,6 @@ async def test_the_workspace_is_stored_at_sign_in_and_survives_a_restart(
 
     created = next(m for m in sent if m.get("event") == AnalyticsEvent.ACCOUNT_CREATED)
     assert created["properties"].items() >= workspace.model_dump(mode="json").items()
-    restored, configured = contexts[-2:]
-    assert restored.items() >= workspace.model_dump().items()
-    assert configured["organization_name"] == "acme"
-    assert configured["workspace_name"] == "configured"
+    # The stored workspace wins over a configured name.
+    for restored in contexts[-2:]:
+        assert restored.items() >= workspace.model_dump().items()

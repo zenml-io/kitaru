@@ -48,9 +48,9 @@ def build_analytics_context(
 ) -> dict[str, Any]:
     """Build the analytics context for this process.
 
-    ``organization_id``, ``organization_name`` and ``workspace_name`` win
-    over the same fields of ``workspace``, which fills only the ones left
-    empty.
+    The ``workspace`` the control plane reported wins over
+    ``organization_id``, ``organization_name`` and ``workspace_name``, which
+    fill in only while no workspace is known.
 
     Args:
         server_id: Persisted server id.
@@ -75,14 +75,14 @@ def build_analytics_context(
     # id assigned by the control plane.
     if auth_scheme is AuthScheme.CONTROL_PLANE:
         context["workspace_id"] = server_id
-        if workspace is not None:
-            context.update(workspace.model_dump())
         if organization_id:
             context["organization_id"] = organization_id
         if organization_name:
             context["organization_name"] = organization_name
         if workspace_name:
             context["workspace_name"] = workspace_name
+        if workspace is not None:
+            context.update(workspace.model_dump())
     return context
 
 
