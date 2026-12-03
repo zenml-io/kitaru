@@ -125,12 +125,15 @@ exclude = [
 
 [tool.uv]
 exclude-newer = "3 days"
+# Exempt ty from the cooldown so ty 1.0.0 (2026-12-01) can land immediately.
+# Remove this entry once ty 1.0.0 is older than the 3-day cooldown window.
+exclude-newer-package = { ty = false }
 
 [dependency-groups]
 dev = [
     "pip-audit>=2.10,<3",
     "ruff>=0.16.2",
-    "ty>=0.0.72",
+    "ty>=1.0.0",
     "yamlfix",
     "pytest>=8.4",
     "import-linter>=2.0",
@@ -246,7 +249,7 @@ missing-type-argument = "error"
 blanket-ignore-comment = "error"
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
-ignore-comment-unknown-rule = "error"
+unknown-rule-in-ignore-comment = "error"
 invalid-ignore-comment = "error"
 redundant-cast = "error"
 
