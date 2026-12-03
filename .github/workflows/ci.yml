@@ -223,6 +223,11 @@ jobs:
         run: >-
           docker build -f docker/dev-server.Dockerfile --target runtime
           -t kitaru-ci-server .
+      - name: Verify OpenSSL 3.5 in server image
+        run: >-
+          docker run --rm kitaru-ci-server python -c
+          "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO
+          >= (3, 5)"
       - name: Start PostgreSQL
         run: |
           docker network create kitaru-ci
