@@ -213,11 +213,13 @@ Pair them with the [MCP server](../agent-native/setup.md) (`kitaru[mcp]`) so the
 
 ## Anonymous usage analytics
 
-The installer's `kitaru setup` run sends one anonymous event saying that an install finished. It carries two random ids stored in Kitaru's config file, the Kitaru version, the runtime environment (`native`, `docker`, or `kubernetes`), whether this is a new configuration, and whether the install was `project` or `user`. The first id groups the install with later Kitaru usage from the same machine; the second id is the one `kitaru login` presents. It carries no name, email, path, or code. Running `kitaru setup` yourself sends nothing.
+The installer's `kitaru setup` run sends one anonymous event saying that an install finished. It carries two random ids stored in Kitaru's config file, the Kitaru version, the runtime environment (`native`, `docker`, or `kubernetes`), whether this is a new configuration, and whether the install was `project` or `user`. Running `kitaru setup` yourself sends nothing.
 
-The CLI also attaches the first random id to its requests to your Kitaru server, so the server can count usage without identifying you.
+`kitaru login` sends one anonymous login event when authentication succeeds. It carries the same two random ids, the login target (`managed_cloud`, `local`, or `server`), the authentication scheme, the credential kind, the runtime environment, and the Kitaru version. Neither event carries an account id, name, email, server URL, path, credential, or code.
 
-To turn both off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI (`DO_NOT_TRACK=1` is also respected):
+The CLI also attaches the first random id to its requests to your Kitaru server, so install, login, and later Kitaru usage group under one anonymous id without identifying you. The second id is the one `kitaru login` presents during device authorization.
+
+To turn all of these off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI:
 
 ```bash
 curl -fsSL https://kitaru.ai/install | KITARU_DISABLE_CLIENT_ANALYTICS=1 bash
