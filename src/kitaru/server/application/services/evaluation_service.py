@@ -99,6 +99,22 @@ class EvaluationService:
         _ = actor
         return await self._repository.list_replay_evaluations(replay_ids)
 
+    async def list_session_evaluations(
+        self, session_ids: Sequence[uuid.UUID], actor: AuthContext
+    ) -> list[EvaluationWithEvaluator]:
+        """List every evaluation of a set of sessions, newest first.
+
+        Args:
+            session_ids: Ids of the sessions.
+            actor: Caller context.
+
+        Returns:
+            Matching evaluations ordered by id descending, each paired with
+            its evaluator name and version.
+        """
+        _ = actor
+        return await self._repository.list_by_session_ids(session_ids)
+
     async def create_evaluations(
         self,
         session_id: uuid.UUID,
