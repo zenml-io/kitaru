@@ -408,6 +408,7 @@ updates:
         patterns:
           - "@biomejs/biome"
           - "@types/node"
+          - "@vitest/*"
           - openapi-typescript
           - typescript
           - vitest
@@ -458,6 +459,7 @@ updates:
           # mirrors typescript-dev-tooling
           - "@biomejs/biome"
           - "@types/node"
+          - "@vitest/*"
           - openapi-typescript
           - typescript
           - vitest
