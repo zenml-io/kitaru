@@ -114,7 +114,11 @@ def _coerce_value(field: str, value: Any, value_type: Any) -> Any:
     try:
         return _get_type_adapter(value_type).validate_python(value)
     except Exception as error:
-        raise ValidationError(f"Invalid filter value for field '{field}'") from error
+        raise ValidationError(
+            f"Invalid filter value for field '{field}'",
+            code="invalid_filter_value",
+            details={"argument": "filter", "field": field},
+        ) from error
 
 
 def _validate_condition(
@@ -135,29 +139,72 @@ def _validate_condition(
     """
     field_spec = fields.get(condition.field)
     if field_spec is None:
-        raise ValidationError(f"Field '{condition.field}' is not filterable")
+        raise ValidationError(
+            f"Field '{condition.field}' is not filterable",
+            code="unknown_filter_field",
+            details={
+                "argument": "filter",
+                "field": condition.field,
+                "allowed_fields": sorted(fields),
+            },
+        )
     if condition.op not in field_spec.ops:
         raise ValidationError(
             f"Operator '{condition.op.value}' is not supported for field "
-            f"'{condition.field}'"
+            f"'{condition.field}'",
+            code="unsupported_filter_operator",
+            details={
+                "argument": "filter",
+                "field": condition.field,
+                "op": condition.op.value,
+                "allowed_ops": sorted(op.value for op in field_spec.ops),
+            },
         )
     if condition.op is FilterOp.IS_NULL:
         if condition.value is not None:
             raise ValidationError(
-                f"Filter 'is_null' on field '{condition.field}' takes no value"
+                f"Filter 'is_null' on field '{condition.field}' takes no value",
+                code="invalid_filter_value",
+                details={
+                    "argument": "filter",
+                    "field": condition.field,
+                    "op": condition.op.value,
+                },
             )
         value: Any = None
     elif condition.value is None:
-        raise ValidationError(f"Invalid filter value for field '{condition.field}'")
+        raise ValidationError(
+            f"Invalid filter value for field '{condition.field}'",
+            code="invalid_filter_value",
+            details={
+                "argument": "filter",
+                "field": condition.field,
+                "op": condition.op.value,
+            },
+        )
     elif condition.op is FilterOp.IN:
         if not isinstance(condition.value, (list, tuple)):
             raise ValidationError(
-                f"Filter value for 'in' on field '{condition.field}' must be a list"
+                f"Filter value for 'in' on field '{condition.field}' must be a list",
+                code="invalid_filter_value",
+                details={
+                    "argument": "filter",
+                    "field": condition.field,
+                    "op": condition.op.value,
+                },
             )
         if not 1 <= len(condition.value) <= MAX_FILTER_IN_VALUES:
             raise ValidationError(
                 f"Filter value for 'in' on field '{condition.field}' must have "
-                f"between 1 and {MAX_FILTER_IN_VALUES} items"
+                f"between 1 and {MAX_FILTER_IN_VALUES} items",
+                code="invalid_filter_value",
+                details={
+                    "argument": "filter",
+                    "field": condition.field,
+                    "op": condition.op.value,
+                    "min_items": 1,
+                    "max_items": MAX_FILTER_IN_VALUES,
+                },
             )
         value = _coerce_value(
             condition.field, condition.value, tuple[field_spec.value_type, ...]
@@ -185,14 +232,22 @@ def _validate_node(
         Validated node and the number of conditions it contains.
     """
     if depth > MAX_FILTER_DEPTH:
-        raise ValidationError(f"Filter is nested deeper than {MAX_FILTER_DEPTH} levels")
+        raise ValidationError(
+            f"Filter is nested deeper than {MAX_FILTER_DEPTH} levels",
+            code="filter_too_deep",
+            details={"argument": "filter", "max_depth": MAX_FILTER_DEPTH},
+        )
     if isinstance(expression, FilterCondition):
         return _validate_condition(expression, fields), 1
     if isinstance(expression, NotExpression):
         operand, count = _validate_node(expression.operand, fields, depth + 1)
         return NotExpression(operand=operand), count
     if not expression.operands:
-        raise ValidationError("Filter 'and' and 'or' need at least one operand")
+        raise ValidationError(
+            "Filter 'and' and 'or' need at least one operand",
+            code="empty_filter_group",
+            details={"argument": "filter"},
+        )
     operands = []
     count = 0
     for operand in expression.operands:
@@ -223,6 +278,8 @@ def validate_filter_expression(
     validated, count = _validate_node(expression, fields, depth=1)
     if count > MAX_FILTER_CONDITIONS:
         raise ValidationError(
-            f"Filter has more than {MAX_FILTER_CONDITIONS} conditions"
+            f"Filter has more than {MAX_FILTER_CONDITIONS} conditions",
+            code="filter_too_complex",
+            details={"argument": "filter", "max_conditions": MAX_FILTER_CONDITIONS},
         )
     return validated
