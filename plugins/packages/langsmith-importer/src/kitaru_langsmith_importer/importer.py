@@ -34,32 +34,22 @@ from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
+from ._record_fields import (
+    DEFAULT_JOIN_PATHS as _DEFAULT_JOIN_PATHS,
+)
+from ._record_fields import (
+    get_parent_run_id as _get_parent_run_id,
+)
+from ._record_fields import (
+    select_run_metadata as _select_run_metadata,
+)
+
 _MAX_NESTED_DEPTH = 64
 _CACHE_WRITE_DETAIL_KEYS = (
     "cache_creation",
     "ephemeral_5m_input_tokens",
     "ephemeral_1h_input_tokens",
 )
-_DEFAULT_JOIN_PATHS = (
-    "extra.metadata.thread_id",
-    "extra.metadata.session_id",
-    "extra.metadata.conversation_id",
-    "metadata.thread_id",
-    "metadata.session_id",
-    "metadata.conversation_id",
-)
-_METADATA_KEYS = {
-    "assistant_id",
-    "conversation_id",
-    "environment",
-    "graph_id",
-    "langgraph_checkpoint_ns",
-    "langgraph_node",
-    "revision_id",
-    "session_id",
-    "thread_id",
-    "user_id",
-}
 
 
 _FRAMEWORK_PATTERNS = (
@@ -743,14 +733,7 @@ def _model_fields(record: dict[str, Any]) -> tuple[str | None, str | None, str |
 
 def _metadata(record: dict[str, Any]) -> dict[str, Any]:
     """Return bounded provider metadata for filtering and debugging."""
-    selected: dict[str, Any] = {}
-    metadata = _run_metadata(record)
-    for key in _METADATA_KEYS:
-        if metadata.get(key) not in (None, ""):
-            selected[f"langsmith.{key}"] = metadata[key]
-    if record.get("reference_example_id") not in (None, ""):
-        selected["langsmith.reference_example_id"] = record["reference_example_id"]
-    return selected
+    return _select_run_metadata(record, _run_metadata(record))
 
 
 def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
@@ -946,9 +929,9 @@ class LangSmithRunImporter:
             record
             for record in records
             if record.get("is_root") is True
-            or record.get("parent_run_id") in (None, "")
-            or str(record.get("parent_run_id")) == _run_id(record)
-            or str(record.get("parent_run_id")) not in ids
+            or (parent_id := _get_parent_run_id(record)) is None
+            or parent_id == _run_id(record)
+            or parent_id not in ids
         ]
         if not roots:
             raise InvalidImport(f"Trace '{trace_id}' contains no root run")
@@ -1013,8 +996,7 @@ class LangSmithRunImporter:
             )
             for record in ordered:
                 run_id = _run_id(record)
-                parent = record.get("parent_run_id")
-                parent_id = str(parent) if parent not in (None, "") else None
+                parent_id = _get_parent_run_id(record)
                 if parent_id == run_id:
                     parent_id = None
                 if parent_id and parent_id not in ids:

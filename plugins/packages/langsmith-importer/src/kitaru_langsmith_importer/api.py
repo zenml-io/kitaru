@@ -17,12 +17,19 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, NamedTuple
 
-from langsmith import Client
-from langsmith.schemas import Run
-from langsmith.utils import LangSmithRateLimitError, get_tracer_project
+from langsmith import Client, RateLimitError
+from langsmith.resources.runs import AsyncRunsResource
+from langsmith.types.run import Run
+from langsmith.types.run_select_field import RunSelectField
+from langsmith.utils import (
+    LangSmithNotFoundError,
+    LangSmithRateLimitError,
+    get_tracer_project,
+)
 from pydantic import ConfigDict
 
 from kitaru.api_models.v1.imports import ImportQuery
@@ -39,6 +46,70 @@ _TRACES_PER_BATCH = 25
 # Added past the latest root run end so the last batch's exclusive upper
 # bound still covers runs starting at that end.
 _BATCH_END_MARGIN = timedelta(seconds=1)
+# Subtracted from a project's creation time when querying by trace id so
+# minor clock skew between client tracing and project creation never hides runs.
+_PROJECT_START_MARGIN = timedelta(days=1)
+
+_ROOT_SELECTS: list[RunSelectField] = [
+    "ID",
+    "TRACE_ID",
+    "START_TIME",
+    "END_TIME",
+    "EXTRA",
+    "METADATA",
+    "THREAD_ID",
+]
+_RUN_SELECTS: list[RunSelectField] = [
+    "ID",
+    "TRACE_ID",
+    "IS_ROOT",
+    "PARENT_RUN_IDS",
+    "PROJECT_ID",
+    "NAME",
+    "RUN_TYPE",
+    "STATUS",
+    "ERROR",
+    "START_TIME",
+    "END_TIME",
+    "DOTTED_ORDER",
+    "INPUTS",
+    "OUTPUTS",
+    "EXTRA",
+    "METADATA",
+    "THREAD_ID",
+    "TAGS",
+    "PROMPT_TOKENS",
+    "COMPLETION_TOKENS",
+    "TOTAL_TOKENS",
+    "PROMPT_COST",
+    "COMPLETION_COST",
+    "TOTAL_COST",
+    "REFERENCE_EXAMPLE_ID",
+]
+
+
+def _parse_retry_after(value: str | None) -> float:
+    """Parse a Retry-After header value into a wait in seconds.
+
+    Args:
+        value: Retry-After header value, or None when absent.
+
+    Returns:
+        Seconds to wait, defaulting to 60 when value is absent or invalid.
+    """
+    if value is None:
+        return _RATE_LIMIT_RETRY_AFTER
+    try:
+        return max(float(int(value)), 0.0)
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return _RATE_LIMIT_RETRY_AFTER
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max((when - datetime.now(UTC)).total_seconds(), 0.0)
 
 
 def _get_retry_after(exc: Exception) -> float | None:
@@ -48,68 +119,196 @@ def _get_retry_after(exc: Exception) -> float | None:
         exc: Exception raised while calling the LangSmith API.
 
     Returns:
-        A fixed wait in seconds when exc is a LangSmith rate limit error,
-        since the SDK does not expose the response or its headers on that
-        exception. None otherwise.
+        Seconds to wait when exc is a LangSmith rate limit error, using the
+        Retry-After header when available and falling back to 60 seconds.
+        None otherwise.
     """
-    if not isinstance(exc, LangSmithRateLimitError):
-        return None
-    return _RATE_LIMIT_RETRY_AFTER
+    if isinstance(exc, RateLimitError):
+        return _parse_retry_after(exc.response.headers.get("Retry-After"))
+    if isinstance(exc, LangSmithRateLimitError):
+        return _RATE_LIMIT_RETRY_AFTER
+    return None
 
 
-def _list_runs(client: Client, trace_id: str) -> list[Run]:
-    """Fetch all runs of one trace via the LangSmith API.
+class _ResolvedProject(NamedTuple):
+    """Resolved LangSmith project identity and trace query lower bound."""
+
+    id: str
+    min_start_time: datetime
+
+
+def _normalize_utc(value: datetime) -> datetime:
+    """Attach UTC to a naive timestamp without altering aware timestamps."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+async def _resolve_project(
+    client: Client, project_name: str | None
+) -> _ResolvedProject:
+    """Resolve a LangSmith project name to its UUID and earliest start bound.
 
     Args:
         client: LangSmith client.
-        trace_id: LangSmith trace id.
+        project_name: LangSmith project name, or None for the tracer project.
 
     Returns:
-        Trace runs.
+        The project UUID and a start-time lower bound covering the project.
     """
-    return list(client.list_runs(trace_id=trace_id))
+    resolved_name = project_name or get_tracer_project()
+    project = await retry_rate_limited(
+        lambda: client.aread_project(project_name=resolved_name),
+        _get_retry_after,
+    )
+    return _ResolvedProject(
+        id=str(project.id),
+        min_start_time=_normalize_utc(project.start_time) - _PROJECT_START_MARGIN,
+    )
+
+
+async def _get_runs_resource(client: Client) -> AsyncRunsResource:
+    """Initialize and return the client's async runs resource off the event loop."""
+    # Accessing client.runs performs a synchronous GET /info on first use.
+    return await asyncio.to_thread(lambda: client.runs)
+
+
+async def _query_runs(
+    runs_resource: AsyncRunsResource,
+    *,
+    project_id: str,
+    selects: list[RunSelectField],
+    trace_id: str | None = None,
+    is_root: bool | None = None,
+    min_start_time: datetime | None = None,
+    max_start_time: datetime | None = None,
+    filter_expr: str | None = None,
+) -> list[Run]:
+    """Drain one paginated LangSmith v2 runs query.
+
+    Args:
+        runs_resource: LangSmith async runs resource.
+        project_id: Tracing project UUID.
+        selects: Run fields to request.
+        trace_id: Optional trace UUID filter.
+        is_root: Optional root-run filter.
+        min_start_time: Optional inclusive lower bound for run start time.
+        max_start_time: Optional upper bound for run start time.
+        filter_expr: Optional LangSmith filter expression.
+
+    Returns:
+        All runs yielded by the paginated query.
+    """
+    kwargs: dict[str, Any] = {
+        "project_ids": [project_id],
+        "selects": selects,
+    }
+    if trace_id is not None:
+        kwargs["trace_id"] = trace_id
+    if is_root is not None:
+        kwargs["is_root"] = is_root
+    if min_start_time is not None:
+        kwargs["min_start_time"] = min_start_time
+    if max_start_time is not None:
+        kwargs["max_start_time"] = max_start_time
+    if filter_expr is not None:
+        kwargs["filter"] = filter_expr
+    return [run async for run in runs_resource.query(**kwargs)]
 
 
 def _trace_has_ended(runs: list[Run], trace_id: str) -> bool:
     """Return whether the root run is present and every run has an end time."""
-    has_root = any(str(run.id) == trace_id for run in runs)
+    has_root = any(run.id is not None and str(run.id) == trace_id for run in runs)
     return has_root and all(run.end_time is not None for run in runs)
 
 
-async def wait_for_runs(client: Client, trace_id: str) -> list[Run]:
+async def wait_for_runs(
+    client: Client,
+    trace_id: str,
+    *,
+    project_id: str | None = None,
+    project_name: str | None = None,
+    min_start_time: datetime | None = None,
+) -> list[Run]:
     """Poll the LangSmith API until the trace is complete.
 
     Args:
         client: LangSmith client.
         trace_id: LangSmith trace id.
+        project_id: Optional LangSmith project UUID. Resolved from
+            project_name or the tracer project when omitted.
+        project_name: Optional LangSmith project name used when project_id is
+            omitted.
+        min_start_time: Optional lower bound for run start time.
 
     Returns:
         Fetched trace runs.
     """
+    runs_resource = await _get_runs_resource(client)
     # The trace is complete when the root run is present, every run has
     # an end time, and the run count is stable across two consecutive
     # polls.
     previous_count: int | None = None
     while True:
-        runs = await asyncio.to_thread(_list_runs, client, trace_id)
+        if project_id is None:
+            try:
+                project = await _resolve_project(client, project_name)
+            except LangSmithNotFoundError:
+                # A newly created project may not be visible immediately after
+                # flushing its first trace.
+                await asyncio.sleep(_POLL_INTERVAL)
+                continue
+            project_id = project.id
+            if min_start_time is None:
+                min_start_time = project.min_start_time
+        runs = await _query_runs(
+            runs_resource,
+            project_id=project_id,
+            selects=_RUN_SELECTS,
+            trace_id=trace_id,
+            min_start_time=min_start_time,
+        )
         if len(runs) == previous_count and _trace_has_ended(runs, trace_id):
             return runs
         previous_count = len(runs)
         await asyncio.sleep(_POLL_INTERVAL)
 
 
-async def fetch_runs(client: Client, trace_id: str) -> list[Run]:
+async def fetch_runs(
+    client: Client,
+    trace_id: str,
+    *,
+    project_id: str | None = None,
+    project_name: str | None = None,
+    min_start_time: datetime | None = None,
+) -> list[Run]:
     """Fetch the runs of a trace once from the LangSmith API.
 
     Args:
         client: LangSmith client.
         trace_id: LangSmith trace id.
+        project_id: Optional LangSmith project UUID. Resolved from
+            project_name or the tracer project when omitted.
+        project_name: Optional LangSmith project name used when project_id is
+            omitted.
+        min_start_time: Optional lower bound for run start time.
 
     Returns:
         Fetched trace runs.
     """
+    if project_id is None:
+        project = await _resolve_project(client, project_name)
+        project_id = project.id
+        if min_start_time is None:
+            min_start_time = project.min_start_time
+    runs_resource = await _get_runs_resource(client)
     return await retry_rate_limited(
-        lambda: asyncio.to_thread(_list_runs, client, trace_id), _get_retry_after
+        lambda: _query_runs(
+            runs_resource,
+            project_id=project_id,
+            selects=_RUN_SELECTS,
+            trace_id=trace_id,
+            min_start_time=min_start_time,
+        ),
+        _get_retry_after,
     )
 
 
@@ -124,9 +323,9 @@ def serialize_runs(runs: list[Run]) -> bytes:
     """
     # Serialize with the snake_case run field names the importer parser
     # expects.
-    return "\n".join(json.dumps(run.model_dump(mode="json")) for run in runs).encode(
-        "utf-8"
-    )
+    return "\n".join(
+        json.dumps(run.model_dump(mode="json", exclude_none=True)) for run in runs
+    ).encode("utf-8")
 
 
 class LangSmithImportQuery(ImportQuery):
@@ -137,50 +336,64 @@ class LangSmithImportQuery(ImportQuery):
     project_name: str | None = None
 
 
-def _get_root_end(run: Run) -> datetime:
+def _get_run_trace_id(run: Run) -> str:
+    """Return a run's trace identifier, falling back to its run id."""
+    return str(run.trace_id or run.id or "")
+
+
+def _get_root_start(run: Run, fallback: datetime) -> datetime:
+    """Return a root run's start time, or fallback when absent."""
+    return run.start_time if run.start_time is not None else fallback
+
+
+def _get_root_end(run: Run, fallback: datetime) -> datetime:
     """Return a root run's end time, its start time when it has none."""
-    return run.end_time or run.start_time
+    if run.end_time is not None:
+        return run.end_time
+    return _get_root_start(run, fallback)
 
 
-def _list_root_runs(
-    client: Client,
-    project_name: str | None,
+async def _query_root_runs(
+    runs_resource: AsyncRunsResource,
+    project_id: str,
     since: datetime,
     until: datetime,
-) -> tuple[str | None, list[Run]]:
+) -> list[Run]:
     """List root runs started in a time window, oldest first.
 
     Args:
-        client: LangSmith client.
-        project_name: LangSmith project name, the SDK's tracer project when None.
+        runs_resource: LangSmith async runs resource.
+        project_id: Tracing project UUID.
         since: Lower bound of trace start time.
         until: Upper bound of trace end time.
 
     Returns:
-        The resolved project name and the distinct root runs, ordered by
-        ascending start time.
+        Distinct root runs ordered by ascending start time.
     """
-    resolved_project_name = project_name or get_tracer_project()
-    # Client.list_runs has no ordering parameter, so sort the root runs
-    # here before deduplicating them.
+    queried = await _query_runs(
+        runs_resource,
+        project_id=project_id,
+        selects=_ROOT_SELECTS,
+        is_root=True,
+        min_start_time=since,
+        max_start_time=until,
+        filter_expr=f'lt(end_time, "{until.isoformat()}")',
+    )
+    # runs.query does not guarantee oldest-first order, so sort before
+    # deduplicating.
     runs = sorted(
-        client.list_runs(
-            project_name=resolved_project_name,
-            is_root=True,
-            start_time=since,
-            filter=f'lt(end_time, "{until.isoformat()}")',
-        ),
-        key=lambda run: (run.start_time, str(run.trace_id)),
+        queried,
+        key=lambda run: (_get_root_start(run, since), _get_run_trace_id(run)),
     )
     roots: list[Run] = []
     seen: set[str] = set()
     for run in runs:
-        trace_id = str(run.trace_id)
-        if trace_id in seen:
+        trace_id = _get_run_trace_id(run)
+        if not trace_id or trace_id in seen:
             continue
         seen.add(trace_id)
         roots.append(run)
-    return resolved_project_name, roots
+    return roots
 
 
 class _Batch(NamedTuple):
@@ -202,9 +415,10 @@ def _split_batches(roots: list[Run], since: datetime) -> list[_Batch]:
         the first at since, and the last reaches past every root end.
     """
     starts = [
-        roots[index].start_time for index in range(0, len(roots), _TRACES_PER_BATCH)
+        _get_root_start(roots[index], since)
+        for index in range(0, len(roots), _TRACES_PER_BATCH)
     ]
-    final_end = max(_get_root_end(run) for run in roots) + _BATCH_END_MARGIN
+    final_end = max(_get_root_end(run, since) for run in roots) + _BATCH_END_MARGIN
     batches: list[_Batch] = []
     start = since
     for end in [*starts[1:], final_end]:
@@ -214,36 +428,14 @@ def _split_batches(roots: list[Run], since: datetime) -> list[_Batch]:
     return batches
 
 
-def _list_batch_runs(
-    client: Client, project_name: str | None, batch: _Batch
-) -> list[Run]:
-    """Fetch every run starting within one batch's time range via the LangSmith API.
-
-    Args:
-        client: LangSmith client.
-        project_name: Resolved LangSmith project name.
-        batch: Run start time range.
-
-    Returns:
-        Fetched runs.
-    """
-    return list(
-        client.list_runs(
-            project_name=project_name,
-            start_time=batch.start,
-            filter=f'lt(start_time, "{batch.end.isoformat()}")',
-        )
-    )
-
-
 async def _fetch_batch(
-    client: Client, project_name: str | None, batch: _Batch
+    runs_resource: AsyncRunsResource, project_id: str, batch: _Batch
 ) -> tuple[_Batch, list[Run]]:
     """Fetch every run starting within one batch's time range.
 
     Args:
-        client: LangSmith client.
-        project_name: Resolved LangSmith project name.
+        runs_resource: LangSmith async runs resource.
+        project_id: Tracing project UUID.
         batch: Run start time range.
 
     Returns:
@@ -252,7 +444,14 @@ async def _fetch_batch(
     if batch.end <= batch.start:
         return batch, []
     runs = await retry_rate_limited(
-        lambda: asyncio.to_thread(_list_batch_runs, client, project_name, batch),
+        lambda: _query_runs(
+            runs_resource,
+            project_id=project_id,
+            selects=_RUN_SELECTS,
+            min_start_time=batch.start,
+            max_start_time=batch.end,
+            filter_expr=f'lt(start_time, "{batch.end.isoformat()}")',
+        ),
         _get_retry_after,
     )
     return batch, runs
@@ -261,13 +460,18 @@ async def _fetch_batch(
 class _WindowAssembler:
     """Collect batch runs and release traces whose groups have all ended."""
 
-    def __init__(self, roots: list[Run]) -> None:
-        self._ends = {str(run.trace_id): _get_root_end(run) for run in roots}
-        self._runs: dict[str, list[Run]] = {str(run.trace_id): [] for run in roots}
+    def __init__(self, roots: list[Run], since: datetime) -> None:
+        self._ends = {
+            _get_run_trace_id(run): _get_root_end(run, since) for run in roots
+        }
+        self._runs: dict[str, list[Run]] = {_get_run_trace_id(run): [] for run in roots}
         self._groups: dict[str, list[str]] = {}
         for run in roots:
-            trace_id = str(run.trace_id)
-            key = get_default_join_value(run.model_dump(mode="json")) or trace_id
+            trace_id = _get_run_trace_id(run)
+            key = (
+                get_default_join_value(run.model_dump(mode="json", exclude_none=True))
+                or trace_id
+            )
             self._groups.setdefault(key, []).append(trace_id)
         self._pending = list(self._groups)
 
@@ -280,7 +484,7 @@ class _WindowAssembler:
         # A batch range also catches runs of traces that started before the
         # window, which the root listing did not select.
         for run in runs:
-            bucket = self._runs.get(str(run.trace_id))
+            bucket = self._runs.get(_get_run_trace_id(run))
             if bucket is not None:
                 bucket.append(run)
 
@@ -309,17 +513,35 @@ class _WindowAssembler:
         return released
 
 
-async def _fetch_trace(client: Client, trace_id: str) -> tuple[str, list[Run]]:
+async def _fetch_trace(
+    runs_resource: AsyncRunsResource,
+    trace_id: str,
+    *,
+    project_id: str,
+    min_start_time: datetime,
+) -> tuple[str, list[Run]]:
     """Fetch one trace's runs, paired with its trace id.
 
     Args:
-        client: LangSmith client.
+        runs_resource: LangSmith async runs resource.
         trace_id: LangSmith trace id.
+        project_id: Tracing project UUID.
+        min_start_time: Lower bound for run start time.
 
     Returns:
         The trace id and its fetched runs.
     """
-    return trace_id, await fetch_runs(client, trace_id)
+    runs = await retry_rate_limited(
+        lambda: _query_runs(
+            runs_resource,
+            project_id=project_id,
+            selects=_RUN_SELECTS,
+            trace_id=trace_id,
+            min_start_time=min_start_time,
+        ),
+        _get_retry_after,
+    )
+    return trace_id, runs
 
 
 async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
@@ -336,8 +558,8 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     a trace without a resolved thread or session key as soon as it is in,
     and yields traces sharing a key together once every requested trace is
     in. Requests run concurrently up to the query's concurrency. A request
-    that hits the LangSmith rate limit waits out a fixed delay and retries
-    instead of failing the fetch.
+    that hits the LangSmith rate limit waits out the Retry-After delay (or
+    a fixed 60-second fallback) and retries instead of failing the fetch.
 
     Args:
         query: Fetch query with trace_ids, since, until, and project_name.
@@ -355,8 +577,18 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     client = Client()
 
     if parsed.trace_ids is not None:
+        if not parsed.trace_ids:
+            return
+        project = await _resolve_project(client, parsed.project_name)
+        runs_resource = await _get_runs_resource(client)
         trace_awaitables = (
-            _fetch_trace(client, trace_id) for trace_id in parsed.trace_ids
+            _fetch_trace(
+                runs_resource,
+                trace_id,
+                project_id=project.id,
+                min_start_time=project.min_start_time,
+            )
+            for trace_id in parsed.trace_ids
         )
         # A trace's group key is only known once its root run is back, so
         # traces sharing a key wait until every requested trace is in.
@@ -365,9 +597,18 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
             stream_bounded(trace_awaitables, parsed.concurrency)
         ) as traces:
             async for trace_id, runs in traces:
-                root = next((run for run in runs if str(run.id) == trace_id), None)
+                root = next(
+                    (
+                        run
+                        for run in runs
+                        if run.id is not None and str(run.id) == trace_id
+                    ),
+                    None,
+                )
                 key = (
-                    get_default_join_value(root.model_dump(mode="json"))
+                    get_default_join_value(
+                        root.model_dump(mode="json", exclude_none=True)
+                    )
                     if root
                     else None
                 )
@@ -380,18 +621,18 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
         return
 
     since, until = parsed.get_window()
-    resolved_project_name, roots = await retry_rate_limited(
-        lambda: asyncio.to_thread(
-            _list_root_runs, client, parsed.project_name, since, until
-        ),
+    project = await _resolve_project(client, parsed.project_name)
+    runs_resource = await _get_runs_resource(client)
+    roots = await retry_rate_limited(
+        lambda: _query_root_runs(runs_resource, project.id, since, until),
         _get_retry_after,
     )
     if not roots:
         return
 
-    assembler = _WindowAssembler(roots)
+    assembler = _WindowAssembler(roots, since)
     batch_awaitables = (
-        _fetch_batch(client, resolved_project_name, batch)
+        _fetch_batch(runs_resource, project.id, batch)
         for batch in _split_batches(roots, since)
     )
     # Close the stream explicitly so an early stop cancels in-flight fetches.

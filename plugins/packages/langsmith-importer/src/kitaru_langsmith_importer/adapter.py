@@ -20,7 +20,7 @@ from contextlib import contextmanager
 
 from langsmith import Client, trace, tracing_context
 from langsmith.run_trees import get_cached_client
-from langsmith.schemas import Run
+from langsmith.types.run import Run
 
 from kitaru.importer_adapter import ImporterBackedAdapter
 
@@ -51,6 +51,7 @@ class LangSmithAdapter(ImporterBackedAdapter):
             completeness_timeout=completeness_timeout,
         )
         self._client: Client | None = None
+        self._project_name: str | None = None
         self._completed_runs: dict[str, list[Run]] = {}
 
     @contextmanager
@@ -68,6 +69,7 @@ class LangSmithAdapter(ImporterBackedAdapter):
             trace(name=_ROOT_RUN_NAME, run_id=trace_id, parent="ignore") as run_tree,
         ):
             self._client = run_tree.client
+            self._project_name = run_tree.session_name
             yield str(trace_id)
 
     async def wait_until_complete(self, external_id: str) -> None:
@@ -80,7 +82,9 @@ class LangSmithAdapter(ImporterBackedAdapter):
         # Flush in a worker thread because the SDK call blocks on network
         # delivery.
         await asyncio.to_thread(client.flush)
-        self._completed_runs[external_id] = await wait_for_runs(client, external_id)
+        self._completed_runs[external_id] = await wait_for_runs(
+            client, external_id, project_name=self._project_name
+        )
 
     async def fetch(self, external_id: str) -> bytes:
         """Fetch the finished trace as LangSmith run JSONL.
@@ -94,5 +98,7 @@ class LangSmithAdapter(ImporterBackedAdapter):
         runs = self._completed_runs.pop(external_id, None)
         if runs is None:
             client = self._client or get_cached_client()
-            runs = await fetch_runs(client, external_id)
+            runs = await fetch_runs(
+                client, external_id, project_name=self._project_name
+            )
         return serialize_runs(runs)
