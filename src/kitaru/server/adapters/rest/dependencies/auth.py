@@ -132,7 +132,7 @@ def get_auth_service(
     engine: Annotated[AsyncEngine, Depends(get_engine)],
     analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
     analytics_client: Annotated[AnalyticsClient, Depends(get_analytics_client)],
-    server_id: Annotated[uuid.UUID | None, Depends(get_server_id_state)],
+    stored_server_id: Annotated[uuid.UUID | None, Depends(get_server_id_state)],
 ) -> AuthService:
     """Return an authentication service for the current request.
 
@@ -146,7 +146,7 @@ def get_auth_service(
         engine: Application database engine.
         analytics: Analytics tracker for the current request.
         analytics_client: Analytics client for this process.
-        server_id: Persisted server id, None before startup resolved it.
+        stored_server_id: Persisted server id, None before startup resolved it.
 
     Returns:
         Authentication service bound to the SQL repositories.
@@ -160,14 +160,14 @@ def get_auth_service(
         # scheme, the only scheme that constructs the client.
         assert settings.SERVER_ID is not None
         # Startup resolves the persisted id before it serves requests.
-        assert server_id is not None
+        assert stored_server_id is not None
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,
             server_settings_repository=SQLServerSettingsRepository(auth_session),
             analytics_client=analytics_client,
             server_id=settings.SERVER_ID,
-            stored_server_id=server_id,
+            stored_server_id=stored_server_id,
             analytics=analytics,
         )
     return AuthService(

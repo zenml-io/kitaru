@@ -299,25 +299,25 @@ class ControlPlaneAuthenticator:
             Request context for the mirrored account.
         """
         user = await self._client.authorize_user(credential, self._server_id)
-        workspace = self._get_workspace(user)
-        if workspace is not None:
-            await self._update_workspace(workspace)
+        identity = self._parse_workspace_identity(user)
+        if identity is not None:
+            await self._apply_workspace_identity(identity)
         account = await self._mirror_account(user)
         return AuthContext(account=account)
 
-    async def _update_workspace(self, workspace: WorkspaceIdentity) -> None:
+    async def _apply_workspace_identity(self, identity: WorkspaceIdentity) -> None:
         # The events this request buffers take the context when it commits,
         # so the first events of a new account name the workspace.
         self._analytics_client.set_context(
             build_analytics_context(
                 server_id=self._stored_server_id,
                 auth_scheme=AuthScheme.CONTROL_PLANE,
-                workspace=workspace,
+                workspace=identity,
             )
         )
         stored = await self._server_settings_repository.get_workspace_identity()
-        if stored != workspace:
-            await self._server_settings_repository.update_workspace_identity(workspace)
+        if stored != identity:
+            await self._server_settings_repository.update_workspace_identity(identity)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:
         name = self._get_account_name(user)
@@ -370,7 +370,7 @@ class ControlPlaneAuthenticator:
         return f"Account name '{name}' is already registered to another account."
 
     @staticmethod
-    def _get_workspace(user: ControlPlaneUser) -> WorkspaceIdentity | None:
+    def _parse_workspace_identity(user: ControlPlaneUser) -> WorkspaceIdentity | None:
         if user.workspace is None:
             return None
         try:
