@@ -24,6 +24,10 @@ Provider coverage:
   ``BRAINTRUST_API_KEY`` and ``BRAINTRUST_PROJECT_ID`` are set; otherwise
   exercises ``api.fetch`` and ``parse`` against a local BTQL HTTP stub server
   via ``BRAINTRUST_API_URL``.
+- ``langsmith``: runs a read-only ``api.fetch`` probe when
+  ``LANGSMITH_API_KEY`` (or ``LANGCHAIN_API_KEY``) is set; otherwise exercises
+  ``langsmith.Client``, ``api.fetch``, and ``parse`` against a local HTTP stub
+  server via ``LANGSMITH_ENDPOINT``.
 """
 
 import argparse
@@ -47,11 +51,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from langsmith_sdk_check import check_langsmith as _check_langsmith
 
 from kitaru.api_models.v1.session_node import NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
-ALL_PROVIDERS = ("mlflow", "phoenix", "langfuse", "logfire", "braintrust")
+ALL_PROVIDERS = ("mlflow", "phoenix", "langfuse", "logfire", "braintrust", "langsmith")
 DEFAULT_PHOENIX_IMAGE = "arizephoenix/phoenix:latest"
 
 
@@ -750,6 +755,17 @@ async def check_braintrust(*, require_live: bool = False) -> dict[str, Any]:
         _restore_env(saved_env)
 
 
+async def check_langsmith(*, require_live: bool = False) -> dict[str, Any]:
+    """Run a read-only LangSmith API probe when credentials exist, or a local stub."""
+    return await _check_langsmith(
+        require_live=require_live,
+        import_plugin_module=_import_plugin_module,
+        start_stub_server=_start_stub_server,
+        restore_env=_restore_env,
+        summarize_parsed_items=_summarize_parsed_items,
+    )
+
+
 def _format_human_result(result: dict[str, Any]) -> str:
     """Format one provider check result as a concise human-readable status line."""
     status = "PASS" if result.get("ok") else "FAIL"
@@ -797,7 +813,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="*",
         choices=ALL_PROVIDERS,
         default=list(ALL_PROVIDERS),
-        help="Providers to check (default: all five).",
+        help="Providers to check (default: all six).",
     )
     parser.add_argument(
         "--phoenix-image",
@@ -843,6 +859,7 @@ async def run_checks(args: argparse.Namespace) -> int:
         "langfuse": lambda: check_langfuse(require_live=args.require_live),
         "logfire": lambda: check_logfire(require_live=args.require_live),
         "braintrust": lambda: check_braintrust(require_live=args.require_live),
+        "langsmith": lambda: check_langsmith(require_live=args.require_live),
     }
     all_ok = True
     for name in args.providers:
