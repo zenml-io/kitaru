@@ -93,7 +93,11 @@ def tool_config_to_domain(config: WireToolConfig) -> DomainToolConfig:
     if isinstance(config, WirePassthroughConfig):
         return DomainPassthroughConfig()
     if isinstance(config, WireHistoryConfig):
-        return DomainHistoryConfig(scope=config.scope, on_miss=config.on_miss)
+        return DomainHistoryConfig(
+            scope=config.scope,
+            on_miss=config.on_miss,
+            ignore_args=tuple(config.ignore_args),
+        )
     if isinstance(config, WireStaticConfig):
         return DomainStaticConfig(
             cases=[_static_case_to_domain(case) for case in config.cases],
@@ -114,7 +118,11 @@ def tool_config_to_wire(config: DomainToolConfig) -> WireToolConfig:
     if isinstance(config, DomainPassthroughConfig):
         return WirePassthroughConfig()
     if isinstance(config, DomainHistoryConfig):
-        return WireHistoryConfig(scope=config.scope, on_miss=config.on_miss)
+        return WireHistoryConfig(
+            scope=config.scope,
+            on_miss=config.on_miss,
+            ignore_args=list(config.ignore_args),
+        )
     if isinstance(config, DomainStaticConfig):
         return WireStaticConfig(
             cases=[_static_case_to_wire(case) for case in config.cases],

@@ -7052,6 +7052,11 @@ export interface components {
          * @description History tool config.
          */
         HistoryConfig: {
+            /**
+             * Ignore Args
+             * @description Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.
+             */
+            ignore_args?: string[];
             /** @description Behavior when no recorded call matches. */
             on_miss: components["schemas"]["ToolPolicyOnMiss"];
             /** @description Source of recorded calls to replay from. */
@@ -11532,6 +11537,11 @@ export interface components {
              * @description Call cache key.
              */
             cache_key: string;
+            /**
+             * Ignored Args
+             * @description Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.
+             */
+            ignored_args?: string[] | null;
             /**
              * Occurrence
              * @description Zero-based match position in baseline order, the newest match when unset.

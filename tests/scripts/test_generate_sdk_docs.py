@@ -234,9 +234,11 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # Validation helper shared by the two requests carrying the deprecated
     # evaluate_baselines bool.
     "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
-    # Annotated discriminated-union alias; the four concrete configs are the
-    # developer-facing entry points.
-    "kitaru.api_models.v1.replay_config": frozenset({"ToolConfig"}),
+    # Annotated discriminated-union alias and ignore_args validation caps; the
+    # four concrete configs are the developer-facing entry points.
+    "kitaru.api_models.v1.replay_config": frozenset(
+        {"ToolConfig", "MAX_IGNORE_ARGS", "MAX_IGNORE_ARG_LENGTH"}
+    ),
     # PluginSource and its two concrete sources are internal wire models used
     # only by evaluator/analyzer/importer registration, not published.
     "kitaru.api_models.v1.plugin": frozenset(
