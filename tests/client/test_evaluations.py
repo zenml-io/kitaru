@@ -59,6 +59,8 @@ from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
+    FakeCohortRepository,
+    FakeCohortVersionRepository,
     FakeConnectionRepository,
     FakeEvaluationRepository,
     FakeImportRepository,
@@ -119,6 +121,9 @@ async def api_client(
         task_repository=tasks,
         session_repository=session_repository,
         agent_version_repository=agent_versions,
+        cohort_version_repository=FakeCohortVersionRepository(
+            cohorts=FakeCohortRepository(), sessions=session_repository
+        ),
         plugin_repository=plugin_repository,
         connection_repository=FakeConnectionRepository(),
         transitions=transitions,

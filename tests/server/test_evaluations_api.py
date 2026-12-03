@@ -43,6 +43,7 @@ from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru.server.domain.task import EvaluationTask
 from kitaru.server.ephemeral_worker_settings import (
     EphemeralWorkerBackend,
     EphemeralWorkerSettings,
@@ -51,6 +52,8 @@ from kitaru.server.ephemeral_worker_settings import (
 from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
+    FakeCohortRepository,
+    FakeCohortVersionRepository,
     FakeConnectionRepository,
     FakeEphemeralWorkers,
     FakeEvaluationRepository,
@@ -59,6 +62,8 @@ from kitaru_test_support import (
     FakeSessionRepository,
     FakeTaskRepository,
     FakeWorkerRepository,
+    create_cohort,
+    create_cohort_version,
     create_plugin,
     create_session,
     override_idempotency,
@@ -86,6 +91,29 @@ def plugin_repository() -> FakePluginRepository:
 
 
 @pytest.fixture
+def task_repository(session_repository: FakeSessionRepository) -> FakeTaskRepository:
+    """Provide the fake task repository backing the app."""
+    return FakeTaskRepository(sessions=session_repository)
+
+
+@pytest.fixture
+def cohort_repository() -> FakeCohortRepository:
+    """Provide the fake cohort repository backing the app."""
+    return FakeCohortRepository()
+
+
+@pytest.fixture
+def cohort_version_repository(
+    cohort_repository: FakeCohortRepository,
+    session_repository: FakeSessionRepository,
+) -> FakeCohortVersionRepository:
+    """Provide the fake cohort version repository backing the app."""
+    return FakeCohortVersionRepository(
+        cohorts=cohort_repository, sessions=session_repository
+    )
+
+
+@pytest.fixture
 def ephemeral_workers() -> FakeEphemeralWorkers:
     """Provide a fake ephemeral worker backend recording starts."""
     return FakeEphemeralWorkers()
@@ -96,6 +124,8 @@ async def _client(
     evaluation_repository: FakeEvaluationRepository,
     session_repository: FakeSessionRepository,
     plugin_repository: FakePluginRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    tasks: FakeTaskRepository,
     auth_service: AuthService,
     ephemeral_workers: FakeEphemeralWorkers | None = None,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
@@ -122,7 +152,6 @@ async def _client(
         repository=evaluation_repository, session_repository=session_repository
     )
     agents = FakeAgentRepository()
-    tasks = FakeTaskRepository(sessions=session_repository)
     jobs = FakeJobRepository(tasks=tasks)
     transitions = TaskTransitions(
         task_repository=tasks, job_repository=jobs, dispatcher=EventDispatcher()
@@ -132,6 +161,7 @@ async def _client(
         task_repository=tasks,
         session_repository=session_repository,
         agent_version_repository=FakeAgentVersionRepository(agents),
+        cohort_version_repository=cohort_version_repository,
         plugin_repository=plugin_repository,
         connection_repository=FakeConnectionRepository(),
         transitions=transitions,
@@ -158,11 +188,18 @@ async def client(
     evaluation_repository: FakeEvaluationRepository,
     session_repository: FakeSessionRepository,
     plugin_repository: FakePluginRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    task_repository: FakeTaskRepository,
     auth_service: AuthService,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app without an ephemeral worker backend."""
     async with _client(
-        evaluation_repository, session_repository, plugin_repository, auth_service
+        evaluation_repository,
+        session_repository,
+        plugin_repository,
+        cohort_version_repository,
+        task_repository,
+        auth_service,
     ) as client:
         yield client
 
@@ -172,6 +209,8 @@ async def ephemeral_client(
     evaluation_repository: FakeEvaluationRepository,
     session_repository: FakeSessionRepository,
     plugin_repository: FakePluginRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    task_repository: FakeTaskRepository,
     auth_service: AuthService,
     ephemeral_workers: FakeEphemeralWorkers,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
@@ -180,6 +219,8 @@ async def ephemeral_client(
         evaluation_repository,
         session_repository,
         plugin_repository,
+        cohort_version_repository,
+        task_repository,
         auth_service,
         ephemeral_workers,
     ) as client:
@@ -304,6 +345,195 @@ async def test_create_evaluations_starts_an_ephemeral_worker(
     [spec] = ephemeral_workers.starts
     assert spec.job_id == uuid.UUID(response.json()["id"])
     assert spec.env == {}
+
+
+async def _create_scorer(
+    plugin_repository: FakePluginRepository, name: str = "scorer"
+) -> None:
+    plugin = await create_plugin(
+        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name=name
+    )
+    await plugin_repository.create_version(
+        plugin.id,
+        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
+        display_version=None,
+    )
+
+
+async def _create_cohort_version(
+    session_repository: FakeSessionRepository,
+    cohort_repository: FakeCohortRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    session_count: int,
+    status: SessionStatus = SessionStatus.COMPLETED,
+) -> str:
+    agent_id = uuid.uuid4()
+    sessions = [
+        await create_session(
+            session_repository, ACCOUNT.id, agent_id=agent_id, status=status
+        )
+        for _ in range(session_count)
+    ]
+    cohort = await create_cohort(cohort_repository, ACCOUNT.id, agent_id)
+    version = await create_cohort_version(
+        cohort_version_repository,
+        ACCOUNT.id,
+        cohort.id,
+        [session.id for session in sessions],
+    )
+    return str(version.id)
+
+
+async def test_create_evaluations_for_a_cohort_version(
+    client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    cohort_repository: FakeCohortRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    task_repository: FakeTaskRepository,
+) -> None:
+    """Create a job holding one evaluator task per session of a cohort version."""
+    cohort_version_id = await _create_cohort_version(
+        session_repository, cohort_repository, cohort_version_repository, 2
+    )
+    await _create_scorer(plugin_repository)
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "evaluators": [{"evaluator": "scorer"}],
+        },
+    )
+    assert response.status_code == 201
+
+    tasks = await task_repository.list_by_job(uuid.UUID(response.json()["id"]))
+    assert all(isinstance(task, EvaluationTask) for task in tasks)
+    assert [
+        task.input_session_id for task in tasks if isinstance(task, EvaluationTask)
+    ] == await cohort_version_repository.list_session_ids(uuid.UUID(cohort_version_id))
+
+
+async def test_create_evaluations_rejects_a_cohort_version_over_the_pair_cap(
+    client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    cohort_repository: FakeCohortRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Observe HTTP 422, before any member session is read, over the pair cap."""
+    pair_limit = TaskPolicy().evaluation_pair_limit
+    cohort_version_id = await _create_cohort_version(
+        session_repository,
+        cohort_repository,
+        cohort_version_repository,
+        pair_limit // 2 + 1,
+    )
+    await _create_scorer(plugin_repository)
+    await _create_scorer(plugin_repository, name="grader")
+
+    async def fail_on_read(cohort_version_id: uuid.UUID) -> list[uuid.UUID]:
+        raise AssertionError("member sessions were read before the cap check")
+
+    monkeypatch.setattr(cohort_version_repository, "list_session_ids", fail_on_read)
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "evaluators": [{"evaluator": "scorer"}, {"evaluator": "grader"}],
+        },
+    )
+    assert response.status_code == 422
+
+
+async def test_create_evaluations_rejects_an_in_progress_cohort_session(
+    client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    cohort_repository: FakeCohortRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+) -> None:
+    """Observe HTTP 409 for a cohort version holding an in-progress session."""
+    cohort_version_id = await _create_cohort_version(
+        session_repository,
+        cohort_repository,
+        cohort_version_repository,
+        1,
+        status=SessionStatus.IN_PROGRESS,
+    )
+    await _create_scorer(plugin_repository)
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "evaluators": [{"evaluator": "scorer"}],
+        },
+    )
+    assert response.status_code == 409
+
+
+async def test_create_evaluations_rejects_an_empty_cohort_version(
+    client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+    cohort_repository: FakeCohortRepository,
+    cohort_version_repository: FakeCohortVersionRepository,
+) -> None:
+    """Observe HTTP 422 for a cohort version without sessions."""
+    cohort_version_id = await _create_cohort_version(
+        session_repository, cohort_repository, cohort_version_repository, 0
+    )
+    await _create_scorer(plugin_repository)
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "evaluators": [{"evaluator": "scorer"}],
+        },
+    )
+    assert response.status_code == 422
+
+
+async def test_create_evaluations_not_found_for_unknown_cohort_version(
+    client: httpx.AsyncClient,
+    plugin_repository: FakePluginRepository,
+) -> None:
+    """Observe HTTP 404 for an unknown cohort version."""
+    await _create_scorer(plugin_repository)
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "cohort_version_id": str(uuid.uuid4()),
+            "evaluators": [{"evaluator": "scorer"}],
+        },
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        {},
+        {
+            "input_session_ids": [str(uuid.uuid4())],
+            "cohort_version_id": str(uuid.uuid4()),
+        },
+    ],
+)
+async def test_create_evaluations_requires_exactly_one_session_source(
+    client: httpx.AsyncClient, sources: dict[str, object]
+) -> None:
+    """Observe HTTP 422 unless exactly one session source is given."""
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={**sources, "evaluators": [{"evaluator": "scorer"}]},
+    )
+    assert response.status_code == 422
 
 
 async def test_create_evaluations_rejects_an_unknown_session(

@@ -3191,6 +3191,19 @@
         "additionalProperties": false,
         "description": "Evaluation batch create request.",
         "properties": {
+          "cohort_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohort version whose sessions are scored.",
+            "title": "Cohort Version Id"
+          },
           "evaluators": {
             "description": "Evaluators run against every session.",
             "items": {
@@ -3206,13 +3219,11 @@
               "format": "uuid",
               "type": "string"
             },
-            "minItems": 1,
             "title": "Input Session Ids",
             "type": "array"
           }
         },
         "required": [
-          "input_session_ids",
           "evaluators"
         ],
         "title": "EvaluationBatchCreateRequest",
@@ -20645,7 +20656,7 @@
         ]
       },
       "post": {
-        "description": "Score every input session with every evaluator, as one job.\n\nClients observe HTTP 201 on success, 404 when an evaluator or version\ndoes not exist, 409 when an input session is not finished, and 422 when\nthe pair count exceeds the cap or an input session does not exist.\n\nArgs:\n    body: Evaluation batch create request.\n    service: Job service.\n    starter: Ephemeral worker starter.\n    actor: Caller context.\n\nReturns:\n    Created job.",
+        "description": "Score every input session with every evaluator, as one job.\n\nClients observe HTTP 201 on success, 404 when an evaluator, version, or\ncohort version does not exist, 409 when an input session is not\nfinished, and 422 when the pair count exceeds the cap, an input session\ndoes not exist, or the cohort version has no sessions.\n\nArgs:\n    body: Evaluation batch create request.\n    service: Job service.\n    starter: Ephemeral worker starter.\n    actor: Caller context.\n\nReturns:\n    Created job.",
         "operationId": "create_evaluations_api_v1_evaluations_post",
         "parameters": [
           {

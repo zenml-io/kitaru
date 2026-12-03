@@ -59,9 +59,10 @@ async def create_evaluations(
 ) -> JobResponse:
     """Score every input session with every evaluator, as one job.
 
-    Clients observe HTTP 201 on success, 404 when an evaluator or version
-    does not exist, 409 when an input session is not finished, and 422 when
-    the pair count exceeds the cap or an input session does not exist.
+    Clients observe HTTP 201 on success, 404 when an evaluator, version, or
+    cohort version does not exist, 409 when an input session is not
+    finished, and 422 when the pair count exceeds the cap, an input session
+    does not exist, or the cohort version has no sessions.
 
     Args:
         body: Evaluation batch create request.
