@@ -22,17 +22,26 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AccountOrigin, AnalyticsEvent
+from kitaru.api_models.v1.info import AuthScheme
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.interfaces.account_repository import (
     AccountRepository,
 )
+from kitaru.server.application.interfaces.server_settings_repository import (
+    ServerSettingsRepository,
+)
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.analytics_events import (
     build_account_created_properties,
     build_account_traits,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.application.services.server_analytics import (
+    ServerAnalytics,
+    build_analytics_context,
+)
 from kitaru.server.domain.account import (
     Account,
     AccountNotFound,
@@ -74,6 +83,16 @@ def _get_server_headers(settings: APISettings) -> dict[str, str]:
     return headers
 
 
+class ControlPlaneWorkspace(BaseModel):
+    """Control plane API workspace this server serves."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    organization_id: uuid.UUID
+    organization_name: str
+    workspace_name: str
+
+
 class ControlPlaneUser(BaseModel):
     """Control plane API user accepted for server access."""
 
@@ -83,6 +102,9 @@ class ControlPlaneUser(BaseModel):
     username: str | None = None
     email: str | None = None
     is_service_account: bool = False
+    # Older control planes leave this out. Parsed apart from the user, because
+    # an invalid workspace must not refuse the sign-in.
+    workspace: Any = None
 
 
 class ControlPlaneClient:
@@ -237,7 +259,10 @@ class ControlPlaneAuthenticator:
         self,
         client: ControlPlaneClient,
         account_repository: AccountRepository,
+        server_settings_repository: ServerSettingsRepository,
+        analytics_client: AnalyticsClient,
         server_id: uuid.UUID,
+        stored_server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
     ) -> None:
         """Create a control plane authenticator.
@@ -245,12 +270,19 @@ class ControlPlaneAuthenticator:
         Args:
             client: Control plane API client.
             account_repository: Account repository holding mirrored accounts.
+            server_settings_repository: Repository storing the workspace this
+                server serves.
+            analytics_client: Analytics client for this process.
             server_id: Server instance this API represents.
+            stored_server_id: Persisted server id, which analytics report.
             analytics: Analytics tracker, None skips tracking.
         """
         self._client = client
         self._account_repository = account_repository
+        self._server_settings_repository = server_settings_repository
+        self._analytics_client = analytics_client
         self._server_id = server_id
+        self._stored_server_id = stored_server_id
         self._analytics = analytics
 
     async def authenticate(self, credential: str) -> AuthContext:
@@ -267,7 +299,25 @@ class ControlPlaneAuthenticator:
             Request context for the mirrored account.
         """
         user = await self._client.authorize_user(credential, self._server_id)
+        identity = self._parse_workspace_identity(user)
+        if identity is not None:
+            stored = await self._server_settings_repository.get_workspace_identity()
+            if stored != identity:
+                await self._server_settings_repository.update_workspace_identity(
+                    identity
+                )
         account = await self._mirror_account(user)
+        if identity is not None:
+            # Set last, so a request that fails leaves the process context
+            # alone. The events this request buffers take the context when it
+            # commits, so the first events of a new account name the workspace.
+            self._analytics_client.set_context(
+                build_analytics_context(
+                    server_id=self._stored_server_id,
+                    auth_scheme=AuthScheme.CONTROL_PLANE,
+                    workspace=identity,
+                )
+            )
         return AuthContext(account=account)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:
@@ -319,6 +369,25 @@ class ControlPlaneAuthenticator:
     @staticmethod
     def _get_name_taken_message(name: str) -> str:
         return f"Account name '{name}' is already registered to another account."
+
+    @staticmethod
+    def _parse_workspace_identity(user: ControlPlaneUser) -> WorkspaceIdentity | None:
+        if user.workspace is None:
+            return None
+        try:
+            workspace = ControlPlaneWorkspace.model_validate(user.workspace)
+            return WorkspaceIdentity(
+                organization_id=workspace.organization_id,
+                organization_name=workspace.organization_name,
+                workspace_name=workspace.workspace_name,
+            )
+        except ValidationError as exc:
+            # Log only where and how it failed, never the values it carried.
+            logger.warning(
+                "Ignoring an invalid control plane workspace: %s",
+                [(error["loc"], error["type"]) for error in exc.errors()],
+            )
+            return None
 
     @staticmethod
     def _get_account_name(user: ControlPlaneUser) -> str:

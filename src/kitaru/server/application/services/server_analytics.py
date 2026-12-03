@@ -28,6 +28,7 @@ from kitaru.analytics.environment import get_environment
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.analytics.source import current_event_context
 from kitaru.api_models.v1.info import AuthScheme
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.domain.account import Account
 
 _BUFFER_KEY = "kitaru_analytics_buffer"
@@ -43,8 +44,13 @@ def build_analytics_context(
     organization_id: uuid.UUID | None = None,
     organization_name: str = "",
     workspace_name: str = "",
+    workspace: WorkspaceIdentity | None = None,
 ) -> dict[str, Any]:
     """Build the analytics context for this process.
+
+    The ``workspace`` the control plane reported wins over
+    ``organization_id``, ``organization_name`` and ``workspace_name``, which
+    fill in only while no workspace is known.
 
     Args:
         server_id: Persisted server id.
@@ -52,6 +58,7 @@ def build_analytics_context(
         organization_id: Control plane organization id.
         organization_name: Control plane organization name.
         workspace_name: Control plane workspace name.
+        workspace: Workspace identity the control plane reported.
 
     Returns:
         Context values merged into every message.
@@ -74,6 +81,8 @@ def build_analytics_context(
             context["organization_name"] = organization_name
         if workspace_name:
             context["workspace_name"] = workspace_name
+        if workspace is not None:
+            context.update(workspace.model_dump())
     return context
 
 

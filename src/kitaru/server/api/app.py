@@ -342,9 +342,9 @@ def create_app(settings: APISettings) -> FastAPI:
                 settings.EPHEMERAL_WORKER
             )
         async for session in database.get_async_session():
-            server_id = await ensure_server_id(
-                SQLServerSettingsRepository(session), settings.SERVER_ID
-            )
+            repository = SQLServerSettingsRepository(session)
+            server_id = await ensure_server_id(repository, settings.SERVER_ID)
+            workspace = await repository.get_workspace_identity()
             await session.commit()
             app.state.server_id = server_id
             analytics.set_context(
@@ -354,6 +354,7 @@ def create_app(settings: APISettings) -> FastAPI:
                     organization_id=settings.ORGANIZATION_ID,
                     organization_name=settings.ORGANIZATION_NAME,
                     workspace_name=settings.WORKSPACE_NAME,
+                    workspace=workspace,
                 )
             )
         # The control plane owns every account under its auth scheme, so there

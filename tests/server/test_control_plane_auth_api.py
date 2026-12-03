@@ -21,6 +21,7 @@ import pytest
 from fastapi import FastAPI
 
 from conftest import control_plane_settings, lifespan_client, stub_auth_session
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.control_plane import (
@@ -47,6 +48,7 @@ from kitaru_test_support import (
     FakeApiKeyRepository,
     FakeControlPlaneClient,
     FakePasswordHasher,
+    FakeServerSettingsRepository,
     create_api_key,
 )
 
@@ -97,7 +99,10 @@ def build_app(
     control_plane = ControlPlaneAuthenticator(
         client=control_plane_client,
         account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
+        analytics_client=AnalyticsClient(enabled=False),
         server_id=settings.SERVER_ID or uuid.uuid4(),
+        stored_server_id=uuid.uuid4(),
     )
     auth_service = AuthService(
         settings=settings,

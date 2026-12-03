@@ -29,6 +29,7 @@ from conftest import (
     local_settings,
     stub_auth_session,
 )
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.auth import CredentialStoreTokenSource
 from kitaru.client.control_plane import ControlPlaneLoginError
@@ -48,6 +49,7 @@ from kitaru_test_support import (
     FakeApiKeyRepository,
     FakeControlPlaneClient,
     FakePasswordHasher,
+    FakeServerSettingsRepository,
 )
 
 CONTROL_PLANE_URL = "https://control-plane.example.com"
@@ -158,7 +160,10 @@ async def api_client(
         control_plane=ControlPlaneAuthenticator(
             client=authorizer,
             account_repository=account_repository,
+            server_settings_repository=FakeServerSettingsRepository(),
+            analytics_client=AnalyticsClient(enabled=False),
             server_id=settings.SERVER_ID or uuid.uuid4(),
+            stored_server_id=uuid.uuid4(),
         ),
     )
     app.dependency_overrides[get_auth_service] = lambda: service

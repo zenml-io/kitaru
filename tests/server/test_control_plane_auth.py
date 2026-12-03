@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from conftest import control_plane_settings
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.server.adapters.auth.control_plane import (
     SERVER_ID_HEADER,
@@ -32,14 +33,20 @@ from kitaru.server.adapters.auth.control_plane import (
     ControlPlaneError,
     ControlPlaneUser,
 )
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     FakeAccountRepository,
     FakeControlPlaneClient,
+    FakeServerSettingsRepository,
 )
 
 SERVER_ID = uuid.uuid4()
+STORED_SERVER_ID = uuid.uuid4()
+WORKSPACE = WorkspaceIdentity(
+    organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
+)
 
 
 class _RecordingAnalytics(ServerAnalytics):
@@ -122,6 +129,7 @@ def build_authenticator(
     account_repository: FakeAccountRepository,
     user: ControlPlaneUser | None,
     analytics: ServerAnalytics | None = None,
+    server_settings_repository: FakeServerSettingsRepository | None = None,
 ) -> tuple[ControlPlaneAuthenticator, FakeControlPlaneClient]:
     """Build an authenticator wired to a fake control plane client.
 
@@ -129,6 +137,7 @@ def build_authenticator(
         account_repository: Fake account repository.
         user: Control plane user returned by the fake client.
         analytics: Analytics tracker, None skips tracking.
+        server_settings_repository: Fake server settings repository.
 
     Returns:
         Authenticator under test and the fake client it calls.
@@ -137,7 +146,11 @@ def build_authenticator(
     authenticator = ControlPlaneAuthenticator(
         client=client,
         account_repository=account_repository,
+        server_settings_repository=server_settings_repository
+        or FakeServerSettingsRepository(),
+        analytics_client=AnalyticsClient(enabled=False),
         server_id=SERVER_ID,
+        stored_server_id=STORED_SERVER_ID,
         analytics=analytics,
     )
     return authenticator, client
@@ -496,3 +509,44 @@ async def test_authenticate_service_account_identifies_the_flag(
 
     _, traits = analytics.identified[0]
     assert traits["is_service_account"] is True
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("organization_id", "not-a-uuid"),
+        ("workspace_name", "x" * 256),
+        ("workspace_name", "a\x00b"),
+    ],
+)
+async def test_authenticate_ignores_an_invalid_workspace(
+    account_repository: FakeAccountRepository,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    value: str,
+) -> None:
+    """Sign the user in and warn, without storing or logging an invalid workspace."""
+    client = _client_routed_to(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "id": str(uuid.uuid4()),
+                "username": "alice",
+                "workspace": {**WORKSPACE.model_dump(mode="json"), field: value},
+            },
+        )
+    )
+    user = await client.authorize_user("credential", SERVER_ID)
+    await client.close()
+    server_settings = FakeServerSettingsRepository()
+    authenticator, _ = build_authenticator(
+        account_repository, user, server_settings_repository=server_settings
+    )
+
+    context = await authenticator.authenticate("credential")
+
+    assert context.account.name == "alice"
+    assert server_settings.workspace_identity is None
+    assert "Ignoring an invalid control plane workspace" in caplog.text
+    assert field in caplog.text
+    assert value not in caplog.text

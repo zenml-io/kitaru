@@ -13,12 +13,14 @@
 #  permissions and limitations under the License.
 """Credential, authentication, and authorization providers."""
 
+import uuid
 from collections.abc import AsyncGenerator
 from typing import Annotated, NamedTuple
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.server.adapters.auth.auth_service import (
     AuthenticationError,
@@ -38,11 +40,16 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
 from kitaru.server.adapters.db.repositories.device_repository import (
     SQLDeviceRepository,
 )
+from kitaru.server.adapters.db.repositories.server_settings_repository import (
+    SQLServerSettingsRepository,
+)
 from kitaru.server.adapters.rest.dependencies.request import (
+    get_analytics_client,
     get_app_settings,
     get_auth_session,
     get_engine,
     get_server_analytics,
+    get_server_id_state,
     get_session,
 )
 from kitaru.server.adapters.rest.request_state import request_uses_read_engine
@@ -124,6 +131,8 @@ def get_auth_service(
     auth_session: Annotated[AsyncSession, Depends(get_auth_session)],
     engine: Annotated[AsyncEngine, Depends(get_engine)],
     analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
+    analytics_client: Annotated[AnalyticsClient, Depends(get_analytics_client)],
+    stored_server_id: Annotated[uuid.UUID | None, Depends(get_server_id_state)],
 ) -> AuthService:
     """Return an authentication service for the current request.
 
@@ -136,6 +145,8 @@ def get_auth_service(
         auth_session: Database session the auth path writes through.
         engine: Application database engine.
         analytics: Analytics tracker for the current request.
+        analytics_client: Analytics client for this process.
+        stored_server_id: Persisted server id, None before startup resolved it.
 
     Returns:
         Authentication service bound to the SQL repositories.
@@ -148,10 +159,15 @@ def get_auth_service(
         # Settings validation requires SERVER_ID under the control plane
         # scheme, the only scheme that constructs the client.
         assert settings.SERVER_ID is not None
+        # Startup resolves the persisted id before it serves requests.
+        assert stored_server_id is not None
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,
+            server_settings_repository=SQLServerSettingsRepository(auth_session),
+            analytics_client=analytics_client,
             server_id=settings.SERVER_ID,
+            stored_server_id=stored_server_id,
             analytics=analytics,
         )
     return AuthService(
