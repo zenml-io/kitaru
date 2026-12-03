@@ -18,6 +18,10 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSplit,
+    ExpectationStatus,
+)
 from kitaru.api_models.v1.experiment_run import ExperimentRunStatus
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
@@ -26,11 +30,20 @@ from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.evaluation import EvaluationFilter
+from kitaru.server.application.models.evaluator_expectation import (
+    EvaluatorExpectationFilter,
+)
 from kitaru.server.application.models.experiment_run import ExperimentRunFilter
 from kitaru.server.domain.evaluation import (
     Evaluation,
     EvaluationNameConflict,
     EvaluationNotFound,
+)
+from kitaru.server.domain.evaluator_expectation import (
+    CalibrationPair,
+    DuplicateEvaluatorExpectation,
+    EvaluatorExpectation,
+    EvaluatorExpectationNotFound,
 )
 from kitaru.server.domain.experiment_run import (
     DuplicateExperimentRunNumber,
@@ -49,7 +62,7 @@ from kitaru_test_support.common import (
     _renewed_timestamp,
 )
 from kitaru_test_support.experiments_replays import FakeReplayRepository
-from kitaru_test_support.sessions import FakeTagRepository
+from kitaru_test_support.sessions import FakeSessionRepository, FakeTagRepository
 
 
 class FakeExperimentRunRepository:
@@ -600,3 +613,210 @@ async def create_evaluation(
     )
     stored = await repository.create_session_evaluations(session_id, [evaluation])
     return stored[0]
+
+
+class FakeEvaluatorExpectationRepository:
+    """In-memory evaluator expectation repository."""
+
+    def __init__(
+        self,
+        sessions: FakeSessionRepository | None = None,
+        evaluations: FakeEvaluationRepository | None = None,
+    ) -> None:
+        """Initialize the repository.
+
+        Args:
+            sessions: Fake session repository, consulted for the agent of an
+                unscored session.
+            evaluations: Fake evaluation repository, consulted for the
+                evaluations of a version.
+        """
+        self._expectations: dict[uuid.UUID, EvaluatorExpectation] = {}
+        self._sessions = sessions
+        self._evaluations = (
+            evaluations if evaluations is not None else FakeEvaluationRepository()
+        )
+
+    async def create(self, expectation: EvaluatorExpectation) -> EvaluatorExpectation:
+        """Persist a new evaluator expectation.
+
+        Args:
+            expectation: Evaluator expectation to store.
+
+        Raises:
+            DuplicateEvaluatorExpectation: The evaluator already has an
+                expectation for the session and name.
+
+        Returns:
+            Stored evaluator expectation with timestamps set.
+        """
+        for other in self._expectations.values():
+            if (
+                other.evaluator_id == expectation.evaluator_id
+                and other.session_id == expectation.session_id
+                and other.name == expectation.name
+            ):
+                raise DuplicateEvaluatorExpectation(
+                    expectation.name, expectation.session_id
+                )
+        now = datetime.now(UTC)
+        stored = expectation.model_copy(update={"created": now, "updated": now})
+        self._expectations[stored.id] = stored
+        return stored.model_copy()
+
+    async def get(self, expectation_id: uuid.UUID) -> EvaluatorExpectation:
+        """Load an evaluator expectation by id.
+
+        Args:
+            expectation_id: Id of the evaluator expectation.
+
+        Raises:
+            EvaluatorExpectationNotFound: No evaluator expectation has this id.
+
+        Returns:
+            Stored evaluator expectation.
+        """
+        expectation = self._expectations.get(expectation_id)
+        if expectation is None:
+            raise EvaluatorExpectationNotFound(expectation_id)
+        return expectation.model_copy()
+
+    async def query(
+        self, expectation_filter: EvaluatorExpectationFilter
+    ) -> tuple[list[EvaluatorExpectation], str | None]:
+        """Query evaluator expectations matching a filter.
+
+        Args:
+            expectation_filter: Filter and pagination parameters.
+
+        Returns:
+            Page of matching evaluator expectations and the next cursor.
+        """
+        expectations = [
+            e
+            for e in self._expectations.values()
+            if e.evaluator_id == expectation_filter.evaluator_id
+        ]
+        if expectation_filter.expression is not None:
+            expectations = [
+                e
+                for e in expectations
+                if _evaluate_filter_expression(e, expectation_filter.expression, {})
+            ]
+        page, next_cursor = _paginate_fake(expectations, expectation_filter)
+        return [e.model_copy() for e in page], next_cursor
+
+    async def update(self, expectation: EvaluatorExpectation) -> EvaluatorExpectation:
+        """Persist changes to an existing evaluator expectation.
+
+        Args:
+            expectation: Evaluator expectation with modified fields.
+
+        Raises:
+            EvaluatorExpectationNotFound: No evaluator expectation has this id.
+
+        Returns:
+            Stored evaluator expectation with the updated timestamp renewed.
+        """
+        stored = self._expectations.get(expectation.id)
+        if stored is None:
+            raise EvaluatorExpectationNotFound(expectation.id)
+        now = _renewed_timestamp(stored.updated)
+        updated = expectation.model_copy(
+            update={"created": stored.created, "updated": now}
+        )
+        self._expectations[expectation.id] = updated
+        return updated.model_copy()
+
+    async def delete(self, expectation_id: uuid.UUID) -> None:
+        """Delete an evaluator expectation by id.
+
+        Args:
+            expectation_id: Id of the evaluator expectation.
+
+        Raises:
+            EvaluatorExpectationNotFound: No evaluator expectation has this id.
+        """
+        if expectation_id not in self._expectations:
+            raise EvaluatorExpectationNotFound(expectation_id)
+        del self._expectations[expectation_id]
+
+    def _version_evaluations(self, evaluator_version_id: uuid.UUID) -> list[Evaluation]:
+        """List the evaluations of an evaluator version, oldest first.
+
+        Args:
+            evaluator_version_id: Id of the evaluator version.
+
+        Returns:
+            Evaluations of the version in id order.
+        """
+        return sorted(
+            (
+                e
+                for e in self._evaluations._evaluations.values()
+                if e.evaluator_version_id == evaluator_version_id
+            ),
+            key=lambda e: e.id,
+        )
+
+    async def list_unscored_sessions(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """List the expected sessions an evaluator version has not scored.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+
+        Returns:
+            (session_id, agent_id) of every session holding a confirmed
+            expectation of the evaluator in the set and no evaluation of
+            the version, in session id order.
+        """
+        assert self._sessions is not None
+        scored = {e.session_id for e in self._version_evaluations(evaluator_version_id)}
+        session_ids = {
+            e.session_id
+            for e in self._expectations.values()
+            if e.evaluator_id == evaluator_id
+            and e.split is split
+            and e.status is ExpectationStatus.CONFIRMED
+            and e.session_id not in scored
+        }
+        return [
+            (session_id, self._sessions._sessions[session_id].agent_id)
+            for session_id in sorted(session_ids)
+        ]
+
+    async def list_calibration_pairs(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+    ) -> list[CalibrationPair]:
+        """Pair an evaluator's expectations with a version's evaluation.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            evaluator_version_id: Id of the evaluator version.
+
+        Returns:
+            Every expectation of the evaluator in every set in id order, each
+            paired with the version's newest evaluation of the same session
+            and name.
+        """
+        newest = {
+            (e.session_id, e.name): e
+            for e in self._version_evaluations(evaluator_version_id)
+        }
+        return [
+            CalibrationPair(
+                expectation=expectation.model_copy(),
+                evaluation=newest.get((expectation.session_id, expectation.name)),
+            )
+            for expectation in sorted(self._expectations.values(), key=lambda e: e.id)
+            if expectation.evaluator_id == evaluator_id
+        ]

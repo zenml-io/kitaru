@@ -66,6 +66,7 @@ from kitaru.server.adapters.rest.routers import (
     connections,
     devices,
     evaluations,
+    evaluator_expectations,
     evaluators,
     experiment_runs,
     experiments,
@@ -501,6 +502,12 @@ def create_app(settings: APISettings) -> FastAPI:
         evaluations.router,
         prefix="/api/v1/evaluations",
         tags=["evaluations"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        evaluator_expectations.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
         responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(
