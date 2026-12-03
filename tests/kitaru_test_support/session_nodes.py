@@ -416,6 +416,27 @@ class FakeSessionNodeRepository:
             return None
         return matches[occurrence].model_copy()
 
+    async def list_finished_tool_calls_in_session(
+        self, session_id: uuid.UUID, tool_name: str
+    ) -> list[SessionNode]:
+        """Read a session's finished calls of one tool, in position order.
+
+        Args:
+            session_id: Id of the session to search.
+            tool_name: Tool whose calls to list.
+
+        Returns:
+            Matching nodes in position order.
+        """
+        return [
+            node.model_copy()
+            for node in sorted(self._nodes.values(), key=_node_position_key)
+            if node.session_id == session_id
+            and node.tool_name == tool_name
+            and node.cache_key is not None
+            and node.status in (NodeStatus.COMPLETED, NodeStatus.FAILED)
+        ]
+
     async def find_latest_by_cache_key_in_agent(
         self, agent_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:

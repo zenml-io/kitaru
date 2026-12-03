@@ -333,6 +333,36 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
         exclude = {column.key for column in TOOL_LOOKUP_DEFERRED_COLUMNS}
         return row.to_domain(exclude=exclude) if row is not None else None
 
+    async def list_finished_tool_calls_in_session(
+        self, session_id: uuid.UUID, tool_name: str
+    ) -> list[SessionNode]:
+        """Read a session's finished calls of one tool, in position order.
+
+        Only completed and failed calls with a cache key are listed, with
+        their payloads, so a lookup can rehash their inputs.
+
+        Args:
+            session_id: Id of the session to search.
+            tool_name: Tool whose calls to list.
+
+        Returns:
+            Matching nodes in position order.
+        """
+        statement = (
+            select(SessionNodeORM)
+            .where(
+                SessionNodeORM.session_id == session_id,
+                SessionNodeORM.tool_name == tool_name,
+                SessionNodeORM.cache_key.is_not(None),
+                SessionNodeORM.status.in_(FINISHED_NODE_STATUSES),
+            )
+            .order_by(
+                SessionNodeORM.started_at.asc().nulls_last(), SessionNodeORM.id.asc()
+            )
+        )
+        rows = (await self._session.scalars(statement)).all()
+        return [row.to_domain(exclude=set()) for row in rows]
+
     async def find_latest_by_cache_key_in_agent(
         self, agent_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:

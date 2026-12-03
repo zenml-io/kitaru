@@ -1361,6 +1361,15 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."
@@ -3745,6 +3754,15 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."

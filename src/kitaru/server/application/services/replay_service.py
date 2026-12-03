@@ -17,6 +17,8 @@ import uuid
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.replay_config import HistoryScope
+from kitaru.api_models.v1.session_node import NodeStatus
+from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.server.application.interfaces.agent_version_repository import (
     AgentVersionRepository,
 )
@@ -342,9 +344,19 @@ class ReplayService:
                 f"Tool '{tool_name}' history scope '{tool_config.scope}' does "
                 "not support occurrence"
             )
-        node = await self._find_history_node(
-            replay, tool_config.scope, cache_key, occurrence
-        )
+        if tool_config.ignore_args:
+            if tool_config.scope is not HistoryScope.BASELINE:
+                raise ValidationError(
+                    f"Tool '{tool_name}' history scope '{tool_config.scope}' does "
+                    "not support ignore_args"
+                )
+            node = await self._find_baseline_node_ignoring_args(
+                replay, tool_name, tool_config.ignore_args, cache_key, occurrence
+            )
+        else:
+            node = await self._find_history_node(
+                replay, tool_config.scope, cache_key, occurrence
+            )
         if node is None:
             return None
         if node.attributes is not None:
@@ -425,3 +437,47 @@ class ReplayService:
         return await self._session_nodes.find_latest_by_cache_key_in_cohort_version(
             run.cohort_version_id, cache_key
         )
+
+    async def _find_baseline_node_ignoring_args(
+        self,
+        replay: Replay,
+        tool_name: str,
+        ignore_args: tuple[str, ...],
+        cache_key: str,
+        occurrence: int | None,
+    ) -> SessionNode | None:
+        """Search the baseline for a call matching on all but the ignored arguments.
+
+        Stored cache keys cover every argument, so the baseline's calls of the
+        tool are rehashed without the ignored ones. Selection mirrors the
+        cache-key searches: the nth finished match for an occurrence, the
+        newest completed match otherwise.
+
+        Args:
+            replay: Replay to search history for.
+            tool_name: Tool being called.
+            ignore_args: Top-level argument names left out of matching.
+            cache_key: Call cache key computed without the ignored arguments.
+            occurrence: Zero-based match position in baseline order, the
+                newest match when None.
+
+        Returns:
+            Matching node, or ``None`` on a miss.
+        """
+        nodes = await self._session_nodes.list_finished_tool_calls_in_session(
+            replay.baseline_session_id, tool_name
+        )
+        await self._payload_store.resolve(
+            [node.inputs for node in nodes if node.inputs is not None]
+        )
+        matches = [
+            node
+            for node in nodes
+            if node.inputs is not None
+            and compute_tool_cache_key(tool_name, node.inputs.value, ignore_args)
+            == cache_key
+        ]
+        if occurrence is not None:
+            return matches[occurrence] if occurrence < len(matches) else None
+        completed = [node for node in matches if node.status is NodeStatus.COMPLETED]
+        return completed[-1] if completed else None

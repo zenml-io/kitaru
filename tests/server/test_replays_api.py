@@ -337,6 +337,50 @@ async def test_tool_lookup_not_found(client: httpx.AsyncClient) -> None:
     assert response.status_code == 404
 
 
+async def test_create_replay_rejects_ignore_args_off_baseline(
+    client: httpx.AsyncClient, baseline_session_id: uuid.UUID
+) -> None:
+    """Observe HTTP 422 for ignore_args on a non-baseline history scope."""
+    response = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": str(baseline_session_id),
+            "evaluators": [{"evaluator": "accuracy"}],
+            "tool_policy": {
+                "default": {
+                    "type": "history",
+                    "scope": "agent",
+                    "on_miss": "fail",
+                    "ignore_args": ["query"],
+                }
+            },
+        },
+    )
+    assert response.status_code == 422
+
+
+async def test_create_replay_round_trips_ignore_args(
+    client: httpx.AsyncClient, baseline_session_id: uuid.UUID
+) -> None:
+    """Return a baseline history config's ignore_args unchanged."""
+    history = {"type": "history", "scope": "baseline", "on_miss": "fail"}
+    response = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": str(baseline_session_id),
+            "evaluators": [{"evaluator": "accuracy"}],
+            "tool_policy": {
+                "default": history,
+                "tools": {"search": {**history, "ignore_args": ["query"]}},
+            },
+        },
+    )
+    assert response.status_code == 201
+    policy = response.json()["tool_policy"]
+    assert policy["tools"]["search"]["ignore_args"] == ["query"]
+    assert policy["default"]["ignore_args"] == []
+
+
 async def test_tool_lookup_invalid_cache_key_length(
     client: httpx.AsyncClient, baseline_session_id: uuid.UUID
 ) -> None:

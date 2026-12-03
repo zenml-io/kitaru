@@ -106,6 +106,8 @@ ADAPTER_VERSION = version("kitaru-pydantic-ai")
 FRAMEWORK = "pydantic_ai"
 ROOT_EXTERNAL_ID = "root"
 _JSON_ADAPTER = TypeAdapter(Any)
+# Enough to show which argument changed without flooding the error.
+_MISS_ARGS_PREVIEW_CHARS = 500
 _USER_CONTENT_TYPES = (
     str,
     TextContent,
@@ -813,7 +815,9 @@ class _KitaruCapability(AbstractCapability[Any]):
                     )
             elif isinstance(policy, HistoryConfig):
                 assert state.replay is not None
-                cache_key = compute_tool_cache_key(call.tool_name, json_args)
+                cache_key = compute_tool_cache_key(
+                    call.tool_name, json_args, policy.ignore_args
+                )
                 if cache_key is None:
                     result, mocked_policy, failed_result = await self._handle_miss(
                         policy.type, policy.on_miss, call.tool_name, args, handler
@@ -910,6 +914,12 @@ class _KitaruCapability(AbstractCapability[Any]):
         message = f"No {policy_type} result for tool '{tool_name}'"
         if on_miss is ToolPolicyOnMiss.ERROR_RESULT:
             return {"error": message}, policy_type, True
+        try:
+            called = json.dumps(_jsonable(args), sort_keys=True)
+        except (TypeError, ValueError):
+            called = None
+        if called is not None:
+            message += f" called with {called[:_MISS_ARGS_PREVIEW_CHARS]}"
         raise ToolPolicyMissError(message)
 
     def _tool_policy(self, tool_name: str) -> ToolConfig | None:

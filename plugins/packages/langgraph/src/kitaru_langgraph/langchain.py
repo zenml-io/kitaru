@@ -355,7 +355,7 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
         captured = capture_value(arguments, recorder.policy)
         if not captured.replayable:
             return None
-        cache_key = compute_tool_cache_key(name, arguments)
+        cache_key = compute_tool_cache_key(name, arguments, policy.ignore_args)
         if cache_key is None or recorder.replay is None:
             return None
         if policy.scope is HistoryScope.BASELINE:

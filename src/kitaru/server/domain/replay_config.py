@@ -89,6 +89,7 @@ class HistoryConfig(FrozenModel):
     type: Literal["history"] = "history"
     scope: HistoryScope
     on_miss: ToolPolicyOnMiss
+    ignore_args: tuple[str, ...] = ()
 
 
 class StaticConfig(FrozenModel):

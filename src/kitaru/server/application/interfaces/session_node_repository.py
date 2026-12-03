@@ -154,6 +154,23 @@ class SessionNodeRepository(Protocol):
         """
         ...
 
+    async def list_finished_tool_calls_in_session(
+        self, session_id: uuid.UUID, tool_name: str
+    ) -> list[SessionNode]:
+        """Read a session's finished calls of one tool, in position order.
+
+        Only completed and failed calls with a cache key are listed, with
+        their payloads, so a lookup can rehash their inputs.
+
+        Args:
+            session_id: Id of the session to search.
+            tool_name: Tool whose calls to list.
+
+        Returns:
+            Matching nodes in position order.
+        """
+        ...
+
     async def find_latest_by_cache_key_in_agent(
         self, agent_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:

@@ -390,6 +390,71 @@ async def test_tool_lookup_baseline_scope_persists_across_requests(
     assert rejected.json() == {"match": None, "rejected_candidate": True}
 
 
+async def test_tool_lookup_ignore_args_matches_reworded_calls_in_order(
+    client: httpx.AsyncClient,
+) -> None:
+    """Ignored arguments drop out of matching, and occurrences keep baseline order."""
+    _, _, baseline_id = await _setup_replayable_session(client)
+    await _register_evaluator(client)
+    history = {"type": "history", "scope": "baseline", "on_miss": "fail"}
+    replay = (
+        await client.post(
+            "/api/v1/replays",
+            json={
+                "baseline_session_id": baseline_id,
+                "evaluators": [{"evaluator": "accuracy"}],
+                "baseline_evaluation_mode": "none",
+                "tool_policy": {
+                    "default": {"type": "passthrough"},
+                    "tools": {"escalate": {**history, "ignore_args": ["reason"]}},
+                },
+            },
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/sessions/{baseline_id}/nodes",
+        json={
+            "nodes": [
+                {
+                    "external_id": f"n{index}",
+                    "node_type": "tool_call",
+                    "name": "escalate",
+                    "status": "completed",
+                    "tool_name": "escalate",
+                    "inputs": {"queue": "billing", "reason": reason},
+                    "outputs": {"ticket": index},
+                    "attributes": {},
+                    "metadata": {},
+                }
+                for index, reason in enumerate(["outside policy", "needs a human"])
+            ]
+        },
+    )
+
+    reworded = compute_tool_cache_key(
+        "escalate", {"queue": "billing", "reason": "anything"}, ["reason"]
+    )
+    tickets = [
+        (
+            await client.post(
+                f"/api/v1/replays/{replay['id']}/tool-lookup",
+                json={"tool_name": "escalate", "cache_key": reworded, "occurrence": n},
+            )
+        ).json()["match"]
+        for n in range(3)
+    ]
+    assert [t and t["result"] for t in tickets] == [{"ticket": 0}, {"ticket": 1}, None]
+
+    other_queue = compute_tool_cache_key(
+        "escalate", {"queue": "sales", "reason": "outside policy"}, ["reason"]
+    )
+    miss = await client.post(
+        f"/api/v1/replays/{replay['id']}/tool-lookup",
+        json={"tool_name": "escalate", "cache_key": other_queue},
+    )
+    assert miss.json()["match"] is None
+
+
 async def test_delete_replay_removes_the_replay(client: httpx.AsyncClient) -> None:
     """Deleting a standalone replay removes it, no longer reachable by id."""
     _, _, baseline_id = await _setup_replayable_session(client)

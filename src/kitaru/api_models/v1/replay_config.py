@@ -14,9 +14,9 @@
 """Replay configuration API models, shared by experiments, replays, and evaluations."""
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import (
     DiscriminatedRequestModel,
@@ -87,6 +87,26 @@ class HistoryConfig(DiscriminatedRequestModel):
     on_miss: ToolPolicyOnMiss = Field(
         description="Behavior when no recorded call matches."
     )
+    ignore_args: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description="Top-level argument names left out of history matching, "
+        "for arguments the model words freely that do not change the tool's "
+        "result. Baseline scope only.",
+    )
+
+    @model_validator(mode="after")
+    def _ignore_args_on_baseline(self) -> Self:
+        """Require the baseline scope for ignored arguments.
+
+        Raises:
+            ValueError: ignore_args is set on a non-baseline scope.
+
+        Returns:
+            The validated config.
+        """
+        if self.ignore_args and self.scope is not HistoryScope.BASELINE:
+            raise ValueError("ignore_args requires the baseline history scope")
+        return self
 
 
 class StaticConfig(DiscriminatedRequestModel):

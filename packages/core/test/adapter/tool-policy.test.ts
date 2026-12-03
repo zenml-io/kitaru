@@ -5,6 +5,7 @@ import {
   failToolCall,
 } from "../../src/adapter/index.js";
 import type { RunState } from "../../src/adapter/run-state.js";
+import { computeToolCacheKey } from "../../src/cache-key.js";
 import { ToolPolicyError, ToolPolicyMissError } from "../../src/errors.js";
 import { type replay, runState } from "./helpers.js";
 
@@ -169,6 +170,55 @@ describe("normalized replay policy decisions", () => {
       }),
     ).rejects.toBeInstanceOf(ToolPolicyMissError);
     expect(run.failure).toBeInstanceOf(ToolPolicyMissError);
+  });
+
+  it("names the called arguments in a fail miss", async () => {
+    const run = state(
+      {
+        default: { on_miss: "fail", scope: "baseline", type: "history" },
+        tools: {},
+      },
+      () => ({ match: null }),
+    );
+    await expect(
+      decideToolCall(run, {
+        callId: "call-1",
+        inputs: { amount: 100 },
+        toolName: "refund",
+      }),
+    ).rejects.toThrow(
+      `No history result for tool 'refund' called with {"amount":100}`,
+    );
+  });
+
+  it("looks up history without the ignored arguments", async () => {
+    const { client, run } = runState(
+      {
+        default: {
+          ignore_args: ["query"],
+          on_miss: "fail",
+          scope: "baseline",
+          type: "history",
+        },
+        tools: {},
+      },
+      () => ({ match: { error: null, result: "doc-7", status: "completed" } }),
+    );
+    for (const [index, query] of [
+      "rotate api key",
+      "how do i rotate",
+    ].entries()) {
+      await decideToolCall(run, {
+        callId: `call-${index}`,
+        inputs: { limit: 3, query },
+        toolName: "search",
+      });
+    }
+    expect(client.lookups.map((lookup) => lookup.cache_key)).toEqual([
+      computeToolCacheKey("search", { limit: 3 }),
+      computeToolCacheKey("search", { limit: 3 }),
+    ]);
+    expect(client.lookups.map((lookup) => lookup.occurrence)).toEqual([0, 1]);
   });
 
   it.each(["constructor", "toString", "__proto__"])(

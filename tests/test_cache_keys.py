@@ -51,3 +51,14 @@ def test_no_key_for_non_finite_inputs() -> None:
 def test_key_for_empty_inputs() -> None:
     """Derive a key for a call with recorded but empty inputs."""
     assert compute_tool_cache_key("search", {}) is not None
+
+
+def test_ignored_args_do_not_change_the_key() -> None:
+    """Share a key across calls differing only in an ignored argument."""
+    first = compute_tool_cache_key("search", {"q": "rotate key", "limit": 3}, ["q"])
+    second = compute_tool_cache_key("search", {"q": "how to rotate", "limit": 3}, ["q"])
+    other = compute_tool_cache_key("search", {"q": "rotate key", "limit": 5}, ["q"])
+
+    assert first == second
+    assert first != other
+    assert first == compute_tool_cache_key("search", {"limit": 3})

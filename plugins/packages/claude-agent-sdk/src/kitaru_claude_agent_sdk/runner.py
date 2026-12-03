@@ -698,7 +698,7 @@ async def _history_result(
     replay_abort: _ReplayAbortState,
 ) -> dict[str, Any]:
     """Resolve a history result without scheduler-dependent occurrence claims."""
-    cache_key = compute_tool_cache_key(identity, arguments)
+    cache_key = compute_tool_cache_key(identity, arguments, policy.ignore_args)
     if cache_key is None:
         return await _handle_miss(
             policy_name=policy.type,

@@ -15,15 +15,20 @@
 
 import hashlib
 import json
+from collections.abc import Collection
 from typing import Any
 
 
-def compute_tool_cache_key(tool_name: str, inputs: Any) -> str | None:
+def compute_tool_cache_key(
+    tool_name: str, inputs: Any, ignore_args: Collection[str] = ()
+) -> str | None:
     """Compute the cache key for a tool call.
 
     Args:
         tool_name: Tool name.
         inputs: Tool call inputs.
+        ignore_args: Top-level argument names left out of the key, so calls
+            that differ only in them share a key.
 
     Returns:
         SHA-256 hex digest over the tool name and canonical JSON inputs, or
@@ -32,6 +37,10 @@ def compute_tool_cache_key(tool_name: str, inputs: Any) -> str | None:
     if inputs is None:
         # We cannot compute a useful cache key in this case
         return None
+    if ignore_args and isinstance(inputs, dict):
+        inputs = {
+            name: value for name, value in inputs.items() if name not in ignore_args
+        }
     try:
         canonical = json.dumps(
             inputs, sort_keys=True, separators=(",", ":"), allow_nan=False

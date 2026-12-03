@@ -247,7 +247,7 @@ def _copy_history_tool(
         return response.match
 
     async def lookup(arguments: Any) -> ToolLookupMatch | None:
-        cache_key = compute_tool_cache_key(tool.name, arguments)
+        cache_key = compute_tool_cache_key(tool.name, arguments, policy.ignore_args)
         if cache_key is None:
             raise ToolPolicyError(
                 f"Arguments for tool '{tool.name}' cannot be replayed safely"

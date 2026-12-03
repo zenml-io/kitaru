@@ -27,6 +27,7 @@ from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
+from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.server.application.models.auth import (
     AuthContext,
     TaskPrincipal,
@@ -716,6 +717,148 @@ async def test_tool_lookup_occurrence_rejected_for_non_baseline_scope(
     with pytest.raises(ValidationError, match="does not support occurrence"):
         await services.replay_service.tool_lookup(
             replay_id, "search", "k" * 64, 0, actor=ACTOR
+        )
+
+
+def _search_node(
+    session_id: uuid.UUID, index: int, inputs: dict[str, object], outputs: object
+) -> SessionNode:
+    return build_session_node(
+        session_id,
+        f"call-{index}",
+        node_type=NodeType.TOOL_CALL,
+        name="search",
+        status=NodeStatus.COMPLETED,
+        tool_name="search",
+        cache_key=compute_tool_cache_key("search", inputs),
+        inputs=Payload.from_json(inputs),
+        outputs=Payload.from_json(outputs),
+    )
+
+
+def _search_key(inputs: dict[str, object], ignore_args: tuple[str, ...]) -> str:
+    key = compute_tool_cache_key("search", inputs, ignore_args)
+    assert key is not None
+    return key
+
+
+async def _replay_ignoring(
+    services: ReplayServices, baseline: Session, ignore_args: tuple[str, ...]
+) -> uuid.UUID:
+    config = await services.experiments.create_replay_config(
+        ReplayConfig(
+            owner_id=ACTOR.account.id,
+            tool_policy=ToolPolicy(
+                default=HistoryConfig(
+                    scope=HistoryScope.BASELINE,
+                    on_miss=ToolPolicyOnMiss.FAIL,
+                    ignore_args=ignore_args,
+                )
+            ),
+            evaluators=[],
+        )
+    )
+    replay = await create_replay(
+        services.replays,
+        ACTOR.account.id,
+        job_id=uuid.uuid4(),
+        replay_config_id=config.id,
+        baseline_session_id=baseline.id,
+    )
+    return replay.id
+
+
+async def test_tool_lookup_ignore_args_matches_a_reworded_call(
+    services: ReplayServices,
+) -> None:
+    """A call differing only in an ignored argument replays its recorded result."""
+    agent_version = await _agent_version(services)
+    baseline = await _session(services, agent_version)
+    await services.session_nodes.upsert_batch(
+        baseline.id,
+        [
+            _search_node(
+                baseline.id, 0, {"query": "rotate api key", "limit": 3}, ["doc-7"]
+            )
+        ],
+    )
+    replay_id = await _replay_ignoring(services, baseline, ("query",))
+
+    reworded = _search_key({"query": "how do i rotate my key", "limit": 3}, ("query",))
+    hit = await services.replay_service.tool_lookup(
+        replay_id, "search", reworded, None, actor=ACTOR
+    )
+    assert hit is not None
+    assert hit.result == ["doc-7"]
+
+    changed = _search_key({"query": "rotate api key", "limit": 5}, ("query",))
+    assert (
+        await services.replay_service.tool_lookup(
+            replay_id, "search", changed, None, actor=ACTOR
+        )
+        is None
+    )
+
+
+async def test_tool_lookup_ignore_args_keeps_occurrence_order(
+    services: ReplayServices,
+) -> None:
+    """Calls differing only in an ignored argument replay in baseline order."""
+    agent_version = await _agent_version(services)
+    baseline = await _session(services, agent_version)
+    await services.session_nodes.upsert_batch(
+        baseline.id,
+        [
+            _search_node(baseline.id, index, {"query": query, "limit": 3}, [query])
+            for index, query in enumerate(["first", "second"])
+        ],
+    )
+    replay_id = await _replay_ignoring(services, baseline, ("query",))
+    key = _search_key({"query": "anything", "limit": 3}, ("query",))
+
+    results = [
+        await services.replay_service.tool_lookup(
+            replay_id, "search", key, occurrence, actor=ACTOR
+        )
+        for occurrence in range(3)
+    ]
+    assert [result.result if result else None for result in results] == [
+        ["first"],
+        ["second"],
+        None,
+    ]
+
+
+async def test_tool_lookup_ignore_args_rejected_for_non_baseline_scope(
+    services: ReplayServices,
+) -> None:
+    """ignore_args is rejected when the tool's history scope is not baseline."""
+    agent_version = await _agent_version(services)
+    baseline = await _session(services, agent_version)
+    config = await services.experiments.create_replay_config(
+        ReplayConfig(
+            owner_id=ACTOR.account.id,
+            tool_policy=ToolPolicy(
+                default=HistoryConfig(
+                    scope=HistoryScope.AGENT,
+                    on_miss=ToolPolicyOnMiss.FAIL,
+                    ignore_args=("query",),
+                )
+            ),
+            evaluators=[],
+        )
+    )
+    replay = await create_replay(
+        services.replays,
+        ACTOR.account.id,
+        job_id=uuid.uuid4(),
+        replay_config_id=config.id,
+        baseline_session_id=baseline.id,
+    )
+
+    with pytest.raises(ValidationError, match="does not support ignore_args"):
+        await services.replay_service.tool_lookup(
+            replay.id, "search", "k" * 64, None, actor=ACTOR
         )
 
 
