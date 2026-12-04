@@ -119,6 +119,7 @@ packages = ["src/kitaru"]
 # The wheel ships only the gzipped sample data (written by the release workflow)
 # and the freshly built MCP docs index (force-included by hatch_build.py).
 exclude = [
+    "**/AGENTS.md",
     "src/kitaru/mcp/data/docs_index.json",
     "src/kitaru/server/application/services/sample_data.json",
 ]
@@ -275,6 +276,7 @@ include = ["scripts/generate_sdk_docs.py"]
 import-not-found = "ignore"
 
 [tool.pytest.ini_options]
+addopts = "--maxprocesses=4"
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
