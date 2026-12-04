@@ -58,4 +58,4 @@ kitaru feedback --title "session read hides a tool error" \
   --proposed-fix "Keep error nodes in full mode."
 ```
 
-It sends nothing. It masks recognizable credentials and prints a link to a new GitHub issue with the title and description filled in, ending with your Kitaru, Python, and OS versions. Open the link, remove anything you do not want to share, and submit it. When a command crashes or the server answers with HTTP 500, the error's hint suggests this command; mistakes such as a wrong flag or a missing record do not.
+It sends nothing. It masks recognizable credentials and prints a link to a new GitHub issue on `zenml-io/kitaru` (or `zenml-io/kitaru-skills` with `--target skills`) with the title and description filled in, ending with your Kitaru, Python, and OS versions. Open the link, remove anything you do not want to share, and submit it. When a command crashes or the server answers with HTTP 500, the error's hint suggests this command; mistakes such as a wrong flag or a missing record do not.
