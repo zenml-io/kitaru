@@ -22,7 +22,6 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AccountOrigin, AnalyticsEvent
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.server.api.config import APISettings
@@ -260,7 +259,6 @@ class ControlPlaneAuthenticator:
         client: ControlPlaneClient,
         account_repository: AccountRepository,
         server_settings_repository: ServerSettingsRepository,
-        analytics_client: AnalyticsClient,
         server_id: uuid.UUID,
         stored_server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
@@ -272,7 +270,6 @@ class ControlPlaneAuthenticator:
             account_repository: Account repository holding mirrored accounts.
             server_settings_repository: Repository storing the workspace this
                 server serves.
-            analytics_client: Analytics client for this process.
             server_id: Server instance this API represents.
             stored_server_id: Persisted server id, which analytics report.
             analytics: Analytics tracker, None skips tracking.
@@ -280,7 +277,6 @@ class ControlPlaneAuthenticator:
         self._client = client
         self._account_repository = account_repository
         self._server_settings_repository = server_settings_repository
-        self._analytics_client = analytics_client
         self._server_id = server_id
         self._stored_server_id = stored_server_id
         self._analytics = analytics
@@ -307,11 +303,11 @@ class ControlPlaneAuthenticator:
                     identity
                 )
         account = await self._mirror_account(user)
-        if identity is not None:
-            # Set last, so a request that fails leaves the process context
-            # alone. The events this request buffers take the context when it
-            # commits, so the first events of a new account name the workspace.
-            self._analytics_client.set_context(
+        if identity is not None and self._analytics is not None:
+            # Buffered like the events, so the process names the workspace only
+            # once the auth session commits, and the first events of a new
+            # account already carry it.
+            self._analytics.set_context(
                 build_analytics_context(
                     server_id=self._stored_server_id,
                     auth_scheme=AuthScheme.CONTROL_PLANE,

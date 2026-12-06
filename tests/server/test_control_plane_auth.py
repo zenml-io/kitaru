@@ -22,7 +22,6 @@ import httpx
 import pytest
 
 from conftest import control_plane_settings
-from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.server.adapters.auth.control_plane import (
     SERVER_ID_HEADER,
@@ -57,6 +56,9 @@ class _RecordingAnalytics(ServerAnalytics):
         self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
         self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
         self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    def set_context(self, context: dict[str, Any]) -> None:
+        """Ignore the context instead of buffering it."""
 
     def track(
         self,
@@ -148,7 +150,6 @@ def build_authenticator(
         account_repository=account_repository,
         server_settings_repository=server_settings_repository
         or FakeServerSettingsRepository(),
-        analytics_client=AnalyticsClient(enabled=False),
         server_id=SERVER_ID,
         stored_server_id=STORED_SERVER_ID,
         analytics=analytics,
@@ -230,6 +231,45 @@ async def test_authenticate_skips_the_write_when_nothing_changed() -> None:
     await authenticator.authenticate("credential")
 
     assert account_repository.updates == 0
+
+
+class CountingServerSettingsRepository(FakeServerSettingsRepository):
+    """Server settings repository counting the workspace writes it received."""
+
+    def __init__(self) -> None:
+        """Initialize the repository with no recorded writes."""
+        super().__init__()
+        self.workspace_writes = 0
+
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+        """Record the write and store the workspace.
+
+        Args:
+            identity: Workspace identity to store.
+        """
+        self.workspace_writes += 1
+        await super().update_workspace_identity(identity)
+
+
+async def test_authenticate_stores_the_workspace_only_when_it_changes(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Write a reported workspace once, and again only after a rename."""
+    server_settings = CountingServerSettingsRepository()
+    reported = WORKSPACE.model_dump(mode="json")
+    user = control_plane_user().model_copy(update={"workspace": reported})
+    authenticator, client = build_authenticator(
+        account_repository, user, server_settings_repository=server_settings
+    )
+
+    await authenticator.authenticate("credential")
+    await authenticator.authenticate("credential")
+    assert server_settings.workspace_writes == 1
+
+    renamed = {**reported, "workspace_name": "renamed"}
+    client.user = user.model_copy(update={"workspace": renamed})
+    await authenticator.authenticate("credential")
+    assert server_settings.workspace_writes == 2
 
 
 async def test_authenticate_reactivates_deactivated_account(

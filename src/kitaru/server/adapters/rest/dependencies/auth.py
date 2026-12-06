@@ -48,7 +48,6 @@ from kitaru.server.adapters.rest.dependencies.request import (
     get_app_settings,
     get_auth_session,
     get_engine,
-    get_server_analytics,
     get_server_id_state,
     get_session,
 )
@@ -130,7 +129,6 @@ def get_auth_service(
     request: Request,
     auth_session: Annotated[AsyncSession, Depends(get_auth_session)],
     engine: Annotated[AsyncEngine, Depends(get_engine)],
-    analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
     analytics_client: Annotated[AnalyticsClient, Depends(get_analytics_client)],
     stored_server_id: Annotated[uuid.UUID | None, Depends(get_server_id_state)],
 ) -> AuthService:
@@ -144,7 +142,6 @@ def get_auth_service(
         request: Incoming request.
         auth_session: Database session the auth path writes through.
         engine: Application database engine.
-        analytics: Analytics tracker for the current request.
         analytics_client: Analytics client for this process.
         stored_server_id: Persisted server id, None before startup resolved it.
 
@@ -165,10 +162,9 @@ def get_auth_service(
             client=client,
             account_repository=account_repository,
             server_settings_repository=SQLServerSettingsRepository(auth_session),
-            analytics_client=analytics_client,
             server_id=settings.SERVER_ID,
             stored_server_id=stored_server_id,
-            analytics=analytics,
+            analytics=ServerAnalytics(client=analytics_client, session=auth_session),
         )
     return AuthService(
         settings=settings,

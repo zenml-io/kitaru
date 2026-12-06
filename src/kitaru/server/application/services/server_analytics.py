@@ -116,10 +116,11 @@ _BufferedMessage = _BufferedTrack | _BufferedIdentify | _BufferedAlias
 
 @dataclass
 class _AnalyticsBuffer:
-    """Messages queued on a session until it commits."""
+    """Messages and a context queued on a session until it commits."""
 
     client: AnalyticsClient
     messages: list[_BufferedMessage] = field(default_factory=list)
+    context: dict[str, Any] | None = None
 
 
 class ServerAnalytics:
@@ -192,6 +193,16 @@ class ServerAnalytics:
             _BufferedAlias(user_id=user_id, previous_id=previous_id)
         )
 
+    def set_context(self, context: dict[str, Any]) -> None:
+        """Buffer a client context to set once the session commits.
+
+        Args:
+            context: Values merged into every message after the commit.
+        """
+        if not self._client.enabled:
+            return
+        self._get_buffer().context = context
+
     def _get_buffer(self) -> _AnalyticsBuffer:
         """Get the session's buffer, creating it on first use.
 
@@ -206,7 +217,7 @@ class ServerAnalytics:
 
 
 def flush_analytics_buffer(session: Session) -> None:
-    """Deliver every message buffered on a committed session.
+    """Set the buffered context, then deliver every buffered message.
 
     Args:
         session: Sync session underlying a committed AsyncSession.
@@ -214,6 +225,8 @@ def flush_analytics_buffer(session: Session) -> None:
     buffer: _AnalyticsBuffer | None = session.info.pop(_BUFFER_KEY, None)
     if buffer is None:
         return
+    if buffer.context is not None:
+        buffer.client.set_context(buffer.context)
     for message in buffer.messages:
         if isinstance(message, _BufferedTrack):
             buffer.client.track(message.user_id, message.event, message.properties)
@@ -224,7 +237,7 @@ def flush_analytics_buffer(session: Session) -> None:
 
 
 def discard_analytics_buffer(session: Session) -> None:
-    """Discard every message buffered on a rolled back session.
+    """Discard the context and every message buffered on a rolled back session.
 
     Args:
         session: Sync session underlying a rolled back AsyncSession.

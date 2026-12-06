@@ -29,7 +29,6 @@ from conftest import (
     local_settings,
     stub_auth_session,
 )
-from kitaru.analytics.client import AnalyticsClient
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.auth import CredentialStoreTokenSource
 from kitaru.client.control_plane import ControlPlaneLoginError
@@ -161,7 +160,6 @@ async def api_client(
             client=authorizer,
             account_repository=account_repository,
             server_settings_repository=FakeServerSettingsRepository(),
-            analytics_client=AnalyticsClient(enabled=False),
             server_id=settings.SERVER_ID or uuid.uuid4(),
             stored_server_id=uuid.uuid4(),
         ),
