@@ -273,10 +273,14 @@ def test_cli_analyzer_register_uses_shared_runner_and_output_contract(
     }
 
 
-def test_cli_analyzer_agent_id_option_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path
+@pytest.mark.parametrize("option", ["--agent", "--agent-id"])
+def test_cli_analyzer_agent_option_is_rejected(
+    option: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path,
 ) -> None:
-    """Analyzer registration offers no --agent-id, unlike evaluator registration."""
+    """Analyzer registration offers no --agent or --agent-id, unlike evaluators."""
     client = StubClient()
     script = tmp_path / "analyzer.py"
     script.write_text("def analyze(sessions, **params):\n    return []\n")
@@ -297,7 +301,7 @@ def test_cli_analyzer_agent_id_option_is_rejected(
                 str(script),
                 "--entrypoint",
                 "analyze",
-                "--agent-id",
+                option,
                 str(uuid.uuid4()),
             ]
         )

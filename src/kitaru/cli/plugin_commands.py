@@ -13,7 +13,6 @@
 #  permissions and limitations under the License.
 """Importer, evaluator, and analyzer plugin commands."""
 
-import uuid
 from pathlib import Path
 
 from kitaru.cli import plugins, scaffold
@@ -138,7 +137,7 @@ async def importer_register(
         description=description,
         provider=provider,
         metadata=metadata,
-        agent_id=None,
+        agent=None,
         display_version=display_version,
         connection_schema=connection_schema,
     )
@@ -383,7 +382,7 @@ async def evaluator_register(
     metadata: str | None = None,
     provider: str | None = None,
     connection_schema: Path | None = None,
-    agent_id: uuid.UUID | None = None,
+    agent: str | None = None,
     display_version: str | None = None,
 ) -> CommandResult:
     """Create an evaluator parent, source, and initial version."""
@@ -396,7 +395,7 @@ async def evaluator_register(
         description=description,
         provider=provider,
         metadata=metadata,
-        agent_id=agent_id,
+        agent=agent,
         display_version=display_version,
         connection_schema=connection_schema,
     )
@@ -601,7 +600,7 @@ async def analyzer_register(
         description=description,
         provider=provider,
         metadata=metadata,
-        agent_id=None,
+        agent=None,
         display_version=display_version,
         connection_schema=connection_schema,
     )
