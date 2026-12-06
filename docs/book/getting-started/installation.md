@@ -11,6 +11,10 @@ Open a terminal **in your agent's repository** and run:
 curl -fsSL https://kitaru.ai/install | bash
 ```
 
+{% hint style="info" %}
+**Using a managed workspace (`kitaru login`)?** Your coding agent can connect to the hosted MCP server at `https://mcp.zenml.io/mcp` instead of a local one, with a browser sign-in and no API key. Skip registering the local server with `curl -fsSL https://kitaru.ai/install | bash -s -- --no-mcp` (or `uv run kitaru setup --no-mcp` later), then follow [Set up your coding agent](../agent-native/setup.md).
+{% endhint %}
+
 That one command:
 
 1. Adds `kitaru[cli,mcp,worker]` to the project's environment with `uv add`. The worker that replays your agent has to live next to your agent's dependencies, so this is the environment that matters. uv is installed first if you do not have it; no system Python and no `sudo` are needed.
@@ -53,10 +57,6 @@ uv run kitaru login --local                           # local server in Docker o
 ```
 
 `kitaru setup` is what the installer runs for steps 2 and 3; [Set up your coding agent](../agent-native/setup.md) describes what it writes and how to do it by hand.
-
-{% hint style="info" %}
-**Managed workspace on ZenML Cloud?** Connect your coding agent to the hosted MCP server at `https://mcp.zenml.io/mcp` instead of the local one, and pass `--no-mcp` to skip registering the local server. You sign in in the browser. See [Set up your coding agent](../agent-native/setup.md).
-{% endhint %}
 
 **Already inside Claude Code, Codex, or Cursor?** Open your agent's repository there, paste this, and it runs the same installer for you:
 
