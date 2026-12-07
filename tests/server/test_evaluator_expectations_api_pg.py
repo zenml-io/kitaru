@@ -21,13 +21,15 @@ import httpx
 import pytest
 
 from conftest import db_settings, lifespan_client
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 VERSION_BODY = {
+    "spec": OPEN_EVALUATOR_SPEC_JSON,
     "source": {
         "type": "package",
         "requirement": "kitaru-scorer==1.0.0",
         "entrypoint": "pkg:score",
-    }
+    },
 }
 
 

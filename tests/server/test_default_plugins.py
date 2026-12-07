@@ -16,6 +16,14 @@
 import pytest
 from pydantic import BaseModel, SecretStr
 
+from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluator_spec import (
+    EvaluatorResultSpec,
+    EvaluatorSpec,
+    EvaluatorSpecOrigin,
+    ResultMethod,
+    ResultVerdict,
+)
 from kitaru.server.api import bootstrap
 from kitaru.server.api.bootstrap import (
     DEFAULT_PLUGIN_DEFINITIONS,
@@ -289,3 +297,77 @@ def test_mlflow_optional_secrets_are_write_only_on_the_property() -> None:
         assert schema["properties"][name]["writeOnly"] is True
         assert schema["properties"][name]["format"] == "password"
     assert "writeOnly" not in schema["properties"]["MLFLOW_TRACKING_USERNAME"]
+
+
+_EVALUATOR_SPEC = EvaluatorSpec(
+    results=[
+        EvaluatorResultSpec(
+            name="value",
+            types=[EvaluationDataType.FLOAT],
+            verdict=ResultVerdict.NEVER,
+            method=ResultMethod.CODE,
+            description="Recorded value.",
+        )
+    ]
+)
+
+
+async def test_register_declares_default_evaluator_specs(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Create default evaluator versions with their declared spec."""
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFINITIONS)
+    monkeypatch.setattr(
+        bootstrap,
+        "DEFAULT_EVALUATOR_SPECS",
+        {f"{RESERVED_NAMESPACE}/evaluator": _EVALUATOR_SPEC},
+    )
+
+    await register_default_plugins(repository)
+
+    evaluator = await repository.get_by_name(
+        PluginKind.EVALUATOR, f"{RESERVED_NAMESPACE}/evaluator"
+    )
+    version = await repository.get_version(evaluator.id, 1)
+    assert version.spec == _EVALUATOR_SPEC
+    assert version.spec_origin is EvaluatorSpecOrigin.DECLARED
+    importer = await repository.get_by_name(
+        PluginKind.IMPORTER, f"{RESERVED_NAMESPACE}/importer"
+    )
+    assert (await repository.get_version(importer.id, 1)).spec is None
+
+
+async def test_register_replaces_an_inferred_spec_in_place(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Declare the spec on the current version instead of creating a new one."""
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFINITIONS)
+    monkeypatch.setattr(bootstrap, "DEFAULT_EVALUATOR_SPECS", {})
+    await register_default_plugins(repository)
+    evaluator = await repository.get_by_name(
+        PluginKind.EVALUATOR, f"{RESERVED_NAMESPACE}/evaluator"
+    )
+    version = await repository.get_version(evaluator.id, 1)
+    inferred = EvaluatorSpec(results=[])
+    await repository.update_version(
+        version.model_copy(
+            update={"spec": inferred, "spec_origin": EvaluatorSpecOrigin.INFERRED}
+        )
+    )
+    monkeypatch.setattr(
+        bootstrap,
+        "DEFAULT_EVALUATOR_SPECS",
+        {f"{RESERVED_NAMESPACE}/evaluator": _EVALUATOR_SPEC},
+    )
+
+    await register_default_plugins(repository)
+
+    evaluator = await repository.get_by_name(
+        PluginKind.EVALUATOR, f"{RESERVED_NAMESPACE}/evaluator"
+    )
+    assert evaluator.latest_version == 1
+    version = await repository.get_version(evaluator.id, 1)
+    assert version.spec == _EVALUATOR_SPEC
+    assert version.spec_origin is EvaluatorSpecOrigin.DECLARED

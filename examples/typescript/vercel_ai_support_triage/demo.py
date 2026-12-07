@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from examples.typescript.vercel_ai_support_triage.scorers import SPEC
+
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import (
     AgentCapabilities,
@@ -273,6 +275,7 @@ async def run_demo(
                     blob_id=scorer_blob.id, entrypoint="evaluate"
                 ),
                 display_version="v1",
+                spec=SPEC,
             ),
         )
         initial_job = await client.session_runs.create(

@@ -10,6 +10,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.api_models.v1.plugin import (
     PluginSource,
     ScriptPluginSource,
@@ -78,11 +79,28 @@ class EvaluatorVersionCreate(MCPModel):
     operation: Literal["create_version"]
     evaluator_id: uuid.UUID
     source: PluginSource
+    # A JSON object keeps the full spec schema out of the tool's discovery
+    # payload; the validator below still checks it against EvaluatorSpec.
+    spec: dict[str, JsonValue] = Field(
+        description=(
+            'Results the version returns, as {"results": [...]}. Each result has '
+            "name (or name_pattern such as {question}), types (bool, float, str, "
+            "categorical), verdict (always, never, sometimes), method (code or "
+            "model), description, and optionally labels, min_score, max_score, "
+            "provider, model, required."
+        )
+    )
     display_version: str | None = None
     idempotency_key: str | None = Field(
         default=None,
         description=IDEMPOTENCY_KEY_DESCRIPTION,
     )
+
+    @field_validator("spec")
+    @classmethod
+    def _validate_spec(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        EvaluatorSpec.model_validate(value)
+        return value
 
     @field_validator("source")
     @classmethod

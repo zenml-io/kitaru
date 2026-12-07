@@ -63,6 +63,8 @@ export type {
   EvaluationResponse,
   EvaluatorCreateRequest,
   EvaluatorResponse,
+  EvaluatorResultSpec,
+  EvaluatorSpec,
   EvaluatorUpdateRequest,
   EvaluatorVersionCreateRequest,
   EvaluatorVersionResponse,

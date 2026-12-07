@@ -1,0 +1,14 @@
+{
+  "spec_version": 1,
+  "results": [
+    {
+      "name_pattern": "{question}",
+      "types": ["float", "categorical", "str"],
+      "min_score": 0.0,
+      "verdict": "sometimes",
+      "method": "model",
+      "provider": "typesafe",
+      "description": "Answer to one question from params.questions, named after the question. A yes/no question scores 0 to 1, a choice question carries the chosen option with its confidence, a score question scores from 0 to the number of criteria minus 1, and a question jev could not answer carries the label unavailable. passed is set when the question defines pass_when and jev is sure."
+    }
+  ]
+}

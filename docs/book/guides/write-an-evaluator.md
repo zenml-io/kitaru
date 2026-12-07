@@ -183,6 +183,52 @@ def evaluate(session: SessionView, **params) -> EvaluationResult:
 
 The judge runs on your [worker](../concepts/workers.md), so its API key is worker environment configuration, the same place your agent's keys live. `params` (here `judge_model`) are set per replay or experiment via `EvaluatorConfig(evaluator="tone-judge", params={...})`, so one evaluator serves cheap-per-PR and thorough-nightly configurations.
 
+## Declare the results
+
+Every evaluator version declares the results it returns, its spec. The spec tells readers, the dashboard, and your own systems what each result means before the evaluator has ever run, and the server holds every run to it. Add a top-level `SPEC` literal to the script, next to `evaluate`:
+
+```python
+SPEC = {
+    "results": [
+        {
+            "name": "single_refund",
+            "types": ["bool"],
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "Exactly one refund_payment call was made.",
+        },
+        {
+            "name": "amount_quoted",
+            "types": ["bool"],
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "The reply quotes a dollar amount.",
+        },
+    ]
+}
+```
+
+Each result declares:
+
+| Field | Meaning |
+| --- | --- |
+| `name` or `name_pattern` | The exact result name, or a pattern such as `numeric_rule.{rule}` for names that come from params. |
+| `types` | The data types the result can carry: `bool`, `float`, `str`, or `categorical` (a label with a score). |
+| `labels` | For `str` and `categorical` results, the labels the result can take. Leave it out to allow any label. |
+| `min_score`, `max_score` | For `float` results, the fixed range of the score. Leave out a bound that depends on the session. |
+| `verdict` | Whether the result sets `passed`: `always`, `never`, or `sometimes`. |
+| `method` | `code` for a deterministic check or `model` for a model call. Name the `provider` and `model` of a model result when they are fixed. |
+| `required` | Whether every run returns the result. |
+| `description` | What the result means, in one sentence. |
+
+Kitaru derives the evaluator's method from its results: `deterministic` when every result is code, `model_judge` when every result is a model call, and `hybrid` for a mix. An optional `params_schema` holds the JSON Schema of the params the evaluator accepts.
+
+When a run returns a result the spec does not declare, with a type or label it does not allow, a score outside its range, the wrong verdict, or without a required result, the server rejects the results and the evaluation task fails with a message naming each violation. To change what an evaluator returns, register a new version with a new spec; earlier versions keep theirs.
+
+Evaluator versions registered before specs existed received a spec inferred from the results they had stored. Those specs are marked `inferred` and are not enforced: a run that falls outside one is logged as a warning.
+
 ## Check it loads, then register
 
 ```bash
@@ -190,6 +236,8 @@ kitaru evaluator test refund_quality_evaluator.py --entrypoint evaluate
 kitaru evaluator register refund-quality \
   --script refund_quality_evaluator.py --entrypoint evaluate
 ```
+
+Registration reads the script's `SPEC` literal without running the script. Pass `--spec spec.json` (JSON or YAML) instead to keep the spec in its own file, which a `--package` evaluator always needs.
 
 `kitaru evaluator test` imports the script in a child process and checks that the entrypoint matches the callable signature (`loaded: true`, `invoked: false`). It does **not** call `evaluate` or build a `SessionView`, so bugs in your node parsing or payload assumptions only appear when a worker runs the evaluator against a real session.
 
@@ -205,7 +253,7 @@ kitaru evaluation list --size 20
 
 An evaluator that calls a provider, like the OpenAI judge above, can declare its provider and a [connection schema](provider-connections.md) on register with `--provider` and `--connection-schema`.
 
-Evaluators are versioned: re-registering with `kitaru evaluator version register refund-quality --script ...` creates version 2, and every evaluation row records exactly which version wrote it. Tightening a criterion never rewrites history: old rows keep their provenance, and you can evaluate any population again with the new version.
+Evaluators are versioned: re-registering with `kitaru evaluator version register refund-quality --script ...` creates version 2 with the spec the script now declares, and every evaluation row records exactly which version wrote it. Tightening a criterion never rewrites history: old rows keep their provenance, and you can evaluate any population again with the new version.
 
 When `--description` is omitted on `kitaru evaluator register --script ...`, Kitaru reads a top-level `DESCRIPTION` string literal or the script's module docstring as the initial description. To edit or clear the description, metadata, logo URL, or connection schema later, run `kitaru evaluator update refund-quality --description "..."` (or pass `--description` explicitly on `kitaru evaluator version register`).
 

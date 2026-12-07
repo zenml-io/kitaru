@@ -192,6 +192,25 @@ async def check(live_judge: bool) -> None:
                             blob_id=blob.id, entrypoint="evaluate"
                         ),
                         display_version="fixture-1",
+                        spec={
+                            "results": [
+                                {
+                                    "name": "complete_context",
+                                    "types": ["float"],
+                                    "verdict": "never",
+                                    "method": "code",
+                                    "description": "Full history reached the scorer.",
+                                },
+                                {
+                                    "name": "history_judge",
+                                    "types": ["float"],
+                                    "verdict": "never",
+                                    "method": "model",
+                                    "provider": "openai",
+                                    "description": "Judge verdict on the history.",
+                                },
+                            ]
+                        },
                     ),
                 )
                 params = {"judge_model": "gpt-5-nano", "live_judge": live_judge}

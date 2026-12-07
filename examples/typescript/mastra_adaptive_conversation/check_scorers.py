@@ -113,6 +113,32 @@ def _check_transcript(session: SessionDetailResponse, system: str) -> int:
     return len(messages) // 2
 
 
+# Results the conversation evaluator returns: one float score per Mastra scorer.
+SPEC = {
+    "results": [
+        {
+            "name": "conversation_evidence",
+            "types": ["float"],
+            "min_score": 0.0,
+            "max_score": 1.0,
+            "verdict": "never",
+            "method": "code",
+            "description": "1 when the final answer follows the parcel evidence chain.",
+        },
+        {
+            "name": "conversation_judge",
+            "types": ["float"],
+            "min_score": 0.0,
+            "max_score": 1.0,
+            "verdict": "never",
+            "method": "model",
+            "provider": "openai",
+            "description": "1 when the judge model accepts every recorded turn.",
+        },
+    ]
+}
+
+
 async def check(api_url: str, state_dir: Path, node: str) -> None:
     """Verify shared scoring, provenance, and atomic evaluator failure."""
     wrapper, digests = _create_wrapper(node)
@@ -157,6 +183,7 @@ async def check(api_url: str, state_dir: Path, node: str) -> None:
             EvaluatorVersionCreateRequest(
                 source=ScriptPluginSource(blob_id=blob.id, entrypoint="evaluate"),
                 display_version="transcript-v1",
+                spec=SPEC,
             ),
         )
         variant_prompt = TARGET_PROMPT + " Be concise and courteous."
@@ -236,6 +263,7 @@ async def check(api_url: str, state_dir: Path, node: str) -> None:
                     blob_id=failing_blob.id, entrypoint="evaluate"
                 ),
                 display_version="deliberate-judge-failure",
+                spec=SPEC,
             ),
         )
         failed = await client.evaluations.create(

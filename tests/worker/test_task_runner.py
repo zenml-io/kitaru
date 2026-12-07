@@ -31,6 +31,7 @@ from fakes import (
 )
 
 from kitaru.api_models.v1.base import Page
+from kitaru.api_models.v1.evaluator_spec import EVALUATOR_SPEC_VIOLATION_CODE
 from kitaru.api_models.v1.hook import CopyWorkdirHook, TeardownCommandHook
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.task import PackagePluginSpec, TaskKind, TaskStatus
@@ -673,6 +674,35 @@ async def test_completion_conflict_non_agent_missing_result(
     assert request.error == (
         "Evaluator process exited successfully without writing a result."
     )
+
+
+async def test_completion_conflict_spec_violation_fails_with_the_server_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result rejected for breaking the evaluator spec keeps the server's reason."""
+    _patch_run_task_process(monkeypatch, _fake_run_task_process(0))
+    client = FakeKitaruAPIClient()
+    task = make_task(kind=TaskKind.EVALUATOR, attempt=1)
+    plugin = PackagePluginSpec(entrypoint="pkg.mod:evaluate", requirement="pkg==1.0")
+    spec = make_evaluator_spec(task.id, plugin=plugin)
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    message = "Evaluator results do not match the spec: Result 'x' is not declared"
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(
+        APIError(409, message, code=EVALUATOR_SPEC_VIOLATION_CODE)
+    )
+    client.tasks.get_responses.append(running_task)
+    client.tasks.update_responses.append(
+        running_task.model_copy(update={"status": TaskStatus.FAILED})
+    )
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(
+        make_claimed(task, spec), asyncio.Event()
+    )
+
+    _, request = client.tasks.update_calls[-1]
+    assert request.status is TaskStatus.FAILED
+    assert request.error == message
 
 
 async def test_completion_conflict_transport_failure_on_the_refetch_abandons(
