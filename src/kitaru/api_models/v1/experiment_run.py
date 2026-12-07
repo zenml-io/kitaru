@@ -18,11 +18,12 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import (
     FiniteFloat,
     OwnedResponseModel,
+    PlainStr,
     RequestModel,
     ResponseModel,
 )
@@ -193,6 +194,78 @@ class EvaluationStats(ResponseModel):
     )
 
 
+def validate_evaluation_aggregate_group_by(value: str) -> str:
+    """Validate an evaluation aggregate ``group_by`` selector.
+
+    Accepts ``"tag"`` or ``"metadata.<key>"`` where ``<key>`` contains no
+    empty dot-separated path segments.
+
+    Args:
+        value: Raw ``group_by`` selector.
+
+    Raises:
+        ValueError: The selector is not ``"tag"`` or ``"metadata.<key>"``.
+
+    Returns:
+        The validated selector.
+    """
+    if value == "tag":
+        return value
+    if value.startswith("metadata."):
+        key = value.removeprefix("metadata.")
+        if (
+            key
+            and key.strip() == key
+            and all(segment.strip() for segment in key.split("."))
+        ):
+            return value
+    raise ValueError("group_by must be 'tag' or 'metadata.<key>'")
+
+
+class EvaluationAggregateParams(RequestModel):
+    """Evaluation aggregate query params."""
+
+    group_by: PlainStr | None = Field(
+        default=None,
+        description="Group baseline and result statistics by baseline session "
+        "'tag' or 'metadata.<key>'.",
+    )
+
+    @field_validator("group_by")
+    @classmethod
+    def _validate_group_by(cls, value: str | None) -> str | None:
+        """Validate the optional group_by selector.
+
+        Args:
+            value: Raw group_by query value.
+
+        Raises:
+            ValueError: The selector is not supported.
+
+        Returns:
+            Validated selector, or None when omitted.
+        """
+        if value is None:
+            return None
+        return validate_evaluation_aggregate_group_by(value)
+
+
+class EvaluationAggregateGroup(ResponseModel):
+    """Baseline and result statistics for one baseline session group."""
+
+    key: str | None = Field(
+        default=None,
+        description="Group value from baseline session metadata or tags, or "
+        "null when the baseline session lacks that attribute.",
+    )
+    baseline: EvaluationStats = Field(
+        description="Stats over the baseline sessions in this group."
+    )
+    result: EvaluationStats = Field(
+        description="Stats over the result sessions in this group."
+    )
+
+
 class EvaluationAggregateResponse(ResponseModel):
     """Evaluation aggregate response."""
 
@@ -211,4 +284,9 @@ class EvaluationAggregateResponse(ResponseModel):
     result: EvaluationStats = Field(description="Stats over the result sessions.")
     replays: list[ReplayEvaluationValues] = Field(
         description="Evaluation values of the 50 most recent replays, oldest first."
+    )
+    groups: list[EvaluationAggregateGroup] | None = Field(
+        default=None,
+        description="Per-group baseline and result statistics when group_by is "
+        "set, sorted lexicographically by key with null last.",
     )

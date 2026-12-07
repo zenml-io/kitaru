@@ -23,6 +23,7 @@ from conftest import asgi_api_client
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.experiment import ExperimentCreateRequest
 from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateGroup,
     EvaluationAggregateResponse,
     EvaluationStats,
     EvaluationValue,
@@ -111,6 +112,7 @@ async def api_client(services: ReplayServices) -> AsyncGenerator[KitaruAPIClient
             repository=services.experiment_runs,
             replay_repository=services.replays,
             evaluation_repository=services.evaluations,
+            session_repository=services.sessions,
         )
     )
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
@@ -346,6 +348,70 @@ async def test_get_evaluation_aggregates_not_found(
     """Surface a missing run's HTTP 404 as a typed SDK error."""
     with pytest.raises(NotFoundError):
         await api_client.experiment_runs.get_evaluation_aggregates(uuid.uuid4())
+
+
+async def test_get_evaluation_aggregates_group_by(
+    api_client: KitaruAPIClient,
+    services: ReplayServices,
+    experiment_id: uuid.UUID,
+    run_request: ExperimentRunCreateRequest,
+) -> None:
+    """Fetch per-stratum evaluation aggregates through the SDK."""
+    run = await api_client.experiments.start_run(experiment_id, run_request)
+    replays = await services.replays.list_by_experiment_run(run.id)
+    replay = replays[0]
+    baseline_session = await services.sessions.get(
+        replay.baseline_session_id, include_payloads=False
+    )
+    baseline_session.metadata = {"stratum": "random"}
+    await services.sessions.update(baseline_session)
+    result_session = await create_session(
+        services.sessions,
+        ACCOUNT.id,
+        agent_id=baseline_session.agent_id,
+        origin=SessionOrigin.REPLAY,
+        status=SessionStatus.COMPLETED,
+    )
+    replay.link_result_session(result_session.id)
+    await services.replays.update(replay)
+
+    await services.evaluations.create_task_evaluations(
+        [
+            Evaluation(
+                owner_id=ACCOUNT.id,
+                session_id=session_id,
+                name="quality",
+                data_type=EvaluationDataType.BOOL,
+                score=passed,
+                passed=passed,
+            )
+            for session_id, passed in (
+                (replay.baseline_session_id, True),
+                (result_session.id, False),
+            )
+        ],
+        replay_id=replay.id,
+    )
+
+    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(
+        run.id, group_by="metadata.stratum"
+    )
+    assert len(aggregates) == 1
+    assert aggregates[0].groups == [
+        EvaluationAggregateGroup(
+            key="random",
+            baseline=EvaluationStats(
+                count=1, mean=1.0, min=1.0, max=1.0, pass_rate=1.0
+            ),
+            result=EvaluationStats(count=1, mean=0.0, min=0.0, max=0.0, pass_rate=0.0),
+        )
+    ]
+
+    with pytest.raises(APIError) as exc_info:
+        await api_client.experiment_runs.get_evaluation_aggregates(
+            run.id, group_by="invalid"
+        )
+    assert exc_info.value.status_code == 422
 
 
 async def test_list_and_iter(

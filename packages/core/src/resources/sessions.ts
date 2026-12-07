@@ -137,9 +137,21 @@ export class SessionsResource {
   }
 
   iter(
+    params?: SessionListParams & { includePayloads?: false },
+    options?: ResourceRequestOptions,
+  ): AsyncIterable<SessionResponse>;
+  iter(
+    params: SessionListParams & { includePayloads: true },
+    options?: ResourceRequestOptions,
+  ): AsyncIterable<SessionDetailResponse>;
+  iter(
+    params?: SessionListParams,
+    options?: ResourceRequestOptions,
+  ): AsyncIterable<SessionResponse | SessionDetailResponse>;
+  iter(
     params: SessionListParams = {},
     options: ResourceRequestOptions = {},
-  ): AsyncIterable<SessionResponse> {
+  ): AsyncIterable<SessionResponse | SessionDetailResponse> {
     return iteratePages(params, (pageParams) => this.list(pageParams, options));
   }
 

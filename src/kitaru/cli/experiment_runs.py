@@ -30,6 +30,7 @@ from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.cli.links import resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.receipts import get_wait_settings
+from kitaru.cli.redaction import redact_data
 from kitaru.cli.registration import (
     build_list_params,
     get_agent_version,
@@ -49,6 +50,14 @@ GET_PARAMETERS = (
         "option",
         False,
         "Include pinned baseline and result evaluation aggregates.",
+    ),
+    ParameterSpec(
+        "--group-by",
+        "string",
+        "option",
+        False,
+        "Group evaluation aggregates by baseline session 'tag' or "
+        "'metadata.<key>' (requires --aggregate).",
     ),
 )
 
@@ -322,17 +331,48 @@ async def list_runs(
     return page_result(await client.experiment_runs.list(params), size=size)
 
 
+def _redact_metadata_group_keys(
+    aggregates: list[dict[str, Any]], group_by: str | None
+) -> None:
+    """Apply key-aware credential redaction to metadata group labels."""
+    if not group_by or not group_by.startswith("metadata."):
+        return
+    path = group_by.removeprefix("metadata.")
+    segments = [path, *path.split(".")]
+    for aggregate in aggregates:
+        for group in aggregate.get("groups") or ():
+            key_value = group.get("key")
+            if key_value is None:
+                continue
+            redacted = key_value
+            for segment in segments:
+                redacted = redact_data({segment: redacted})[segment]
+            group["key"] = redacted
+
+
 async def get_run(
-    client: Any, run_id: uuid.UUID, *, aggregate: bool = False
+    client: Any,
+    run_id: uuid.UUID,
+    *,
+    aggregate: bool = False,
+    group_by: str | None = None,
 ) -> CommandResult:
     """Get one experiment run without mapping its terminal status to an error."""
+    if group_by is not None and not aggregate:
+        raise CLIError(
+            "invalid_arguments",
+            "--group-by requires --aggregate.",
+            hint="Pass --aggregate alongside --group-by.",
+        )
     run = await client.experiment_runs.get(run_id)
     item = run.model_dump(mode="json")
     if aggregate:
-        evaluations = await client.experiment_runs.get_evaluation_aggregates(run_id)
-        item["evaluation_aggregates"] = [
-            evaluation.model_dump(mode="json") for evaluation in evaluations
-        ]
+        evaluations = await client.experiment_runs.get_evaluation_aggregates(
+            run_id, group_by=group_by
+        )
+        serialized = [evaluation.model_dump(mode="json") for evaluation in evaluations]
+        _redact_metadata_group_keys(serialized, group_by)
+        item["evaluation_aggregates"] = serialized
     links, warnings = await resolve_dashboard_links(
         client,
         lambda base: {

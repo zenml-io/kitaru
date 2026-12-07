@@ -214,13 +214,18 @@ class TaskSubstrate(NamedTuple):
     connections: FakeConnectionRepository
 
 
-def _build_task_substrate() -> TaskSubstrate:
+def _build_task_substrate(
+    tags: FakeTagRepository | None = None,
+) -> TaskSubstrate:
     """Wire the fake repositories every job- and task-driving service needs.
+
+    Args:
+        tags: Optional shared tag repository for session tag hydration.
 
     Returns:
         Fake repositories shared by job, task, and replay service builders.
     """
-    sessions = FakeSessionRepository()
+    sessions = FakeSessionRepository(tags=tags)
     agents = FakeAgentRepository()
     agent_versions = FakeAgentVersionRepository(agents)
     blobs = FakeBlobRepository()
@@ -404,7 +409,8 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
         Replay, experiment, and run services plus their backing fake
         repositories.
     """
-    substrate = _build_task_substrate()
+    tags = FakeTagRepository()
+    substrate = _build_task_substrate(tags=tags)
     sessions = substrate.sessions
     agents = substrate.agents
     agent_versions = substrate.agent_versions
@@ -417,7 +423,6 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
     imports = substrate.imports
     insights = substrate.insights
     connections = substrate.connections
-    tags = FakeTagRepository()
     cohorts = FakeCohortRepository(tags=tags)
     experiment_runs = FakeExperimentRunRepository(tag_repository=tags)
     replays = FakeReplayRepository(experiment_runs=experiment_runs)

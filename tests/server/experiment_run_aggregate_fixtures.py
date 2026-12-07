@@ -59,6 +59,7 @@ def build_evaluation_service(
         repository=services.experiment_runs,
         replay_repository=services.replays,
         evaluation_repository=services.evaluations,
+        session_repository=services.sessions,
     )
 
 
