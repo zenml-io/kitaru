@@ -466,7 +466,9 @@ jobs:
           set -euo pipefail
           branch="automation/kitaru-$VERSION-development"
           # shellcheck disable=SC2016  # Markdown backticks are intentional.
-          printf -v body '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n' "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA"
+          printf -v body \
+            '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n\n<details>\n<summary>Release context</summary>\n\nAutomated post-release development reset for `python/kitaru/v%s`. Leaves `main` at the clean `%s` release commit and resets `develop` to `%s+dev`.\n\n</details>\n\n<details>\n<summary>Reproduction</summary>\n\n```bash\nuv run --no-project --with packaging==26.2 python scripts/release_units.py validate\nuv lock --check\nuv lock --project plugins --check\n```\n\n</details>\n\n<details>\n<summary>Local checks run</summary>\n\n- `uv lock --check`, `uv lock --project plugins --check`, and `git diff --check` ran in the release workflow before pushing this branch.\n\n</details>\n' \
+            "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA" "$VERSION" "$VERSION" "$VERSION"
           gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base develop \
