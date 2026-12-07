@@ -14,6 +14,8 @@ from email.policy import default
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from packaging.requirements import InvalidRequirement, Requirement
+
 if __package__:
     from scripts.release_units import default_requirements, load_inventory
 else:
@@ -158,7 +160,9 @@ def _find_wheel(directory: Path, name: str, version: str) -> Path:
     return matches[0].resolve()
 
 
-def _validate_wheel_metadata(wheel: Path, name: str, version: str) -> None:
+def _validate_wheel_metadata(
+    wheel: Path, name: str, version: str, *, for_publication: bool = False
+) -> None:
     """Require the metadata that PyPI renders for one plugin wheel."""
     try:
         with ZipFile(wheel) as archive:
@@ -177,6 +181,23 @@ def _validate_wheel_metadata(wheel: Path, name: str, version: str) -> None:
             )
     except (BadZipFile, OSError) as error:
         raise SmokeFailure(f"{name}=={version}: invalid wheel: {error}") from error
+
+    if for_publication:
+        for value in message.get_all("Requires-Dist", []):
+            try:
+                requirement = Requirement(str(value))
+            except InvalidRequirement as error:
+                raise SmokeFailure(
+                    f"{name}=={version}: invalid Requires-Dist {value!r}"
+                ) from error
+            if requirement.name.lower() == "kitaru" and any(
+                specifier.version.lower().endswith("+dev")
+                for specifier in requirement.specifier
+            ):
+                raise SmokeFailure(
+                    f"{name}=={version}: replace the development core pin "
+                    f"{requirement} with a published compatible Kitaru version."
+                )
 
     required_headers = {
         "Name": name,
@@ -447,6 +468,11 @@ def main() -> int:
         help="Validate one existing plugin wheel and exit.",
     )
     parser.add_argument(
+        "--for-publication",
+        action="store_true",
+        help="Reject development core pins in the wheel passed to --validate-wheel.",
+    )
+    parser.add_argument(
         "--distribution",
         help="Expected distribution name for --validate-wheel.",
     )
@@ -474,6 +500,8 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
+    if arguments.for_publication and arguments.validate_wheel is None:
+        parser.error("--for-publication requires --validate-wheel")
     if arguments.validate_wheel is not None:
         if arguments.distribution is None or arguments.version is None:
             parser.error("--validate-wheel requires --distribution and --version")
@@ -482,6 +510,7 @@ def main() -> int:
                 arguments.validate_wheel,
                 arguments.distribution,
                 arguments.version,
+                for_publication=arguments.for_publication,
             )
         except SmokeFailure as error:
             print(f"Plugin artifact smoke failed: {error}", file=sys.stderr)
