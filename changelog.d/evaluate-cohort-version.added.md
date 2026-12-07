@@ -1,0 +1,1 @@
+- Added `cohort_version_id` to `POST /api/v1/evaluations` as an alternative to `input_session_ids`, scoring every session of a cohort version. The request is rejected when the cohort version exceeds the evaluation pair limit.

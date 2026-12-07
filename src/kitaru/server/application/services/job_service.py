@@ -23,6 +23,9 @@ from kitaru.api_models.v1.task import TaskOnFailure
 from kitaru.server.application.interfaces.agent_version_repository import (
     AgentVersionRepository,
 )
+from kitaru.server.application.interfaces.cohort_version_repository import (
+    CohortVersionRepository,
+)
 from kitaru.server.application.interfaces.connection_repository import (
     ConnectionRepository,
 )
@@ -139,6 +142,7 @@ class JobService:
         task_repository: TaskRepository,
         session_repository: SessionRepository,
         agent_version_repository: AgentVersionRepository,
+        cohort_version_repository: CohortVersionRepository,
         plugin_repository: PluginRepository,
         connection_repository: ConnectionRepository,
         transitions: TaskTransitions,
@@ -151,6 +155,8 @@ class JobService:
             task_repository: Task repository.
             session_repository: Session repository.
             agent_version_repository: Agent version repository.
+            cohort_version_repository: Cohort version repository, for the
+                sessions of a cohort version being evaluated.
             plugin_repository: Plugin repository, for evaluator resolution.
             connection_repository: Connection repository, for evaluator
                 resolution.
@@ -161,6 +167,7 @@ class JobService:
         self._tasks = task_repository
         self._sessions = session_repository
         self._agent_versions = agent_version_repository
+        self._cohort_versions = cohort_version_repository
         self._plugins = plugin_repository
         self._connections = connection_repository
         self._transitions = transitions
@@ -365,9 +372,11 @@ class JobService:
             actor: Caller context.
 
         Raises:
-            ValidationError: The pair count exceeds the cap, an input
-                session does not exist, the input sessions do not all belong
-                to one agent, or a config is scoped to another agent.
+            ValidationError: The pair count exceeds the cap, the cohort
+                version has no sessions, an input session does not exist,
+                the input sessions do not all belong to one agent, or a
+                config is scoped to another agent.
+            CohortVersionIdNotFound: No cohort version has the given id.
             SessionNotEvaluatable: An input session is in progress.
             PluginNotFound: A config names an unknown evaluator.
             PluginVersionNotFound: A config names an unknown version.
@@ -375,16 +384,29 @@ class JobService:
         Returns:
             Created job.
         """
-        pairs = len(command.input_session_ids) * len(command.evaluators)
+        session_count = len(command.input_session_ids)
+        if command.cohort_version_id is not None:
+            cohort_version = await self._cohort_versions.get(command.cohort_version_id)
+            if cohort_version.session_count == 0:
+                raise ValidationError(
+                    f"Cohort version {cohort_version.id} has no sessions"
+                )
+            session_count = cohort_version.session_count
+        pairs = session_count * len(command.evaluators)
         if pairs > self._policy.evaluation_pair_limit:
             raise ValidationError(
                 f"Evaluation request holds {pairs} pairs, the cap is "
                 f"{self._policy.evaluation_pair_limit}"
             )
-        stored = await self._sessions.get_many(
-            command.input_session_ids, include_payloads=False
+        input_session_ids = (
+            await self._cohort_versions.list_session_ids(command.cohort_version_id)
+            if command.cohort_version_id is not None
+            else command.input_session_ids
         )
-        for session_id in command.input_session_ids:
+        stored = await self._sessions.get_many(
+            input_session_ids, include_payloads=False
+        )
+        for session_id in input_session_ids:
             session = stored.get(session_id)
             if session is None:
                 raise ValidationError(f"Session {session_id} was not found")
@@ -416,7 +438,7 @@ class JobService:
                 params=evaluator.params,
                 on_failure=TaskOnFailure.CONTINUE,
             )
-            for session_id in command.input_session_ids
+            for session_id in input_session_ids
             for evaluator in evaluators
         ]
         await self._tasks.create_many(tasks)

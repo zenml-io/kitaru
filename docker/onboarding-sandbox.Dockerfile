@@ -3,7 +3,7 @@
 # Kitaru repository at the release tag, and the published Kitaru skills.
 
 ARG BASE_IMAGE=zenmldocker/kitaru-worker:latest
-ARG NODE_IMAGE=node:22-bookworm-slim
+ARG NODE_IMAGE=node:22-trixie-slim
 ARG SKILLS_VERSION=1.5.23
 ARG USERNAME=kitaru
 ARG USER_UID=1000

@@ -17,7 +17,7 @@ ARG USERNAME
 ARG USER_UID
 ARG USER_GID
 
-FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+FROM python:${PYTHON_VERSION}-slim-trixie AS base
 
 ARG PYTHON_VERSION
 ARG UV_VERSION
@@ -52,7 +52,7 @@ ARG USER_UID
 ARG USER_GID
 
 COPY --from=uv /uv /uvx /bin/
-COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock README.md ./
+COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock README.md hatch_build.py ./
 COPY --chown=$USERNAME:$USER_GID src ./src
 
 ENV UV_COMPILE_BYTECODE=1 \

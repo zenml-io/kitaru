@@ -27,7 +27,7 @@ from tests.cli.workspace_push_fakes import (
 )
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
-from kitaru.api_models.v1.insight import InsightInput, TextInsightData
+from kitaru.api_models.v1.insight import InsightFinding, InsightInput
 from kitaru.api_models.v1.session import SessionResponse
 from kitaru.api_models.v1.session_node import (
     SessionIngestRequest,
@@ -154,7 +154,13 @@ async def test_push_holds_back_insights_of_a_failed_session(
             InsightInput(
                 name="still-running",
                 title="Still running",
-                data=TextInsightData(content=f"See {seed.in_progress_session_id}."),
+                findings=[
+                    InsightFinding(
+                        id="still-running",
+                        title="Still running",
+                        contributing_session_ids=[seed.in_progress_session_id],
+                    )
+                ],
             )
         ],
     )
