@@ -140,10 +140,15 @@ class SessionView:
     nodes: Sequence[SessionNodeResponse]
     tool_calls: list[SessionNodeResponse]
     model_calls: list[ModelCallTokens]
+    tool_identities: Sequence[tuple[str, str] | None] | None = None
 
     @classmethod
     def from_session(
-        cls, session: SessionWithNodesResponse, nodes: Sequence[SessionNodeResponse]
+        cls,
+        session: SessionWithNodesResponse,
+        nodes: Sequence[SessionNodeResponse],
+        *,
+        tool_identities: Sequence[tuple[str, str] | None] | None = None,
     ) -> Self:
         """Split nodes, already in position order, into tool and model calls."""
         return cls(
@@ -151,6 +156,7 @@ class SessionView:
             nodes=nodes,
             tool_calls=[node for node in nodes if node.node_type is NodeType.TOOL_CALL],
             model_calls=read_model_calls(nodes),
+            tool_identities=tool_identities,
         )
 
 

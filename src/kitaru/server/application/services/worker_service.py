@@ -41,30 +41,34 @@ from kitaru.server.domain.worker import Worker, WorkerAccessDenied
 
 
 def get_ephemeral_scope(
-    job_id: uuid.UUID, selectors: list[LabelSelector]
+    job_id: uuid.UUID, selectors: list[LabelSelector], trusted: bool
 ) -> WorkerScope:
     """Build the scope of an ephemeral worker pinned to a job.
 
     Args:
         job_id: Id of the job the worker drains.
-        selectors: Configured label selectors.
+        selectors: Label selectors.
+        trusted: Whether the scope is limited to plugins in the reserved
+            namespace.
 
     Returns:
-        Scope claiming the job's import, evaluation, and analysis tasks of
-        plugins in the reserved namespace matching the selectors.
+        Scope claiming the job's import, evaluation, and analysis tasks
+        matching the selectors.
     """
+    if trusted:
+        selectors = [
+            LabelSelector(
+                key=PLUGIN_NAMESPACE_LABEL, values=[RESERVED_NAMESPACE], required=True
+            ),
+            *selectors,
+        ]
     return WorkerScope(
         claims=[
             WorkerClaim(kind=TaskKind.IMPORTER),
             WorkerClaim(kind=TaskKind.EVALUATOR),
             WorkerClaim(kind=TaskKind.ANALYZER),
         ],
-        selectors=[
-            LabelSelector(
-                key=PLUGIN_NAMESPACE_LABEL, values=[RESERVED_NAMESPACE], required=True
-            ),
-            *selectors,
-        ],
+        selectors=selectors or None,
         job_id=job_id,
     )
 
@@ -152,6 +156,7 @@ class WorkerService:
         job_id: uuid.UUID,
         runtime: WorkerRuntime,
         selectors: list[LabelSelector],
+        trusted: bool,
         actor: AuthContext,
     ) -> Worker:
         """Register a worker with the ephemeral scope of one job.
@@ -159,7 +164,9 @@ class WorkerService:
         Args:
             job_id: Id of the job the worker drains.
             runtime: Runtime the backend reports.
-            selectors: Configured label selectors.
+            selectors: Label selectors.
+            trusted: Whether the worker runs only plugins in the reserved
+                namespace.
             actor: Caller context.
 
         Returns:
@@ -167,7 +174,7 @@ class WorkerService:
         """
         return await self.register_worker(
             name=f"job-{job_id}",
-            scope=get_ephemeral_scope(job_id, selectors),
+            scope=get_ephemeral_scope(job_id, selectors, trusted),
             runtime=runtime,
             metadata={"ephemeral": "true"},
             actor=actor,

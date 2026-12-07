@@ -232,7 +232,7 @@ plugin-artifact-smoke:
 mcp-schema-check:
     uv run --extra mcp python scripts/report_mcp_schema.py --check
 
-# Verify that the bundled MCP docs search index matches the GitBook sources.
+# Validate that the MCP docs search index builds cleanly from the GitBook sources.
 mcp-docs-index-check:
     uv run --no-sync python scripts/build_mcp_docs_index.py --check
 

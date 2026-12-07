@@ -187,6 +187,58 @@ class SessionReferences:
 
 
 @dataclass
+class CycleTracker:
+    """Track repeating tool-call cycles by exact sequence with bounded session refs."""
+
+    max_sessions: int
+    counts: Counter[tuple[str, ...]] = field(default_factory=Counter)
+    max_repeats: dict[tuple[str, ...], int] = field(default_factory=dict)
+    steps: dict[tuple[str, ...], list[tuple[str, bool]]] = field(default_factory=dict)
+    sessions: dict[tuple[str, ...], SessionReferences] = field(default_factory=dict)
+
+    def record(
+        self,
+        tools: Sequence[str],
+        step_errors: Sequence[bool],
+        repeats: int,
+        session_id: uuid.UUID,
+    ) -> None:
+        """Record one cycle occurrence for a session."""
+        key = tuple(tools)
+        self.counts[key] += 1
+        self.max_repeats[key] = max(self.max_repeats.get(key, 0), repeats)
+        existing = self.steps.get(key)
+        if existing is None:
+            self.steps[key] = list(zip(tools, step_errors, strict=True))
+        else:
+            self.steps[key] = [
+                (name, prev_err or cur_err)
+                for (name, prev_err), cur_err in zip(existing, step_errors, strict=True)
+            ]
+        refs = self.sessions.get(key)
+        if refs is None:
+            refs = SessionReferences(self.max_sessions)
+            self.sessions[key] = refs
+        refs.add(session_id)
+
+    def get_top_cycle(self) -> tuple[list[tuple[str, bool]], int, int, bool] | None:
+        """Return steps, repeats, session count, and multiplicity for top cycle."""
+        if not self.counts or not self.steps:
+            return None
+        top_key = min(self.counts, key=lambda key: (-self.counts[key], key))
+        steps = self.steps.get(top_key)
+        if not steps:
+            return None
+        refs = self.sessions.get(top_key)
+        return (
+            steps,
+            max(2, self.max_repeats.get(top_key, 3)),
+            max(1, len(refs) if refs is not None else 0),
+            len(self.counts) > 1,
+        )
+
+
+@dataclass
 class HighestValueSessions:
     """Retain bounded session values, descending by value then ascending by ID."""
 

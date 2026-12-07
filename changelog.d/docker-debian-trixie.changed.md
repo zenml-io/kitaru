@@ -1,0 +1,1 @@
+- Kitaru Docker images now use Debian 13 (Trixie) base images (`python:3.13-slim-trixie`, with `node:22-trixie-slim` aligned in the onboarding sandbox), upgrading Python's system OpenSSL to 3.5 so standard Python TLS connections (`ssl`, `httpx`, `asyncpg`) can negotiate hybrid post-quantum key exchange (`X25519MLKEM768`) with compatible TLS 1.3 peers.
