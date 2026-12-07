@@ -275,3 +275,125 @@ def test_registration_help_describes_shorthand_only_for_parent_registration(caps
     help_text = capsys.readouterr().out
     assert "Version-only" in help_text
     assert "shorthand" not in help_text
+
+
+@pytest.mark.parametrize("option", ["--agent", "--agent-id"])
+@pytest.mark.parametrize("use_uuid", [False, True])
+def test_evaluator_register_resolves_agent_reference_alias(
+    option: str,
+    use_uuid: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Evaluator register accepts an agent name or UUID via --agent or --agent-id."""
+    client = StubClient()
+    agent = StubModel("support-bot")
+    client.agents.items = [agent]
+    script = tmp_path / "judge.py"
+    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+
+    @asynccontextmanager
+    async def open_client():
+        yield client
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", open_client)
+    reference = str(agent.id) if use_uuid else agent.name
+    assert (
+        app_module.main(
+            [
+                "evaluator",
+                "register",
+                "grounded",
+                "--script",
+                str(script),
+                "--entrypoint",
+                "evaluate",
+                option,
+                reference,
+                "--machine",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    [request] = client.evaluators.created_requests
+    assert request.agent_id == agent.id
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--agent", "support-bot", "--agent-id", "support-bot"],
+        ["--agent", "   "],
+        ["--agent", "support-bot", "--metadata", "{not-json"],
+    ],
+)
+def test_evaluator_register_rejects_invalid_agent_options_before_network(
+    extra_args: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Duplicate alias, blank agent, and invalid local options fail offline."""
+    script = tmp_path / "judge.py"
+    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+
+    def fail_client():
+        pytest.fail("invalid evaluator register arguments opened a remote client")
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fail_client)
+    assert (
+        app_module.main(
+            [
+                "evaluator",
+                "register",
+                "grounded",
+                "--script",
+                str(script),
+                "--entrypoint",
+                "evaluate",
+                *extra_args,
+                "--machine",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "invalid_arguments"
+
+
+def test_evaluator_register_missing_agent_fails_before_creating_evaluator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unknown --agent name fails with not_found without creating the evaluator."""
+    client = StubClient()
+    client.agents.items = []
+    script = tmp_path / "judge.py"
+    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+
+    @asynccontextmanager
+    async def open_client():
+        yield client
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", open_client)
+    assert (
+        app_module.main(
+            [
+                "evaluator",
+                "register",
+                "grounded",
+                "--script",
+                str(script),
+                "--entrypoint",
+                "evaluate",
+                "--agent",
+                "missing-agent",
+                "--machine",
+            ]
+        )
+        == 4
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "not_found"
+    assert client.evaluators.created_requests == []

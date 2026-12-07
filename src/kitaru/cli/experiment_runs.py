@@ -23,10 +23,13 @@ from typing import Any
 from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunJobsListParams,
+    ExperimentRunListParams,
     ExperimentRunResponse,
     ExperimentRunStatus,
 )
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
+from kitaru.cli.filters import and_filters
 from kitaru.cli.links import resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.receipts import get_wait_settings
@@ -310,6 +313,7 @@ async def start_run(
 async def list_runs(
     client: Any,
     *,
+    experiment: str | None = None,
     size: int,
     cursor: str | None,
     sort: str,
@@ -319,6 +323,15 @@ async def list_runs(
     params = list_params(
         "experiment_run", size=size, cursor=cursor, sort=sort, filter=filter
     )
+    assert isinstance(params, ExperimentRunListParams)
+    if experiment is not None:
+        resolved = await resolve_asset(client.experiments, experiment, "Experiment")
+        experiment_filter = FilterCondition(
+            field="experiment_id", op=FilterOp.EQ, value=str(resolved.id)
+        )
+        params = params.model_copy(
+            update={"filter": and_filters(params.filter, experiment_filter)}
+        )
     return page_result(await client.experiment_runs.list(params), size=size)
 
 
