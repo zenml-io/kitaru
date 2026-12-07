@@ -256,6 +256,21 @@ ACTION_TO_TOOL = {
     "escalate": "escalate_to_human",
 }
 
+# The results this evaluator returns. `kitaru evaluator register --script`
+# reads this literal as the version's spec.
+SPEC = {
+    "results": [
+        {
+            "name": "policy_correct",
+            "types": ["bool"],
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "Reported and accepted actions match the reviewed outcome.",
+        }
+    ]
+}
+
 
 def _latest_turn_field(value: Any, field: str) -> Any:
     """Unwrap one field from the latest imported turn when present."""

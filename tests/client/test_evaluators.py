@@ -42,6 +42,7 @@ from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PluginKind
 from kitaru_test_support import (
+    OPEN_EVALUATOR_SPEC,
     FakeAgentRepository,
     FakeBlobRepository,
     FakePluginRepository,
@@ -162,6 +163,7 @@ async def test_create_and_get_version(api_client: KitaruAPIClient) -> None:
     version = await api_client.evaluators.create_version(
         created.id,
         EvaluatorVersionCreateRequest(
+            spec=OPEN_EVALUATOR_SPEC,
             source=PackagePluginSource(
                 requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
             ),
@@ -181,9 +183,10 @@ async def test_list_and_iter_versions(api_client: KitaruAPIClient) -> None:
         EvaluatorCreateRequest(name="accuracy")
     )
     request = EvaluatorVersionCreateRequest(
+        spec=OPEN_EVALUATOR_SPEC,
         source=PackagePluginSource(
             requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
-        )
+        ),
     )
     await api_client.evaluators.create_version(created.id, request)
     await api_client.evaluators.create_version(created.id, request)
@@ -205,6 +208,7 @@ async def test_update_version(api_client: KitaruAPIClient) -> None:
     version = await api_client.evaluators.create_version(
         created.id,
         EvaluatorVersionCreateRequest(
+            spec=OPEN_EVALUATOR_SPEC,
             source=PackagePluginSource(
                 requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
             ),

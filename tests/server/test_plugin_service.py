@@ -45,6 +45,7 @@ from kitaru.server.domain.plugin import (
     ScriptPluginSource,
 )
 from kitaru_test_support import (
+    OPEN_EVALUATOR_SPEC,
     FakeAgentRepository,
     FakeBlobRepository,
     FakePluginRepository,
@@ -122,6 +123,7 @@ async def test_ownerless_plugins_outside_reserved_namespace_can_be_modified(
         PackagePluginSource(requirement="example==1.0.0", entrypoint="example:run"),
         "v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC if kind is PluginKind.EVALUATOR else None,
     )
     updated_version = await service.update_version(
         plugin.id,
@@ -453,12 +455,14 @@ async def test_create_version_numbers_sequentially(
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version="v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     second = await evaluator_service.create_version(
         plugin.id,
         PackagePluginSource(requirement="kitaru-scorer==2.0.0", entrypoint="pkg:score"),
         display_version="v2",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     assert first.version == 1
     assert second.version == 2
@@ -478,6 +482,7 @@ async def test_create_version_plugin_not_found(
             ),
             display_version=None,
             actor=ACTOR,
+            spec=OPEN_EVALUATOR_SPEC,
         )
 
 
@@ -496,6 +501,7 @@ async def test_create_version_script_source_checks_blob(
             ScriptPluginSource(blob_id=missing_blob_id, entrypoint="score"),
             display_version=None,
             actor=ACTOR,
+            spec=OPEN_EVALUATOR_SPEC,
         )
 
 
@@ -513,6 +519,7 @@ async def test_create_version_script_source_with_known_blob(
         ScriptPluginSource(blob_id=blob.id, entrypoint="score"),
         display_version=None,
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     assert isinstance(version.source, ScriptPluginSource)
     assert version.source.blob_id == blob.id
@@ -529,6 +536,7 @@ async def test_get_version(evaluator_service: PluginService) -> None:
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version=None,
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     loaded = await evaluator_service.get_version(
         plugin.id, created.version, actor=ACTOR
@@ -559,12 +567,14 @@ async def test_list_versions(evaluator_service: PluginService) -> None:
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version=None,
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     await evaluator_service.create_version(
         plugin.id,
         PackagePluginSource(requirement="kitaru-scorer==2.0.0", entrypoint="pkg:score"),
         display_version=None,
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     versions, next_cursor = await evaluator_service.list_versions(
         PluginVersionFilter(plugin_id=plugin.id), actor=ACTOR
@@ -584,6 +594,7 @@ async def test_update_version_display_version(evaluator_service: PluginService) 
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version="v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     updated = await evaluator_service.update_version(
         plugin.id,
@@ -613,6 +624,7 @@ async def test_update_version_preserves_omitted_and_clears_null_display_version(
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version="v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
 
     updated = await evaluator_service.update_version(
@@ -656,6 +668,7 @@ async def test_create_version_tracks_plugin_version_registered(
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version="v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
 
     assert len(analytics.tracked) == 1
@@ -678,6 +691,7 @@ async def test_create_version_without_analytics_tracker(
         PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
         display_version="v1",
         actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
     )
     assert version.version == 1
 

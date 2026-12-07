@@ -1603,7 +1603,8 @@ export interface paths {
          *
          *     Clients observe HTTP 201 on success, 403 when the evaluator is
          *     server-managed, 404 when no evaluator has this id or a script source names
-         *     an unknown blob, and 422 on invalid input.
+         *     an unknown blob, and 422 on invalid input, including a missing or
+         *     incomplete spec.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -6408,6 +6409,12 @@ export interface components {
             provider?: string | null;
         };
         /**
+         * EvaluatorMethod
+         * @description How an evaluator computes results.
+         * @enum {string}
+         */
+        EvaluatorMethod: "deterministic" | "model_judge" | "hybrid" | "unknown";
+        /**
          * EvaluatorResponse
          * @description Evaluator response.
          */
@@ -6481,6 +6488,103 @@ export interface components {
             updated: string;
         };
         /**
+         * EvaluatorResultSpec
+         * @description One returned result.
+         */
+        EvaluatorResultSpec: {
+            /**
+             * Description
+             * @description Meaning of the result.
+             */
+            description?: string | null;
+            /**
+             * Labels
+             * @description Allowed str or categorical labels, null for any.
+             */
+            labels?: string[] | null;
+            /**
+             * Max Score
+             * @description Fixed highest float score.
+             */
+            max_score?: number | null;
+            /** @description How the result is computed. */
+            method?: components["schemas"]["ResultMethod"] | null;
+            /**
+             * Min Score
+             * @description Fixed lowest float score.
+             */
+            min_score?: number | null;
+            /**
+             * Model
+             * @description Model of a model result.
+             */
+            model?: string | null;
+            /**
+             * Name
+             * @description Exact result name.
+             */
+            name?: string | null;
+            /**
+             * Name Pattern
+             * @description Name pattern with {placeholder} parts, instead of name.
+             */
+            name_pattern?: string | null;
+            /**
+             * Provider
+             * @description Provider of a model result.
+             */
+            provider?: string | null;
+            /**
+             * Required
+             * @description Returned by every run.
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Target Score
+             * @description Float score to reach.
+             */
+            target_score?: number | null;
+            /**
+             * Types
+             * @description Allowed data types.
+             */
+            types: components["schemas"]["EvaluationDataType"][];
+            /** @description Whether the result sets passed. */
+            verdict: components["schemas"]["ResultVerdict"];
+        };
+        /**
+         * EvaluatorSpec
+         * @description Results of an evaluator version.
+         */
+        EvaluatorSpec: {
+            /**
+             * Params Schema
+             * @description JSON Schema of accepted params.
+             */
+            params_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Results
+             * @description Returned results.
+             */
+            results: components["schemas"]["EvaluatorResultSpec"][];
+            /**
+             * Spec Version
+             * @description Spec format version.
+             * @default 1
+             * @constant
+             */
+            spec_version: 1;
+        };
+        /**
+         * EvaluatorSpecOrigin
+         * @description Spec origin.
+         * @enum {string}
+         */
+        EvaluatorSpecOrigin: "declared" | "inferred";
+        /**
          * EvaluatorUpdateRequest
          * @description Evaluator update request.
          */
@@ -6525,6 +6629,8 @@ export interface components {
              * @description Evaluator code to load.
              */
             source: components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"];
+            /** @description Results the version returns. */
+            spec: components["schemas"]["EvaluatorSpec"];
         };
         /**
          * EvaluatorVersionResponse
@@ -6554,11 +6660,17 @@ export interface components {
              * @description Evaluator version id.
              */
             id: string;
+            /** @description Derived from result methods. */
+            method: components["schemas"]["EvaluatorMethod"];
             /**
              * Source
              * @description Evaluator code to load.
              */
             source: components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"];
+            /** @description Results the version returns. */
+            spec: components["schemas"]["EvaluatorSpec"];
+            /** @description declared, or inferred from stored results. */
+            spec_origin: components["schemas"]["EvaluatorSpecOrigin"];
             /**
              * Updated
              * Format: date-time
@@ -9071,6 +9183,18 @@ export interface components {
          * @enum {string}
          */
         ReplayStatus: "pending" | "evaluating" | "completed" | "failed" | "canceled";
+        /**
+         * ResultMethod
+         * @description How a result is computed.
+         * @enum {string}
+         */
+        ResultMethod: "code" | "model";
+        /**
+         * ResultVerdict
+         * @description Whether a result sets passed.
+         * @enum {string}
+         */
+        ResultVerdict: "always" | "never" | "sometimes";
         /**
          * RunSpec
          * @description Run spec.

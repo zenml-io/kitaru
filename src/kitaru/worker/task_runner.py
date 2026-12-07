@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from kitaru.api_models.v1.evaluator_spec import EVALUATOR_SPEC_VIOLATION_CODE
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.hook import TaskHook
 from kitaru.api_models.v1.session import SessionListParams, SessionStatus
@@ -314,8 +315,11 @@ class TaskRunner:
             return updated
         except APIError as exc:
             if exc.status_code == 409:
+                rejection = (
+                    exc.detail if exc.code == EVALUATOR_SPEC_VIOLATION_CODE else None
+                )
                 return await self._resolve_completion_conflict(
-                    client, task, spec, attempt, label
+                    client, task, spec, attempt, label, rejection
                 )
             if isinstance(exc, _STALE_TOKEN_ERRORS):
                 logger.info(
@@ -337,6 +341,7 @@ class TaskRunner:
         spec: TaskSpecResponse,
         attempt: int,
         label: str,
+        rejection: str | None = None,
     ) -> TaskResponse:
         """Fetch the task after a rejected completion and fail it precisely.
 
@@ -346,6 +351,8 @@ class TaskRunner:
             spec: Execution spec of the task.
             attempt: Attempt the completion was fenced by.
             label: Process label used in the derived error message.
+            rejection: Server message to fail with as is, for a result the
+                server read and rejected.
 
         Returns:
             Task carrying the failed transition, the refetched task when its
@@ -382,7 +389,9 @@ class TaskRunner:
                 attempt,
             )
             return current
-        error = await self._build_completion_error(client, current, spec.kind, label)
+        error = rejection or await self._build_completion_error(
+            client, current, spec.kind, label
+        )
         return await self._fail(client, current, attempt, error)
 
     async def _build_completion_error(

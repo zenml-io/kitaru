@@ -19,6 +19,14 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
+from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluator_spec import (
+    EvaluatorResultSpec,
+    EvaluatorSpec,
+    EvaluatorSpecOrigin,
+    ResultMethod,
+    ResultVerdict,
+)
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
 from kitaru.server.application.models.worker import EphemeralWorkerSpec
@@ -50,6 +58,21 @@ from kitaru_test_support.common import (
     _renewed_timestamp,
 )
 from kitaru_test_support.secrets_agents import FakeAgentRepository
+
+# Declared spec allowing any result, for tests whose evaluators are not about
+# specs.
+OPEN_EVALUATOR_SPEC = EvaluatorSpec(
+    results=[
+        EvaluatorResultSpec(
+            name_pattern="{result}",
+            types=list(EvaluationDataType),
+            verdict=ResultVerdict.SOMETIMES,
+            method=ResultMethod.CODE,
+            description="Any result.",
+        )
+    ]
+)
+OPEN_EVALUATOR_SPEC_JSON = OPEN_EVALUATOR_SPEC.model_dump(mode="json")
 
 
 class FakeBlobRepository:
@@ -523,6 +546,7 @@ class FakePluginRepository:
         plugin_id: uuid.UUID,
         source: PluginSource,
         display_version: str | None,
+        spec: EvaluatorSpec | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -530,6 +554,7 @@ class FakePluginRepository:
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
+            spec: Declared evaluator spec, None for other plugin kinds.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -556,6 +581,8 @@ class FakePluginRepository:
             version=version_number,
             display_version=display_version,
             source=source,
+            spec=spec,
+            spec_origin=EvaluatorSpecOrigin.DECLARED if spec is not None else None,
             created=now,
             updated=now,
         )

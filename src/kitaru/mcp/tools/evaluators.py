@@ -9,6 +9,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionCreateRequest,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.api_models.v1.plugin import ScriptPluginSource
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
@@ -58,7 +59,9 @@ async def handle_evaluators_manage(
         return await state.client.evaluators.create_version(
             request.evaluator_id,
             EvaluatorVersionCreateRequest(
-                source=source, display_version=request.display_version
+                source=source,
+                display_version=request.display_version,
+                spec=EvaluatorSpec.model_validate(request.spec),
             ),
             idempotency_key=request.idempotency_key,
         )

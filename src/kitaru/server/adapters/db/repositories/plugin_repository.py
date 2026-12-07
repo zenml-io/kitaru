@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 
 from sqlalchemy import Select, select, update
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.plugin import (
     PLUGIN_AGENT_ID_FOREIGN_KEY,
@@ -201,6 +202,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         plugin_id: uuid.UUID,
         source: PluginSource,
         display_version: str | None,
+        spec: EvaluatorSpec | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -208,6 +210,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
+            spec: Declared evaluator spec, None for other plugin kinds.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -227,7 +230,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         if version_number is None:
             raise PluginNotFound(plugin_id)
         row = PluginVersionORM.from_domain(
-            plugin_id, version_number, display_version, source
+            plugin_id, version_number, display_version, source, spec
         )
         constraints: dict[str, Callable[[], DomainError]] = {
             PLUGIN_VERSION_PLUGIN_ID_VERSION_UNIQUE_CONSTRAINT: lambda: (
@@ -343,5 +346,6 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             statement, plugin_version.plugin_id, plugin_version.version
         )
         row.display_version = plugin_version.display_version
+        row.set_spec(plugin_version.spec, plugin_version.spec_origin)
         await self._flush()
         return row.to_domain()

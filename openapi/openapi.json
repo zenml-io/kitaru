@@ -3941,6 +3941,17 @@
         "title": "EvaluatorCreateRequest",
         "type": "object"
       },
+      "EvaluatorMethod": {
+        "description": "How an evaluator computes results.",
+        "enum": [
+          "deterministic",
+          "model_judge",
+          "hybrid",
+          "unknown"
+        ],
+        "title": "EvaluatorMethod",
+        "type": "string"
+      },
       "EvaluatorResponse": {
         "description": "Evaluator response.",
         "properties": {
@@ -4071,6 +4082,209 @@
         "title": "EvaluatorResponse",
         "type": "object"
       },
+      "EvaluatorResultSpec": {
+        "additionalProperties": false,
+        "description": "One returned result.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Meaning of the result.",
+            "title": "Description"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 255,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed str or categorical labels, null for any.",
+            "title": "Labels"
+          },
+          "max_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fixed highest float score.",
+            "title": "Max Score"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultMethod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the result is computed."
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fixed lowest float score.",
+            "title": "Min Score"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model of a model result.",
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact result name.",
+            "title": "Name"
+          },
+          "name_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name pattern with {placeholder} parts, instead of name.",
+            "title": "Name Pattern"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider of a model result.",
+            "title": "Provider"
+          },
+          "required": {
+            "default": false,
+            "description": "Returned by every run.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "target_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Float score to reach.",
+            "title": "Target Score"
+          },
+          "types": {
+            "description": "Allowed data types.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluationDataType"
+            },
+            "minItems": 1,
+            "title": "Types",
+            "type": "array"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/ResultVerdict",
+            "description": "Whether the result sets passed."
+          }
+        },
+        "required": [
+          "types",
+          "verdict"
+        ],
+        "title": "EvaluatorResultSpec",
+        "type": "object"
+      },
+      "EvaluatorSpec": {
+        "additionalProperties": false,
+        "description": "Results of an evaluator version.",
+        "properties": {
+          "params_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JSON Schema of accepted params.",
+            "title": "Params Schema"
+          },
+          "results": {
+            "description": "Returned results.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorResultSpec"
+            },
+            "maxItems": 500,
+            "title": "Results",
+            "type": "array"
+          },
+          "spec_version": {
+            "const": 1,
+            "default": 1,
+            "description": "Spec format version.",
+            "title": "Spec Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "EvaluatorSpec",
+        "type": "object"
+      },
+      "EvaluatorSpecOrigin": {
+        "description": "Spec origin.",
+        "enum": [
+          "declared",
+          "inferred"
+        ],
+        "title": "EvaluatorSpecOrigin",
+        "type": "string"
+      },
       "EvaluatorUpdateRequest": {
         "additionalProperties": false,
         "description": "Evaluator update request.",
@@ -4163,10 +4377,15 @@
               }
             ],
             "title": "Source"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/EvaluatorSpec",
+            "description": "Results the version returns."
           }
         },
         "required": [
-          "source"
+          "source",
+          "spec"
         ],
         "title": "EvaluatorVersionCreateRequest",
         "type": "object"
@@ -4204,6 +4423,10 @@
             "title": "Id",
             "type": "string"
           },
+          "method": {
+            "$ref": "#/components/schemas/EvaluatorMethod",
+            "description": "Derived from result methods."
+          },
           "source": {
             "description": "Evaluator code to load.",
             "discriminator": {
@@ -4222,6 +4445,14 @@
               }
             ],
             "title": "Source"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/EvaluatorSpec",
+            "description": "Results the version returns."
+          },
+          "spec_origin": {
+            "$ref": "#/components/schemas/EvaluatorSpecOrigin",
+            "description": "declared, or inferred from stored results."
           },
           "updated": {
             "description": "Last modification time.",
@@ -4242,7 +4473,10 @@
           "evaluator_id",
           "version",
           "display_version",
-          "source"
+          "source",
+          "spec",
+          "spec_origin",
+          "method"
         ],
         "title": "EvaluatorVersionResponse",
         "type": "object"
@@ -9155,6 +9389,25 @@
           "canceled"
         ],
         "title": "ReplayStatus",
+        "type": "string"
+      },
+      "ResultMethod": {
+        "description": "How a result is computed.",
+        "enum": [
+          "code",
+          "model"
+        ],
+        "title": "ResultMethod",
+        "type": "string"
+      },
+      "ResultVerdict": {
+        "description": "Whether a result sets passed.",
+        "enum": [
+          "always",
+          "never",
+          "sometimes"
+        ],
+        "title": "ResultVerdict",
         "type": "string"
       },
       "RunSpec": {
@@ -21482,7 +21735,7 @@
         ]
       },
       "post": {
-        "description": "Create an evaluator version.\n\nClients observe HTTP 201 on success, 403 when the evaluator is\nserver-managed, 404 when no evaluator has this id or a script source names\nan unknown blob, and 422 on invalid input.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator version create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator version.",
+        "description": "Create an evaluator version.\n\nClients observe HTTP 201 on success, 403 when the evaluator is\nserver-managed, 404 when no evaluator has this id or a script source names\nan unknown blob, and 422 on invalid input, including a missing or\nincomplete spec.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator version create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator version.",
         "operationId": "create_evaluator_version_api_v1_evaluators__evaluator_id__versions_post",
         "parameters": [
           {

@@ -27,6 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.server.adapters.db.orm.base import (
     Base,
     TimestampMixin,
@@ -145,6 +146,10 @@ PLUGIN_VERSION_BLOB_ID_FOREIGN_KEY = foreign_key_name("plugin_version", ["blob_i
 PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT = check_constraint_name(
     "plugin_version", ["type", "blob_id", "requirement"]
 )
+PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT = check_constraint_name(
+    "plugin_version", ["spec", "spec_origin"]
+)
+_PLUGIN_VERSION_SPEC_CHECK_SQL = "(spec IS NULL) = (spec_origin IS NULL)"
 _PLUGIN_VERSION_SOURCE_CHECK_SQL = (
     "(type = 'script' AND blob_id IS NOT NULL AND requirement IS NULL) "
     "OR (type = 'package' AND blob_id IS NULL AND requirement IS NOT NULL)"
@@ -174,6 +179,10 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             _PLUGIN_VERSION_SOURCE_CHECK_SQL,
             name=PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT,
         ),
+        CheckConstraint(
+            _PLUGIN_VERSION_SPEC_CHECK_SQL,
+            name=PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT,
+        ),
     )
 
     plugin_id: Mapped[uuid.UUID]
@@ -185,6 +194,10 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     blob_id: Mapped[uuid.UUID | None]
     requirement: Mapped[str | None] = mapped_column(String(MAX_REQUIREMENT_LENGTH))
     entrypoint: Mapped[str] = mapped_column(Text)
+    # Only evaluator versions carry a spec, the check constraint keeps the
+    # origin set exactly when the spec is.
+    spec: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    spec_origin: Mapped[str | None] = mapped_column(String(16))
 
     @classmethod
     def from_domain(
@@ -193,37 +206,48 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         version: int,
         display_version: str | None,
         source: PluginSource,
+        spec: EvaluatorSpec | None,
     ) -> "PluginVersionORM":
-        """Build a row from a plugin id, version number, and code source.
+        """Build a row from a plugin id, version number, code source, and spec.
 
         Args:
             plugin_id: Id of the owning plugin.
             version: Server-assigned version number.
             display_version: Human-readable designator.
             source: Plugin code source.
+            spec: Declared evaluator spec, None for other plugin kinds.
 
         Returns:
             Row without timestamps set.
         """
-        if isinstance(source, ScriptPluginSource):
-            return cls(
-                plugin_id=plugin_id,
-                version=version,
-                display_version=display_version,
-                type="script",
-                blob_id=source.blob_id,
-                requirement=None,
-                entrypoint=source.entrypoint,
-            )
-        return cls(
+        row = cls(
             plugin_id=plugin_id,
             version=version,
             display_version=display_version,
-            type="package",
-            blob_id=None,
-            requirement=source.requirement,
             entrypoint=source.entrypoint,
         )
+        if isinstance(source, ScriptPluginSource):
+            row.type = "script"
+            row.blob_id = source.blob_id
+            row.requirement = None
+        else:
+            row.type = "package"
+            row.blob_id = None
+            row.requirement = source.requirement
+        row.set_spec(spec, EvaluatorSpecOrigin.DECLARED if spec else None)
+        return row
+
+    def set_spec(
+        self, spec: EvaluatorSpec | None, origin: EvaluatorSpecOrigin | None
+    ) -> None:
+        """Store a spec and its origin.
+
+        Args:
+            spec: Spec to store, None to clear it.
+            origin: Where the spec came from.
+        """
+        self.spec = spec.model_dump(mode="json") if spec is not None else None
+        self.spec_origin = origin.value if origin is not None else None
 
     def to_domain(self) -> PluginVersion:
         """Build a domain plugin version from this row.
@@ -250,6 +274,12 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             version=self.version,
             display_version=self.display_version,
             source=source,
+            spec=EvaluatorSpec.model_validate(self.spec)
+            if self.spec is not None
+            else None,
+            spec_origin=EvaluatorSpecOrigin(self.spec_origin)
+            if self.spec_origin is not None
+            else None,
             created=self.created,
             updated=self.updated,
         )
