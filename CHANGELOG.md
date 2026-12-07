@@ -5,6 +5,68 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.28.0] - 2026-11-30
+
+### Added
+
+- Added `kitaru workspace push --to URL`, which copies agents with their versions, provider connections, settled sessions with their nodes, and insights from the selected server to another Kitaru server. Session, node, and agent ids inside copied insights are rewritten to the destination records, a repeated push copies nothing twice, `--agent` limits the push to named agents, and `--dry-run` reports without writing. The push refuses a destination that reports the source's server id and needs no login for a destination without authentication. Connections arrive without their secret values, which a server never returns, and the result names the secret keys to set on the destination; such a connection becomes the provider's default only through the printed command, once its secrets are set. A partial failure prints its report in text mode and is retryable only when every failure is.
+- Added dashboard links to CLI command results (`links`) for sessions, imports, experiments, experiment runs, cohorts, investigations, and jobs when the server serves or reports a dashboard.
+- Added `kitaru job list` with `--kind`, `--status`, and standard pagination/filter options.
+- Allowed `kitaru agent register` and `kitaru agent version register` without `--command` for import-only agents, with clearer replay/experiment errors when a version has no run spec.
+- Added `kitaru agent version update AGENT@VERSION` to update an existing agent version in place (merging partial run-spec and capability overrides or applying `--spec`), and clarified `--spec` mutual exclusivity in help text.
+- Added `kitaru session delete` (by session IDs, `--sessions-file`, or `--filter` with `--force`), improved 409 `SessionInUse` errors to name the referencing resource, and expanded `kitaru agent delete` help and output to clarify soft-delete retention and report retained session and cohort counts.
+- Kitaru's MCP tool list (`kitaru.mcp.registry.TOOL_SPECS`) now tells a host how to run each tool. Each `ToolSpec` carries its `request_type`, its `result_type`, `run`, the function that does the tool's work with the server state, and `needs_server`, which is `False` for `kitaru_docs_search` and `kitaru_feedback_draft` because they work without a Kitaru server or sign-in. `kitaru.mcp.registry.invoke_tool(spec, state, request)` runs a tool the way Kitaru's own MCP server does: under the state's timeout and concurrency bound, with redaction and the result envelope. Its `passthrough` argument lets a host's own exception types reach the host.
+- Add the `stateless` MCP setting (`KITARU_MCP_STATELESS`) for a server that runs as several copies. With it on, `kitaru_failure_matrix_cell` always reads the sessions again. It is off by default, so the local server keeps its current behavior. Copies that share `label_key` (`KITARU_MCP_LABEL_KEY`, at least 32 characters) can each open a cell of a matrix another copy built, including a state whose name redaction masked.
+- Add the `custom_viewers` MCP setting (`KITARU_MCP_CUSTOM_VIEWERS`). Turned off, the trace viewer tools serve only the viewers bundled with Kitaru: they read no viewers folder, and no answer names it. It is on by default.
+- Add the `previous_label_keys` MCP setting (`KITARU_MCP_PREVIOUS_LABEL_KEYS`, a JSON array of strings, each at least 32 characters and kept byte for byte as `KITARU_MCP_LABEL_KEY` held it). On a `stateless` server, after a `label_key` rotation, `kitaru_failure_matrix_cell` still opens the cells of a matrix built with one of those earlier keys. A server that keeps matrices in memory answers cells from that copy instead, which a restart to rotate the key drops first, so the cell asks for the matrix to be built again.
+- Add `ToolSpec.validate_request(request)`, which validates a tool's raw `request` argument the way Kitaru's MCP server does: its errors name each refused field and never show the input. Add `build_tools(mode)`, the tools to pass as `MCPServer(tools=...)`.
+- Added `kitaru evaluator update`, `kitaru importer update`, and `kitaru analyzer update` to update parent plugin metadata such as `--description`, `--metadata`, `--connection-schema`, and `--logo-url` (with corresponding `--clear-*` flags).
+- Added script description fallback on `kitaru {evaluator,importer,analyzer} register --script`, reading a top-level `DESCRIPTION` string literal or the module docstring when `--description` is omitted, and added an explicit `--description` option on `kitaru {evaluator,importer,analyzer} version register`.
+- Added `started_at` and `number` sorting (`:asc` and `:desc`) to `GET /api/v1/sessions` and `kitaru session list --sort`.
+
+### Changed
+
+- Improved CLI `--filter` validation to report JSON parse errors, unknown operators with the allowed list, invalid field names, and nested clause locations instead of a generic filter error.
+- Refused version registration for read-only built-in `kitaru/*` plugins as `forbidden` (exit code 3) before uploading a script blob, and fixed version-registration partial-failure messages so they never claim a parent was created.
+- Added `--add-sessions-file` and `--remove-sessions-file` to `kitaru cohort version create`, clarified repeatable option help text, and added actionable hints when multiple values follow a repeatable option.
+- Clarified `--cursor` help text (`page.next_cursor` in CLI JSON output), frozen-experiment update errors and help text, `kitaru worker start --claim` help text, and filter/pagination documentation.
+- Updated `kitaru evaluator scaffold` to inspect `session.nodes` and report the observed `tool_call` count in `explanation`.
+- Added a `--agent NAME@VERSION` hint when `kitaru replay create` fails because the baseline session has no recorded `agent_version_id`.
+- `kitaru-logfire-importer` now supports Logfire 6 in addition to Logfire 4.35+ and 5.
+- `kitaru_connections_manage` now refuses an `env` key that names a credential, such as `OPENAI_API_KEY`, `HF_TOKEN`, `PGPASSWORD` or `AWS_SECRET_ACCESS_KEY`, and asks for it in `secrets`. `env` values are stored unencrypted and readable by anyone who can read the connection, while `secrets` are encrypted and never returned. Settings that only resemble credentials, such as `MAX_TOKENS` or `AWS_WEB_IDENTITY_TOKEN_FILE`, are still accepted.
+- MCP and CLI output now mask a value by the same name rule that `env` refuses: a value under a name such as `AWS_SECRET_ACCESS_KEY`, `PASSPHRASE` or `SIGNING_KEY` is masked, and a setting such as `MAX_TOKENS="4096"` is shown. A name ending in `tokens` counts tokens when an earlier word is a count word such as `max`, `input` or `prompt` (`MAX_NEW_TOKENS`, `prompt_tokens`); any other, such as `GITHUB_TOKENS` or `new_tokens`, holds credentials.
+- On update, `kitaru_connections_manage` keeps the stored value of any `env` key sent exactly as `kitaru_connection_read` showed it, such as `***` or `Bearer ***`, and accepts a credential-named key only as `***`. A connection created before the refusal can therefore change its other settings by sending back the `env` it read, without overwriting masked values. The refusal and the `secrets` field say that `secrets` on update replaces every stored secret, and an update refuses `***` as a secret value, since it cannot keep a stored secret.
+- A `kitaru_connections_manage` update of `env` or `secrets` now requires `expected_updated`, the connection's `updated` time from `kitaru_connection_read`, and any update that sends it is refused with `conflict` if `env` or `default` changed after that read. A change to secrets alone does not move `updated`, so it is not detected: a `secrets` update built on an older read can still restore a secret deleted since, or put back a value rotated since. The check runs just before the write; a change landing between the two is still missed.
+- `kitaru_connections_manage` now refuses a connection update whose `secrets` leaves out a stored secret, which the update would have deleted. Name each stored secret to delete in the new `remove_secrets` field; `secrets: {}` with every stored name there deletes them all, and a name the connection no longer stores is ignored, so a retried update still succeeds.
+- `kitaru.mcp.registry.ToolSpec` takes keyword arguments only and no longer has `handler`. Code that builds its own `ToolSpec` passes `request_type`, `result_type`, and `run`. `MCPServerState` takes its Kitaru client as an optional argument, for a host that runs only tools that need no server.
+- The `kitaru_failure_matrix` result's `snapshot_id` can be `null`: a server with `stateless` on keeps no matrix in memory.
+- `kitaru-openai-agents` now supports the OpenAI Agents SDK 0.25 and 0.26 minor lines.
+- Bundle Kitaru UI `0.7.0`, adding structured insight reports with typed charts, restoring scrolling on the experiment detail sessions tab, left-aligning dashboard tables, and improving version preview display.
+- Updated the default plugin catalog pins to `kitaru-post-import-insights==0.6.0`, `kitaru-evaluator==0.3.1`, and `kitaru-logfire-importer==0.5.1`.
+- Coordinated companion plugin releases: `kitaru-openai-agents` `0.5.1` and `kitaru-typesafe-evaluator` `0.2.0`.
+- Reworked `Insight` records into structured multi-finding reports with 17 typed `InsightArtifact` blocks (enforcing chart row, segment, series, dot, matrix, and Sankey limits), session `coverage`, grid `highlight` pointers, `next_step` actions, `suggested_questions`, triage `status` (`new`, `reviewed`, `archived`), `source_provider`, and `task_id` on `InsightResponse`; migrated `kitaru insight list`/`update`, MCP review tools, and `kitaru-post-import-insights` to the new schema.
+- `kitaru-typesafe-evaluator` now requires TypeSafe SDK 0.7.6, which replaces `msgspec` with `pydantic` and adds Box answers.
+
+### Deprecated
+
+- `kitaru.mcp.registry.register_tools` is deprecated and warns; tools it adds show refused inputs in their argument errors. Create the server with `MCPServer(tools=build_tools(mode))` instead.
+
+### Fixed
+
+- Fixed `kitaru session evaluate` to split large session selections into sequential evaluation batches within the server's per-request `(session, evaluator)` pair limit and aggregate results when `--wait` is set.
+- Validated upfront in `kitaru investigation create` that every `--session` has a matching `--session-question`, added `name` filtering on investigations, enabled unambiguous lookup by name (with optional `--agent` scoping) across `kitaru investigation` commands, and added a duplicate-name warning on `kitaru investigation create`.
+- MCP and CLI output now show a token usage count stored as a string of digits, such as a connection setting `input_tokens: "4096"`, at the top level or inside a `tokens` usage breakdown, instead of masking it. Any other string under those names is still masked.
+- An MCP tool result whose data is sent unmasked, such as a custom viewer's HTML from `kitaru_viewer_read`, now still masks credentials in its warnings and links.
+- The session viewer page now sends each tool input argument besides `request`, such as a host's workspace, with every read and save about the session it opened, and keeps the session on screen paired with its workspace until another session replaces it. A save that finishes after another session opened no longer shows among that session's notes, and an open note box or floating "+ Note" button goes away when another session opens; rendering the same session again keeps them. A verdict saved while the same session renders again stays shown, and an unsaved answer stays with its investigation when the same session opens in another one.
+- Documented how to run workers without internet access using pre-downloaded plugin wheels and `/etc/uv/uv.toml` (`no-index = true` and `find-links`), and fixed the quickstart CI workflow to enforce offline local wheel resolution instead of the ignored `UV_NO_INDEX` environment variable.
+- Fixed CLI and MCP redaction masking whole-number token counts and `None` under non-credential plural `*_tokens` and `*-tokens` keys such as `cache_read_tokens`, `total_tokens`, `request_tokens`, and `max_tokens`, while keeping explicit credential keys, singular `*_token` keys, booleans, and non-numeric values masked.
+- Fixed `kitaru session import --wait` so imports where every record failed exit non-zero (`remote_failed`) with bounded stats and failure details, added `--fail-on-failures` to also fail on partial record failures, and surfaced follow-up analyzer and evaluator task statuses, counts, skip reasons, and warnings in the import receipt.
+- Skip evaluator and analysis fan-out when an import task finishes as completed after cancellation has already been recorded on the import task.
+
+### Security
+
+- `kitaru-mcp` tool argument errors no longer append the raw input that failed validation, so a refused `kitaru_connections_manage` call does not echo a value it sent in `secrets`. The error still names each refused field, and can still name map keys or an unknown operation.
+
 ## [0.27.8] - 2026-11-25
 
 ### Added
