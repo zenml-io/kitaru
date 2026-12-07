@@ -313,5 +313,8 @@ replay-verify-reports/
 openapi/.build/
 src/kitaru/server/application/services/sample_data.json.gz
 
+# Generated MCP docs index (built into wheels by hatch_build.py)
+src/kitaru/mcp/data/docs_index.json
+
 # Per-user publish settings, see devtools/publish.env.example
 devtools/publish.env

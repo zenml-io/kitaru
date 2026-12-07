@@ -76,7 +76,7 @@ async def create_import(
     command = import_create_to_command(body)
     import_ = await service.create_import(command, actor=actor)
     if import_.job_id is not None:
-        await starter.start(import_.job_id, actor=actor)
+        await starter.start(import_.job_id, trusted=True, actor=actor)
     return import_to_response(import_)
 
 
@@ -162,5 +162,5 @@ async def analyze_import(
     command = import_analyze_to_command(body)
     job = await service.analyze_import(import_id, command, actor=actor)
     if not job.settled:
-        await starter.start(job.id, actor=actor)
+        await starter.start(job.id, trusted=True, actor=actor)
     return job_to_response(job)
