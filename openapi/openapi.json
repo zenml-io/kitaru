@@ -3652,7 +3652,7 @@
                 "type": "null"
               }
             ],
-            "description": "Occurrences per value, only for categorical evaluations.",
+            "description": "Occurrences per value for categorical evaluations and bounded label-like string evaluations.",
             "title": "Value Counts"
           }
         },

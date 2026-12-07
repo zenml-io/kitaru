@@ -6256,7 +6256,7 @@ export interface components {
             target_score?: number | null;
             /**
              * Value Counts
-             * @description Occurrences per value, only for categorical evaluations.
+             * @description Occurrences per value for categorical evaluations and bounded label-like string evaluations.
              */
             value_counts?: {
                 [key: string]: number;
