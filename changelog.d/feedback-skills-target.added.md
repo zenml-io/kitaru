@@ -1,1 +1,0 @@
-- Added `--target skills` to `kitaru feedback` and `target="skills"` to `kitaru_feedback_draft` so prefilled GitHub issue links can open against `zenml-io/kitaru-skills` as well as `zenml-io/kitaru`.
