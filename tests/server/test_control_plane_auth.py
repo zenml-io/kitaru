@@ -254,22 +254,47 @@ class CountingServerSettingsRepository(FakeServerSettingsRepository):
 async def test_authenticate_stores_the_workspace_only_when_it_changes(
     account_repository: FakeAccountRepository,
 ) -> None:
-    """Write a reported workspace once, and again only after a rename."""
+    """Write a reported workspace once, and again only after it changes."""
     server_settings = CountingServerSettingsRepository()
-    reported = WORKSPACE.model_dump(mode="json")
-    user = control_plane_user().model_copy(update={"workspace": reported})
     authenticator, client = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
+        account_repository,
+        control_plane_user(),
+        server_settings_repository=server_settings,
     )
+    client.workspace = WORKSPACE
 
     await authenticator.authenticate("credential")
     await authenticator.authenticate("credential")
     assert server_settings.workspace_writes == 1
 
-    renamed = {**reported, "workspace_name": "renamed"}
-    client.user = user.model_copy(update={"workspace": renamed})
+    moved = WORKSPACE.model_copy(update={"organization_id": uuid.uuid4()})
+    client.workspace = moved
     await authenticator.authenticate("credential")
     assert server_settings.workspace_writes == 2
+    assert server_settings.workspace_identity == moved
+
+
+async def test_authenticate_refuses_a_user_authorized_on_another_workspace() -> None:
+    """Refuse the sign-in before mirroring the account or storing the workspace."""
+    account_repository = CountingAccountRepository()
+    external_id = uuid.uuid4()
+    await account_repository.create(
+        Account(external_id=external_id, name="alice", email="alice@example.com")
+    )
+    server_settings = FakeServerSettingsRepository()
+    server_settings.workspace_identity = WORKSPACE
+    user = control_plane_user(username="alice2", user_id=external_id)
+    authenticator, client = build_authenticator(
+        account_repository, user, server_settings_repository=server_settings
+    )
+    client.workspace = WORKSPACE.model_copy(update={"workspace_name": "other"})
+    client.workspace_id = uuid.uuid4()
+
+    with pytest.raises(ControlPlaneError, match="authorized workspace"):
+        await authenticator.authenticate("credential")
+
+    assert account_repository.updates == 0
+    assert server_settings.workspace_identity == WORKSPACE
 
 
 async def test_authenticate_reactivates_deactivated_account(
@@ -340,8 +365,23 @@ def _client_routed_to(
     return client
 
 
-def _answer_with_user(request: httpx.Request) -> httpx.Response:
-    """Answer any request with a minimal control plane user.
+def _build_authorization_payload() -> dict[str, Any]:
+    """Build a minimal control plane authorization of alice on this workspace.
+
+    Returns:
+        JSON payload.
+    """
+    return {
+        "user": {"id": str(uuid.uuid4()), "username": "alice"},
+        "workspace": {
+            "workspace_id": str(SERVER_ID),
+            **WORKSPACE.model_dump(mode="json"),
+        },
+    }
+
+
+def _answer_with_authorization(request: httpx.Request) -> httpx.Response:
+    """Answer any request with a minimal control plane authorization.
 
     Args:
         request: Incoming request.
@@ -350,32 +390,49 @@ def _answer_with_user(request: httpx.Request) -> httpx.Response:
         HTTP response.
     """
     _ = request
-    return httpx.Response(200, json={"id": str(uuid.uuid4()), "username": "alice"})
+    return httpx.Response(200, json=_build_authorization_payload())
 
 
-async def test_authorize_user_reads_the_user_from_the_top_level() -> None:
-    """Accept the user object the control plane returns without a wrapper."""
+async def test_authorize_user_reads_the_user_and_the_workspace() -> None:
+    """Ask the workspace's authorize route and read both parts of its answer."""
+    requests: list[httpx.Request] = []
     user_id = uuid.uuid4()
-    client = _client_routed_to(
-        lambda _: httpx.Response(
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
             200,
             json={
-                "id": str(user_id),
-                "username": "alice",
-                "email": "alice@example.com",
-                "is_service_account": False,
-                "password": None,
-                "is_onboarded": True,
+                "user": {
+                    "id": str(user_id),
+                    "username": "alice",
+                    "email": "alice@example.com",
+                    "is_service_account": False,
+                    "password": None,
+                    "is_onboarded": True,
+                },
+                "workspace": {
+                    "workspace_id": str(SERVER_ID),
+                    **WORKSPACE.model_dump(mode="json"),
+                    "added_later": True,
+                },
             },
         )
-    )
 
-    user = await client.authorize_user("credential", SERVER_ID)
+    client = _client_routed_to(answer)
+
+    authorization = await client.authorize_user("credential", SERVER_ID)
     await client.close()
 
-    assert user.id == user_id
-    assert user.username == "alice"
-    assert user.email == "alice@example.com"
+    assert requests[0].url.path == f"/workspaces/{SERVER_ID}/authorize"
+    assert not requests[0].url.query
+    assert requests[0].headers["Authorization"] == "Bearer credential"
+    assert authorization.user.id == user_id
+    assert authorization.user.username == "alice"
+    assert authorization.user.email == "alice@example.com"
+    assert authorization.workspace.workspace_id == SERVER_ID
+    assert authorization.workspace.organization_id == WORKSPACE.organization_id
+    assert authorization.workspace.workspace_name == WORKSPACE.workspace_name
 
 
 async def test_authorize_user_describes_this_server_to_the_control_plane() -> None:
@@ -384,7 +441,7 @@ async def test_authorize_user_describes_this_server_to_the_control_plane() -> No
 
     def record(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return _answer_with_user(request)
+        return _answer_with_authorization(request)
 
     client = _client_routed_to(record, SERVER_URL="https://kitaru.example.com")
 
@@ -403,7 +460,7 @@ async def test_authorize_user_omits_the_url_header_when_unset() -> None:
 
     def record(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return _answer_with_user(request)
+        return _answer_with_authorization(request)
 
     client = _client_routed_to(record)
 
@@ -427,7 +484,7 @@ async def test_a_rejected_credential_is_not_retried() -> None:
         await client.authorize_user("credential", SERVER_ID)
     await client.close()
 
-    assert [r.url.path for r in requests] == ["/users/authorize_server"]
+    assert [r.url.path for r in requests] == [f"/workspaces/{SERVER_ID}/authorize"]
 
 
 async def test_authorize_user_raises_when_the_response_is_not_a_user() -> None:
@@ -436,7 +493,7 @@ async def test_authorize_user_raises_when_the_response_is_not_a_user() -> None:
         lambda _: httpx.Response(200, json={"detail": "nothing here"})
     )
 
-    with pytest.raises(ControlPlaneError, match="no recognizable user"):
+    with pytest.raises(ControlPlaneError, match="no recognizable authorization"):
         await client.authorize_user("credential", SERVER_ID)
     await client.close()
 
@@ -552,41 +609,31 @@ async def test_authenticate_service_account_identifies_the_flag(
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("loc", "value"),
     [
-        ("organization_id", "not-a-uuid"),
-        ("workspace_name", "x" * 256),
-        ("workspace_name", "a\x00b"),
+        (("workspace",), None),
+        (("workspace", "workspace_id"), "not-a-uuid"),
+        (("workspace", "organization_id"), "not-a-uuid"),
+        (("workspace", "workspace_name"), "x" * 256),
+        (("workspace", "workspace_name"), "a\x00b"),
     ],
 )
-async def test_authenticate_ignores_an_invalid_workspace(
-    account_repository: FakeAccountRepository,
-    caplog: pytest.LogCaptureFixture,
-    field: str,
-    value: str,
+async def test_authorize_user_refuses_a_missing_or_invalid_workspace(
+    caplog: pytest.LogCaptureFixture, loc: tuple[str, ...], value: str | None
 ) -> None:
-    """Sign the user in and warn, without storing or logging an invalid workspace."""
-    client = _client_routed_to(
-        lambda _: httpx.Response(
-            200,
-            json={
-                "id": str(uuid.uuid4()),
-                "username": "alice",
-                "workspace": {**WORKSPACE.model_dump(mode="json"), field: value},
-            },
-        )
-    )
-    user = await client.authorize_user("credential", SERVER_ID)
+    """Refuse the answer, logging the faulty workspace field but not its value."""
+    payload = _build_authorization_payload()
+    if value is None:
+        del payload["workspace"]
+    else:
+        payload["workspace"][loc[-1]] = value
+    client = _client_routed_to(lambda _: httpx.Response(200, json=payload))
+
+    with pytest.raises(ControlPlaneError, match="no recognizable authorization"):
+        await client.authorize_user("credential", SERVER_ID)
     await client.close()
-    server_settings = FakeServerSettingsRepository()
-    authenticator, _ = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
-    )
 
-    context = await authenticator.authenticate("credential")
-
-    assert context.account.name == "alice"
-    assert server_settings.workspace_identity is None
-    assert "Ignoring an invalid control plane workspace" in caplog.text
-    assert field in caplog.text
-    assert value not in caplog.text
+    assert "Refusing an invalid control plane authorization" in caplog.text
+    assert str(loc) in caplog.text
+    if value is not None:
+        assert value not in caplog.text

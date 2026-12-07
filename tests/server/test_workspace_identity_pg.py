@@ -50,14 +50,13 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.database.service import DatabaseService
+from kitaru.server.domain.account import AccountNotFound
 from kitaru_test_support import FakeControlPlaneClient
 
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
 )
-USER = ControlPlaneUser(
-    id=uuid.uuid4(), username="alice", workspace=WORKSPACE.model_dump(mode="json")
-)
+USER = ControlPlaneUser(id=uuid.uuid4(), username="alice")
 
 
 @pytest.fixture
@@ -110,7 +109,7 @@ async def _serve(
     await _collect_analytics(app.state.analytics, sent)
     async with app.router.lifespan_context(app):
         await app.state.control_plane_client.close()
-        control_plane = FakeControlPlaneClient(user=USER)
+        control_plane = FakeControlPlaneClient(user=USER, workspace=WORKSPACE)
         app.state.control_plane_client = control_plane
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -140,6 +139,28 @@ async def test_a_sign_in_that_fails_leaves_the_workspace_alone(
         assert await _get_stored(app) is None
 
 
+async def test_a_login_to_another_workspace_changes_nothing(
+    settings: APISettings,
+) -> None:
+    """Refuse the login without a token, a new account or a stored workspace."""
+    async with _serve(settings, []) as (app, client, control_plane):
+        response = await client.get("/api/v1/accounts/me")
+        assert response.status_code == 200, response.text
+        bob = ControlPlaneUser(id=uuid.uuid4(), username="bob")
+        control_plane.user = bob
+        control_plane.workspace = WORKSPACE.model_copy(update={"workspace_name": "x"})
+        control_plane.workspace_id = uuid.uuid4()
+
+        response = await client.post("/api/v1/login")
+
+        assert response.status_code == 401, response.text
+        assert "access_token" not in response.json()
+        assert await _get_stored(app) == WORKSPACE
+        async for session in app.state.database.get_async_session():
+            with pytest.raises(AccountNotFound):
+                await SQLAccountRepository(session).get_by_external_id(bob.id, False)
+
+
 async def test_the_first_event_of_a_new_account_names_the_workspace(
     settings: APISettings,
 ) -> None:
@@ -160,8 +181,7 @@ async def test_a_renamed_workspace_is_stored_and_named(
     renamed = WORKSPACE.model_copy(update={"workspace_name": "renamed"})
     async with _serve(settings, []) as (app, client, control_plane):
         for identity in (WORKSPACE, renamed, WORKSPACE):
-            reported = {**identity.model_dump(mode="json"), "added_later": True}
-            control_plane.user = USER.model_copy(update={"workspace": reported})
+            control_plane.workspace = identity
             response = await client.get("/api/v1/accounts/me")
             assert response.status_code == 200, response.text
             assert contexts[-1].items() >= identity.model_dump().items()
@@ -206,7 +226,7 @@ async def test_a_sign_in_whose_commit_fails_leaves_the_workspace_alone(
         await repository.ensure_server_id(uuid.uuid4())
         await session.commit()
         authenticator = ControlPlaneAuthenticator(
-            client=FakeControlPlaneClient(user=USER),
+            client=FakeControlPlaneClient(user=USER, workspace=WORKSPACE),
             account_repository=SQLAccountRepository(session),
             server_settings_repository=repository,
             server_id=uuid.uuid4(),
