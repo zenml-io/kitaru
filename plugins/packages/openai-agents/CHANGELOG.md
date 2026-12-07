@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.1 - 2026-11-30
+
+- Support OpenAI Agents SDK 0.25 and 0.26.
+
 ## 0.5.0 - 2026-11-25
 
 - Record `input_tokens_details.cache_write_tokens` as `cache_write_input_tokens` and include cache writes in genai-prices cost estimates.

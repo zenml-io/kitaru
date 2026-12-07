@@ -10,6 +10,15 @@ from kitaru_evaluator.deterministic import sum_decimals
 
 def cost(session: SessionView) -> EvaluationResult:
     """Report the total recorded cost of a session."""
+    if any(
+        node.cost is not None and (not node.cost.is_finite() or node.cost < 0)
+        for node in session.nodes
+    ):
+        return EvaluationResult(
+            name="cost",
+            value="unavailable",
+            explanation="The session has invalid node cost information.",
+        )
     root_nodes = [node for node in session.nodes if node.parent_external_id is None]
     direct_nodes = [
         node
@@ -17,28 +26,27 @@ def cost(session: SessionView) -> EvaluationResult:
         if node.node_type is not NodeType.SPAN or node.parent_external_id is not None
     ]
     llm_costs_are_complete = all(
-        node.cost is not None and node.cost.is_finite() and node.cost >= 0
+        node.cost is not None
         for node in session.nodes
         if node.node_type is NodeType.LLM_CALL
     )
     if (
         direct_nodes
         and llm_costs_are_complete
-        and all(
-            node.cost is not None and node.cost.is_finite() and node.cost >= 0
-            for node in direct_nodes
-        )
+        and all(node.cost is not None for node in direct_nodes)
     ):
         recorded_cost = sum_decimals(
             [node.cost for node in direct_nodes if node.cost is not None]
         )
     else:
         session_cost = session.session.cost
+        no_priced_direct = not any(node.cost is not None for node in direct_nodes)
         if (
             root_nodes
             and all(node.node_type is NodeType.SPAN for node in root_nodes)
             and all(
-                node.cost is not None and node.cost.is_finite() and node.cost > 0
+                node.cost is not None
+                and (node.cost > 0 or (llm_costs_are_complete and no_priced_direct))
                 for node in root_nodes
             )
         ):
@@ -50,7 +58,7 @@ def cost(session: SessionView) -> EvaluationResult:
             and session_cost is not None
             and session_cost.is_finite()
             and session_cost >= 0
-            and (not direct_nodes or session_cost > 0)
+            and (llm_costs_are_complete or session_cost > 0)
         ):
             recorded_cost = session_cost
         elif (
@@ -59,11 +67,7 @@ def cost(session: SessionView) -> EvaluationResult:
                 node.node_type is NodeType.SPAN and node.cost is not None
                 for node in root_nodes
             )
-            and any(node.cost is not None for node in direct_nodes)
-            and all(
-                node.cost is None or (node.cost.is_finite() and node.cost >= 0)
-                for node in direct_nodes
-            )
+            and not no_priced_direct
         ):
             recorded_cost = sum_decimals(
                 [node.cost for node in direct_nodes if node.cost is not None]
