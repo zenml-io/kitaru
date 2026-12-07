@@ -1,1 +1,0 @@
-- Fixed `kitaru cohort create` with a session selector returning a stale `cohort.latest_version` of `0` instead of reflecting the newly created version.
