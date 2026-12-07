@@ -16,6 +16,7 @@
 import uuid
 
 from kitaru.analytics.events import AnalyticsEvent
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
@@ -177,6 +178,7 @@ class PluginService:
         source: PluginSource,
         display_version: str | None,
         actor: AuthContext,
+        spec: EvaluatorSpec | None = None,
     ) -> PluginVersion:
         """Create a plugin version with a server-assigned version number.
 
@@ -185,20 +187,26 @@ class PluginService:
             source: Plugin code source.
             display_version: Human-readable designator.
             actor: Caller context.
+            spec: Declared spec, required for evaluator versions and
+                rejected for every other plugin kind.
 
         Raises:
             PluginNotFound: No plugin has this id.
             BlobNotFound: The script source names an unknown blob.
+            EvaluatorSpecRequired: An evaluator version carries no spec.
+            EvaluatorSpecNotAllowed: A version of another kind carries one.
+            InvalidEvaluatorSpec: The spec is incomplete.
 
         Returns:
             Created plugin version.
         """
         plugin = await self._repository.get(plugin_id)
         plugin.check_modify()
+        plugin.check_version_spec(spec)
         if isinstance(source, ScriptPluginSource):
             await self._blob_repository.get(source.blob_id)
         version = await self._repository.create_version(
-            plugin_id, source, display_version
+            plugin_id, source, display_version, spec
         )
         if self._analytics is not None:
             self._analytics.track(

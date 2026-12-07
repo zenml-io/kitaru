@@ -33,6 +33,7 @@ from kitaru.analytics.source import (
     current_event_context,
 )
 from kitaru.api_models.v1.base import ValidationErrorBody
+from kitaru.api_models.v1.evaluator_spec import EVALUATOR_SPEC_VIOLATION_CODE
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER
 from kitaru.server.adapters.auth.control_plane import ControlPlaneClient
@@ -116,6 +117,7 @@ from kitaru.server.domain.base import (
     ValidationError,
 )
 from kitaru.server.domain.session import DuplicateSessionExternalId
+from kitaru.server.domain.task import EvaluationResultsBreakSpec
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerBackend
 from kitaru.server.utils import replace_non_finite_floats
 
@@ -154,6 +156,8 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
         content = {"detail": str(exc)}
         if isinstance(exc, DuplicateSessionExternalId):
             content["code"] = "duplicate_session_external_id"
+        elif isinstance(exc, EvaluationResultsBreakSpec):
+            content["code"] = EVALUATOR_SPEC_VIOLATION_CODE
         return JSONResponse(status_code=409, content=content)
 
     @app.exception_handler(UpgradeRequiredError)

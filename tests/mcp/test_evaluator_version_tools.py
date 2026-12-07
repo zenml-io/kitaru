@@ -1,0 +1,138 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+"""MCP evaluator version creation: script blobs and declared specs."""
+
+import uuid
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from pydantic import ValidationError
+
+from kitaru.mcp.errors import MCPToolError
+from kitaru.mcp.lifecycle import MCPServerState
+from kitaru.mcp.models.evaluators import EvaluatorVersionCreate
+from kitaru.mcp.settings import MCPSettings
+from kitaru.mcp.tools.evaluators import handle_evaluators_manage
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
+
+
+def _get_state(client: object) -> MCPServerState:
+    return MCPServerState(MCPSettings(), cast(Any, client))
+
+
+async def test_script_evaluator_version_requires_existing_exact_blob() -> None:
+    blob_id = uuid.uuid4()
+    calls: list[str] = []
+
+    async def get_blob(item_id: uuid.UUID) -> object:
+        calls.append("blob")
+        return SimpleNamespace(id=item_id)
+
+    async def create_version(
+        _id: uuid.UUID, _request: object, idempotency_key: str | None = None
+    ) -> object:
+        calls.append("create_version")
+        return SimpleNamespace()
+
+    client = SimpleNamespace(
+        blobs=SimpleNamespace(get=get_blob),
+        evaluators=SimpleNamespace(create_version=create_version),
+    )
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorVersionCreate(
+            spec=OPEN_EVALUATOR_SPEC_JSON,
+            operation="create_version",
+            evaluator_id=uuid.uuid4(),
+            source={
+                "type": "script",
+                "blob_id": blob_id,
+                "entrypoint": "evaluate",
+            },
+        ),
+    )
+    assert calls == ["blob", "create_version"]
+
+
+async def test_script_evaluator_version_rejects_mismatched_blob() -> None:
+    blob_id = uuid.uuid4()
+    create_calls: list[object] = []
+
+    async def get_blob(_item_id: uuid.UUID) -> object:
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def create_version(_id: uuid.UUID, request: object) -> object:
+        create_calls.append(request)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(
+        blobs=SimpleNamespace(get=get_blob),
+        evaluators=SimpleNamespace(create_version=create_version),
+    )
+    with pytest.raises(MCPToolError, match="different blob"):
+        await handle_evaluators_manage(
+            _get_state(client),
+            EvaluatorVersionCreate(
+                spec=OPEN_EVALUATOR_SPEC_JSON,
+                operation="create_version",
+                evaluator_id=uuid.uuid4(),
+                source={
+                    "type": "script",
+                    "blob_id": blob_id,
+                    "entrypoint": "evaluate",
+                },
+            ),
+        )
+    assert create_calls == []
+
+
+_PACKAGE_SOURCE = {
+    "type": "package",
+    "requirement": "example==1.2.3",
+    "entrypoint": "example:evaluate",
+}
+
+
+def test_evaluator_version_requires_a_valid_spec() -> None:
+    with pytest.raises(ValidationError, match="spec"):
+        EvaluatorVersionCreate.model_validate(
+            {
+                "operation": "create_version",
+                "evaluator_id": uuid.uuid4(),
+                "source": _PACKAGE_SOURCE,
+            }
+        )
+    with pytest.raises(ValidationError, match="Exactly one of name"):
+        EvaluatorVersionCreate.model_validate(
+            {
+                "operation": "create_version",
+                "evaluator_id": uuid.uuid4(),
+                "source": _PACKAGE_SOURCE,
+                "spec": {"results": [{"types": ["float"], "verdict": "never"}]},
+            }
+        )
+
+
+async def test_evaluator_version_sends_the_spec_to_the_sdk() -> None:
+    requests: list[Any] = []
+
+    async def create_version(
+        _id: uuid.UUID, request: object, idempotency_key: str | None = None
+    ) -> object:
+        requests.append(request)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(create_version=create_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorVersionCreate(
+            spec=OPEN_EVALUATOR_SPEC_JSON,
+            operation="create_version",
+            evaluator_id=uuid.uuid4(),
+            source=_PACKAGE_SOURCE,
+        ),
+    )
+    [request] = requests
+    assert request.spec.model_dump(mode="json")["results"][0]["name_pattern"] == (
+        "{result}"
+    )

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from check_mastra_memory_replay import await_job
+from evaluators import EVALUATOR_SPECS
 from stack import (
     bootstrap_api_key,
     create_database,
@@ -181,7 +182,8 @@ async def check(output: Path) -> None:
                 EvaluatorVersionCreateRequest(
                     source=ScriptPluginSource(
                         blob_id=evaluator_blob.id, entrypoint="evaluate_outcome"
-                    )
+                    ),
+                    spec=EVALUATOR_SPECS["evaluate_outcome"],
                 ),
             )
             evaluator_config = EvaluatorConfig(

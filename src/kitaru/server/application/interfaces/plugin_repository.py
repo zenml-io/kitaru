@@ -16,6 +16,7 @@
 import uuid
 from typing import Protocol
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
 from kitaru.server.domain.plugin import Plugin, PluginKind, PluginSource, PluginVersion
 
@@ -111,6 +112,7 @@ class PluginRepository(Protocol):
         plugin_id: uuid.UUID,
         source: PluginSource,
         display_version: str | None,
+        spec: EvaluatorSpec | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -118,6 +120,7 @@ class PluginRepository(Protocol):
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
+            spec: Declared evaluator spec, None for other plugin kinds.
 
         Raises:
             PluginNotFound: No plugin has this id.

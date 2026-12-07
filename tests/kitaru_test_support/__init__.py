@@ -27,6 +27,8 @@ from kitaru_test_support.accounts import (
 from kitaru_test_support.blobs_plugins import (
     DEFAULT_MAX_BLOB_SIZE_BYTES,
     DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES,
+    OPEN_EVALUATOR_SPEC,
+    OPEN_EVALUATOR_SPEC_JSON,
     BlobServiceFakes,
     FakeBlobDataStore,
     FakeBlobRepository,
@@ -115,6 +117,8 @@ from kitaru_test_support.sessions import (
 __all__ = [
     "DEFAULT_MAX_BLOB_SIZE_BYTES",
     "DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES",
+    "OPEN_EVALUATOR_SPEC",
+    "OPEN_EVALUATOR_SPEC_JSON",
     "UNSCOPED_WORKER_SCOPE",
     "BlobServiceFakes",
     "FakeAccountRepository",

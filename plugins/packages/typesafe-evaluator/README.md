@@ -35,6 +35,8 @@ This file holds no secret. It declares a shape, and the shape is "this plugin ne
 
 You type the key itself at a hidden prompt when you run `kitaru connection create`, and the server keeps it as an encrypted secret, the same way Kitaru's importers and analyzers hold their provider credentials.
 
+Every evaluator version declares the results it returns. Save the spec that ships in the wheel at `kitaru_typesafe_evaluator/spec.json` as `spec.json` next to the connection schema. It covers every question with the name pattern `{question}`, because the result names come from the `questions` you pass at evaluation time, and marks the results as computed by a model.
+
 Then register the evaluator under a name you choose:
 
 ```bash
@@ -42,7 +44,8 @@ kitaru evaluator register typesafe-judge \
   --package "kitaru-typesafe-evaluator==0.1.0" \
   --entrypoint kitaru_typesafe_evaluator.judge:judge \
   --provider typesafe \
-  --connection-schema connection-schema.json
+  --connection-schema connection-schema.json \
+  --spec spec.json
 ```
 
 The worker installs the package itself when it claims the first evaluation task.

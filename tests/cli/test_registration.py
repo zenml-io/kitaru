@@ -18,6 +18,7 @@ import pytest
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
 from kitaru.api_models.v1.evaluator import EvaluatorCreateRequest
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.api_models.v1.importer import ImporterCreateRequest
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
@@ -42,6 +43,18 @@ from kitaru.cli.registration import (
     resolve_evaluator_configs,
     validate_package_source,
     version_list_params,
+)
+
+SPEC_RESULT = {
+    "name": "value",
+    "types": ["float"],
+    "verdict": "never",
+    "method": "code",
+    "description": "Recorded value.",
+}
+EVALUATOR_SCRIPT = (
+    f"SPEC = {{'results': [{SPEC_RESULT!r}]}}\n"
+    "def evaluate(sessions, **params):\n    return []\n"
 )
 
 
@@ -219,6 +232,11 @@ async def test_registration_receipt_returns_fresh_parent(
             "kind": kind,
             "source": PackageSource("demo==1.0", "demo:run"),
             "display_version": None,
+            "spec": (
+                EvaluatorSpec.model_validate({"results": [SPEC_RESULT]})
+                if kind == "evaluator"
+                else None
+            ),
         }
         result = (
             await register_plugin(
@@ -404,7 +422,7 @@ def test_cli_evaluator_register_forwards_connection_schema(
     """The Cyclopts leaf forwards --connection-schema into the create request."""
     client = StubClient()
     script = tmp_path / "evaluator.py"
-    script.write_text("def evaluate(sessions, **params):\n    return []\n")
+    script.write_text(EVALUATOR_SCRIPT)
     schema = tmp_path / "connection.json"
     schema.write_text('{"type":"object","properties":{"API_KEY":{}}}')
 
@@ -504,7 +522,7 @@ def test_cli_builtin_plugin_version_register_exits_forbidden_without_upload(
     client = StubClient()
     client.evaluators.items = [StubModel("kitaru/tool-policy")]
     script = tmp_path / "evaluator.py"
-    script.write_text("def evaluate(sessions, **params):\n    return []\n")
+    script.write_text(EVALUATOR_SCRIPT)
 
     @asynccontextmanager
     async def fake_open_client():

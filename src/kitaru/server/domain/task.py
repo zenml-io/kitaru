@@ -21,6 +21,7 @@ import pydantic
 from pydantic import Field, field_validator
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.api_models.v1.insight import InsightInput
 from kitaru.api_models.v1.task import (
@@ -37,6 +38,7 @@ from kitaru.server.domain.base import (
     PayloadTooLargeError,
     ValidationError,
 )
+from kitaru.server.domain.evaluator_spec import find_result_violations
 from kitaru.server.domain.hook import TaskHook
 from kitaru.server.domain.ids import uuid7
 
@@ -49,6 +51,7 @@ __all__ = [
     "BlobImportSourceSpec",
     "DuplicateEvaluationTask",
     "EvaluationBaselineContext",
+    "EvaluationResultsBreakSpec",
     "EvaluationTask",
     "EvaluationTaskDetails",
     "ImportSourceSpec",
@@ -174,6 +177,22 @@ class TaskAttemptMismatch(ConflictError):
 
 class InvalidTaskResult(ConflictError):
     """Raised when a completion result does not satisfy the task kind's contract."""
+
+
+class EvaluationResultsBreakSpec(InvalidTaskResult):
+    """Raised when an evaluator returns results its declared spec does not allow."""
+
+    def __init__(self, plugin_version_id: uuid.UUID, violations: list[str]) -> None:
+        """Initialize the error.
+
+        Args:
+            plugin_version_id: Id of the evaluator version that ran.
+            violations: One message per way the results break the spec.
+        """
+        super().__init__(
+            "Evaluator results do not match the spec of evaluator version "
+            f"{plugin_version_id}: " + "; ".join(violations)
+        )
 
 
 class TaskResultSessionMissing(ConflictError):
@@ -646,6 +665,36 @@ class EvaluationTask(Task):
                     f"'{parsed.name}' more than once"
                 )
             names.add(parsed.name)
+
+    def check_result_spec(
+        self, result: Any, spec: EvaluatorSpec, origin: EvaluatorSpecOrigin
+    ) -> list[str]:
+        """Check a completion result against the evaluator version's spec.
+
+        A declared spec is enforced. An inferred spec was read off earlier
+        results and may miss names or labels the evaluator rarely writes, so
+        its violations are only reported back.
+
+        Args:
+            result: Result the completion carries.
+            spec: Spec of the evaluator version that ran.
+            origin: Where the spec came from.
+
+        Raises:
+            InvalidTaskResult: The result is not a non-empty list of valid
+                evaluation results with unique names.
+            EvaluationResultsBreakSpec: The spec is declared and the results
+                break it.
+
+        Returns:
+            Violations of an inferred spec, empty for a declared spec.
+        """
+        self.check_result(result)
+        results = [EvaluationResult.model_validate(entry) for entry in result]
+        violations = find_result_violations(spec, results)
+        if violations and origin is EvaluatorSpecOrigin.DECLARED:
+            raise EvaluationResultsBreakSpec(self.plugin_version_id, violations)
+        return violations
 
 
 class ImportTask(Task):

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
+from evaluators import EVALUATOR_SPECS
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from stack import (
@@ -518,7 +519,8 @@ async def check(output: Path) -> None:
                 EvaluatorVersionCreateRequest(
                     source=ScriptPluginSource(
                         blob_id=evaluator_blob.id, entrypoint="evaluate_outcome"
-                    )
+                    ),
+                    spec=EVALUATOR_SPECS["evaluate_outcome"],
                 ),
             )
             config = EvaluatorConfig(evaluator="memory-completed", version=1)

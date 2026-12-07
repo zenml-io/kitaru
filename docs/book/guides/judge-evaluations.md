@@ -53,10 +53,13 @@ kitaru evaluator register typesafe-judge \
   --package "kitaru-typesafe-evaluator==0.1.0" \
   --entrypoint kitaru_typesafe_evaluator.judge:judge \
   --provider typesafe \
-  --connection-schema connection-schema.json
+  --connection-schema connection-schema.json \
+  --spec spec.json
 ```
 
-This file holds no secret. It declares a shape, and the shape is "this plugin needs one secret string called `TYPESAFE_API_KEY`". Registering the evaluator with it tells Kitaru what to ask you for later, nothing more. Never put your key in this file.
+Every evaluator version declares the results it returns. Save the spec that ships in the wheel at `kitaru_typesafe_evaluator/spec.json` as `spec.json` first. It declares one model-computed result per question under the name pattern `{question}`, because the result names come from the `questions` you pass at evaluation time.
+
+The connection schema file holds no secret. It declares a shape, and the shape is "this plugin needs one secret string called `TYPESAFE_API_KEY`". Registering the evaluator with it tells Kitaru what to ask you for later, nothing more. Never put your key in this file.
 
 You type the key itself at a hidden prompt when you run `kitaru connection create`, and the server keeps it as an encrypted secret, the same way Kitaru's importers and analyzers hold their provider credentials.
 
