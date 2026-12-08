@@ -164,7 +164,7 @@ def test_importer(
     ]
     if payload is not None:
         arguments.extend(["--payload", str(payload)])
-    result = _run_plugin_test(arguments, timeout=timeout)
+    result = run_plugin_process(arguments, timeout=timeout)
     item = {
         "asset_type": "importer",
         "path": str(path),
@@ -187,7 +187,7 @@ def test_evaluator(
 ) -> CommandResult:
     """Load an evaluator and validate its callable signature in a child process."""
     validate_script_source(path, entrypoint)
-    result = _run_plugin_test(["evaluator", str(path), entrypoint], timeout=timeout)
+    result = run_plugin_process(["evaluator", str(path), entrypoint], timeout=timeout)
     return CommandResult(
         item={
             "asset_type": "evaluator",
@@ -201,8 +201,26 @@ def test_evaluator(
     )
 
 
-def _run_plugin_test(arguments: list[str], *, timeout: float) -> dict[str, Any]:
-    """Run the internal plugin validator with bounded captured output."""
+def run_plugin_process(
+    arguments: list[str],
+    *,
+    timeout: float,
+    module: str = "kitaru.cli.plugin_test_runner",
+) -> dict[str, Any]:
+    """Run a plugin runner module in a child process with bounded output.
+
+    Args:
+        arguments: Runner arguments ahead of the result path.
+        timeout: Seconds before the child is killed.
+        module: Runner module executed with ``python -m``.
+
+    Raises:
+        CLIError: The timeout is not positive, the child times out or
+            fails, or it writes no valid result.
+
+    Returns:
+        Result the runner wrote, with captured stdout and stderr merged in.
+    """
     if timeout <= 0:
         raise CLIError("invalid_arguments", "--timeout must be positive.")
     with tempfile.TemporaryDirectory(prefix="kitaru-plugin-test-") as temporary:
@@ -210,7 +228,7 @@ def _run_plugin_test(arguments: list[str], *, timeout: float) -> dict[str, Any]:
         command = [
             sys.executable,
             "-m",
-            "kitaru.cli.plugin_test_runner",
+            module,
             *arguments,
             "--result",
             str(result_path),
