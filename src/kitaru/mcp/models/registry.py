@@ -67,11 +67,21 @@ class RegistryGetVersionRequest(MCPModel):
     version: int | None = Field(default=None, ge=1)
 
 
+class RegistryGetCalibrationRequest(MCPModel):
+    """One set's calibration."""
+
+    operation: Literal["get_calibration"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    split: Literal["train", "validation", "test"]
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
     | RegistryListVersionsRequest
     | RegistryGetWorkerRequest
-    | RegistryGetVersionRequest,
+    | RegistryGetVersionRequest
+    | RegistryGetCalibrationRequest,
     Field(discriminator="operation"),
 ]
