@@ -1921,6 +1921,39 @@
         "title": "Body_upload_blob_api_v1_blobs_post",
         "type": "object"
       },
+      "CalibrationGap": {
+        "description": "Reason confirmed expectations are not yet enough to calibrate on.",
+        "enum": [
+          "too_few",
+          "no_held_out",
+          "one_outcome"
+        ],
+        "title": "CalibrationGap",
+        "type": "string"
+      },
+      "CalibrationQuality": {
+        "description": "Band of an evaluator result's agreement on held-out expectations.",
+        "enum": [
+          "poor",
+          "weak",
+          "good"
+        ],
+        "title": "CalibrationQuality",
+        "type": "string"
+      },
+      "CalibrationState": {
+        "description": "How far an evaluator result's calibration has come.",
+        "enum": [
+          "not_applicable",
+          "not_calibrated",
+          "needs_labels",
+          "not_run",
+          "out_of_date",
+          "calibrated"
+        ],
+        "title": "CalibrationState",
+        "type": "string"
+      },
       "CategoricalArtifact": {
         "additionalProperties": false,
         "description": "Ranked bars, focus-within-total, baseline-tick, path bars, split, or donut.",
@@ -4165,6 +4198,61 @@
           "summary"
         ],
         "title": "EvaluatorCalibrationSplitSummary",
+        "type": "object"
+      },
+      "EvaluatorCalibrationStatusResponse": {
+        "description": "Calibration status of an evaluator's latest version.",
+        "properties": {
+          "evaluator_id": {
+            "description": "Id of the evaluator.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationQuality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quality band of the least calibrated result."
+          },
+          "results": {
+            "description": "Status of each result the version declares or has expectations for, by name.",
+            "items": {
+              "$ref": "#/components/schemas/ResultCalibrationStatusResponse"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState",
+            "description": "State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest version number, null when the evaluator has none.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "evaluator_id",
+          "version",
+          "state",
+          "quality",
+          "results"
+        ],
+        "title": "EvaluatorCalibrationStatusResponse",
         "type": "object"
       },
       "EvaluatorCalibrationSummary": {
@@ -10612,6 +10700,96 @@
         ],
         "title": "ReplayStatus",
         "type": "string"
+      },
+      "ResultCalibrationStatusResponse": {
+        "description": "Calibration status of one evaluator result.",
+        "properties": {
+          "agreement": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of held-out expectations matched, null before the result has enough expectations or any is compared.",
+            "title": "Agreement"
+          },
+          "gaps": {
+            "description": "Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationGap"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "held_out_compared": {
+            "description": "Number of held-out expectations the agreement covers.",
+            "title": "Held Out Compared",
+            "type": "integer"
+          },
+          "held_out_split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set the agreement is measured on, the test set when the version compared any of it, else the validation set."
+          },
+          "labeled": {
+            "description": "Number of confirmed expectations.",
+            "title": "Labeled",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Result name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed": {
+            "description": "Number of expectations awaiting review.",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationQuality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Band of the agreement: good from 0.9, weak from 0.75, poor below."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState",
+            "description": "How far calibration has come."
+          },
+          "unscored": {
+            "description": "Number of confirmed expectations the version has not scored.",
+            "title": "Unscored",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "gaps",
+          "labeled",
+          "proposed",
+          "unscored",
+          "held_out_split",
+          "held_out_compared",
+          "agreement",
+          "quality"
+        ],
+        "title": "ResultCalibrationStatusResponse",
+        "type": "object"
       },
       "ResultMethod": {
         "description": "How a result is computed.",
@@ -32476,6 +32654,101 @@
         "summary": "Get Task Spec",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/ui/evaluators/calibration-status": {
+      "get": {
+        "description": "Work out how far each evaluator's latest version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the latest version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
+        "parameters": [
+          {
+            "description": "Evaluator ids, repeated, at most 100.",
+            "in": "query",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "description": "Evaluator ids, repeated, at most 100.",
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "title": "Evaluator Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EvaluatorCalibrationStatusResponse"
+                  },
+                  "title": "Response List Evaluator Calibration Statuses Api V1 Ui Evaluators Calibration Status Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Evaluator Calibration Statuses",
+        "tags": [
+          "ui"
         ]
       }
     },

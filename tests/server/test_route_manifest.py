@@ -122,6 +122,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/tasks/diagnostics",
         "/api/v1/tasks/{task_id}",
         "/api/v1/tasks/{task_id}/spec",
+        "/api/v1/ui/evaluators/calibration-status",
         "/api/v1/ui/evaluators/{evaluator_id}/calibration",
         "/api/v1/ui/experiment-runs/{experiment_run_id}/evaluation-aggregates",
         "/api/v1/ui/sample-data",

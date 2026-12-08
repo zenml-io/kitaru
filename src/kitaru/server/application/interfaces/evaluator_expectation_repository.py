@@ -121,13 +121,14 @@ class EvaluatorExpectationRepository(Protocol):
     async def list_calibration_pairs(
         self,
         evaluator_id: uuid.UUID,
-        evaluator_version_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID | None,
     ) -> list[CalibrationPair]:
         """Pair an evaluator's expectations with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
-            evaluator_version_id: Id of the evaluator version.
+            evaluator_version_id: Id of the evaluator version, None pairs
+                every expectation with no evaluation.
 
         Returns:
             Every expectation of the evaluator in every set in id order, each

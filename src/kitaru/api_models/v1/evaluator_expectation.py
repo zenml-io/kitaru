@@ -60,6 +60,33 @@ class ExpectationSplit(StrEnum):
     TEST = "test"
 
 
+class CalibrationState(StrEnum):
+    """How far an evaluator result's calibration has come."""
+
+    NOT_APPLICABLE = "not_applicable"
+    NOT_CALIBRATED = "not_calibrated"
+    NEEDS_LABELS = "needs_labels"
+    NOT_RUN = "not_run"
+    OUT_OF_DATE = "out_of_date"
+    CALIBRATED = "calibrated"
+
+
+class CalibrationQuality(StrEnum):
+    """Band of an evaluator result's agreement on held-out expectations."""
+
+    POOR = "poor"
+    WEAK = "weak"
+    GOOD = "good"
+
+
+class CalibrationGap(StrEnum):
+    """Reason confirmed expectations are not yet enough to calibrate on."""
+
+    TOO_FEW = "too_few"
+    NO_HELD_OUT = "no_held_out"
+    ONE_OUTCOME = "one_outcome"
+
+
 class ExpectationChange(StrEnum):
     """How an expectation's agreement changed between two evaluator versions."""
 
