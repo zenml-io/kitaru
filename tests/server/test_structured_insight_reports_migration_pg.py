@@ -200,6 +200,7 @@ async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() 
 
         await alembic.upgrade(STRUCTURED_REPORTS_REVISION)
         assert await alembic.current_revisions() == [STRUCTURED_REPORTS_REVISION]
+        await alembic.upgrade("head")
 
         async with factory() as session:
             repo = SQLInsightRepository(session)
@@ -377,6 +378,7 @@ async def test_upgrade_preserves_overflow_findings_bins_and_normalizes_labels() 
             await session.commit()
 
         await alembic.upgrade(STRUCTURED_REPORTS_REVISION)
+        await alembic.upgrade("head")
         async with factory() as session:
             repo = SQLInsightRepository(session)
             all_ids = [

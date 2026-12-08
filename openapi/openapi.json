@@ -6128,6 +6128,19 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "experiment_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment run the insights belong to.",
+            "title": "Experiment Run Id"
+          },
           "insights": {
             "description": "Insight reports to create, in input order.",
             "items": {
@@ -6646,6 +6659,19 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "experiment_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment run the insight belongs to.",
+            "title": "Experiment Run Id"
           },
           "findings": {
             "description": "Ordered findings inside this report.",
@@ -21975,7 +22001,7 @@
     },
     "/api/v1/experiment-runs/{experiment_run_id}": {
       "delete": {
-        "description": "Delete an experiment run and its replays.\n\nClients observe HTTP 204 on success and 404 when no run has this id.\n\nArgs:\n    experiment_run_id: Id of the run.\n    service: Experiment run service.\n    actor: Caller context.",
+        "description": "Delete an experiment run, its replays, and any linked insights.\n\nClients observe HTTP 204 on success and 404 when no run has this id.\n\nArgs:\n    experiment_run_id: Id of the run.\n    service: Experiment run service.\n    actor: Caller context.",
         "operationId": "delete_experiment_run_api_v1_experiment_runs__experiment_run_id__delete",
         "parameters": [
           {

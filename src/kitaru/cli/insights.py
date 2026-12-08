@@ -87,6 +87,7 @@ async def create_insights(
     agent: str,
     insight: list[str] | None = None,
     insight_file: Path | None = None,
+    experiment_run_id: uuid.UUID | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create one or more structured insight reports for one agent."""
@@ -105,11 +106,19 @@ async def create_insights(
         )
     resolved_agent = await resolve_asset(client.agents, agent, "Agent")
     created = await client.insights.create(
-        resolved_agent.id, parsed, idempotency_key=idempotency_key
+        resolved_agent.id,
+        parsed,
+        idempotency_key=idempotency_key,
+        experiment_run_id=experiment_run_id,
+    )
+    next_actions = (
+        [f"kitaru insight list --experiment-run {experiment_run_id}"]
+        if experiment_run_id is not None
+        else [f"kitaru insight list --agent {resolved_agent.id}"]
     )
     return CommandResult(
         items=[item.model_dump(mode="json") for item in created],
-        next_actions=[f"kitaru insight list --agent {resolved_agent.id}"],
+        next_actions=next_actions,
     )
 
 
@@ -124,6 +133,8 @@ async def list_insights(
     name: str | None,
     status: InsightStatus | None,
     source_provider: str | None,
+    experiment: str | None = None,
+    experiment_run_id: uuid.UUID | None = None,
 ) -> CommandResult:
     """List one server page of insights."""
     params = list_params("insight", size=size, cursor=cursor, sort=sort, filter=filter)
@@ -131,11 +142,13 @@ async def list_insights(
     conditions = []
     if params.filter is not None:
         conditions.append(params.filter)
+    resolved_agent_id: uuid.UUID | None = None
     if agent is not None:
         resolved_agent = await resolve_asset(client.agents, agent, "Agent")
+        resolved_agent_id = resolved_agent.id
         conditions.append(
             FilterCondition(
-                field="agent_id", op=FilterOp.EQ, value=str(resolved_agent.id)
+                field="agent_id", op=FilterOp.EQ, value=str(resolved_agent_id)
             )
         )
     if name is not None:
@@ -146,6 +159,25 @@ async def list_insights(
         conditions.append(
             FilterCondition(
                 field="source_provider", op=FilterOp.EQ, value=source_provider
+            )
+        )
+    if experiment is not None:
+        resolved_experiment = await resolve_asset(
+            client.experiments, experiment, "Experiment", agent_id=resolved_agent_id
+        )
+        conditions.append(
+            FilterCondition(
+                field="experiment_id",
+                op=FilterOp.EQ,
+                value=str(resolved_experiment.id),
+            )
+        )
+    if experiment_run_id is not None:
+        conditions.append(
+            FilterCondition(
+                field="experiment_run_id",
+                op=FilterOp.EQ,
+                value=str(experiment_run_id),
             )
         )
     if conditions:

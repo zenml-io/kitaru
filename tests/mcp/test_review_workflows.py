@@ -367,17 +367,21 @@ def test_insights_create_caps_batch_size() -> None:
 
 
 async def test_review_insight_creates_and_updates_forward_typed_sdk_dtos() -> None:
-    create_calls: list[tuple[object, object, str | None]] = []
+    create_calls: list[tuple[object, object, str | None, uuid.UUID | None]] = []
     update_calls: list[tuple[uuid.UUID, object]] = []
     agent_id = uuid.uuid4()
+    run_id = uuid.uuid4()
     insight_id = uuid.uuid4()
 
     async def create_insights(
         received_agent_id: uuid.UUID,
         insights: object,
         idempotency_key: str | None = None,
+        experiment_run_id: uuid.UUID | None = None,
     ) -> list[object]:
-        create_calls.append((received_agent_id, insights, idempotency_key))
+        create_calls.append(
+            (received_agent_id, insights, idempotency_key, experiment_run_id)
+        )
         return [_insight(agent_id=received_agent_id)]
 
     async def update_insight(received_id: uuid.UUID, request: object) -> object:
@@ -393,6 +397,7 @@ async def test_review_insight_creates_and_updates_forward_typed_sdk_dtos() -> No
         InsightsCreate(
             operation="create_insights",
             agent_id=agent_id,
+            experiment_run_id=run_id,
             insights=[
                 _insight_input_dict(
                     "latency-regressed", "Latency regressed", "It got slower."
@@ -420,10 +425,11 @@ async def test_review_insight_creates_and_updates_forward_typed_sdk_dtos() -> No
         ),
     )
 
-    received_agent_id, insights, idempotency_key = create_calls[0]
+    received_agent_id, insights, idempotency_key, received_run_id = create_calls[0]
     assert received_agent_id == agent_id
     assert [item.name for item in cast(Any, insights)] == ["latency-regressed"]
     assert idempotency_key == "retry-insights-1"
+    assert received_run_id == run_id
     assert cast(Any, update_calls[0][1]).model_dump(exclude_unset=True) == {
         "summary": None
     }
