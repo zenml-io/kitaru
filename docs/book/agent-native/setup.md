@@ -13,12 +13,71 @@ Kitaru observes your production agents; your coding assistant is how you talk to
 Skills and MCP work together: the skills say how to work, and the server bounds what can be touched.
 
 {% hint style="success" %}
-Used the [one-line installer](../getting-started/installation.md)? It ran `kitaru setup`, which installed the skills and registered the MCP server with every coding agent it found: Claude Code (in your repo's `.mcp.json` when run inside a repository, user scope otherwise), Codex, Cursor, and Windsurf, pointed at `http://localhost:8000` in `standard` mode. Skip to [Capability modes and tools](#capability-modes-and-tools) unless you use another assistant or a different server URL.
+Used the [one-line installer](../getting-started/installation.md)? It ran `kitaru setup`, which installed the skills and registered the MCP server with every coding agent it found: Claude Code (in your repo's `.mcp.json` when run inside a repository, user scope otherwise), Codex, Cursor, and Windsurf, pointed at `http://localhost:8000` in `standard` mode. Skip to [Capability modes and tools](#capability-modes-and-tools) unless you use another assistant or a different server URL. On a managed workspace, read [Connect to a managed workspace](#connect-to-a-managed-workspace) first.
 
 Installed a new coding agent since, or changed servers? Run `kitaru setup` again (`uv run kitaru setup` inside a project). It replaces the previous `kitaru` entry rather than adding a second one, and rewrites each installed skill directory from the current release (local edits under `~/.agents/skills/kitaru-*` are overwritten); `--mode read-only` and the global `--server URL` change the mode and target, and `--no-skills` / `--no-mcp` limit it to one half.
 {% endhint %}
 
+## Connect to a managed workspace
+
+If you use a managed workspace (`kitaru login`, which runs on ZenML Cloud), connect your assistant to the hosted MCP server at `https://mcp.zenml.io/mcp`. Nothing to install for MCP and no API key: you sign in in the browser, and one connection reaches every workspace your account can use. The [agent skills](#install-the-agent-skills) still install as usual. Use [the local server](#install-the-mcp-server) for a local or self-hosted Kitaru server.
+
+Already ran the installer or `kitaru setup`? It registered a local server named `kitaru`, and keeping it next to the hosted `zenml` one gives your assistant two copies of every `kitaru_*` tool. Remove it with `claude mcp remove kitaru` or `codex mcp remove kitaru`, or delete the `kitaru` entry from `.cursor/mcp.json` or `~/.codeium/windsurf/mcp_config.json`. `--no-mcp` only skips registering it next time.
+
+{% tabs %}
+{% tab title="Claude Code" %}
+```bash
+claude mcp add --transport http zenml https://mcp.zenml.io/mcp
+```
+
+Then run `/mcp` inside Claude Code, select `zenml`, and authenticate. This adds it to the current project only; add `--scope user` after `zenml` to use it in every project.
+{% endtab %}
+
+{% tab title="Codex" %}
+```bash
+codex mcp add zenml --url https://mcp.zenml.io/mcp
+```
+
+A sign-in page opens in your browser. If it doesn't, run `codex mcp login zenml`.
+{% endtab %}
+
+{% tab title="Cursor" %}
+Add to `~/.cursor/mcp.json`. If you already have MCP servers there, add only the `zenml` entry to `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "zenml": {
+      "url": "https://mcp.zenml.io/mcp"
+    }
+  }
+}
+```
+
+Then sign in to `zenml` from Cursor's MCP settings.
+{% endtab %}
+
+{% tab title="Other clients" %}
+Add `https://mcp.zenml.io/mcp` as a remote Streamable HTTP server. The client must support OAuth.
+{% endtab %}
+{% endtabs %}
+
+Sign in with the account you use for `kitaru login`. During sign-in you choose `read`, `write`, or `full` access, with `read` selected by default. These levels take the place of the [capability modes](#capability-modes-and-tools) below: `read` matches read-only, `write` standard, and `full` destructive, except that `kitaru_workflow_start` and `kitaru_session_import` need `full`.
+
+{% hint style="warning" %}
+So for your assistant to start evaluations, analyses, or experiments, or to import sessions, you grant `full`. `full` also lets it run `kitaru_delete` and `kitaru_workflow_cancel`, and it applies to everything the connection reaches: every Kitaru workspace and any ZenML workspaces and Bots on the same account. Grant it for sessions you are watching, as with `destructive` below. To change the level, sign in again from your client.
+{% endhint %}
+
+Server-backed tools take a `workspace` argument, a Kitaru workspace name or ID, which you can leave out when you have exactly one; `kitaru_docs_search` and `kitaru_feedback_draft` take none. Ask your assistant to call `list_workspaces` to check the connection and see the workspaces it reaches.
+
+Two things work differently from the local server:
+
+- **Trace viewers:** `kitaru_session_view` offers only the built-in `default` viewer. [Custom viewers](#trace-viewers) need the local server.
+- **Provider connection secrets:** `kitaru_connections_manage` takes no secret values. The assistant names the keys with empty values and gets back a link, and you type the values on that page, so they never enter the chat.
+
 ## Install the MCP server
+
+Use this server with a local or self-hosted Kitaru server, or when your assistant cannot sign in with OAuth.
 
 Assistants that speak MCP, such as Claude Code and Cursor, get typed tools instead of relying on shell commands for every operation:
 
