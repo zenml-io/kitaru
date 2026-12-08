@@ -24,7 +24,7 @@
     "@biomejs/biome": "2.6.9",
     "@types/node": "22.20.7",
     "@vitest/coverage-v8": "5.1.2",
-    "ai": "7.0.181",
+    "ai": "7.0.186",
     "openapi-typescript": "7.13.0",
     "typescript": "6.0.3",
     "vitest": "5.1.2"
