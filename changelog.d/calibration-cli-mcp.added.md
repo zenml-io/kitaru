@@ -1,0 +1,3 @@
+- Added `GET /api/v1/evaluators/{evaluator_id}/versions/{version}/calibration` and `EvaluatorsResource.get_calibration()`, which return a version's calibration for one set (`train`, `validation`, or `test`) at a time.
+- Added `kitaru evaluator expectation list|create|update|confirm`, `kitaru evaluator calibration get|run|local`, and `kitaru evaluator version download`. `--split` is required wherever a set is read or scored, new expectations default to proposed, and `calibration local` scores an unregistered evaluator file against confirmed expectations without registering it.
+- Added MCP operations to read one set's calibration, propose an expectation (always saved as proposed by an agent, in a set the server chooses), and start calibration jobs.
