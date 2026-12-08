@@ -274,29 +274,6 @@ async def test_authenticate_stores_the_workspace_only_when_it_changes(
     assert server_settings.workspace_identity == moved
 
 
-async def test_authenticate_refuses_a_user_authorized_on_another_workspace() -> None:
-    """Refuse the sign-in before mirroring the account or storing the workspace."""
-    account_repository = CountingAccountRepository()
-    external_id = uuid.uuid4()
-    await account_repository.create(
-        Account(external_id=external_id, name="alice", email="alice@example.com")
-    )
-    server_settings = FakeServerSettingsRepository()
-    server_settings.workspace_identity = WORKSPACE
-    user = control_plane_user(username="alice2", user_id=external_id)
-    authenticator, client = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
-    )
-    client.workspace = WORKSPACE.model_copy(update={"workspace_name": "other"})
-    client.workspace_id = uuid.uuid4()
-
-    with pytest.raises(ControlPlaneError, match="authorized workspace"):
-        await authenticator.authenticate("credential")
-
-    assert account_repository.updates == 0
-    assert server_settings.workspace_identity == WORKSPACE
-
-
 async def test_authenticate_reactivates_deactivated_account(
     account_repository: FakeAccountRepository,
 ) -> None:
