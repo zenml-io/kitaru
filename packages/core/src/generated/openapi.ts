@@ -1856,8 +1856,9 @@ export interface paths {
          *     version's newest evaluation of the same session and name. Rows cover the
          *     requested set or every set, ordered regressions first, then other
          *     mismatches, incomparable, unscored, and matching ones, and capped at
-         *     1000. Summaries cover every confirmed expectation of each set, per set
-         *     for the version and for every version of the evaluator. Clients observe
+         *     1000. Summaries cover every confirmed expectation of the requested set,
+         *     or of each set when none is requested, for the version and for every
+         *     version of the evaluator. Clients observe
          *     HTTP 200 on success and 404 when the evaluator or one of the versions
          *     does not exist.
          *
@@ -18566,7 +18567,7 @@ export interface operations {
             query?: {
                 /** @description Evaluation name, an omitted value covers every name. */
                 name?: string | null;
-                /** @description Set to list rows of, an omitted value covers every set. */
+                /** @description Set to cover, an omitted value covers every set. */
                 split?: components["schemas"]["ExpectationSplit"] | null;
                 /** @description Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation. */
                 compare_to?: number | null;

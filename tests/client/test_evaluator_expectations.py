@@ -163,6 +163,7 @@ async def test_get_calibration(setup: Setup) -> None:
     assert calibration.split == ExpectationSplit.TRAIN
     assert [row.expectation.id for row in calibration.rows] == [created.id]
     assert calibration.rows[0].evaluation is None
+    assert [item.split for item in calibration.splits] == [ExpectationSplit.TRAIN]
     assert calibration.splits[0].summary.labeled == 1
     with pytest.raises(NotFoundError):
         await client.evaluators.get_calibration(evaluator_id, 9)
