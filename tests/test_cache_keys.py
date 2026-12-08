@@ -13,7 +13,13 @@
 #  permissions and limitations under the License.
 """Tests for tool call cache key derivation."""
 
-from kitaru.cache_keys import compute_tool_cache_key
+import pytest
+
+from kitaru.cache_keys import (
+    MISS_ARGS_PREVIEW_CHARS,
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 
 
 def test_key_is_stable_across_input_ordering() -> None:
@@ -51,3 +57,49 @@ def test_no_key_for_non_finite_inputs() -> None:
 def test_key_for_empty_inputs() -> None:
     """Derive a key for a call with recorded but empty inputs."""
     assert compute_tool_cache_key("search", {}) is not None
+
+
+def test_ignored_args_do_not_change_the_key() -> None:
+    """Share a key across calls differing only in an ignored argument."""
+    first = compute_tool_cache_key("search", {"q": "rotate key", "limit": 3}, ["q"])
+    second = compute_tool_cache_key("search", {"q": "how to rotate", "limit": 3}, ["q"])
+    other = compute_tool_cache_key("search", {"q": "rotate key", "limit": 5}, ["q"])
+
+    assert first == second
+    assert first != other
+    assert first == compute_tool_cache_key("search", {"limit": 3})
+
+
+def test_compute_tool_cache_key_rejects_string_ignore_args() -> None:
+    """Reject a bare string passed as ignore_args instead of a collection."""
+    with pytest.raises(TypeError, match="ignore_args"):
+        compute_tool_cache_key("search", {"note": "x"}, "note")
+
+
+def test_format_tool_policy_miss_message_redacts_and_truncates() -> None:
+    """Redact credentials and mark truncated previews in fail-miss messages."""
+    redacted = format_tool_policy_miss_message(
+        "history",
+        "call_api",
+        {"api_key": "dummy-credential-value", "amount": 42},
+        include_arguments=True,
+    )
+    assert "dummy-credential-value" not in redacted
+    assert '"api_key": "***"' in redacted
+    assert '"amount": 42' in redacted
+
+    bare = format_tool_policy_miss_message(
+        "static",
+        "call_api",
+        {"api_key": "dummy-credential-value"},
+        include_arguments=False,
+    )
+    assert bare == "No static result for tool 'call_api'"
+
+    long_msg = format_tool_policy_miss_message(
+        "history",
+        "write",
+        {"text": "a" * (MISS_ARGS_PREVIEW_CHARS + 50)},
+        include_arguments=True,
+    )
+    assert long_msg.endswith("...")
