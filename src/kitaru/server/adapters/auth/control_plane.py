@@ -83,11 +83,23 @@ def _get_server_headers(settings: APISettings) -> dict[str, str]:
 
 
 class ControlPlaneWorkspace(WorkspaceIdentity):
-    """Control plane API workspace a user is authorized on."""
+    """Workspace identity the control plane reports, with that workspace's ID."""
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     workspace_id: uuid.UUID
+
+    def to_identity(self) -> WorkspaceIdentity:
+        """Build the workspace identity without the workspace ID.
+
+        Returns:
+            Organization ID with the organization and workspace names.
+        """
+        return WorkspaceIdentity(
+            organization_id=self.organization_id,
+            organization_name=self.organization_name,
+            workspace_name=self.workspace_name,
+        )
 
 
 class ControlPlaneUser(BaseModel):
@@ -309,11 +321,7 @@ class ControlPlaneAuthenticator:
                 f"Control plane API authorized workspace {workspace.workspace_id}, "
                 f"not this server's workspace {self._server_id}."
             )
-        identity = WorkspaceIdentity(
-            organization_id=workspace.organization_id,
-            organization_name=workspace.organization_name,
-            workspace_name=workspace.workspace_name,
-        )
+        identity = workspace.to_identity()
         stored = await self._server_settings_repository.get_workspace_identity()
         if stored != identity:
             await self._server_settings_repository.update_workspace_identity(identity)
