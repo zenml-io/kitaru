@@ -294,7 +294,7 @@ wheels = [
 
 [[package]]
 name = "braintrust"
-version = "0.52.0"
+version = "0.54.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -309,9 +309,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/df/3df9b4a03e867c0302a692199fe2a41eba362bcb4dcfca34252436c296f5/braintrust-0.52.0.tar.gz", hash = "sha256:b7bcc2fbf224fb2836c7bbaa55f120469e98600cc9c2380f7088cbb9079780ba", size = 701662, upload-time = "2026-11-19T18:13:16.553Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/51/ce76ccc5290d9a0e133eec533bc3186309cf62691c7206c8b3fad1b5d0e0/braintrust-0.54.0.tar.gz", hash = "sha256:7474c756cd0b69c444d3117388ab5a6f5bd1b5e7bbf199e8a61a5c595512e6f9", size = 724656, upload-time = "2026-11-30T16:48:50.405Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/28/4b/2b19ea629d15fcc2ed31e1e60a3319d0225e7ed9b25b265152bd5cb36a8e/braintrust-0.52.0-py3-none-any.whl", hash = "sha256:b91e2a0635531b17ba46036c8088a1c02190186dcf7c9d317758d185c694bda4", size = 841568, upload-time = "2026-11-19T18:13:14.577Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/c4/fa195ec1d687b400642e991809d5a8a0be34fbdc5f52ea0bb75be1585706/braintrust-0.54.0-py3-none-any.whl", hash = "sha256:f7f918192628ebea1fea38ed5d5ba8aae1f4982d37d36097efc63073b44c0096", size = 865789, upload-time = "2026-11-30T16:48:48.367Z" },
 ]
 
 [[package]]
@@ -1939,7 +1939,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.16.2"
+version = "0.16.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1957,22 +1957,22 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bb/6b/83233750eaa407df7d1c14df1fd0ed3be866fac5d185d7f879aa434b6b2f/langsmith-0.16.2.tar.gz", hash = "sha256:991592265e5ae7087d5ce0b77545ea593f0e4648e8f23178b12bb44be4ac3f96", size = 5128033, upload-time = "2026-11-24T15:03:07.309Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/03/46/3904adfe4d30a4f20a585650c394467755769f222d1933833146601ddb62/langsmith-0.16.3.tar.gz", hash = "sha256:d0e269f95686130670259929d00a99e5a1b94f660ba750098c9eab60b97a772a", size = 5141405, upload-time = "2026-11-29T17:51:50.243Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/1f/019524e293177be400f4f2e35c757e633763020e8d5dead75729b93a276a/langsmith-0.16.2-py3-none-any.whl", hash = "sha256:9553b6fa4d7520d4a0e597ffa2630002b3d5878248baa815917dab2d3e89bc4c", size = 1041005, upload-time = "2026-11-24T15:03:05.057Z" },
+    { url = "https://files.pythonhosted.org/packages/07/5d/f1495073267c26f4e5f4c826de288ece92fe906137f04eb64d207f49dd8b/langsmith-0.16.3-py3-none-any.whl", hash = "sha256:2df8fa8250733a449081896f239f071f6c861a59e7c904cfd5e74ca738f2778c", size = 1046941, upload-time = "2026-11-29T17:51:48.361Z" },
 ]
 
 [[package]]
 name = "logfire"
-version = "6.0.1"
+version = "6.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "logfire-cli" },
     { name = "logfire-sdk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/07/9a79b578ea163cf271f2d292948023c488467a2501df33d6dcc728999c96/logfire-6.0.1.tar.gz", hash = "sha256:8818fa2f9afb9b48d5dd036d325220b4a456907c48a20e0a79e5b9f691131bc9", size = 3288, upload-time = "2026-11-23T15:31:18.216Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/f4/2faad8981da401afc82a06c965525d79f4940ef8987814896582a083c70a/logfire-6.1.0.tar.gz", hash = "sha256:cab7a33445ed4cd702249acf97df16c61e3b27fa22ec75de4dee3b901fd2b771", size = 3283, upload-time = "2026-11-30T12:21:07.358Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4e/56/002c9e4dfc5db8d5927fb6ad2e69de6d9af9142a11f22db26d54c46ab921/logfire-6.0.1-py3-none-any.whl", hash = "sha256:ee3ce325c2ef1a05d24a60d8bc3ff9083d92f4899e1920174ed963fcbef25c20", size = 3105, upload-time = "2026-11-23T15:31:13.536Z" },
+    { url = "https://files.pythonhosted.org/packages/40/d9/dff399cb811682a88397cd6914606e7d1c3a7974851cdfab0d33aa08593d/logfire-6.1.0-py3-none-any.whl", hash = "sha256:883165b13160a5fe7c32c57074439bed87d66b8f7bfcf44c15c467d9ba363011", size = 3102, upload-time = "2026-11-30T12:21:03.007Z" },
 ]
 
 [[package]]
@@ -2010,7 +2010,7 @@ wheels = [
 
 [[package]]
 name = "logfire-sdk"
-version = "6.0.1"
+version = "6.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -2025,9 +2025,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/19/50/4e37c8d1328ce0358faa3b03ff49ef4e185231c17f2f7d6ede188dc3020a/logfire_sdk-6.0.1.tar.gz", hash = "sha256:1316453d2ec2229ebee7c7167ced47b32643f068d1d6cd515978bb414cb4d70f", size = 1523372, upload-time = "2026-11-23T15:31:20.332Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/09/46d90aae349f3412b8027f3be1092d07de752d45dc0b9ea63f8e05c21842/logfire_sdk-6.1.0.tar.gz", hash = "sha256:11dd5c3e562e4d490976a5fe0b42b46c00bac2a791cbb061ccbd69b39b7ada3b", size = 1464084, upload-time = "2026-11-30T12:21:09.219Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/ef/79f2c420df2057b8db6bcfadc3253cb1c2678073a919ca47887bc7f1d372/logfire_sdk-6.0.1-py3-none-any.whl", hash = "sha256:30c658a0efb338d1c6cb5b7a9f65744fd1422ace88f9ddb9ee6e2729176e2d56", size = 1044680, upload-time = "2026-11-23T15:31:16.897Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/e8/39f0795388ecfb7e1a56d5d3bc320fe0b67cbc4ee121952fb605c2a733bb/logfire_sdk-6.1.0-py3-none-any.whl", hash = "sha256:2ee9e4627a57ccb270139823e427d0376f60017ec9f14c94b95148c8a7baa2ca", size = 967418, upload-time = "2026-11-30T12:21:05.73Z" },
 ]
 
 [[package]]
