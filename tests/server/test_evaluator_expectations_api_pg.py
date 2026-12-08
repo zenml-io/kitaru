@@ -362,3 +362,46 @@ async def test_confirm_proposed_expectations(
     assert response.status_code == 200
     assert [item["status"] for item in response.json()] == ["confirmed", "confirmed"]
     assert [item["source"] for item in response.json()] == ["agent", "agent"]
+
+
+async def test_list_sessions_without_an_expectation_for_an_evaluator(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Select the sessions an evaluator has no expected result for, either status."""
+    confirmed = await _create_session(client, "confirmed-agent")
+    proposed = await _create_session(client, "proposed-agent")
+    unlabeled = await _create_session(client, "unlabeled-agent")
+    other = (await client.post("/api/v1/evaluators", json={"name": "other"})).json()
+    await client.post(f"/api/v1/evaluators/{other['id']}/versions", json=VERSION_BODY)
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    for session_id, status in ((confirmed, "confirmed"), (proposed, "proposed")):
+        response = await client.post(
+            base,
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "score": 0.8,
+                "status": status,
+            },
+        )
+        assert response.status_code == 201
+    response = await client.post(
+        f"/api/v1/evaluators/{other['id']}/expectations",
+        json={"session_id": unlabeled, "name": "accuracy", "score": 0.5},
+    )
+    assert response.status_code == 201
+
+    has_expectation = {
+        "field": "expectation_evaluator_id",
+        "op": "eq",
+        "value": evaluator_id,
+    }
+    response = await client.get(
+        "/api/v1/sessions", params={"filter": json.dumps({"not": has_expectation})}
+    )
+
+    assert response.status_code == 200
+    ids = {item["id"] for item in response.json()["items"]}
+    assert unlabeled in ids
+    assert confirmed not in ids
+    assert proposed not in ids
