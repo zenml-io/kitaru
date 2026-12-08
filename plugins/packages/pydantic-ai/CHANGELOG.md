@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support PydanticAI 2.67 through 2.79 in addition to the existing 2.14 through 2.66 minor lines, and allow genai-prices 0.2 and 0.3; PydanticAI 2.68 and later require genai-prices 0.2.4 or later.
+
 ## 0.5.0 - 2026-11-25
 
 - Raise a clear `ValueError` before calling the server when `KitaruAgent` runs outside a Kitaru worker task without `agent_id` or `agent_version_id`.

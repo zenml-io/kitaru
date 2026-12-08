@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow genai-prices 0.2 and 0.3 so the adapter installs alongside PydanticAI 2.68 and later.
+
 ## 0.5.1 - 2026-11-30
 
 - Support OpenAI Agents SDK 0.25 and 0.26.
