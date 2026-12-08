@@ -1,0 +1,1 @@
+- Added `ignore_args` to `baseline`-scoped `history` tool policies. Replay then matches a recorded call without the listed top-level arguments, so a reworded note or reason no longer misses, and a failing `history` miss now names a redacted preview of the arguments the call carried.

@@ -1,6 +1,6 @@
 [project]
 name = "kitaru"
-version = "0.29.0"
+version = "0.29.0+dev"
 description = "Insights, checks, and tested fixes from your AI agent's traces."
 readme = "README.md"
 license = "Apache-2.0"
@@ -40,7 +40,7 @@ keywords = [
     "observability",
 ]
 dependencies = [
-    "pydantic>=2,<3",
+    "pydantic>=2.12,<3",
     "httpx>=0.27,<1",
 ]
 
