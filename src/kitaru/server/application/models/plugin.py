@@ -88,6 +88,7 @@ class PluginVersionUpdate(FrozenModel):
     """Plugin version update command."""
 
     display_version: str | None = None
+    description: str | None = None
 
 
 class PluginUpdate(FrozenModel):
