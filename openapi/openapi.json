@@ -24012,6 +24012,157 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration": {
+      "get": {
+        "description": "Compare an evaluator version's evaluations with its expectations.\n\nEvery confirmed expectation of the evaluator is paired with the\nversion's newest evaluation of the same session and name. Rows cover the\nrequested set or every set, ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. Summaries cover every confirmed expectation of each set, per set\nfor the version and for every version of the evaluator. Clients observe\nHTTP 200 on success and 404 when the evaluator or one of the versions\ndoes not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n    split: Set to list rows of, None covers every set.\n    compare_to: Second version number to compare alongside, None\n        resolves to the newest earlier version that scored an\n        expectation in any set.\n\nReturns:\n    Evaluator calibration.",
+        "operationId": "get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Evaluation name, an omitted value covers every name.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Evaluation name, an omitted value covers every name.",
+              "title": "Name"
+            }
+          },
+          {
+            "description": "Set to list rows of, an omitted value covers every set.",
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set to list rows of, an omitted value covers every set.",
+              "title": "Split"
+            }
+          },
+          {
+            "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+            "in": "query",
+            "name": "compare_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+              "title": "Compare To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorCalibrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Evaluator Version Calibration",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/experiment-runs": {
       "get": {
         "description": "List experiment runs.\n\nClients observe HTTP 200 on success and 422 on invalid pagination\nparameters.\n\nArgs:\n    service: Experiment run service.\n    actor: Caller context.\n    params: Experiment run list params.\n\nReturns:\n    Page of experiment runs.",

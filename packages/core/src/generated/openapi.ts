@@ -1841,6 +1841,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evaluator Version Calibration
+         * @description Compare an evaluator version's evaluations with its expectations.
+         *
+         *     Every confirmed expectation of the evaluator is paired with the
+         *     version's newest evaluation of the same session and name. Rows cover the
+         *     requested set or every set, ordered regressions first, then other
+         *     mismatches, incomparable, unscored, and matching ones, and capped at
+         *     1000. Summaries cover every confirmed expectation of each set, per set
+         *     for the version and for every version of the evaluator. Clients observe
+         *     HTTP 200 on success and 404 when the evaluator or one of the versions
+         *     does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator expectation service.
+         *         actor: Caller context.
+         *         name: Evaluation name, None covers every name.
+         *         split: Set to list rows of, None covers every set.
+         *         compare_to: Second version number to compare alongside, None
+         *             resolves to the newest earlier version that scored an
+         *             expectation in any set.
+         *
+         *     Returns:
+         *         Evaluator calibration.
+         */
+        get: operations["get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/experiment-runs": {
         parameters: {
             query?: never;
@@ -18469,6 +18512,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get: {
+        parameters: {
+            query?: {
+                /** @description Evaluation name, an omitted value covers every name. */
+                name?: string | null;
+                /** @description Set to list rows of, an omitted value covers every set. */
+                split?: components["schemas"]["ExpectationSplit"] | null;
+                /** @description Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation. */
+                compare_to?: number | null;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorCalibrationResponse"];
                 };
             };
             /** @description Unauthorized */

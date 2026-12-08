@@ -30,11 +30,13 @@ from kitaru.api_models.v1.evaluator import (
 )
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
+    EvaluatorCalibrationResponse,
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
     EvaluatorExpectationResponse,
     EvaluatorExpectationUpdateRequest,
+    ExpectationSplit,
 )
 from kitaru.api_models.v1.job import JobResponse
 from kitaru.client.resources.pagination import iterate_pages
@@ -480,3 +482,43 @@ class EvaluatorsResource:
             idempotency_key=idempotency_key,
         )
         return [JobResponse.model_validate(item) for item in response.json()]
+
+    async def get_calibration(
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        name: str | None = None,
+        split: ExpectationSplit | None = None,
+        compare_to: int | None = None,
+    ) -> EvaluatorCalibrationResponse:
+        """Compare an evaluator version's evaluations with its expectations.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            name: Evaluation name, None covers every name.
+            split: Set to list rows of, None covers every set.
+            compare_to: Second version number to compare alongside, None
+                resolves to the newest earlier version that scored an
+                expectation.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                evaluator or version.
+
+        Returns:
+            Evaluator calibration.
+        """
+        params: dict[str, str | int] = {}
+        if name is not None:
+            params["name"] = name
+        if split is not None:
+            params["split"] = split.value
+        if compare_to is not None:
+            params["compare_to"] = compare_to
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration",
+            params=params,
+        )
+        return EvaluatorCalibrationResponse.model_validate(response.json())

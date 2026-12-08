@@ -296,6 +296,13 @@ async def test_calibration_lists_unscored_expectations(
     ]
     assert body["truncated"] is False
 
+    public = await client.get(
+        f"/api/v1/evaluators/{evaluator_id}/versions/1/calibration",
+        params={"name": "accuracy"},
+    )
+    assert public.status_code == 200
+    assert public.json() == body
+
     response = await client.get(path, params={"version": 1, "split": "test"})
     assert response.json()["split"] == "test"
     assert response.json()["rows"] == []
