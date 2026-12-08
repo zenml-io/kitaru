@@ -464,7 +464,9 @@ async def test_a_rejected_credential_is_not_retried() -> None:
     assert [r.url.path for r in requests] == [f"/workspaces/{SERVER_ID}/authorize"]
 
 
-async def test_authorize_user_raises_when_the_response_is_not_a_user() -> None:
+async def test_authorize_user_raises_when_the_response_is_not_an_authorization() -> (
+    None
+):
     """Raise a control plane error rather than escaping as a validation error."""
     client = _client_routed_to(
         lambda _: httpx.Response(200, json={"detail": "nothing here"})

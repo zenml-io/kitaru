@@ -142,23 +142,28 @@ async def test_a_sign_in_that_fails_leaves_the_workspace_alone(
 async def test_a_login_to_another_workspace_changes_nothing(
     settings: APISettings,
 ) -> None:
-    """Refuse the login without a token, a new account or a stored workspace."""
+    """Refuse the login without a token, an account write or a stored workspace."""
     async with _serve(settings, []) as (app, client, control_plane):
         response = await client.get("/api/v1/accounts/me")
         assert response.status_code == 200, response.text
         bob = ControlPlaneUser(id=uuid.uuid4(), username="bob")
-        control_plane.user = bob
+        renamed = USER.model_copy(update={"username": "alicia"})
         control_plane.workspace = WORKSPACE.model_copy(update={"workspace_name": "x"})
         control_plane.workspace_id = uuid.uuid4()
 
-        response = await client.post("/api/v1/login")
+        for user in (bob, renamed):
+            control_plane.user = user
+            response = await client.post("/api/v1/login")
+            assert response.status_code == 401, response.text
+            assert "access_token" not in response.json()
 
-        assert response.status_code == 401, response.text
-        assert "access_token" not in response.json()
         assert await _get_stored(app) == WORKSPACE
         async for session in app.state.database.get_async_session():
+            accounts = SQLAccountRepository(session)
+            account = await accounts.get_by_external_id(USER.id, False)
+            assert account.name == USER.username
             with pytest.raises(AccountNotFound):
-                await SQLAccountRepository(session).get_by_external_id(bob.id, False)
+                await accounts.get_by_external_id(bob.id, False)
 
 
 async def test_the_first_event_of_a_new_account_names_the_workspace(
