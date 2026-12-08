@@ -30,6 +30,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationListParams,
     EvaluatorExpectationResponse,
     EvaluatorExpectationUpdateRequest,
+    ExpectationSplit,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
@@ -249,15 +250,27 @@ def _calibration_summary_to_response(
 
 def evaluator_calibration_to_response(
     calibration: EvaluatorCalibration,
+    *,
+    only_requested_split: bool = False,
 ) -> EvaluatorCalibrationResponse:
     """Convert an evaluator calibration to its response DTO.
 
     Args:
         calibration: Evaluator calibration.
+        only_requested_split: Leave out the summaries of every set but the
+            calibration's requested one, when it requested one.
 
     Returns:
         Evaluator calibration response.
     """
+
+    def keep(split: ExpectationSplit) -> bool:
+        return not (
+            only_requested_split
+            and calibration.split is not None
+            and split != calibration.split
+        )
+
     return EvaluatorCalibrationResponse(
         version=calibration.version,
         compared_version=calibration.compared_version,
@@ -281,6 +294,7 @@ def evaluator_calibration_to_response(
                 else None,
             )
             for item in calibration.splits
+            if keep(item.split)
         ],
         versions=[
             EvaluatorCalibrationVersionSummary(
@@ -291,6 +305,7 @@ def evaluator_calibration_to_response(
                         summary=_calibration_summary_to_response(entry.summary),
                     )
                     for entry in item.splits
+                    if keep(entry.split)
                 ],
             )
             for item in calibration.versions

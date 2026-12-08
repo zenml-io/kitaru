@@ -302,6 +302,17 @@ async def test_calibration_lists_unscored_expectations(
     )
     assert public.status_code == 200
     assert public.json() == body
+    one_set = (
+        await client.get(
+            f"/api/v1/evaluators/{evaluator_id}/versions/1/calibration",
+            params={"split": "validation"},
+        )
+    ).json()
+    assert [item["split"] for item in one_set["splits"]] == ["validation"]
+    assert [item["split"] for item in one_set["versions"][0]["splits"]] == [
+        "validation"
+    ]
+    assert one_set["splits"][0]["summary"]["labeled"] == 1
 
     response = await client.get(path, params={"version": 1, "split": "test"})
     assert response.json()["split"] == "test"
