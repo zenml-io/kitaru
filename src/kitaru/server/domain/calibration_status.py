@@ -1,0 +1,267 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Calibration status of an evaluator and its results."""
+
+import uuid
+from collections.abc import Iterable
+
+from pydantic import Field
+
+from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationGap,
+    CalibrationQuality,
+    CalibrationState,
+    ExpectationSplit,
+    ExpectationStatus,
+)
+from kitaru.api_models.v1.evaluator_spec import (
+    EvaluatorResultSpec,
+    ResultMethod,
+    ResultVerdict,
+)
+from kitaru.server.domain.base import DomainModel
+from kitaru.server.domain.evaluator_expectation import (
+    CalibrationPair,
+    summarize_calibration,
+)
+
+MIN_CALIBRATION_LABELS = 20
+GOOD_AGREEMENT = 0.9
+WEAK_AGREEMENT = 0.75
+
+# Worst first: an evaluator takes the status of its least calibrated result.
+_STATE_ORDER = (
+    CalibrationState.NOT_CALIBRATED,
+    CalibrationState.NEEDS_LABELS,
+    CalibrationState.NOT_RUN,
+    CalibrationState.OUT_OF_DATE,
+    CalibrationState.CALIBRATED,
+)
+_QUALITY_ORDER = (
+    CalibrationQuality.POOR,
+    CalibrationQuality.WEAK,
+    CalibrationQuality.GOOD,
+)
+
+
+class ResultCalibrationStatus(DomainModel):
+    """Calibration status of one evaluator result."""
+
+    name: str
+    state: CalibrationState
+    gaps: list[CalibrationGap] = Field(default_factory=list)
+    labeled: int = 0
+    proposed: int = 0
+    unscored: int = 0
+    held_out_split: ExpectationSplit | None = None
+    held_out_compared: int = 0
+    agreement: float | None = None
+    quality: CalibrationQuality | None = None
+
+    def get_rank(self) -> tuple[int, int]:
+        """Rank the status, the least calibrated lowest.
+
+        Returns:
+            Index of the state, then of the quality band, with no band
+            ranked as good.
+        """
+        quality = (
+            _QUALITY_ORDER.index(self.quality)
+            if self.quality is not None
+            else len(_QUALITY_ORDER)
+        )
+        return _STATE_ORDER.index(self.state), quality
+
+
+class EvaluatorCalibrationStatus(DomainModel):
+    """Calibration status of an evaluator's latest version."""
+
+    evaluator_id: uuid.UUID
+    version: int | None = None
+    state: CalibrationState
+    quality: CalibrationQuality | None = None
+    results: list[ResultCalibrationStatus] = Field(default_factory=list)
+
+
+def is_measurement(result: EvaluatorResultSpec) -> bool:
+    """Tell whether a result only measures the session rather than judges it.
+
+    Args:
+        result: Result spec.
+
+    Returns:
+        True for a code result that never sets a verdict and returns only
+        numbers or free text, which a person has no judgment to compare
+        with. A bool, a category, or a text label from a fixed list is a
+        judgment.
+    """
+    if result.method is not ResultMethod.CODE:
+        return False
+    if result.verdict is not ResultVerdict.NEVER:
+        return False
+    if {EvaluationDataType.BOOL, EvaluationDataType.CATEGORICAL} & set(result.types):
+        return False
+    return not (EvaluationDataType.STR in result.types and result.labels)
+
+
+def get_quality(agreement: float) -> CalibrationQuality:
+    """Band an agreement ratio.
+
+    Args:
+        agreement: Share of compared expectations the evaluator matched.
+
+    Returns:
+        Good from GOOD_AGREEMENT, weak from WEAK_AGREEMENT, poor below.
+    """
+    if agreement >= GOOD_AGREEMENT:
+        return CalibrationQuality.GOOD
+    if agreement >= WEAK_AGREEMENT:
+        return CalibrationQuality.WEAK
+    return CalibrationQuality.POOR
+
+
+def _get_gaps(confirmed: list[CalibrationPair]) -> list[CalibrationGap]:
+    """List why confirmed expectations are not yet enough to calibrate on.
+
+    Args:
+        confirmed: Confirmed expectations of one result.
+
+    Returns:
+        Gaps, empty when the expectations are enough.
+    """
+    gaps = []
+    if len(confirmed) < MIN_CALIBRATION_LABELS:
+        gaps.append(CalibrationGap.TOO_FEW)
+    if all(pair.expectation.split is ExpectationSplit.TRAIN for pair in confirmed):
+        gaps.append(CalibrationGap.NO_HELD_OUT)
+    verdicts = {
+        pair.expectation.passed
+        for pair in confirmed
+        if pair.expectation.passed is not None
+    }
+    if len(verdicts) == 1:
+        gaps.append(CalibrationGap.ONE_OUTCOME)
+    return gaps
+
+
+def get_result_calibration_status(
+    name: str, pairs: Iterable[CalibrationPair], measurement: bool = False
+) -> ResultCalibrationStatus:
+    """Work out how far one result's calibration has come.
+
+    Agreement is measured on held-out expectations only, the test set when
+    the version scored any of them, else the validation set, because
+    revisions are tuned on the train set.
+
+    Args:
+        name: Result name.
+        pairs: The result's expectations paired with the version's
+            evaluations.
+        measurement: Whether the result only measures the session, which
+            makes it not applicable until someone labels it anyway.
+
+    Returns:
+        Calibration status of the result.
+    """
+    confirmed: list[CalibrationPair] = []
+    proposed = 0
+    for pair in pairs:
+        if pair.expectation.status is ExpectationStatus.CONFIRMED:
+            confirmed.append(pair)
+        else:
+            proposed += 1
+    status = ResultCalibrationStatus(
+        name=name,
+        state=CalibrationState.NOT_CALIBRATED,
+        labeled=len(confirmed),
+        proposed=proposed,
+        unscored=sum(pair.evaluation is None for pair in confirmed),
+    )
+    if not confirmed:
+        if measurement and not proposed:
+            status.state = CalibrationState.NOT_APPLICABLE
+        return status
+    status.gaps = _get_gaps(confirmed)
+    if status.gaps:
+        status.state = CalibrationState.NEEDS_LABELS
+        return status
+    if status.unscored == len(confirmed):
+        status.state = CalibrationState.NOT_RUN
+        return status
+    status.state = (
+        CalibrationState.OUT_OF_DATE if status.unscored else CalibrationState.CALIBRATED
+    )
+    for split in (ExpectationSplit.TEST, ExpectationSplit.VALIDATION):
+        summary = summarize_calibration(
+            [pair for pair in confirmed if pair.expectation.split is split]
+        )
+        if summary.compared and summary.agreement is not None:
+            status.held_out_split = split
+            status.held_out_compared = summary.compared
+            status.agreement = summary.agreement
+            status.quality = get_quality(summary.agreement)
+            break
+    return status
+
+
+def get_evaluator_calibration_status(
+    evaluator_id: uuid.UUID,
+    version: int | None,
+    names: Iterable[str],
+    pairs: Iterable[CalibrationPair],
+    measurements: Iterable[str] = (),
+) -> EvaluatorCalibrationStatus:
+    """Work out how far an evaluator's calibration has come.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Number of the version the pairs were scored by, None when
+            the evaluator has no version.
+        names: Result names the version declares, beside those expected.
+        pairs: The evaluator's expectations paired with the version's
+            evaluations.
+        measurements: Names of the results that only measure the session.
+
+    Returns:
+        Status per result in name order, and the evaluator's status: that
+        of its least calibrated result, ignoring results it does not apply
+        to, not applicable when it applies to none, or not calibrated when
+        no result is known.
+    """
+    by_name: dict[str, list[CalibrationPair]] = {name: [] for name in names}
+    for pair in pairs:
+        by_name.setdefault(pair.expectation.name, []).append(pair)
+    measured = set(measurements)
+    results = [
+        get_result_calibration_status(name, by_name[name], name in measured)
+        for name in sorted(by_name)
+    ]
+    applicable = [
+        item for item in results if item.state is not CalibrationState.NOT_APPLICABLE
+    ]
+    worst = min(applicable, key=ResultCalibrationStatus.get_rank, default=None)
+    if worst is not None:
+        state, quality = worst.state, worst.quality
+    elif results:
+        state, quality = CalibrationState.NOT_APPLICABLE, None
+    else:
+        state, quality = CalibrationState.NOT_CALIBRATED, None
+    return EvaluatorCalibrationStatus(
+        evaluator_id=evaluator_id,
+        version=version,
+        state=state,
+        quality=quality,
+        results=results,
+    )

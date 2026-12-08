@@ -232,19 +232,29 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
     async def list_calibration_pairs(
         self,
         evaluator_id: uuid.UUID,
-        evaluator_version_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID | None,
     ) -> list[CalibrationPair]:
         """Pair an evaluator's expectations with a version's evaluation.
 
         Args:
             evaluator_id: Id of the evaluator.
-            evaluator_version_id: Id of the evaluator version.
+            evaluator_version_id: Id of the evaluator version, None pairs
+                every expectation with no evaluation.
 
         Returns:
             Every expectation of the evaluator in every set in id order, each
             paired with the version's newest evaluation of the same session
             and name.
         """
+        if evaluator_version_id is None:
+            expectations = await self._session.scalars(
+                select(EvaluatorExpectationORM)
+                .where(EvaluatorExpectationORM.evaluator_id == evaluator_id)
+                .order_by(EvaluatorExpectationORM.id)
+            )
+            return [
+                CalibrationPair(expectation=row.to_domain()) for row in expectations
+            ]
         # Order by the UUIDv7 id because it sorts by creation time, which
         # makes the first row the version's newest evaluation.
         newest = (

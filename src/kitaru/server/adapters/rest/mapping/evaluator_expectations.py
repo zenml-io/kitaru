@@ -32,6 +32,10 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
     ExpectationSplit,
 )
+from kitaru.api_models.v1.ui import (
+    EvaluatorCalibrationStatusResponse,
+    ResultCalibrationStatusResponse,
+)
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
 from kitaru.server.application.interfaces.evaluation_repository import (
@@ -44,6 +48,7 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.job import EvaluationBatchCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
+from kitaru.server.domain.calibration_status import EvaluatorCalibrationStatus
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationSummary,
     EvaluatorCalibration,
@@ -336,4 +341,38 @@ def evaluator_calibration_to_response(
             for row in calibration.rows
         ],
         truncated=calibration.truncated,
+    )
+
+
+def evaluator_calibration_status_to_response(
+    status: EvaluatorCalibrationStatus,
+) -> EvaluatorCalibrationStatusResponse:
+    """Convert an evaluator calibration status to its response DTO.
+
+    Args:
+        status: Evaluator calibration status.
+
+    Returns:
+        Evaluator calibration status response.
+    """
+    return EvaluatorCalibrationStatusResponse(
+        evaluator_id=status.evaluator_id,
+        version=status.version,
+        state=status.state,
+        quality=status.quality,
+        results=[
+            ResultCalibrationStatusResponse(
+                name=result.name,
+                state=result.state,
+                gaps=result.gaps,
+                labeled=result.labeled,
+                proposed=result.proposed,
+                unscored=result.unscored,
+                held_out_split=result.held_out_split,
+                held_out_compared=result.held_out_compared,
+                agreement=result.agreement,
+                quality=result.quality,
+            )
+            for result in status.results
+        ],
     )

@@ -234,6 +234,11 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # Validation helper shared by the two requests carrying the deprecated
     # evaluate_baselines bool.
     "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
+    # Calibration status values are served only by the UI read model under
+    # /api/v1/ui, which the SDK does not wrap.
+    "kitaru.api_models.v1.evaluator_expectation": frozenset(
+        {"CalibrationGap", "CalibrationQuality", "CalibrationState"}
+    ),
     # Annotated discriminated-union alias; the four concrete configs are the
     # developer-facing entry points.
     "kitaru.api_models.v1.replay_config": frozenset({"ToolConfig"}),
