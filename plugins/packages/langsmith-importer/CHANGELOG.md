@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Migrate LangSmith API reads from the deprecated `client.list_runs()` endpoint to `client.runs.query()` with explicit field selection and `Retry-After` rate-limit handling. Require `langsmith>=0.16,<1` for the `api` and `adapter` extras.
+- Support v2 run exports carrying `parent_run_ids` ancestor lists and top-level `thread_id`.
+
 ## 0.5.0 - 2026-11-25
 
 - Import prompt-cache writes from `cache_creation_input_tokens`, or from the sum of `input_token_details.cache_creation`, `ephemeral_5m_input_tokens`, and `ephemeral_1h_input_tokens`, as `cache_write_input_tokens`.

@@ -1604,7 +1604,7 @@ requires-dist = [
     { name = "kitaru", editable = "../" },
     { name = "kitaru", marker = "extra == 'api'", editable = "../" },
     { name = "kitaru-langsmith-importer", extras = ["api"], marker = "extra == 'adapter'", editable = "packages/langsmith-importer" },
-    { name = "langsmith", marker = "extra == 'api'", specifier = ">=0.3,<1" },
+    { name = "langsmith", marker = "extra == 'api'", specifier = ">=0.16,<1" },
 ]
 provides-extras = ["api", "adapter"]
 
