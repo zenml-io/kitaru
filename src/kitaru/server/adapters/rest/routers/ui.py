@@ -22,12 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationName
-from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationResponse,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
-    EvaluatorCalibrationResponse,
     SampleDataCreateRequest,
     SampleDataResponse,
     SessionDetailWithEvaluationsResponse,

@@ -16,14 +16,8 @@
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
-    EvaluatorCalibrationCreateRequest,
-    EvaluatorExpectationCreateRequest,
-    EvaluatorExpectationListParams,
-    EvaluatorExpectationResponse,
-    EvaluatorExpectationUpdateRequest,
-)
-from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationChanges,
+    EvaluatorCalibrationCreateRequest,
     EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationLabelMetric,
     EvaluatorCalibrationResponse,
@@ -32,6 +26,10 @@ from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationSummary,
     EvaluatorCalibrationVersionSplitSummary,
     EvaluatorCalibrationVersionSummary,
+    EvaluatorExpectationCreateRequest,
+    EvaluatorExpectationListParams,
+    EvaluatorExpectationResponse,
+    EvaluatorExpectationUpdateRequest,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
