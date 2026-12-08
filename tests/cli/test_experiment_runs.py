@@ -33,7 +33,7 @@ from kitaru.api_models.v1.experiment_run import (
 )
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.cli import app as app_module
-from kitaru.cli import experiment_runs
+from kitaru.cli import experiment_runs, invocation_context
 from kitaru.cli.output import (
     CLIError,
     OutputContext,
@@ -676,3 +676,141 @@ def test_watch_ctrl_c_does_not_cancel_remote_run(
     assert captured.out == ""
     assert json.loads(captured.err)["error"]["message"] == "Interrupted."
     assert client.cancel_calls == 0
+
+
+@pytest.mark.parametrize("use_uuid", [False, True])
+def test_public_run_list_accepts_optional_experiment_positionally(
+    use_uuid: bool,
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Positional EXPERIMENT resolves to experiment_id and combines with --filter."""
+    client = argv_client
+    reference = str(client.experiment.id) if use_uuid else client.experiment.name
+
+    assert app_module.main(["experiment", "run", "list", reference, "--machine"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "experiment.run.list"
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "field": "experiment_id",
+        "op": "eq",
+        "value": str(client.experiment.id),
+    }
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                reference,
+                "--filter",
+                '{"field":"status","op":"eq","value":"running"}',
+                "--machine",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "and": [
+            {"field": "status", "op": "eq", "value": "running"},
+            {
+                "field": "experiment_id",
+                "op": "eq",
+                "value": str(client.experiment.id),
+            },
+        ]
+    }
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                reference,
+                "--filter",
+                '{"and":[{"field":"status","op":"eq","value":"running"},'
+                '{"field":"tag","op":"eq","value":"nightly"}]}',
+                "--machine",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "and": [
+            {"field": "status", "op": "eq", "value": "running"},
+            {"field": "tag", "op": "eq", "value": "nightly"},
+            {
+                "field": "experiment_id",
+                "op": "eq",
+                "value": str(client.experiment.id),
+            },
+        ]
+    }
+
+
+@pytest.mark.parametrize("blank_reference", ["", "   "])
+def test_public_run_list_blank_experiment_fails_before_opening_client(
+    blank_reference: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Blank positional EXPERIMENT fails locally without loading client config."""
+
+    def fail_client():
+        pytest.fail("blank experiment opened a remote client")
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fail_client)
+    assert (
+        app_module.main(["experiment", "run", "list", blank_reference, "--machine"])
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "Experiment reference cannot be blank." in error["message"]
+
+
+def test_public_run_list_missing_experiment_fails_without_listing_runs(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unknown positional experiment fails with not_found before listing runs."""
+    client = argv_client
+
+    assert (
+        app_module.main(["experiment", "run", "list", "missing-exp", "--machine"]) == 4
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "not_found"
+    assert client.list_calls == []
+
+
+def test_public_run_list_invalid_filter_fails_before_experiment_lookup(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid list options fail locally before resolving positional EXPERIMENT."""
+    client = argv_client
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                "regression",
+                "--filter",
+                "{bad",
+                "--machine",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "invalid_arguments"
+    assert client.experiment_lookups == 0
+    assert client.list_calls == []

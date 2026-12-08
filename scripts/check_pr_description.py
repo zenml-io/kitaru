@@ -18,6 +18,8 @@ DETAILS_BLOCK = re.compile(
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$", re.MULTILINE)
+DISCLOSURE = re.compile(r"^[ \t]*<details>\s*<summary>([^<]+)</summary>", re.IGNORECASE)
+REQUIRED_DISCLOSURES = ("Release context", "Reproduction", "Local checks run")
 
 
 def _get_reviewer_notes(body: str) -> str | None:
@@ -53,6 +55,16 @@ def check_pr(title: str, body: str) -> list[str]:
             "Body: fill in a '## Reviewer Notes' section that walks the reviewer "
             "through the change, with a concrete reproduction."
         )
+    summaries = [
+        match.group(1).strip().lower()
+        for block in DETAILS_BLOCK.finditer(HTML_COMMENT.sub("", body))
+        if (match := DISCLOSURE.match(block.group()))
+    ]
+    for label in REQUIRED_DISCLOSURES:
+        if not any(re.match(rf"{label.lower()}\b", summary) for summary in summaries):
+            problems.append(
+                f"Body: add the collapsed '{label}' block from the PR template."
+            )
     return problems
 
 

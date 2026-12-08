@@ -1,6 +1,6 @@
 [project]
 name = "kitaru"
-version = "0.28.0+dev"
+version = "0.29.0"
 description = "Insights, checks, and tested fixes from your AI agent's traces."
 readme = "README.md"
 license = "Apache-2.0"
@@ -50,8 +50,8 @@ mcp = [
     "packaging>=24.0",
 ]
 cli = [
-    # cyclopts 5.0.0–5.3.3 broke combined short flags on the CLI meta-app; fixed in 5.4.0.
-    "cyclopts>=4.25.1,!=5.0.*,!=5.1.*,!=5.2.*,!=5.3.*",
+    # cyclopts 5.0.0 added Parameter(metavar=...); 5.0.0–5.3.3 broke combined short flags on the CLI meta-app, fixed in 5.4.0.
+    "cyclopts>=5.4.0",
     "packaging>=24.0",
     "pyyaml>=6.0",
     "rich>=13.0",
@@ -119,18 +119,22 @@ packages = ["src/kitaru"]
 # The wheel ships only the gzipped sample data (written by the release workflow)
 # and the freshly built MCP docs index (force-included by hatch_build.py).
 exclude = [
+    "**/AGENTS.md",
     "src/kitaru/mcp/data/docs_index.json",
     "src/kitaru/server/application/services/sample_data.json",
 ]
 
 [tool.uv]
 exclude-newer = "3 days"
+# Exempt ty from the cooldown so ty 1.0.0 (2026-12-01) can land immediately.
+# Remove this entry once ty 1.0.0 is older than the 3-day cooldown window.
+exclude-newer-package = { ty = false }
 
 [dependency-groups]
 dev = [
     "pip-audit>=2.10,<3",
     "ruff>=0.16.2",
-    "ty>=0.0.72",
+    "ty>=1.0.0",
     "yamlfix",
     "pytest>=8.4",
     "import-linter>=2.0",
@@ -246,7 +250,7 @@ missing-type-argument = "error"
 blanket-ignore-comment = "error"
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
-ignore-comment-unknown-rule = "error"
+unknown-rule-in-ignore-comment = "error"
 invalid-ignore-comment = "error"
 redundant-cast = "error"
 
@@ -275,6 +279,7 @@ include = ["scripts/generate_sdk_docs.py"]
 import-not-found = "ignore"
 
 [tool.pytest.ini_options]
+addopts = "--maxprocesses=4"
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"

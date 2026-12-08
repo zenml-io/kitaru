@@ -32,7 +32,7 @@ from kitaru.cli.command_registry import (
     register_command,
     replay_app,
 )
-from kitaru.cli.output import CommandResult
+from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.schema import ParameterSpec
 
 
@@ -79,14 +79,14 @@ from kitaru.cli.schema import ParameterSpec
                 "EVALUATOR@VERSION=JSON_OBJECT[]",
                 "option",
                 False,
-                "Parameters for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=JSON_OBJECT parameters; repeat for each evaluator.",
             ),
             ParameterSpec(
                 "--evaluator-connection",
                 "EVALUATOR@VERSION=CONNECTION[]",
                 "option",
                 False,
-                "Connection for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=CONNECTION binding; repeat for each evaluator.",
             ),
             IDEMPOTENCY_KEY_PARAMETER,
         ),
@@ -233,14 +233,14 @@ async def experiment_get(experiment: str, /) -> CommandResult:
                 "EVALUATOR@VERSION=JSON_OBJECT[]",
                 "option",
                 False,
-                "Parameters for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=JSON_OBJECT parameters; repeat for each evaluator.",
             ),
             ParameterSpec(
                 "--evaluator-connection",
                 "EVALUATOR@VERSION=CONNECTION[]",
                 "option",
                 False,
-                "Connection for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=CONNECTION binding; repeat for each evaluator.",
             ),
         ),
         read_only=False,
@@ -330,14 +330,14 @@ async def experiment_delete(
                 "EVALUATOR@VERSION=JSON_OBJECT[]",
                 "option",
                 False,
-                "Parameters for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=JSON_OBJECT parameters; repeat for each evaluator.",
             ),
             ParameterSpec(
                 "--evaluator-connection",
                 "EVALUATOR@VERSION=CONNECTION[]",
                 "option",
                 False,
-                "Connection for a selected evaluator token; repeat for each evaluator.",
+                "EVALUATOR@VERSION=CONNECTION binding; repeat for each evaluator.",
             ),
             ParameterSpec(
                 "--agent",
@@ -523,11 +523,22 @@ async def experiment_run_start(
     build_spec(
         ("experiment", "run", "list"),
         "List experiment runs without deriving state from their jobs.",
-        parameters=LIST_PARAMETERS,
+        parameters=(
+            ParameterSpec(
+                "EXPERIMENT",
+                "reference",
+                "argument",
+                False,
+                "Optional experiment UUID or case-sensitive name to filter runs.",
+            ),
+            *LIST_PARAMETERS,
+        ),
         errors=ASSET_READ_ERRORS,
     ),
 )
 async def experiment_run_list(
+    experiment: str | None = None,
+    /,
     *,
     size: int = 20,
     cursor: str | None = None,
@@ -535,9 +546,16 @@ async def experiment_run_list(
     filter: str | None = None,
 ) -> CommandResult:
     """List one server page of experiment runs."""
+    if experiment is not None and not experiment.strip():
+        raise CLIError("invalid_arguments", "Experiment reference cannot be blank.")
     async with invocation_context.open_asset_client() as client:
         return await experiment_runs.list_runs(
-            client, size=size, cursor=cursor, sort=sort, filter=filter
+            client,
+            experiment=experiment,
+            size=size,
+            cursor=cursor,
+            sort=sort,
+            filter=filter,
         )
 
 

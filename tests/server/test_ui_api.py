@@ -306,3 +306,45 @@ async def test_get_session_with_evaluations_not_found(
     """Observe HTTP 404 for a missing session."""
     response = await client.get(f"/api/v1/ui/sessions/{uuid.uuid4()}")
     assert response.status_code == 404
+
+
+async def test_list_sessions_with_evaluations_exceeds_in_filter_chunk_and_gzips(
+    client: httpx.AsyncClient,
+) -> None:
+    """Load evaluations across more than 100 sessions and gzip large responses."""
+    session_ids: list[str] = []
+    for index in range(105):
+        created = (
+            await client.post(
+                "/api/v1/sessions",
+                json=_session_body(status="completed", name=f"s-{index}"),
+            )
+        ).json()
+        session_ids.append(created["id"])
+        await client.post(
+            f"/api/v1/sessions/{created['id']}/evaluations",
+            json={
+                "evaluations": [
+                    {
+                        "name": "accuracy",
+                        "score": 0.9,
+                        "explanation": "Detailed evaluator reasoning for session.",
+                    }
+                ]
+            },
+        )
+
+    response = await client.get(
+        "/api/v1/ui/sessions",
+        params={"size": 1000},
+        headers={"Accept-Encoding": "gzip"},
+    )
+    assert response.status_code == 200
+    assert response.headers.get("content-encoding") == "gzip"
+    items = response.json()["items"]
+    assert len(items) == 105
+    by_id = {item["session"]["id"]: item["evaluations"] for item in items}
+    assert set(by_id) == set(session_ids)
+    assert all(
+        len(evals) == 1 and evals[0]["name"] == "accuracy" for evals in by_id.values()
+    )

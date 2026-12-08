@@ -14,13 +14,27 @@
 """In-memory insight fake and builders that wire services to the fakes."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from fastapi import FastAPI
+
+from kitaru.server.adapters.rest.dependencies import (
+    authorize,
+    authorize_with_task,
+    get_agent_service,
+    get_cohort_service,
+    get_cohort_version_service,
+    get_session_service,
+    get_tag_service,
+)
+from kitaru.server.api.app import create_app
 from kitaru.server.api.composition import register_subscribers
+from kitaru.server.api.config import APISettings
 from kitaru.server.application.events import EventDispatcher
 from kitaru.server.application.models.auth import (
+    AuthContext,
     GrantKind,
     TaskAuthContext,
     TaskPrincipal,
@@ -30,6 +44,11 @@ from kitaru.server.application.models.auth import (
 from kitaru.server.application.models.insight import InsightFilter
 from kitaru.server.application.models.task import TaskPolicy
 from kitaru.server.application.payload_store import PayloadStore
+from kitaru.server.application.services.agent_service import AgentService
+from kitaru.server.application.services.cohort_service import CohortService
+from kitaru.server.application.services.cohort_version_service import (
+    CohortVersionService,
+)
 from kitaru.server.application.services.experiment_run_service import (
     ExperimentRunService,
 )
@@ -37,12 +56,15 @@ from kitaru.server.application.services.experiment_service import ExperimentServ
 from kitaru.server.application.services.import_service import ImportService
 from kitaru.server.application.services.job_service import JobService
 from kitaru.server.application.services.replay_service import ReplayService
+from kitaru.server.application.services.session_service import SessionService
+from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.application.services.task_service import TaskService
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.insight import Insight, InsightNotFound
 from kitaru.server.domain.plugin import PluginVersionIdNotFound
+from kitaru_test_support.accounts import override_idempotency
 from kitaru_test_support.blobs_plugins import (
     FakeBlobRepository,
     FakePluginRepository,
@@ -604,3 +626,56 @@ def build_task_actor(
             grants=grants,
         ),
     )
+
+
+def _provide_service(service: Any) -> Callable[[], Any]:
+    """Return a FastAPI dependency override yielding one shared service."""
+    return lambda: service
+
+
+def build_cohort_test_app(account: Account | None = None) -> FastAPI:
+    """Build a fake-backed FastAPI app wired for agent, session, and cohort APIs."""
+    active_account = account or Account(id=uuid.uuid4(), name="ann")
+    app = create_app(
+        APISettings(
+            DB_HOST="localhost",
+            SECRET_ENCRYPTION_KEY="test-encryption-key",
+            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+        )
+    )
+    agent_repository = FakeAgentRepository()
+    session_repository = FakeSessionRepository()
+    cohort_repository = FakeCohortRepository()
+    tag_repository = FakeTagRepository()
+    cohort_version_repository = FakeCohortVersionRepository(
+        cohorts=cohort_repository,
+        sessions=session_repository,
+        tags=tag_repository,
+    )
+    services: dict[Any, Any] = {
+        get_agent_service: AgentService(repository=agent_repository),
+        get_session_service: SessionService(
+            repository=session_repository,
+            task_repository=FakeTaskRepository(),
+            agent_version_repository=FakeAgentVersionRepository(agent_repository),
+            replay_repository=FakeReplayRepository(),
+            import_repository=FakeImportRepository(),
+            payload_store=build_payload_store().store,
+        ),
+        get_cohort_service: CohortService(
+            repository=cohort_repository, agent_repository=agent_repository
+        ),
+        get_cohort_version_service: CohortVersionService(
+            repository=cohort_version_repository,
+            cohort_repository=cohort_repository,
+            session_repository=session_repository,
+        ),
+        get_tag_service: TagService(repository=tag_repository),
+    }
+    for dependency, service in services.items():
+        app.dependency_overrides[dependency] = _provide_service(service)
+    auth_context = AuthContext(account=active_account)
+    app.dependency_overrides[authorize] = _provide_service(auth_context)
+    app.dependency_overrides[authorize_with_task] = _provide_service(auth_context)
+    override_idempotency(app, active_account)
+    return app
