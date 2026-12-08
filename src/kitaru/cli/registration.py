@@ -609,6 +609,7 @@ async def register_plugin(
     source: PluginSourceInput,
     display_version: str | None,
     spec: EvaluatorSpec | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Create a plugin parent, upload if needed, then create a version."""
     resource = get_plugin_resource(client, kind)
@@ -619,7 +620,11 @@ async def register_plugin(
         version = await resource.create_version(
             parent.id,
             build_plugin_version_request(
-                kind, plugin_source, display_version=display_version, spec=spec
+                kind,
+                plugin_source,
+                display_version=display_version,
+                spec=spec,
+                description=version_description,
             ),
         )
     except Exception as error:
@@ -646,6 +651,7 @@ async def register_plugin_version(
     description: str | None = None,
     idempotency_key: str | None = None,
     spec: EvaluatorSpec | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
     resource = get_plugin_resource(client, kind)
@@ -656,7 +662,11 @@ async def register_plugin_version(
         version = await resource.create_version(
             parent.id,
             build_plugin_version_request(
-                kind, plugin_source, display_version=display_version, spec=spec
+                kind,
+                plugin_source,
+                display_version=display_version,
+                spec=spec,
+                description=version_description,
             ),
             idempotency_key=idempotency_key,
         )
@@ -794,6 +804,7 @@ def build_plugin_version_request(
     *,
     display_version: str | None,
     spec: EvaluatorSpec | None,
+    description: str | None = None,
 ) -> (
     ImporterVersionCreateRequest
     | EvaluatorVersionCreateRequest
@@ -803,15 +814,18 @@ def build_plugin_version_request(
     if kind == "evaluator":
         assert spec is not None
         return EvaluatorVersionCreateRequest(
-            source=source, display_version=display_version, spec=spec
+            source=source,
+            display_version=display_version,
+            spec=spec,
+            description=description,
         )
     if kind == "importer":
         return ImporterVersionCreateRequest(
-            source=source, display_version=display_version
+            source=source, display_version=display_version, description=description
         )
     if kind == "analyzer":
         return AnalyzerVersionCreateRequest(
-            source=source, display_version=display_version
+            source=source, display_version=display_version, description=description
         )
     raise ValueError(f"Unsupported plugin kind {kind!r}")
 

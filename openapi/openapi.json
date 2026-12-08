@@ -946,6 +946,18 @@
         "additionalProperties": false,
         "description": "Analyzer version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -998,6 +1010,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -1064,6 +1088,18 @@
         "additionalProperties": false,
         "description": "Analyzer version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -5489,6 +5525,18 @@
         "additionalProperties": false,
         "description": "Evaluator version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -5540,6 +5588,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -5627,6 +5687,18 @@
         "additionalProperties": false,
         "description": "Evaluator version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -7360,6 +7432,18 @@
         "additionalProperties": false,
         "description": "Importer version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -7406,6 +7490,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -7478,6 +7574,18 @@
         "additionalProperties": false,
         "description": "Importer version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {

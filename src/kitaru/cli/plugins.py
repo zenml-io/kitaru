@@ -40,6 +40,13 @@ PLUGIN_SOURCE_PARAMETERS = (
     ParameterSpec(
         "--display-version", "string", "option", False, "Human-readable version."
     ),
+    ParameterSpec(
+        "--version-description",
+        "string",
+        "option",
+        False,
+        "What changed in this version, as Markdown.",
+    ),
 )
 
 
@@ -243,6 +250,7 @@ async def register_plugin_command(
     display_version: str | None,
     connection_schema: Path | None = None,
     spec_file: Path | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Run one kind-specific parent-plus-version registration."""
     source = registration.prepare_plugin_source(
@@ -277,6 +285,7 @@ async def register_plugin_command(
             source=source,
             display_version=display_version,
             spec=spec,
+            version_description=version_description,
         )
 
 
@@ -319,6 +328,7 @@ async def register_plugin_version_command(
     description: str | None = None,
     idempotency_key: str | None = None,
     spec_file: Path | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Run one kind-specific version registration."""
     source = registration.prepare_plugin_source(
@@ -339,6 +349,7 @@ async def register_plugin_version_command(
             description=description,
             idempotency_key=idempotency_key,
             spec=spec,
+            version_description=version_description,
         )
 
 

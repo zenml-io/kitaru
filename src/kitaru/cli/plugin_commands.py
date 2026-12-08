@@ -127,6 +127,7 @@ async def importer_register(
     connection_schema: Path | None = None,
     metadata: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Create an importer parent, source, and initial version."""
     return await plugins.register_plugin_command(
@@ -140,6 +141,7 @@ async def importer_register(
         metadata=metadata,
         agent_id=None,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
     )
 
@@ -242,6 +244,7 @@ async def importer_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
@@ -253,6 +256,7 @@ async def importer_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
     )
@@ -385,6 +389,7 @@ async def evaluator_register(
     connection_schema: Path | None = None,
     agent_id: uuid.UUID | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     spec: Path | None = None,
 ) -> CommandResult:
     """Create an evaluator parent, source, and initial version."""
@@ -399,6 +404,7 @@ async def evaluator_register(
         metadata=metadata,
         agent_id=agent_id,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
         spec_file=spec,
     )
@@ -502,6 +508,7 @@ async def evaluator_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
     spec: Path | None = None,
@@ -514,6 +521,7 @@ async def evaluator_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
         spec_file=spec,
@@ -594,6 +602,7 @@ async def analyzer_register(
     connection_schema: Path | None = None,
     metadata: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Create an analyzer parent, source, and initial version."""
     return await plugins.register_plugin_command(
@@ -607,6 +616,7 @@ async def analyzer_register(
         metadata=metadata,
         agent_id=None,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
     )
 
@@ -709,6 +719,7 @@ async def analyzer_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
@@ -720,6 +731,7 @@ async def analyzer_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
     )
