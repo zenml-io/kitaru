@@ -124,6 +124,16 @@ evaluator_version_app = App(
     help="Register and inspect evaluator versions.",
     default_parameter=Parameter(negative=False),
 )
+evaluator_expectation_app = App(
+    name="expectation",
+    help="Record and confirm the results an evaluator should return.",
+    default_parameter=Parameter(negative=False),
+)
+evaluator_calibration_app = App(
+    name="calibration",
+    help="Compare evaluator results with confirmed expectations.",
+    default_parameter=Parameter(negative=False),
+)
 analyzer_app = App(
     name="analyzer",
     help=GROUP_DESCRIPTIONS["analyzer"],
@@ -175,6 +185,8 @@ investigation_app.command(investigation_session_app, name="session")
 experiment_app.command(experiment_run_app, name="run")
 importer_app.command(importer_version_app, name="version")
 evaluator_app.command(evaluator_version_app, name="version")
+evaluator_app.command(evaluator_expectation_app, name="expectation")
+evaluator_app.command(evaluator_calibration_app, name="calibration")
 analyzer_app.command(analyzer_version_app, name="version")
 app.command(config_app, name="config")
 app.command(agent_app, name="agent")

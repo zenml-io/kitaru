@@ -1,0 +1,482 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Evaluator expectation, source download, and calibration CLI operations."""
+
+import json
+import os
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationCreateRequest,
+    EvaluatorCalibrationResponse,
+    EvaluatorExpectationConfirmRequest,
+    EvaluatorExpectationCreateRequest,
+    EvaluatorExpectationListParams,
+    EvaluatorExpectationResponse,
+    EvaluatorExpectationUpdateRequest,
+    ExpectationAgreement,
+    ExpectationSource,
+    ExpectationSplit,
+    ExpectationStatus,
+)
+from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
+from kitaru.api_models.v1.plugin import ScriptPluginSource
+from kitaru.cli import invocation_context, receipts, registration, scaffold
+from kitaru.cli.output import CLIError, CommandResult, emit_event
+from kitaru.client.api_client import KitaruAPIClient
+
+_LABEL = "Evaluator"
+
+
+async def _resolve_evaluator(client: KitaruAPIClient, reference: str) -> Any:
+    """Resolve an evaluator parent from a bare UUID or name reference."""
+    return await registration.resolve_asset(client.evaluators, reference, _LABEL)
+
+
+def _build_expectation_filter(
+    split: ExpectationSplit,
+    status: ExpectationStatus | None,
+    name: str | None,
+) -> FilterCondition | AndFilter:
+    """Build a filter selecting one set and optionally a status and name."""
+    conditions = [FilterCondition(field="split", op=FilterOp.EQ, value=split.value)]
+    if status is not None:
+        conditions.append(
+            FilterCondition(field="status", op=FilterOp.EQ, value=status.value)
+        )
+    if name is not None:
+        conditions.append(FilterCondition(field="name", op=FilterOp.EQ, value=name))
+    if len(conditions) == 1:
+        return conditions[0]
+    return AndFilter.model_validate({"and": conditions})
+
+
+async def list_expectations(
+    reference: str,
+    *,
+    split: ExpectationSplit,
+    status: ExpectationStatus | None,
+    name: str | None,
+    size: int,
+    cursor: str | None,
+) -> CommandResult:
+    """List one page of an evaluator's expectations in one set."""
+    params = EvaluatorExpectationListParams(
+        size=size,
+        cursor=cursor,
+        filter=_build_expectation_filter(split, status, name),
+    )
+    async with invocation_context.open_asset_client() as client:
+        evaluator = await _resolve_evaluator(client, reference)
+        page = await client.evaluators.list_expectations(evaluator.id, params)
+        return registration.page_result(page, size=size)
+
+
+async def create_expectation(
+    reference: str,
+    *,
+    session_id: uuid.UUID,
+    name: str,
+    passed: bool | None,
+    value: str | None,
+    score: float | None,
+    tolerance: float | None,
+    note: str | None,
+    split: ExpectationSplit | None,
+    status: ExpectationStatus,
+    source: ExpectationSource,
+) -> CommandResult:
+    """Create one expectation of an evaluator for a session."""
+    fields: dict[str, Any] = {
+        "session_id": session_id,
+        "name": name,
+        "status": status,
+        "source": source,
+    }
+    for field, item in (
+        ("passed", passed),
+        ("value", value),
+        ("score", score),
+        ("tolerance", tolerance),
+        ("note", note),
+        ("split", split),
+    ):
+        if item is not None:
+            fields[field] = item
+    request = EvaluatorExpectationCreateRequest.model_validate(fields)
+    async with invocation_context.open_asset_client() as client:
+        evaluator = await _resolve_evaluator(client, reference)
+        created = await client.evaluators.create_expectation(evaluator.id, request)
+        return CommandResult(item=created.model_dump(mode="json"))
+
+
+async def update_expectation(
+    reference: str,
+    expectation_id: uuid.UUID,
+    *,
+    fields: dict[str, Any],
+) -> CommandResult:
+    """Update the given fields of one expectation."""
+    if not fields:
+        raise CLIError("invalid_arguments", "Supply at least one field to update.")
+    request = EvaluatorExpectationUpdateRequest.model_validate(fields)
+    async with invocation_context.open_asset_client() as client:
+        evaluator = await _resolve_evaluator(client, reference)
+        updated = await client.evaluators.update_expectation(
+            evaluator.id, expectation_id, request
+        )
+        return CommandResult(item=updated.model_dump(mode="json"))
+
+
+async def confirm_expectations(
+    reference: str, expectation_ids: list[uuid.UUID]
+) -> CommandResult:
+    """Confirm proposed expectations of an evaluator."""
+    request = EvaluatorExpectationConfirmRequest(expectation_ids=expectation_ids)
+    async with invocation_context.open_asset_client() as client:
+        evaluator = await _resolve_evaluator(client, reference)
+        confirmed = await client.evaluators.confirm_expectations(evaluator.id, request)
+        return CommandResult(items=[item.model_dump(mode="json") for item in confirmed])
+
+
+def _write_new_file(path: Path, content: bytes, *, force: bool) -> None:
+    """Write a file atomically, refusing to replace one unless forced."""
+    if path.exists() and not force:
+        raise CLIError(
+            "conflict", f"{path} already exists; pass --force to overwrite it."
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+async def download_version_source(
+    reference: str, *, to: Path, force: bool
+) -> CommandResult:
+    """Write a script-backed evaluator version's source to a local file."""
+    async with invocation_context.open_asset_client() as client:
+        _, version = await registration.get_plugin_version(
+            client.evaluators, reference, _LABEL
+        )
+        source = version.source
+        if not isinstance(source, ScriptPluginSource):
+            raise CLIError(
+                "invalid_arguments",
+                f"Version {version.version} is package-backed; install "
+                f"{source.requirement} to read its source.",
+            )
+        content = await client.blobs.download(source.blob_id)
+    _write_new_file(to, content, force=force)
+    return CommandResult(
+        item={
+            "path": str(to),
+            "entrypoint": source.entrypoint,
+            "evaluator_version_id": str(version.id),
+            "version": version.version,
+            "spec": version.spec.model_dump(mode="json"),
+        }
+    )
+
+
+def get_split_calibration(
+    calibration: EvaluatorCalibrationResponse, split: ExpectationSplit
+) -> dict[str, Any]:
+    """Project a calibration onto one set, leaving the other sets out.
+
+    Args:
+        calibration: Calibration of every set.
+        split: Set to keep.
+
+    Returns:
+        The set's summary, change counts, per-version summaries, and rows.
+    """
+    current = next(item for item in calibration.splits if item.split == split)
+    return {
+        "version": calibration.version,
+        "compared_version": calibration.compared_version,
+        "split": split.value,
+        "names": calibration.names,
+        "summary": current.summary.model_dump(mode="json"),
+        "compared_summary": current.compared_summary.model_dump(mode="json")
+        if current.compared_summary is not None
+        else None,
+        "changes": current.changes.model_dump(mode="json")
+        if current.changes is not None
+        else None,
+        "versions": [
+            {
+                "version": version.version,
+                "summary": entry.summary.model_dump(mode="json"),
+            }
+            for version in calibration.versions
+            for entry in version.splits
+            if entry.split == split
+        ],
+        "rows": [row.model_dump(mode="json") for row in calibration.rows],
+        "truncated": calibration.truncated,
+    }
+
+
+async def get_calibration(
+    reference: str,
+    *,
+    split: ExpectationSplit,
+    name: str | None,
+    compare_to: int | None,
+) -> CommandResult:
+    """Read one set's calibration of an evaluator version."""
+    async with invocation_context.open_asset_client() as client:
+        evaluator, version = await registration.get_plugin_version(
+            client.evaluators, reference, _LABEL
+        )
+        calibration = await client.evaluators.get_calibration(
+            evaluator.id, version.version, name, split, compare_to
+        )
+    return CommandResult(item=get_split_calibration(calibration, split))
+
+
+async def run_calibration(
+    reference: str,
+    *,
+    split: ExpectationSplit,
+    params: str | None,
+    connection: uuid.UUID | None,
+    wait: bool,
+    interval: float | None,
+    timeout: float | None,
+    idempotency_key: str | None,
+) -> CommandResult:
+    """Score a version on one set's unscored expected sessions."""
+    wait_settings = receipts.get_wait_settings(
+        wait=wait, interval=interval, timeout=timeout
+    )
+    request = EvaluatorCalibrationCreateRequest(
+        split=split,
+        params=registration.parse_json_object(params, option="--params"),
+        connection_id=connection,
+    )
+    async with invocation_context.open_asset_client() as client:
+        evaluator, version = await registration.get_plugin_version(
+            client.evaluators, reference, _LABEL
+        )
+        jobs = await client.evaluators.calibrate_version(
+            evaluator.id, version.version, request, idempotency_key=idempotency_key
+        )
+        created = [job.model_dump(mode="json") for job in jobs]
+        if wait_settings is None:
+            return CommandResult(
+                item={"jobs": created},
+                next_actions=[
+                    f"kitaru evaluator calibration get {reference} "
+                    f"--split {split.value}"
+                ],
+            )
+        emit_event("created", {"jobs": created})
+        for job in jobs:
+            await receipts.wait_for_terminal_tasks(
+                client,
+                job.id,
+                interval=wait_settings[0],
+                timeout=wait_settings[1],
+                initial_job=job,
+            )
+        calibration = await client.evaluators.get_calibration(
+            evaluator.id, version.version, None, split, None
+        )
+    return CommandResult(
+        item={"jobs": created, **get_split_calibration(calibration, split)}
+    )
+
+
+def _get_verdict(result: dict[str, Any]) -> bool | None:
+    """Get the pass or fail verdict a serialized evaluation result carries."""
+    if result.get("passed") is not None:
+        return result["passed"]
+    score = result.get("score")
+    return score if isinstance(score, bool) else None
+
+
+def get_agreement(
+    expectation: EvaluatorExpectationResponse, result: dict[str, Any]
+) -> ExpectationAgreement:
+    """Compare a serialized evaluation result with an expectation.
+
+    The first channel both sides fill decides, in the order verdict, label,
+    score, the same rule server calibration applies.
+
+    Args:
+        expectation: Expectation to compare against.
+        result: Serialized evaluation result of the same name.
+
+    Returns:
+        Agreement on the first shared channel, incomparable when none is
+        shared.
+    """
+    verdict = _get_verdict(result)
+    score = result.get("score")
+    if expectation.passed is not None and verdict is not None:
+        agrees = expectation.passed == verdict
+    elif expectation.value is not None and result.get("value") is not None:
+        agrees = expectation.value == result["value"]
+    elif (
+        expectation.score is not None
+        and score is not None
+        and not isinstance(score, bool)
+    ):
+        agrees = abs(expectation.score - score) <= (expectation.tolerance or 0.0)
+    else:
+        return ExpectationAgreement.INCOMPARABLE
+    return ExpectationAgreement.MATCH if agrees else ExpectationAgreement.MISMATCH
+
+
+def summarize_local_calibration(
+    expectations: list[EvaluatorExpectationResponse],
+    scored: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare local results with expectations and summarize the agreement.
+
+    Args:
+        expectations: Confirmed expectations of one set.
+        scored: Results or an error per session id, as the runner wrote them.
+
+    Returns:
+        Counts, agreement, and one row per expectation, mismatches first.
+    """
+    rows: list[dict[str, Any]] = []
+    for expectation in expectations:
+        outcome = scored.get(str(expectation.session_id), {})
+        results = {item["name"]: item for item in outcome.get("results", [])}
+        result = results.get(expectation.name)
+        rows.append(
+            {
+                "expectation_id": str(expectation.id),
+                "session_id": str(expectation.session_id),
+                "name": expectation.name,
+                "expected": {
+                    "passed": expectation.passed,
+                    "value": expectation.value,
+                    "score": expectation.score,
+                    "tolerance": expectation.tolerance,
+                },
+                "returned": result,
+                "error": outcome.get("error"),
+                "agreement": get_agreement(expectation, result).value
+                if result is not None
+                else None,
+            }
+        )
+    order = {
+        ExpectationAgreement.MISMATCH.value: 0,
+        ExpectationAgreement.INCOMPARABLE.value: 1,
+        None: 2,
+        ExpectationAgreement.MATCH.value: 3,
+    }
+    rows.sort(key=lambda row: (order[row["agreement"]], row["session_id"]))
+    agreements = [row["agreement"] for row in rows]
+    matches = agreements.count(ExpectationAgreement.MATCH.value)
+    compared = matches + agreements.count(ExpectationAgreement.MISMATCH.value)
+    return {
+        "labeled": len(rows),
+        "scored": len(rows) - agreements.count(None),
+        "compared": compared,
+        "matches": matches,
+        "incomparable": agreements.count(ExpectationAgreement.INCOMPARABLE.value),
+        "errors": sum(row["error"] is not None for row in rows),
+        "agreement": matches / compared if compared else None,
+        "rows": rows,
+    }
+
+
+async def calibrate_local(
+    reference: str,
+    *,
+    script: Path,
+    entrypoint: str,
+    split: ExpectationSplit,
+    params: str | None,
+    compare_to: int | None,
+    timeout: float,
+) -> CommandResult:
+    """Score a local evaluator file on one set's confirmed expectations."""
+    registration.validate_script_source(script, entrypoint)
+    parsed_params = registration.parse_json_object(params, option="--params")
+    async with invocation_context.open_asset_client() as client:
+        evaluator = await _resolve_evaluator(client, reference)
+        list_params = EvaluatorExpectationListParams(
+            size=1000,
+            filter=_build_expectation_filter(split, ExpectationStatus.CONFIRMED, None),
+        )
+        expectations = [
+            item
+            async for item in client.evaluators.iter_expectations(
+                evaluator.id, list_params
+            )
+        ]
+        views = []
+        for session_id in sorted({item.session_id for item in expectations}, key=str):
+            full = await client.sessions.get_with_nodes(session_id)
+            views.append(
+                {
+                    "session": full.session.model_dump(mode="json"),
+                    "nodes": [node.model_dump(mode="json") for node in full.nodes],
+                }
+            )
+        compared_summary = None
+        if compare_to is not None:
+            calibration = await client.evaluators.get_calibration(
+                evaluator.id, compare_to, None, split, None
+            )
+            compared_summary = get_split_calibration(calibration, split)["summary"]
+
+    with tempfile.TemporaryDirectory(prefix="kitaru-calibration-") as temporary:
+        sessions_path = Path(temporary) / "sessions.json"
+        sessions_path.write_text(json.dumps(views), encoding="utf-8")
+        outcome = scaffold.run_plugin_process(
+            [
+                str(script),
+                entrypoint,
+                "--sessions",
+                str(sessions_path),
+                "--params",
+                json.dumps(parsed_params),
+            ],
+            timeout=timeout,
+            module="kitaru.cli.calibration_runner",
+        )
+    summary = summarize_local_calibration(expectations, outcome["sessions"])
+    return CommandResult(
+        item={
+            "evaluator_id": str(evaluator.id),
+            "script": str(script),
+            "entrypoint": entrypoint,
+            "split": split.value,
+            **summary,
+            "compared_version": compare_to,
+            "compared_summary": compared_summary,
+            "stdout": outcome.get("stdout", ""),
+            "stderr": outcome.get("stderr", ""),
+        },
+        warnings=[
+            "This command executed local code in a child process; it is not a sandbox."
+        ],
+    )
