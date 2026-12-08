@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kitaru viewer preview (offline fixtures)</title>
+<style>
+:root { --bg: #f3f1ec; --card: #fff; --ink: #1a1714; --ink2: #6b6560; --line: #e5e2dc; --brand: #f17829; }
+/* No color-scheme here: a frame whose scheme differs from its host gets an opaque white canvas. */
+:root[data-theme="dark"] { --bg: #121110; --card: #1c1a17; --ink: #f3efe9; --ink2: #b3aca4; --line: #34302b; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 2; }
+header strong { font-size: 13.5px; }
+label { color: var(--ink2); display: inline-flex; gap: 6px; align-items: center; }
+select, button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+button { cursor: pointer; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px; align-items: start; }
+body.clean .stage { grid-template-columns: minmax(0, 1fr); }
+body.clean aside, body.clean header .dev { display: none; }
+.frame { margin: 0 auto; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+iframe { display: block; width: 100%; border: 0; min-height: 200px; }
+aside { position: sticky; top: 62px; max-height: calc(100vh - 78px); overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+aside h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--ink2); }
+.entry { border-top: 1px solid var(--line); padding: 7px 0; }
+.entry b { font-weight: 600; }
+.entry pre { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 ui-monospace, Menlo, monospace; color: var(--ink2); }
+.kind { display: inline-block; font-size: 10.5px; border-radius: 4px; padding: 0 5px; margin-right: 6px; background: var(--line); }
+.kind.write { background: var(--brand); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Viewer preview</strong>
+  <label>Viewer <select id="viewer"></select></label>
+  <label>Open <select id="target"></select></label>
+  <label>Width <select id="width"><option value="100%">Full</option><option value="1080px">1080</option><option value="760px">760</option><option value="460px">460 (chat)</option></select></label>
+  <button id="theme">Dark</button>
+  <button id="reset" class="dev" title="Delete every note and verdict saved in this browser">Reset notes</button>
+  <button id="clean" title="Hide the side log, for recording">Hide log</button>
+</header>
+<div class="stage">
+  <div class="frame" id="frame-box"><iframe id="frame" sandbox="allow-scripts" title="Kitaru session viewer"></iframe></div>
+  <aside><h2>What the page sent to the host</h2><div id="log"></div></aside>
+</div>
+<script type="application/json" id="preview-data">/*{{PREVIEW_DATA}}*/</script>
+<script>
+"use strict";
+(() => {
+  const DATA = JSON.parse(document.getElementById("preview-data").textContent);
+  const STORE_KEY = "kitaru-advent-preview-v1";
+  const $ = (id) => document.getElementById(id);
+  const frame = $("frame");
+  const sessions = new Map(DATA.fixtures.sessions.map((s) => [s.session.id, s]));
+  const investigations = new Map(DATA.fixtures.investigations.map((i) => [i.id, i]));
+
+  // Saved notes and verdicts live in the browser, so a reload keeps them.
+  let store = { annotations: [], verdicts: {} };
+  try { store = JSON.parse(localStorage.getItem(STORE_KEY)) || store; } catch {}
+  const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch {} };
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
+  function log(kind, title, detail) {
+    const entry = document.createElement("div"); entry.className = "entry";
+    const tag = document.createElement("span"); tag.className = `kind ${kind}`; tag.textContent = kind;
+    const name = document.createElement("b"); name.textContent = title;
+    entry.append(tag, name);
+    if (detail !== undefined) { const pre = document.createElement("pre"); pre.textContent = typeof detail === "string" ? detail : JSON.stringify(detail, null, 1); entry.append(pre); }
+    $("log").prepend(entry);
+  }
+
+  function linkWithVerdict(inv, link) { return { ...link, verdict: store.verdicts[`${inv.id}:${link.session_id}`] ?? null }; }
+  function investigationStatus(inv) {
+    const set = inv.sessions.filter((l) => store.verdicts[`${inv.id}:${l.session_id}`]).length;
+    return set === 0 ? "pending" : set === inv.sessions.length ? "completed" : "in_progress";
+  }
+  function readView(req) {
+    let inv = null, link = null, sessionId = req.session_id;
+    if (req.investigation_id) {
+      inv = investigations.get(req.investigation_id);
+      link = inv.sessions[req.position ?? 0];
+      sessionId = link.session_id;
+    }
+    const record = sessions.get(sessionId);
+    if (!record) throw new Error(`No fixture session ${sessionId}`);
+    const annotations = store.annotations.filter((a) => a.session_id === sessionId && (!a.investigation_session_id || a.investigation_session_id === link?.id));
+    return {
+      viewer: req.viewer || "default", session: record.session, nodes: structuredClone(record.nodes), nodes_cursor: null,
+      annotations: structuredClone(annotations), annotations_truncated: false,
+      investigation: inv && { id: inv.id, name: inv.name, description: inv.description, status: investigationStatus(inv), position: link.position, investigation_session: linkWithVerdict(inv, link), sessions: inv.sessions.map((l) => ({ position: l.position, session_id: l.session_id, verdict: store.verdicts[`${inv.id}:${l.session_id}`] ?? null })) },
+      capabilities: { mode: "standard", can_write: true }, links: {},
+    };
+  }
+  function read(req) {
+    if (req.operation === "view") return readView(req);
+    if (req.operation === "viewer_source") {
+      const html = DATA.viewers[req.viewer];
+      if (!html) throw new Error(`No viewer named ${req.viewer}`);
+      return { viewer: req.viewer, html };
+    }
+    if (req.operation === "nodes") return { nodes: [], nodes_cursor: null };
+    throw new Error(`Unknown read operation ${req.operation}`);
+  }
+  function write(req) {
+    if (req.operation === "edit") {
+      const found = store.annotations.find((a) => a.id === req.annotation_id);
+      if (!found) throw new Error("That note no longer exists.");
+      found.value = req.text; found.updated_at = new Date().toISOString();
+      persist(); return structuredClone(found);
+    }
+    if (req.operation === "verdict") {
+      const inv = investigations.get(req.investigation_id);
+      const key = `${inv.id}:${req.session_id}`;
+      if (req.verdict) store.verdicts[key] = req.verdict; else delete store.verdicts[key];
+      persist();
+      const link = inv.sessions.find((l) => l.session_id === req.session_id);
+      return { investigation_session: linkWithVerdict(inv, link), investigation_status: investigationStatus(inv) };
+    }
+    const isAnswer = req.operation === "answer";
+    const sessionId = isAnswer ? investigations.get(req.investigation_id).sessions.find((l) => l.id === req.investigation_session_id).session_id : req.session_id;
+    const created = { id: uuid(), session_id: sessionId, value: req.text, selector: req.selector ? { node_id: req.selector.node_id ?? null, path: req.selector.path ?? null, span: req.selector.span ?? null } : null, investigation_session_id: isAnswer ? req.investigation_session_id : null, question_key: isAnswer ? req.question_key : null, created_at: new Date().toISOString() };
+    store.annotations.push(created); persist();
+    return structuredClone(created);
+  }
+  function callTool({ name, arguments: args }) {
+    const req = args.request;
+    try {
+      const data = name === "kitaru_viewer_read" ? read(req) : write(req);
+      if (name === "kitaru_viewer_write") log("write", req.operation, req);
+      return { structuredContent: { ok: true, data, warnings: [] } };
+    } catch (error) {
+      return { structuredContent: { ok: false, error: { message: error.message } } };
+    }
+  }
+
+  const post = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  function currentTarget() {
+    const [kind, id] = $("target").value.split(":");
+    const viewer = $("viewer").value;
+    return kind === "investigation" ? { investigation_id: id, position: 0, viewer } : { session_id: id, viewer };
+  }
+  window.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const m = event.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    const reply = (result) => post({ id: m.id, result });
+    if (m.method === "ui/initialize") reply({ protocolVersion: m.params.protocolVersion, hostInfo: { name: "advent-preview", version: "1" }, hostCapabilities: {}, hostContext: { theme: document.documentElement.dataset.theme || "light", displayMode: "inline" } });
+    else if (m.method === "ui/notifications/initialized") {
+      const target = currentTarget();
+      post({ method: "ui/notifications/tool-input", params: { arguments: { request: target } } });
+      post({ method: "ui/notifications/tool-result", params: { structuredContent: { ok: true, data: target } } });
+    }
+    else if (m.method === "ui/notifications/size-changed") frame.style.height = `${Math.max(200, m.params.height)}px`;
+    else if (m.method === "tools/call") reply(callTool(m.params));
+    else if (m.method === "ui/message") { log("chat", "Message to the assistant", m.params.content?.[0]?.text); reply({}); }
+    else if (m.method === "ui/update-model-context") { log("context", "Context for the assistant", m.params.content?.[0]?.text); reply({}); }
+    else if (m.method === "ui/request-display-mode") reply({ mode: "inline" });
+    else if (m.method === "ui/open-link") { log("link", "Open link", m.params.url); reply({}); }
+    else if (m.id != null) post({ id: m.id, error: { code: -32601, message: "Method not found" } });
+  });
+
+  function open() {
+    $("log").replaceChildren();
+    frame.style.height = "200px";
+    frame.srcdoc = DATA.page;
+    const params = new URLSearchParams({ viewer: $("viewer").value, target: $("target").value, width: $("width").value });
+    history.replaceState(null, "", `#${params}`);
+  }
+
+  for (const name of Object.keys(DATA.viewers)) $("viewer").append(new Option(name, name));
+  for (const inv of DATA.fixtures.investigations) $("target").append(new Option(`Investigation: ${inv.name}`, `investigation:${inv.id}`));
+  for (const s of DATA.fixtures.sessions) $("target").append(new Option(s.session.name, `session:${s.session.id}`));
+  const saved = new URLSearchParams(location.hash.slice(1));
+  for (const key of ["viewer", "target", "width"]) { const value = saved.get(key); if (value && [...$(key).options].some((o) => o.value === value)) $(key).value = value; }
+  const applyWidth = () => { $("frame-box").style.maxWidth = $("width").value; };
+  $("viewer").addEventListener("change", open);
+  $("target").addEventListener("change", open);
+  $("width").addEventListener("change", () => { applyWidth(); open(); });
+  $("theme").addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme !== "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    $("theme").textContent = dark ? "Light" : "Dark";
+    post({ method: "ui/notifications/host-context-changed", params: { theme: dark ? "dark" : "light" } });
+  });
+  $("reset").addEventListener("click", () => { store = { annotations: [], verdicts: {} }; persist(); open(); });
+  $("clean").addEventListener("click", () => { const on = document.body.classList.toggle("clean"); $("clean").textContent = on ? "Show log" : "Hide log"; });
+  applyWidth();
+  open();
+})();
+</script>
+</body>
+</html>

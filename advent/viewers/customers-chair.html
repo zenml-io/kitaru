@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Customer's chair</title>
+<!--
+  Advent door 1: the customer's chair.
+
+  Shows a support session as the customer saw it: their email and the reply,
+  with every internal step folded away. The reviewer rates how the reply lands
+  with one of five faces and paints phrases that grate or land well. After five
+  ratings the page says what the low-rated replies have in common.
+
+  What is saved, all as ordinary Kitaru notes:
+  - the face: a session note "Reaction: 2/5 (put off)", edited in place on a
+    change of mind, plus the investigation verdict it implies;
+  - a painted phrase: a span note on /outputs/customer_reply with the text
+    "Grates" or "Lands well".
+  The pattern is worked out in the page from the sessions visited since it
+  opened; it is a lead for the reviewer, and is not saved.
+-->
+<style>
+.cc { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 28px; padding: 14px 16px 20px; }
+@media (max-width: 820px) { .cc { grid-template-columns: minmax(0, 1fr); } }
+.cc-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.cc-side { display: flex; flex-direction: column; gap: 22px; }
+.cc-head h1 { font-size: 16px; font-weight: 650; margin: 0; }
+.cc-meta { color: var(--kv-ink-3); font-size: 12.5px; }
+.cc-thread { display: flex; flex-direction: column; gap: 14px; }
+.cc-msg { max-width: min(62ch, 92%); display: flex; flex-direction: column; gap: 4px; }
+.cc-msg.cc-agent { align-self: flex-end; }
+.cc-who { font-size: 11.5px; color: var(--kv-ink-3); }
+.cc-agent .cc-who { text-align: right; }
+.cc-bubble { padding: 11px 14px; border-radius: 14px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cc-customer .cc-bubble { background: var(--kv-subtle); border: 1px solid var(--kv-border); border-bottom-left-radius: 4px; }
+.cc-agent .cc-bubble { background: var(--kv-brand-soft); border-bottom-right-radius: 4px; cursor: text; }
+.cc .kv-note.cc-bad { background: color-mix(in srgb, var(--kv-bad) 22%, transparent); box-shadow: inset 0 -2px 0 var(--kv-bad); }
+.cc .kv-note.cc-good { background: color-mix(in srgb, var(--kv-good) 22%, transparent); box-shadow: inset 0 -2px 0 var(--kv-good); }
+
+.cc-react { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+.cc-ask { font-size: 13px; font-weight: 600; }
+.cc-faces { display: flex; gap: 8px; flex-wrap: wrap; }
+.cc-face { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 74px; padding: 7px 0 5px; border: 1px solid var(--kv-border); border-radius: 10px; background: transparent; cursor: pointer; color: var(--kv-ink-2); font-size: 11.5px; }
+.cc-face svg { width: 30px; height: 30px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; }
+.cc-face svg .cc-eye { fill: currentColor; stroke: none; }
+.cc-face:hover:not(:disabled) { border-color: var(--kv-ink-3); color: var(--kv-ink); }
+.cc-face.cc-on { color: #fff; border-color: transparent; }
+.cc-face.cc-on.cc-low { background: var(--kv-bad); }
+.cc-face.cc-on.cc-mid { background: var(--kv-warn); }
+.cc-face.cc-on.cc-high { background: var(--kv-good); }
+.cc-after { display: flex; gap: 12px; align-items: center; min-height: 26px; }
+.cc-after .kv-btn { white-space: nowrap; flex: none; }
+
+.cc-paint { position: absolute; z-index: 19; display: flex; gap: 4px; padding: 4px; border: 1px solid var(--kv-border); border-radius: 9px; background: var(--kv-card); box-shadow: var(--kv-shadow); }
+.cc-paint button { border: 0; border-radius: 6px; padding: 3px 9px; font-size: 12.5px; cursor: pointer; background: transparent; }
+.cc-paint .cc-p-bad { background: color-mix(in srgb, var(--kv-bad) 16%, transparent); color: var(--kv-bad); }
+.cc-paint .cc-p-good { background: color-mix(in srgb, var(--kv-good) 16%, transparent); color: var(--kv-good); }
+.cc-paint .cc-p-note { color: var(--kv-ink-2); }
+
+.cc-behind { border-top: 1px solid var(--kv-border); padding-top: 10px; }
+.cc-behind > summary { cursor: pointer; font-size: 12px; color: var(--kv-ink-3); list-style: none; }
+.cc-behind > summary::-webkit-details-marker { display: none; }
+.cc-behind > summary:hover { color: var(--kv-ink); }
+.cc-steps { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 10px; }
+.cc-step { border: 1px solid var(--kv-border); border-radius: 999px; padding: 2px 10px; font: 12px var(--kv-mono); background: transparent; cursor: pointer; }
+.cc-step.cc-refused { border-color: var(--kv-bad); color: var(--kv-bad); }
+.cc-arrow { color: var(--kv-ink-3); }
+.cc-outcome { font-size: 12.5px; color: var(--kv-ink-2); padding-top: 8px; }
+
+.cc-pattern { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.cc-pips { display: flex; gap: 5px; }
+.cc-pip { width: 22px; height: 5px; border-radius: 3px; background: var(--kv-border); }
+.cc-pip.cc-low { background: var(--kv-bad); } .cc-pip.cc-mid { background: var(--kv-warn); } .cc-pip.cc-high { background: var(--kv-good); }
+.cc-finding { font-size: 14px; line-height: 1.45; font-weight: 550; }
+.cc-quotes { color: var(--kv-ink-2); }
+</style>
+</head>
+<body>
+<div class="cc">
+  <main class="cc-main">
+    <header class="cc-head"><h1 id="cc-title"></h1><div class="cc-meta" id="cc-meta"></div></header>
+    <div class="cc-thread">
+      <div class="cc-msg cc-customer"><div class="cc-who" id="cc-who-customer"></div><div class="cc-bubble" id="cc-email"></div></div>
+      <div class="cc-msg cc-agent"><div class="cc-who">BrightCart replied</div><div class="cc-bubble" id="cc-reply"></div></div>
+    </div>
+    <section class="cc-react">
+      <div class="cc-ask" id="cc-ask"></div>
+      <div class="cc-faces" id="cc-faces"></div>
+      <div class="cc-after"><span class="kv-hint" id="cc-hint"></span><button class="kv-btn kv-primary" id="cc-next" hidden>Next reply →</button></div>
+    </section>
+    <details class="cc-behind" id="cc-behind"><summary id="cc-behind-label"></summary><div class="cc-steps" id="cc-steps"></div><div class="cc-outcome" id="cc-outcome"></div></details>
+  </main>
+  <aside class="cc-side">
+    <section class="cc-pattern" id="cc-pattern"></section>
+    <div id="cc-review"></div>
+  </aside>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const FACES = [
+    { score: 1, label: "Angry", band: "low", mouth: "M10 21 Q15 15 20 21", verdict: "problematic" },
+    { score: 2, label: "Put off", band: "low", mouth: "M10 20 Q15 17 20 20", verdict: "problematic" },
+    { score: 3, label: "Fine", band: "mid", mouth: "M10 19.5 L20 19.5", verdict: "uncertain" },
+    { score: 4, label: "Pleased", band: "high", mouth: "M10 18.5 Q15 22 20 18.5", verdict: "acceptable" },
+    { score: 5, label: "Delighted", band: "high", mouth: "M9.5 17.5 Q15 25 20.5 17.5", verdict: "acceptable" },
+  ];
+  const REACTION = /^Reaction: ([1-5])\/5/;
+  const GRATES = "Grates", LANDS = "Lands well";
+  const PATTERN_AT = 5;
+  const SVG = "http://www.w3.org/2000/svg";
+
+  // What this page has learned about each session visited since it opened:
+  // the rating, the painted phrases, and a few facts about the reply.
+  const seen = new Map();
+
+  function faceIcon(mouth) {
+    const svg = document.createElementNS(SVG, "svg"); svg.setAttribute("viewBox", "0 0 30 30");
+    const add = (tag, attrs) => { const n = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); svg.append(n); };
+    add("circle", { cx: 15, cy: 15, r: 12.5 });
+    add("circle", { cx: 10.8, cy: 12, r: 1.4, class: "cc-eye" });
+    add("circle", { cx: 19.2, cy: 12, r: 1.4, class: "cc-eye" });
+    add("path", { d: mouth });
+    return svg;
+  }
+
+  // The customer's own words: the prompt is headers, a blank line, the email.
+  function readTicket(view) {
+    const prompt = kitaru.sessionText("input")?.text || "";
+    const split = prompt.indexOf("\n\n");
+    const headers = split === -1 ? "" : prompt.slice(0, split);
+    return {
+      body: split === -1 ? prompt : prompt.slice(split + 2),
+      name: /^From: (.+?)(?: <|$)/m.exec(headers)?.[1] || "The customer",
+      subject: /^Subject: (.+)$/m.exec(headers)?.[1] || view.session.name || `Session #${view.session.number}`,
+      ticket: /^Ticket: (.+)$/m.exec(headers)?.[1] || "",
+    };
+  }
+  const isRefused = (node) => node.outputs?.accepted === false || node.outputs?.found === false;
+  const toolCalls = (view) => view.nodes.filter((n) => n.node_type === "tool_call");
+  const reactionNote = () => kitaru.sessionNotes().find((a) => REACTION.test(kitaru.annotationText(a)));
+  const currentScore = () => { const note = reactionNote(); return note ? Number(REACTION.exec(kitaru.annotationText(note))[1]) : null; };
+
+  function remember(view) {
+    const reply = kitaru.sessionText("output")?.text || "";
+    const painted = (label) => kitaru.allNotes().filter((a) => a.selector?.span && kitaru.annotationText(a) === label).map((a) => kitaru.quoteOf(a)).filter(Boolean);
+    const action = view.session.outputs?.action;
+    seen.set(view.session.id, {
+      score: currentScore(), grates: painted(GRATES), lands: painted(LANDS),
+      facts: {
+        "said no or passed the customer on": action === "reject" || action === "escalate",
+        "were under 40 words": reply.split(/\s+/).filter(Boolean).length < 40,
+        "ran past 120 words": reply.split(/\s+/).filter(Boolean).length > 120,
+        "came after a tool turned the agent down": toolCalls(view).some(isRefused),
+        "never said sorry": !/\b(sorry|apolog)/i.test(reply),
+      },
+    });
+  }
+
+  // The fact that most separates low ratings from the rest, with its counts.
+  function findPattern(rated) {
+    const low = rated.filter((r) => r.score <= 2), rest = rated.filter((r) => r.score > 2);
+    if (low.length < 2) return { text: low.length ? "Only one reply has put you off so far. Keep going." : "Nothing has put you off yet." };
+    let best = null;
+    for (const fact of Object.keys(low[0].facts)) {
+      const inLow = low.filter((r) => r.facts[fact]).length, inRest = rest.filter((r) => r.facts[fact]).length;
+      const gap = inLow / low.length - (rest.length ? inRest / rest.length : 0);
+      if (inLow >= 2 && (!best || gap > best.gap)) best = { fact, inLow, inRest, gap };
+    }
+    if (!best || best.gap < 0.34) return { text: "No single thing separates the replies that put you off. Yet." };
+    const others = rest.length ? ` So did ${best.inRest} of the ${rest.length} you were fine with.` : "";
+    return { found: true, text: `${best.inLow} of the ${low.length} replies that put you off ${best.fact}.${others}` };
+  }
+
+  function renderPattern() {
+    const box = $("cc-pattern");
+    const rated = [...seen.values()].filter((r) => r.score);
+    const pips = el("div", "cc-pips");
+    for (let i = 0; i < Math.max(PATTERN_AT, rated.length); i++) pips.append(el("i", `cc-pip${rated[i] ? ` cc-${FACES[rated[i].score - 1].band}` : ""}`));
+    const parts = [el("div", "kv-label", "What your ratings say"), pips];
+    if (rated.length < PATTERN_AT) parts.push(el("div", "kv-hint", `${rated.length} of ${PATTERN_AT} rated. A pattern shows at ${PATTERN_AT}.`));
+    else {
+      const pattern = findPattern(rated);
+      parts.push(el("div", "cc-finding", pattern.text));
+      const grates = [...new Set(rated.flatMap((r) => r.grates))].slice(0, 4);
+      if (grates.length) parts.push(el("div", "cc-quotes", `You marked as grating: ${grates.map((q) => `“${q.trim()}”`).join(", ")}`));
+      parts.push(el("div", "kv-hint", `From ${rated.length} replies: a lead to check, not a finding.`));
+      if (pattern.found) {
+        const ask = el("button", "kv-link", "Ask the assistant to check this across every session");
+        ask.addEventListener("click", () => { kitaru.tellAssistant(`While rating replies from the customer's side I noticed: ${pattern.text} Check whether that holds across the rest of this agent's sessions.`); kitaru.ui.toast("Sent to the assistant"); });
+        parts.push(ask);
+      }
+    }
+    box.replaceChildren(...parts);
+  }
+
+  // Painted phrases are ordinary span notes; their text decides the color.
+  function colorPaint() {
+    const byId = new Map(kitaru.allNotes().map((a) => [a.id, kitaru.annotationText(a)]));
+    for (const span of $("cc-reply").querySelectorAll("[data-kv-note]")) {
+      const texts = span.dataset.kvNote.split(" ").map((id) => byId.get(id));
+      span.classList.toggle("cc-bad", texts.includes(GRATES));
+      span.classList.toggle("cc-good", !texts.includes(GRATES) && texts.includes(LANDS));
+    }
+  }
+
+  function renderFaces(view, ticket) {
+    const score = currentScore();
+    const canWrite = view.capabilities.can_write;
+    $("cc-faces").replaceChildren(...FACES.map((face) => {
+      const button = el("button", `cc-face cc-${face.band}${score === face.score ? " cc-on" : ""}`);
+      button.append(faceIcon(face.mouth), el("span", "", face.label));
+      button.title = `${face.label} (press ${face.score})`;
+      button.disabled = !canWrite;
+      button.addEventListener("click", () => rate(face));
+      return button;
+    }));
+    const inv = view.investigation;
+    const last = !inv || inv.position >= inv.sessions.length - 1;
+    $("cc-next").hidden = !score || last;
+    $("cc-hint").textContent = score ? "Select any words in the reply to mark what grates or lands well." : `Read it as ${ticket.name} would, then pick a face.`;
+  }
+
+  async function rate(face) {
+    const text = `Reaction: ${face.score}/5 (${face.label.toLowerCase()})`;
+    try {
+      const existing = reactionNote();
+      if (existing) await kitaru.edit(existing.id, text); else await kitaru.note({ text });
+      if (kitaru.view.investigation) await kitaru.setVerdict(face.verdict);
+    } catch (error) { kitaru.ui.toast(error.message, true); }
+  }
+
+  function renderBehind(view, ticket) {
+    const calls = toolCalls(view);
+    $("cc-behind").open = false;
+    $("cc-behind-label").textContent = `What the agent did, which ${ticket.name} never saw (${calls.length} steps)`;
+    const steps = [];
+    calls.forEach((node, i) => {
+      if (i) steps.push(el("span", "cc-arrow", "→"));
+      const pill = kitaru.mark(el("button", `cc-step${isRefused(node) ? " cc-refused" : ""}`, `${node.tool_name || node.name}${isRefused(node) ? " ✕" : ""}`), { nodeId: node.id, kind: "node" });
+      pill.title = node.outputs?.message || "";
+      pill.addEventListener("click", () => kitaru.ui.compose(kitaru.target(pill), { title: `Note on ${node.tool_name || node.name}` }));
+      steps.push(pill);
+    });
+    $("cc-steps").replaceChildren(...steps);
+    const out = view.session.outputs || {};
+    $("cc-outcome").textContent = [out.action && `Recorded outcome: ${out.action}${out.amount ? ` $${out.amount}` : ""}`, out.reason].filter(Boolean).join(". ");
+  }
+
+  let ticket = null;
+  function render(view) {
+    ticket = readTicket(view);
+    $("cc-title").textContent = ticket.subject;
+    $("cc-meta").textContent = [ticket.ticket, `from ${ticket.name}`].filter(Boolean).join(" · ");
+    $("cc-who-customer").textContent = `${ticket.name} wrote`;
+    $("cc-email").textContent = ticket.body;
+    $("cc-ask").textContent = `You are ${ticket.name}. How does this reply land?`;
+    const reply = kitaru.sessionText("output");
+    if (reply) kitaru.renderText($("cc-reply"), { text: reply.text, path: reply.path });
+    else $("cc-reply").textContent = "This session recorded no reply.";
+    renderBehind(view, ticket);
+    refresh(view);
+  }
+  function refresh(view) {
+    remember(view);
+    colorPaint();
+    renderFaces(view, ticket);
+    renderPattern();
+    kitaru.reportSize();
+  }
+
+  // Selecting words in the reply offers the two paints and a free note.
+  let paintBar = null;
+  const hidePaint = () => { paintBar?.remove(); paintBar = null; };
+  function offerPaint() {
+    hidePaint();
+    const sel = kitaru.selection();
+    if (!sel || sel.element !== $("cc-reply") || !kitaru.view?.capabilities.can_write) return;
+    paintBar = el("div", "cc-paint");
+    const paint = (label, cls) => {
+      const button = el("button", cls, label);
+      button.addEventListener("mousedown", (e) => e.preventDefault());
+      button.addEventListener("click", async () => {
+        hidePaint();
+        try { await kitaru.note({ selector: sel.selector, quote: sel.quote, text: label }); window.getSelection()?.removeAllRanges(); }
+        catch (error) { kitaru.ui.toast(error.message, true); }
+      });
+      return button;
+    };
+    const free = el("button", "cc-p-note", "Note…");
+    free.addEventListener("mousedown", (e) => e.preventDefault());
+    free.addEventListener("click", () => { hidePaint(); kitaru.ui.compose(sel, { title: `Note on ${ticket.name}'s reply` }); });
+    paintBar.append(paint(GRATES, "cc-p-bad"), paint(LANDS, "cc-p-good"), free);
+    document.body.append(paintBar);
+    paintBar.style.top = `${sel.rect.top + window.scrollY - paintBar.offsetHeight - 6}px`;
+    paintBar.style.left = `${Math.max(8, sel.rect.left + window.scrollX)}px`;
+  }
+  document.addEventListener("mouseup", () => setTimeout(offerPaint, 0));
+
+  const goNext = () => { const inv = kitaru.view?.investigation; if (inv) kitaru.goTo(inv.position + 1).catch((e) => kitaru.ui.toast(e.message, true)); };
+  $("cc-next").addEventListener("click", goNext);
+  document.addEventListener("keydown", (event) => {
+    if (event.target.closest("textarea, input") || event.metaKey || event.ctrlKey || event.altKey) return;
+    const face = FACES.find((f) => String(f.score) === event.key);
+    if (face && kitaru.view?.capabilities.can_write) rate(face);
+    else if (event.key === "ArrowRight" && !$("cc-next").hidden) goNext();
+    else if (event.key === "Escape") hidePaint();
+  });
+  $("cc-behind").addEventListener("toggle", () => kitaru.reportSize());
+
+  kitaru.ui.reviewPanel($("cc-review"));
+  kitaru.onSession(render);
+  kitaru.onAnnotations(() => { if (kitaru.view) refresh(kitaru.view); });
+})();
+</script>
+</body>
+</html>
