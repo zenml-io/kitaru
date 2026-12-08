@@ -17,9 +17,18 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from kitaru.api_models.v1.analyzer import AnalyzerUpdateRequest
-from kitaru.api_models.v1.evaluator import EvaluatorUpdateRequest
-from kitaru.api_models.v1.importer import ImporterUpdateRequest
+from kitaru.api_models.v1.analyzer import (
+    AnalyzerUpdateRequest,
+    AnalyzerVersionUpdateRequest,
+)
+from kitaru.api_models.v1.evaluator import (
+    EvaluatorUpdateRequest,
+    EvaluatorVersionUpdateRequest,
+)
+from kitaru.api_models.v1.importer import (
+    ImporterUpdateRequest,
+    ImporterVersionUpdateRequest,
+)
 from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import IDEMPOTENCY_KEY_PARAMETER
 from kitaru.cli.output import CLIError, CommandResult
@@ -151,6 +160,60 @@ def build_plugin_version_register_parameters(kind: str) -> tuple[ParameterSpec, 
         ),
         IDEMPOTENCY_KEY_PARAMETER,
     )
+
+
+def build_plugin_version_update_parameters(kind: str) -> tuple[ParameterSpec, ...]:
+    """Build metadata for one plugin version update command."""
+    return (
+        ParameterSpec(
+            f"{kind.upper()}@VERSION",
+            "reference",
+            "argument",
+            True,
+            "Exact version reference, or PARENT@latest.",
+        ),
+        ParameterSpec(
+            "--description",
+            "string",
+            "option",
+            False,
+            "What changed in this version, as Markdown.",
+        ),
+        ParameterSpec(
+            "--clear-description",
+            "boolean",
+            "option",
+            False,
+            "Clear the version description.",
+        ),
+    )
+
+
+def build_plugin_version_update_request(
+    kind: str, *, description: str | None, clear_description: bool
+) -> (
+    ImporterVersionUpdateRequest
+    | EvaluatorVersionUpdateRequest
+    | AnalyzerVersionUpdateRequest
+):
+    """Validate the version description options and construct the request."""
+    if description is not None and clear_description:
+        raise CLIError(
+            "invalid_arguments",
+            "--description and --clear-description cannot be used together.",
+        )
+    if description is None and not clear_description:
+        raise CLIError(
+            "invalid_arguments",
+            "Select --description or --clear-description.",
+        )
+    if kind == "importer":
+        return ImporterVersionUpdateRequest(description=description)
+    if kind == "evaluator":
+        return EvaluatorVersionUpdateRequest(description=description)
+    if kind == "analyzer":
+        return AnalyzerVersionUpdateRequest(description=description)
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
 def build_plugin_update_request(
@@ -394,6 +457,27 @@ async def list_plugin_versions_command(
         return registration.page_result(
             await resource.list_versions(parent.id, params), size=size
         )
+
+
+async def update_plugin_version_command(
+    kind: str,
+    reference: str,
+    *,
+    description: str | None,
+    clear_description: bool,
+) -> CommandResult:
+    """Set or clear the description of one exact plugin version."""
+    request = build_plugin_version_update_request(
+        kind, description=description, clear_description=clear_description
+    )
+    async with invocation_context.open_asset_client() as client:
+        resource = registration.get_plugin_resource(client, kind)
+        parent, item = await registration.get_plugin_version(
+            resource, reference, kind.title()
+        )
+        registration.reject_builtin_plugin(parent, kind)
+        updated = await resource.update_version(parent.id, item.version, request)
+        return CommandResult(item=updated.model_dump(mode="json"))
 
 
 async def get_plugin_version_command(kind: str, reference: str) -> CommandResult:
