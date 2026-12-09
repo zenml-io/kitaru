@@ -42,7 +42,6 @@ from kitaru_test_support import (
 )
 
 SERVER_ID = uuid.uuid4()
-STORED_SERVER_ID = uuid.uuid4()
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
 )
@@ -56,11 +55,11 @@ class _RecordingAnalytics(ServerAnalytics):
         self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
         self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
         self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
-        self.contexts: list[dict[str, Any]] = []
+        self.workspaces: list[WorkspaceIdentity] = []
 
-    def set_context(self, context: dict[str, Any]) -> None:
-        """Record the context instead of buffering it."""
-        self.contexts.append(context)
+    def set_workspace(self, workspace: WorkspaceIdentity) -> None:
+        """Record the workspace instead of buffering it."""
+        self.workspaces.append(workspace)
 
     def track(
         self,
@@ -153,7 +152,6 @@ def build_authenticator(
         server_settings_repository=server_settings_repository
         or FakeServerSettingsRepository(),
         server_id=SERVER_ID,
-        stored_server_id=STORED_SERVER_ID,
         analytics=analytics,
     )
     return authenticator, client
@@ -300,7 +298,7 @@ async def test_authenticate_keeps_the_stored_workspace_when_a_reported_name_is_i
     await authenticator.authenticate("credential")
 
     assert server_settings.workspace_writes == 0
-    assert analytics.contexts == []
+    assert analytics.workspaces == []
 
     client.workspace = WORKSPACE
     await authenticator.authenticate("credential")
@@ -309,7 +307,7 @@ async def test_authenticate_keeps_the_stored_workspace_when_a_reported_name_is_i
 
     assert server_settings.workspace_writes == 1
     assert server_settings.workspace_identity == WORKSPACE
-    assert len(analytics.contexts) == 1
+    assert analytics.workspaces == [WORKSPACE]
     assert "('workspace_name',)" in caplog.text
     assert name not in caplog.text
 

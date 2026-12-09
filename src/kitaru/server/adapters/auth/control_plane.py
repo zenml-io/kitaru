@@ -23,7 +23,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from kitaru.analytics.events import AccountOrigin, AnalyticsEvent
-from kitaru.api_models.v1.info import AuthScheme
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.interfaces.account_repository import (
     AccountRepository,
@@ -39,7 +38,6 @@ from kitaru.server.application.services.analytics_events import (
 )
 from kitaru.server.application.services.server_analytics import (
     ServerAnalytics,
-    build_analytics_context,
 )
 from kitaru.server.domain.account import (
     Account,
@@ -285,7 +283,6 @@ class ControlPlaneAuthenticator:
         account_repository: AccountRepository,
         server_settings_repository: ServerSettingsRepository,
         server_id: uuid.UUID,
-        stored_server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
     ) -> None:
         """Create a control plane authenticator.
@@ -296,14 +293,12 @@ class ControlPlaneAuthenticator:
             server_settings_repository: Repository storing the workspace this
                 server serves.
             server_id: Server instance this API represents.
-            stored_server_id: Persisted server id, which analytics report.
             analytics: Analytics tracker, None skips tracking.
         """
         self._client = client
         self._account_repository = account_repository
         self._server_settings_repository = server_settings_repository
         self._server_id = server_id
-        self._stored_server_id = stored_server_id
         self._analytics = analytics
 
     async def authenticate(self, credential: str) -> AuthContext:
@@ -346,13 +341,7 @@ class ControlPlaneAuthenticator:
             # Buffered like the events, so the process names the workspace only
             # once the auth session commits, and the first events of a new
             # account already carry it.
-            self._analytics.set_context(
-                build_analytics_context(
-                    server_id=self._stored_server_id,
-                    auth_scheme=AuthScheme.CONTROL_PLANE,
-                    workspace=identity,
-                )
-            )
+            self._analytics.set_workspace(identity)
         return AuthContext(account=account)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:

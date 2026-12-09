@@ -44,13 +44,8 @@ def build_analytics_context(
     organization_id: uuid.UUID | None = None,
     organization_name: str = "",
     workspace_name: str = "",
-    workspace: WorkspaceIdentity | None = None,
 ) -> dict[str, Any]:
     """Build the analytics context for this process.
-
-    The ``workspace`` the control plane reported wins over
-    ``organization_id``, ``organization_name`` and ``workspace_name``, which
-    fill in only while no workspace is known.
 
     Args:
         server_id: Persisted server id.
@@ -58,7 +53,6 @@ def build_analytics_context(
         organization_id: Control plane organization id.
         organization_name: Control plane organization name.
         workspace_name: Control plane workspace name.
-        workspace: Workspace identity the control plane reported.
 
     Returns:
         Context values merged into every message.
@@ -81,8 +75,6 @@ def build_analytics_context(
             context["organization_name"] = organization_name
         if workspace_name:
             context["workspace_name"] = workspace_name
-        if workspace is not None:
-            context.update(workspace.model_dump())
     return context
 
 
@@ -116,11 +108,11 @@ _BufferedMessage = _BufferedTrack | _BufferedIdentify | _BufferedAlias
 
 @dataclass
 class _AnalyticsBuffer:
-    """Messages and a context queued on a session until it commits."""
+    """Messages and a workspace queued on a session until it commits."""
 
     client: AnalyticsClient
     messages: list[_BufferedMessage] = field(default_factory=list)
-    context: dict[str, Any] | None = None
+    workspace: WorkspaceIdentity | None = None
 
 
 class ServerAnalytics:
@@ -193,15 +185,15 @@ class ServerAnalytics:
             _BufferedAlias(user_id=user_id, previous_id=previous_id)
         )
 
-    def set_context(self, context: dict[str, Any]) -> None:
-        """Buffer a client context to set once the session commits.
+    def set_workspace(self, workspace: WorkspaceIdentity) -> None:
+        """Buffer the workspace every message names once the session commits.
 
         Args:
-            context: Values merged into every message after the commit.
+            workspace: Workspace identity the control plane reported.
         """
         if not self._client.enabled:
             return
-        self._get_buffer().context = context
+        self._get_buffer().workspace = workspace
 
     def _get_buffer(self) -> _AnalyticsBuffer:
         """Get the session's buffer, creating it on first use.
@@ -217,7 +209,7 @@ class ServerAnalytics:
 
 
 def flush_analytics_buffer(session: Session) -> None:
-    """Set the buffered context, then deliver every buffered message.
+    """Name the buffered workspace, then deliver every buffered message.
 
     Args:
         session: Sync session underlying a committed AsyncSession.
@@ -225,8 +217,8 @@ def flush_analytics_buffer(session: Session) -> None:
     buffer: _AnalyticsBuffer | None = session.info.pop(_BUFFER_KEY, None)
     if buffer is None:
         return
-    if buffer.context is not None:
-        buffer.client.set_context(buffer.context)
+    if buffer.workspace is not None:
+        buffer.client.update_context(buffer.workspace.model_dump())
     for message in buffer.messages:
         if isinstance(message, _BufferedTrack):
             buffer.client.track(message.user_id, message.event, message.properties)
@@ -237,7 +229,7 @@ def flush_analytics_buffer(session: Session) -> None:
 
 
 def discard_analytics_buffer(session: Session) -> None:
-    """Discard the context and every message buffered on a rolled back session.
+    """Discard the workspace and every message buffered on a rolled back session.
 
     Args:
         session: Sync session underlying a rolled back AsyncSession.

@@ -355,9 +355,11 @@ def create_app(settings: APISettings) -> FastAPI:
                     organization_id=settings.ORGANIZATION_ID,
                     organization_name=settings.ORGANIZATION_NAME,
                     workspace_name=settings.WORKSPACE_NAME,
-                    workspace=workspace,
                 )
             )
+            if workspace is not None:
+                # What the control plane reported wins over the settings.
+                analytics.update_context(workspace.model_dump())
         # The control plane owns every account under its auth scheme, so there
         # is no local default account to fall back on.
         if settings.AUTH_SCHEME is not AuthScheme.CONTROL_PLANE:

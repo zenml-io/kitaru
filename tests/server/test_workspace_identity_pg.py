@@ -74,15 +74,20 @@ async def settings() -> AsyncGenerator[APISettings, None]:
 
 @pytest.fixture
 def contexts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Record every context an analytics client is given."""
+    """Record the context of an analytics client each time it changes."""
     recorded: list[dict[str, Any]] = []
-    set_context = AnalyticsClient.set_context
+    for name in ("set_context", "update_context"):
+        change = getattr(AnalyticsClient, name)
 
-    def record_context(client: AnalyticsClient, context: dict[str, Any]) -> None:
-        recorded.append(context)
-        set_context(client, context)
+        def record(
+            client: AnalyticsClient,
+            values: dict[str, Any],
+            change: Any = change,
+        ) -> None:
+            change(client, values)
+            recorded.append(client._context)
 
-    monkeypatch.setattr(AnalyticsClient, "set_context", record_context)
+        monkeypatch.setattr(AnalyticsClient, name, record)
     return recorded
 
 
@@ -235,7 +240,6 @@ async def test_a_sign_in_whose_commit_fails_leaves_the_workspace_alone(
             account_repository=SQLAccountRepository(session),
             server_settings_repository=repository,
             server_id=uuid.uuid4(),
-            stored_server_id=uuid.uuid4(),
             analytics=ServerAnalytics(client=analytics_client, session=session),
         )
 

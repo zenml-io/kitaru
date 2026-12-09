@@ -163,6 +163,22 @@ def get_server_analytics(
     return ServerAnalytics(client=client, session=session)
 
 
+def get_auth_server_analytics(
+    session: Annotated[AsyncSession, Depends(get_auth_session)],
+    client: Annotated[AnalyticsClient, Depends(get_analytics_client)],
+) -> ServerAnalytics:
+    """Return a server analytics tracker for the auth path of the request.
+
+    Args:
+        session: Database session the auth path writes through.
+        client: Analytics client for this process.
+
+    Returns:
+        Tracker buffering track calls until the auth session commits.
+    """
+    return ServerAnalytics(client=client, session=session)
+
+
 def get_ephemeral_workers(request: Request) -> EphemeralWorkers | None:
     """Return the ephemeral worker backend attached to the application state.
 

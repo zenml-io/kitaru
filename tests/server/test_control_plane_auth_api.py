@@ -100,7 +100,6 @@ def build_app(
         account_repository=account_repository,
         server_settings_repository=FakeServerSettingsRepository(),
         server_id=settings.SERVER_ID or uuid.uuid4(),
-        stored_server_id=uuid.uuid4(),
     )
     auth_service = AuthService(
         settings=settings,
