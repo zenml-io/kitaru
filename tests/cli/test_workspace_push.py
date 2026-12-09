@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -723,3 +724,27 @@ async def test_push_stops_on_a_rejected_credential(
 
     with pytest.raises(AuthenticationError):
         await push(source, destination)
+
+
+async def test_push_skips_experiment_scoped_insights(
+    source: KitaruAPIClient,
+    destination: KitaruAPIClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Experiment-scoped insights are skipped instead of dropping their run link."""
+    await seed_workspace(source)
+    original_iter = source.insights.iter
+
+    async def iter_with_experiment_insight(params: InsightListParams | None = None):
+        async for insight in original_iter(params):
+            yield insight
+            yield insight.model_copy(
+                update={"id": uuid.uuid4(), "experiment_run_id": uuid.uuid4()}
+            )
+
+    monkeypatch.setattr(source.insights, "iter", iter_with_experiment_insight)
+
+    report = await push(source, destination)
+
+    assert report.counts["insights"] == build_counts(copied=1, skipped=1)
+    assert len([i async for i in destination.insights.iter()]) == 1

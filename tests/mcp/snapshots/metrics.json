@@ -6,8 +6,8 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 384594,
-      "model_discovery_response_bytes": 363211,
+      "discovery_response_bytes": 385185,
+      "model_discovery_response_bytes": 363802,
       "model_tool_count": 19,
       "tool_count": 22,
       "tools": {
@@ -104,17 +104,17 @@
         },
         "kitaru_review_manage": {
           "$defs_count": 118,
-          "combined_bytes": 105264,
-          "input_bytes": 53009,
+          "combined_bytes": 105675,
+          "input_bytes": 53240,
           "maximum_nesting_depth": 8,
-          "output_bytes": 52255
+          "output_bytes": 52435
         },
         "kitaru_review_read": {
           "$defs_count": 63,
-          "combined_bytes": 55432,
+          "combined_bytes": 55612,
           "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 51616
+          "output_bytes": 51796
         },
         "kitaru_session_import": {
           "$defs_count": 11,
@@ -168,8 +168,8 @@
       }
     },
     "read-only": {
-      "discovery_response_bytes": 185699,
-      "model_discovery_response_bytes": 170793,
+      "discovery_response_bytes": 185879,
+      "model_discovery_response_bytes": 170973,
       "model_tool_count": 9,
       "tool_count": 11,
       "tools": {
@@ -224,10 +224,10 @@
         },
         "kitaru_review_read": {
           "$defs_count": 63,
-          "combined_bytes": 55432,
+          "combined_bytes": 55612,
           "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 51616
+          "output_bytes": 51796
         },
         "kitaru_session_read": {
           "$defs_count": 9,
@@ -253,8 +253,8 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 372761,
-      "model_discovery_response_bytes": 351378,
+      "discovery_response_bytes": 373352,
+      "model_discovery_response_bytes": 351969,
       "model_tool_count": 17,
       "tool_count": 20,
       "tools": {
@@ -344,17 +344,17 @@
         },
         "kitaru_review_manage": {
           "$defs_count": 118,
-          "combined_bytes": 105264,
-          "input_bytes": 53009,
+          "combined_bytes": 105675,
+          "input_bytes": 53240,
           "maximum_nesting_depth": 8,
-          "output_bytes": 52255
+          "output_bytes": 52435
         },
         "kitaru_review_read": {
           "$defs_count": 63,
-          "combined_bytes": 55432,
+          "combined_bytes": 55612,
           "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 51616
+          "output_bytes": 51796
         },
         "kitaru_session_import": {
           "$defs_count": 11,

@@ -36,6 +36,10 @@ class InsightFilter(ListFilter):
         "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "agent_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "import_id": FilterField(value_type=uuid.UUID, ops=SCOPE_OPS | NULLABLE_OPS),
+        "experiment_run_id": FilterField(
+            value_type=uuid.UUID, ops=SCOPE_OPS | NULLABLE_OPS
+        ),
+        "experiment_id": FilterField(value_type=uuid.UUID, ops=SCOPE_OPS),
         "task_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS | NULLABLE_OPS),
         "name": FilterField(value_type=str, ops=STRING_OPS),
         "title": FilterField(value_type=str, ops=STRING_OPS),
@@ -49,6 +53,7 @@ class InsightCreate(FrozenModel):
 
     agent_id: uuid.UUID
     insights: list[InsightInput]
+    experiment_run_id: uuid.UUID | None = None
 
 
 class InsightUpdate(FrozenModel):

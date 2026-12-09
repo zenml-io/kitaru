@@ -369,13 +369,13 @@ def test_insights_create_caps_batch_size() -> None:
 async def test_review_insight_creates_and_updates_forward_typed_sdk_dtos() -> None:
     create_calls: list[tuple[object, object, str | None]] = []
     update_calls: list[tuple[uuid.UUID, object]] = []
-    agent_id = uuid.uuid4()
-    insight_id = uuid.uuid4()
+    agent_id, insight_id = uuid.uuid4(), uuid.uuid4()
 
     async def create_insights(
         received_agent_id: uuid.UUID,
         insights: object,
         idempotency_key: str | None = None,
+        **_kwargs: object,
     ) -> list[object]:
         create_calls.append((received_agent_id, insights, idempotency_key))
         return [_insight(agent_id=received_agent_id)]

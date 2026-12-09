@@ -8563,6 +8563,20 @@
               "title": "Created",
               "type": "string"
             },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run the insight belongs to.",
+              "title": "Experiment Run Id"
+            },
             "findings": {
               "description": "Ordered findings inside this report.",
               "items": {
