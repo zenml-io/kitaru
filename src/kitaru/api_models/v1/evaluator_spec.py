@@ -33,6 +33,7 @@ MAX_LABELS = 255
 _PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 _NAME_CHARS = r"[A-Za-z0-9_.-]+"
 _LITERAL_PART = re.compile(r"^[A-Za-z0-9_.-]*$")
+_NAME_CHARS_ONLY = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class EvaluatorSpecOrigin(StrEnum):
@@ -89,6 +90,36 @@ def compile_name_pattern(pattern: str) -> re.Pattern[str]:
                 "cannot contain"
             )
     return re.compile(_NAME_CHARS.join(re.escape(literal) for literal in literals))
+
+
+def match_name_pattern(pattern: str, name: str) -> bool:
+    """Tell whether a name matches a result name pattern, in linear time.
+
+    A regular expression of adjacent greedy placeholders backtracks
+    exponentially on names that almost match, so the literal parts are
+    found in order instead. Taking each literal's earliest occurrence leaves
+    the most room for the rest.
+
+    Args:
+        pattern: Valid name pattern with `{placeholder}` parts.
+        name: Name to check.
+
+    Returns:
+        Whether every placeholder covers at least one name character and the
+        literal parts appear in order around them.
+    """
+    if not _NAME_CHARS_ONLY.fullmatch(name):
+        return False
+    first, *middle, last = _PLACEHOLDER.split(pattern)
+    if not name.startswith(first):
+        return False
+    position = len(first)
+    for literal in middle:
+        found = name.find(literal, position + 1)
+        if found < 0:
+            return False
+        position = found + len(literal)
+    return name.endswith(last) and len(name) - len(last) > position
 
 
 class EvaluatorResultSpec(RequestModel):
@@ -197,7 +228,7 @@ class EvaluatorResultSpec(RequestModel):
         if self.name is not None:
             return name == self.name
         assert self.name_pattern is not None
-        return compile_name_pattern(self.name_pattern).fullmatch(name) is not None
+        return match_name_pattern(self.name_pattern, name)
 
 
 class EvaluatorSpec(RequestModel):
