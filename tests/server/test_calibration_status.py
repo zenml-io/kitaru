@@ -194,7 +194,7 @@ def test_evaluator_takes_its_least_calibrated_result() -> None:
     ]
 
     status = get_evaluator_calibration_status(
-        EVALUATOR_ID, 3, ["safe", "tone"], [*_balanced(), *weak]
+        EVALUATOR_ID, 3, _results("safe", "tone"), [*_balanced(), *weak]
     )
 
     assert status.version == 3
@@ -203,7 +203,7 @@ def test_evaluator_takes_its_least_calibrated_result() -> None:
     assert status.quality is CalibrationQuality.WEAK
 
     with_unlabeled = get_evaluator_calibration_status(
-        EVALUATOR_ID, 3, ["safe", "cost"], _balanced()
+        EVALUATOR_ID, 3, _results("safe", "cost"), _balanced()
     )
     assert with_unlabeled.state is CalibrationState.NOT_CALIBRATED
     assert [item.name for item in with_unlabeled.results] == ["cost", "safe"]
@@ -214,6 +214,23 @@ def test_evaluator_without_results_is_not_calibrated() -> None:
 
     assert status.state is CalibrationState.NOT_CALIBRATED
     assert status.results == []
+
+
+def _results(*names: str) -> list[EvaluatorResultSpec]:
+    """Declare judged boolean results with the given names."""
+    return [
+        EvaluatorResultSpec.model_validate(
+            {"name": name, "types": ["bool"], "verdict": "always"}
+        )
+        for name in names
+    ]
+
+
+def _measurement(name: str) -> EvaluatorResultSpec:
+    """Declare a code result that only measures the session."""
+    return EvaluatorResultSpec.model_validate(
+        {"name": name, "types": ["float"], "verdict": "never", "method": "code"}
+    )
 
 
 @pytest.mark.parametrize(
@@ -254,7 +271,7 @@ def test_unlabeled_measurement_is_not_applicable() -> None:
 
 def test_evaluator_ignores_measurements() -> None:
     status = get_evaluator_calibration_status(
-        EVALUATOR_ID, 1, ["cost", "safe"], _balanced(), measurements=["cost"]
+        EVALUATOR_ID, 1, [_measurement("cost"), *_results("safe")], _balanced()
     )
 
     assert status.state is CalibrationState.CALIBRATED
@@ -263,7 +280,5 @@ def test_evaluator_ignores_measurements() -> None:
         CalibrationState.CALIBRATED,
     ]
 
-    only = get_evaluator_calibration_status(
-        EVALUATOR_ID, 1, ["cost"], [], measurements=["cost"]
-    )
+    only = get_evaluator_calibration_status(EVALUATOR_ID, 1, [_measurement("cost")], [])
     assert only.state is CalibrationState.NOT_APPLICABLE
