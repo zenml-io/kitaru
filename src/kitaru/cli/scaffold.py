@@ -10,7 +10,6 @@ import json
 import os
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from kitaru.cli import files
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import parse_json_object, validate_script_source
 
@@ -104,31 +104,9 @@ def scaffold_asset(
             "invalid_arguments",
             f"Parent directory {str(target.parent)!r} does not exist.",
         )
-    try:
-        target_mode = target.lstat().st_mode
-    except FileNotFoundError:
-        existed = False
-        target_mode = None
-    except OSError as error:
-        raise CLIError(
-            "invalid_arguments",
-            f"Cannot inspect scaffold target {str(target)!r}: {error}",
-        ) from error
-    else:
-        existed = True
-    if target_mode is not None and not stat.S_ISREG(target_mode):
-        raise CLIError(
-            "invalid_arguments",
-            f"Scaffold target {str(target)!r} is not a regular file.",
-        )
-    if existed and not force:
-        raise CLIError(
-            "conflict",
-            f"Scaffold target {str(target)!r} already exists.",
-            hint="Pass --force to overwrite this exact file.",
-        )
+    existed = files.check_writable_target(target, force=force, label="Scaffold target")
     template = _IMPORTER_TEMPLATE if kind == "importer" else _EVALUATOR_TEMPLATE
-    _atomic_write(target, template)
+    files.write_atomically(target, template.encode("utf-8"))
     return CommandResult(
         item={
             "asset_type": kind,
@@ -345,18 +323,3 @@ def _merge_output(first: str, second: str) -> str:
     separator = "\n" if first and second else ""
     encoded = f"{first}{separator}{second}".encode("utf-8", errors="replace")
     return encoded[-_OUTPUT_LIMIT:].decode("utf-8", errors="replace")
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    """Replace one scaffold target atomically."""
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary_path, path)
-    except BaseException:
-        temporary_path.unlink(missing_ok=True)
-        raise
