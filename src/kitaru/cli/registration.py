@@ -27,18 +27,21 @@ from kitaru.api_models.v1.analyzer import (
     AnalyzerCreateRequest,
     AnalyzerUpdateRequest,
     AnalyzerVersionCreateRequest,
+    AnalyzerVersionUpdateRequest,
 )
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
+    EvaluatorVersionUpdateRequest,
 )
 from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
     ImporterUpdateRequest,
     ImporterVersionCreateRequest,
+    ImporterVersionUpdateRequest,
 )
 from kitaru.api_models.v1.plugin import (
     AnalyzerConfig,
@@ -924,6 +927,23 @@ def get_plugin_update_request_type(
         return EvaluatorUpdateRequest
     if kind == "analyzer":
         return AnalyzerUpdateRequest
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
+
+
+def get_plugin_version_update_request_type(
+    kind: str,
+) -> type[
+    ImporterVersionUpdateRequest
+    | EvaluatorVersionUpdateRequest
+    | AnalyzerVersionUpdateRequest
+]:
+    """Return the version update request type for one plugin kind."""
+    if kind == "importer":
+        return ImporterVersionUpdateRequest
+    if kind == "evaluator":
+        return EvaluatorVersionUpdateRequest
+    if kind == "analyzer":
+        return AnalyzerVersionUpdateRequest
     raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
