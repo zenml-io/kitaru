@@ -77,6 +77,8 @@ kitaru experiment run start cheaper-model \
   --baseline-evaluation-mode if_missing --wait
 ```
 
+Starting a run is rejected if the experiment's saved evaluators include a built-in version the server can no longer run. To recover, update an experiment with no runs to a compatible evaluator version (for example `@latest`); an experiment that already has runs is frozen, so create a new experiment instead.
+
 Starting a run fans out **one replay per session** in the cohort version. [Workers](workers.md) in your environment execute them; the run's `progress` counts replays through `pending → evaluating → completed` (plus `failed` / `canceled`), and the run settles when the last replay does. `baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING` reuses the latest matching baseline evaluations for the same evaluator versions and parameters, and schedules any missing ones. Result sessions receive fresh evaluations, giving each completed replay paired measurements.
 
 With a `history` tool policy scoped to `baseline`, each replay answers tool calls only from its own baseline session, and `on_miss="fail"` keeps anything unrecorded from reaching a live system. Use `baseline` as the default whenever a tool's answer depends on the conversation, such as `get_current_order()` or `get_user_profile()`, where arguments do not uniquely identify the session. Use `scope="cohort_version"` only for tools whose arguments uniquely identify the answer across every session in the cohort and when you want cross-session fallback; otherwise `cohort_version` returns the newest matching recording from another conversation. See [Tool policies](../guides/tool-policies.md).

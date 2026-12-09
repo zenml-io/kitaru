@@ -39,8 +39,15 @@ from kitaru.server.application.services.experiment_run_service import (
 )
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import RunSpec
+from kitaru.server.domain.experiment import Experiment
 from kitaru.server.domain.experiment_run import ExperimentRun
-from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
+from kitaru.server.domain.plugin import (
+    EvaluatorConfig,
+    PackagePluginSource,
+    PluginKind,
+    ScriptPluginSource,
+)
+from kitaru.server.domain.replay_config import ReplayConfig, default_tool_policy
 from kitaru_test_support import (
     ReplayServices,
     build_replay_services,
@@ -380,3 +387,80 @@ async def test_start_run_unknown_cohort_version(
         },
     )
     assert response.status_code == 404
+
+
+async def test_start_run_rejects_a_stored_incompatible_evaluator(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Observe HTTP 422 when a saved built-in evaluator cannot run."""
+    agent = await create_agent(services.agents, ACCOUNT.id)
+    agent_version = await create_agent_version(
+        services.agent_versions,
+        agent_id=agent.id,
+        owner_id=ACCOUNT.id,
+        run_spec=RunSpec(command="run.sh"),
+    )
+    plugin = await create_plugin(
+        services.plugins, None, PluginKind.EVALUATOR, name="kitaru/tool-policy"
+    )
+    old = await services.plugins.create_version(
+        plugin.id,
+        PackagePluginSource(
+            requirement="kitaru-evaluator==0.1.2",
+            entrypoint="kitaru_evaluator.deterministic:tool_policy",
+        ),
+        display_version="0.1.2",
+    )
+    await services.plugins.create_version(
+        plugin.id,
+        PackagePluginSource(
+            requirement="kitaru-evaluator==0.3.1",
+            entrypoint="kitaru_evaluator.deterministic:tool_policy",
+        ),
+        display_version="0.3.1",
+    )
+    config = await services.experiments.create_replay_config(
+        ReplayConfig(
+            owner_id=ACCOUNT.id,
+            tool_policy=default_tool_policy(),
+            evaluators=[
+                EvaluatorConfig(
+                    evaluator="kitaru/tool-policy",
+                    version=old.version,
+                    evaluator_version_id=old.id,
+                )
+            ],
+        )
+    )
+    experiment = await services.experiments.create(
+        Experiment(
+            owner_id=ACCOUNT.id,
+            name="exp1",
+            agent_id=agent.id,
+            replay_config_id=config.id,
+        )
+    )
+    session = await create_session(
+        services.sessions,
+        ACCOUNT.id,
+        agent_id=agent.id,
+        status=SessionStatus.COMPLETED,
+        inputs={"q": "hi"},
+    )
+    cohort = await create_cohort(services.cohorts, ACCOUNT.id, agent.id)
+    cohort_version = await create_cohort_version(
+        services.cohort_versions, ACCOUNT.id, cohort.id, [session.id]
+    )
+    response = await client.post(
+        f"/api/v1/experiments/{experiment.id}/runs",
+        json={
+            "cohort_version_id": str(cohort_version.id),
+            "agent_version_id": str(agent_version.id),
+        },
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "kitaru/tool-policy@1" in detail
+    assert "kitaru-evaluator 0.1.2" in detail
+    assert "kitaru/tool-policy@latest" in detail
+    assert "(currently @2)" in detail
