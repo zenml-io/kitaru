@@ -56,9 +56,11 @@ class _RecordingAnalytics(ServerAnalytics):
         self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
         self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
         self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.contexts: list[dict[str, Any]] = []
 
     def set_context(self, context: dict[str, Any]) -> None:
-        """Ignore the context instead of buffering it."""
+        """Record the context instead of buffering it."""
+        self.contexts.append(context)
 
     def track(
         self,
@@ -272,6 +274,44 @@ async def test_authenticate_stores_the_workspace_only_when_it_changes(
     await authenticator.authenticate("credential")
     assert server_settings.workspace_writes == 2
     assert server_settings.workspace_identity == moved
+
+
+@pytest.mark.parametrize("name", ["x" * 256, "a\x00b"])
+async def test_authenticate_keeps_the_stored_workspace_when_a_reported_name_is_invalid(
+    account_repository: FakeAccountRepository,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+) -> None:
+    """Sign the user in, logging the faulty workspace field but not its value.
+
+    The stored workspace and the analytics context stay as they were, with or
+    without a workspace stored.
+    """
+    analytics = _RecordingAnalytics()
+    server_settings = CountingServerSettingsRepository()
+    authenticator, client = build_authenticator(
+        account_repository,
+        control_plane_user(),
+        analytics,
+        server_settings_repository=server_settings,
+    )
+    invalid = WORKSPACE.model_copy(update={"workspace_name": name})
+    client.workspace = invalid
+    await authenticator.authenticate("credential")
+
+    assert server_settings.workspace_writes == 0
+    assert analytics.contexts == []
+
+    client.workspace = WORKSPACE
+    await authenticator.authenticate("credential")
+    client.workspace = invalid
+    await authenticator.authenticate("credential")
+
+    assert server_settings.workspace_writes == 1
+    assert server_settings.workspace_identity == WORKSPACE
+    assert len(analytics.contexts) == 1
+    assert "('workspace_name',)" in caplog.text
+    assert name not in caplog.text
 
 
 async def test_authenticate_reactivates_deactivated_account(
@@ -593,8 +633,6 @@ async def test_authenticate_service_account_identifies_the_flag(
         (("workspace",), None),
         (("workspace", "workspace_id"), "not-a-uuid"),
         (("workspace", "organization_id"), "not-a-uuid"),
-        (("workspace", "workspace_name"), "x" * 256),
-        (("workspace", "workspace_name"), "a\x00b"),
     ],
 )
 async def test_authorize_user_refuses_a_missing_or_invalid_workspace(

@@ -82,15 +82,21 @@ def _get_server_headers(settings: APISettings) -> dict[str, str]:
     return headers
 
 
-class ControlPlaneWorkspace(WorkspaceIdentity):
-    """Workspace identity the control plane reports, with that workspace's ID."""
+class ControlPlaneWorkspace(BaseModel):
+    """Workspace the control plane authorized a user on, with its organization."""
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     workspace_id: uuid.UUID
+    organization_id: uuid.UUID
+    organization_name: str
+    workspace_name: str
 
     def to_identity(self) -> WorkspaceIdentity:
-        """Build the workspace identity without the workspace ID.
+        """Build the workspace identity a server stores.
+
+        Raises:
+            ValidationError: A name is not one the server stores.
 
         Returns:
             Organization ID with the organization and workspace names.
@@ -321,12 +327,22 @@ class ControlPlaneAuthenticator:
                 f"Control plane API authorized workspace {workspace.workspace_id}, "
                 f"not this server's workspace {self._server_id}."
             )
-        identity = workspace.to_identity()
-        stored = await self._server_settings_repository.get_workspace_identity()
-        if stored != identity:
-            await self._server_settings_repository.update_workspace_identity(identity)
+        try:
+            identity = workspace.to_identity()
+        except ValidationError as exc:
+            logger.warning(
+                "Ignoring an invalid control plane workspace identity: %s",
+                [(error["loc"], error["type"]) for error in exc.errors()],
+            )
+            identity = None
+        if identity is not None:
+            stored = await self._server_settings_repository.get_workspace_identity()
+            if stored != identity:
+                await self._server_settings_repository.update_workspace_identity(
+                    identity
+                )
         account = await self._mirror_account(authorization.user)
-        if self._analytics is not None:
+        if self._analytics is not None and identity is not None:
             # Buffered like the events, so the process names the workspace only
             # once the auth session commits, and the first events of a new
             # account already carry it.
