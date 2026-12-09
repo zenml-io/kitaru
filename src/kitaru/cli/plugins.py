@@ -197,23 +197,23 @@ def build_plugin_version_update_request(
     | AnalyzerVersionUpdateRequest
 ):
     """Validate the version description options and construct the request."""
-    if description is not None and clear_description:
-        raise CLIError(
-            "invalid_arguments",
-            "--description and --clear-description cannot be used together.",
-        )
+    _reject_set_and_clear(description, clear_description, "description")
     if description is None and not clear_description:
         raise CLIError(
             "invalid_arguments",
             "Select --description or --clear-description.",
         )
-    if kind == "importer":
-        return ImporterVersionUpdateRequest(description=description)
-    if kind == "evaluator":
-        return EvaluatorVersionUpdateRequest(description=description)
-    if kind == "analyzer":
-        return AnalyzerVersionUpdateRequest(description=description)
-    raise ValueError(f"Unsupported plugin kind {kind!r}")
+    request_type = registration.get_plugin_version_update_request_type(kind)
+    return request_type(description=description)
+
+
+def _reject_set_and_clear(value: object, clear: bool, option: str) -> None:
+    """Refuse an option given together with its clearing flag."""
+    if value is not None and clear:
+        raise CLIError(
+            "invalid_arguments",
+            f"--{option} and --clear-{option} cannot be used together.",
+        )
 
 
 def build_plugin_update_request(
@@ -228,22 +228,11 @@ def build_plugin_update_request(
     clear_connection_schema: bool,
 ) -> ImporterUpdateRequest | EvaluatorUpdateRequest | AnalyzerUpdateRequest:
     """Validate selected plugin update options and construct the request model."""
-    if description is not None and clear_description:
-        raise CLIError(
-            "invalid_arguments",
-            "--description and --clear-description cannot be used together.",
-        )
-    if logo_url is not None and clear_logo_url:
-        raise CLIError(
-            "invalid_arguments",
-            "--logo-url and --clear-logo-url cannot be used together.",
-        )
-    if connection_schema is not None and clear_connection_schema:
-        raise CLIError(
-            "invalid_arguments",
-            "--connection-schema and --clear-connection-schema cannot be used "
-            "together.",
-        )
+    _reject_set_and_clear(description, clear_description, "description")
+    _reject_set_and_clear(logo_url, clear_logo_url, "logo-url")
+    _reject_set_and_clear(
+        connection_schema, clear_connection_schema, "connection-schema"
+    )
     fields: dict[str, Any] = {}
     if description is not None:
         fields["description"] = description
