@@ -4,6 +4,7 @@
 """Canonical MCP results and stable redacted exception mapping."""
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
@@ -181,13 +182,20 @@ def map_exception(error: BaseException) -> MCPToolError:
             "rate_limited": "The Kitaru server rate limited the request.",
             "remote_failed": "The Kitaru server failed the request.",
         }
-        refusal = parse_mastra_replay_refusal(error.detail) if status == 409 else None
-        return MCPToolError(
-            code,
-            messages[code],
-            retryable=retryable,
-            details=dict(refusal) if refusal is not None else None,
+        incompatible = (
+            parse_incompatible_plugin_version(error.detail) if status == 422 else None
         )
+        refusal = parse_mastra_replay_refusal(error.detail) if status == 409 else None
+        if incompatible is not None:
+            message = _INCOMPATIBLE_PLUGIN_VERSION_MESSAGE
+            details = incompatible
+        elif refusal is not None:
+            message = messages[code]
+            details = dict(refusal)
+        else:
+            message = messages[code]
+            details = None
+        return MCPToolError(code, message, retryable=retryable, details=details)
     if isinstance(error, httpx.TimeoutException):
         return MCPToolError("timeout", "The Kitaru request timed out.", retryable=True)
     if isinstance(error, httpx.TransportError):
@@ -197,6 +205,74 @@ def map_exception(error: BaseException) -> MCPToolError:
     if isinstance(error, TimeoutError):
         return MCPToolError("timeout", "The MCP tool timed out.", retryable=True)
     return MCPToolError("internal_error", "The MCP tool failed unexpectedly.")
+
+
+# The server formats IncompatiblePluginVersion as one sentence. Only that
+# sentence is recognized, and only its structured fields are returned.
+_PLUGIN_NAME = r"kitaru/[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*"
+_DISTRIBUTION = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_PACKAGE_VERSION = (
+    r"(?:[0-9]+!)?"
+    r"[0-9]+(?:\.[0-9]+)*"
+    r"(?:(?:preview|alpha|beta|pre|rc|a|b|c)[0-9]+)?"
+    r"(?:\.post[0-9]+)?"
+    r"(?:\.dev[0-9]+)?"
+    r"(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?"
+)
+_INCOMPATIBLE_PLUGIN_VERSION = re.compile(
+    rf"(?P<plugin>{_PLUGIN_NAME})@(?P<version>[0-9]+) uses "
+    rf"(?P<distribution>{_DISTRIBUTION}) (?P<package_version>{_PACKAGE_VERSION}), "
+    r"which is incompatible with this server\. "
+    rf"Use (?P<latest_plugin>{_PLUGIN_NAME})@latest "
+    r"\(currently @(?P<latest_version>[0-9]+)\)\."
+)
+_INCOMPATIBLE_PLUGIN_VERSION_MESSAGE = (
+    "This built-in plugin version cannot run on this server. Use the latest version."
+)
+
+
+def parse_incompatible_plugin_version(detail: str) -> dict[str, JsonValue] | None:
+    """Extract a built-in version the server refused, or nothing.
+
+    The match is the whole detail. Plugin names must be ``kitaru/...``, and
+    the version numbers must be integers written without a leading zero. The
+    returned fields are the parsed pieces, never a slice of the raw detail.
+
+    Args:
+        detail: Error detail returned by the server.
+
+    Returns:
+        Plugin, version, distribution, package version, and latest version,
+        or None when the detail is not that exact refusal.
+    """
+    match = _INCOMPATIBLE_PLUGIN_VERSION.fullmatch(detail)
+    if match is None or match.group("plugin") != match.group("latest_plugin"):
+        return None
+    version = _exact_integer(match.group("version"))
+    latest_version = _exact_integer(match.group("latest_version"))
+    if version is None or latest_version is None:
+        return None
+    return {
+        "plugin": match.group("plugin"),
+        "version": version,
+        "distribution": match.group("distribution"),
+        "package_version": match.group("package_version"),
+        "latest_version": latest_version,
+    }
+
+
+def _exact_integer(value: str) -> int | None:
+    """Parse a decimal integer that is already written in canonical form.
+
+    Args:
+        value: Digits from the error detail.
+
+    Returns:
+        The integer, or None when the text has a leading zero.
+    """
+    if value != "0" and value.startswith("0"):
+        return None
+    return int(value)
 
 
 def _details(value: object) -> dict[str, JsonValue] | None:

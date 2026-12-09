@@ -182,7 +182,7 @@ async def start_diagnostics(session_ids: list[uuid.UUID]) -> str:
 
 ## Run through MCP
 
-Start `kitaru-mcp` in `standard` mode. Discover each evaluator parent with `kitaru_registry_read` and pass the version number that call returned. `kitaru_workflow_start` requires that number; it does not accept an omitted version or `@latest`. The example uses 1. On an upgraded workspace the number `kitaru_registry_read` returns is higher than 1.
+Start `kitaru-mcp` in `standard` mode. Discover each evaluator parent with `kitaru_registry_read` and pass the version number that call returned. `kitaru_workflow_start` requires that number; it does not accept an omitted version or `@latest`. The example uses 1. On an upgraded workspace the number `kitaru_registry_read` returns is higher than 1. If a version is incompatible, the MCP error's details include the plugin and the latest version to use.
 
 ```json
 {
