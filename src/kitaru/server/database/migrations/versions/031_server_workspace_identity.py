@@ -13,8 +13,8 @@
 #  permissions and limitations under the License.
 """Server workspace identity Alembic revision.
 
-Revision ID: 030_server_workspace_identity
-Revises: 029_structured_insight_reports
+Revision ID: 031_server_workspace_identity
+Revises: 030_insight_experiment_run
 Create Date: 2026-11-27
 
 """
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "030_server_workspace_identity"
-down_revision = "029_structured_insight_reports"
+revision = "031_server_workspace_identity"
+down_revision = "030_insight_experiment_run"
 branch_labels = None
 depends_on = None
 
