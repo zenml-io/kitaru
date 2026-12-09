@@ -77,6 +77,8 @@ kitaru experiment run start cheaper-model \
   --baseline-evaluation-mode if_missing --wait
 ```
 
+Starting a run is rejected if the experiment's saved evaluators include a built-in version the server can no longer run. To recover, update an experiment with no runs to a compatible evaluator version (for example `@latest`); an experiment that already has runs is frozen, so create a new experiment instead.
+
 Starting a run fans out **one replay per session** in the cohort version. [Workers](workers.md) in your environment execute them; the run's `progress` counts replays through `pending → evaluating → completed` (plus `failed` / `canceled`), and the run settles when the last replay does. `baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING` reuses the latest matching baseline evaluations for the same evaluator versions and parameters, and schedules any missing ones. Result sessions receive fresh evaluations, giving each completed replay paired measurements.
 
 With a `history` tool policy scoped to `baseline`, each replay answers tool calls only from its own baseline session, and `on_miss="fail"` keeps anything unrecorded from reaching a live system. Use `baseline` as the default whenever a tool's answer depends on the conversation, such as `get_current_order()` or `get_user_profile()`, where arguments do not uniquely identify the session. Use `scope="cohort_version"` only for tools whose arguments uniquely identify the answer across every session in the cohort and when you want cross-session fallback; otherwise `cohort_version` returns the newest matching recording from another conversation. See [Tool policies](../guides/tool-policies.md).
@@ -94,7 +96,7 @@ for aggregate in aggregates:
 
 From the CLI, use `kitaru experiment run get <run-id> --aggregate`. The output includes the run and its `evaluation_aggregates`; without the flag, it returns the run alone. The REST endpoint is `GET /api/v1/experiment-runs/{id}/evaluation-aggregates`.
 
-Statistics cover every evaluation linked to the run's replays. Numeric `mean` averages the recorded scores; boolean `mean` gives the share of true scores. `pass_rate` uses only evaluations with an explicit `passed` flag, independently of the score. Categorical results include value counts. Each group also includes baseline and result values for the 50 most recent replays, oldest first. Later evaluations of the same sessions do not change the run's pinned results.
+Statistics cover every evaluation linked to the run's replays. Numeric `mean` averages the recorded scores; boolean `mean` gives the share of true scores. `pass_rate` uses only evaluations with an explicit `passed` flag, independently of the score. Categorical results include value counts, and string results include value counts when every value in the group is a short printable single-line label (at most 100 characters, not a serialized JSON object or array) and the group has at most 50 distinct values. Each group also includes baseline and result values for the 50 most recent replays, oldest first. Later evaluations of the same sessions do not change the run's pinned results.
 
 Cost and token totals ([tracked per model call](../guides/llm-calls.md)) remain on each result session. The end-to-end workflow, including gating CI on a frozen cohort version, is in [Build a regression suite from production](../guides/regression-suite.md).
 

@@ -3191,6 +3191,19 @@
         "additionalProperties": false,
         "description": "Evaluation batch create request.",
         "properties": {
+          "cohort_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohort version whose sessions are scored.",
+            "title": "Cohort Version Id"
+          },
           "evaluators": {
             "description": "Evaluators run against every session.",
             "items": {
@@ -3206,13 +3219,11 @@
               "format": "uuid",
               "type": "string"
             },
-            "minItems": 1,
             "title": "Input Session Ids",
             "type": "array"
           }
         },
         "required": [
-          "input_session_ids",
           "evaluators"
         ],
         "title": "EvaluationBatchCreateRequest",
@@ -3641,7 +3652,7 @@
                 "type": "null"
               }
             ],
-            "description": "Occurrences per value, only for categorical evaluations.",
+            "description": "Occurrences per value for categorical evaluations and bounded label-like string evaluations.",
             "title": "Value Counts"
           }
         },
@@ -5099,6 +5110,17 @@
         "additionalProperties": false,
         "description": "History tool config.",
         "properties": {
+          "ignore_args": {
+            "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Ignore Args",
+            "type": "array"
+          },
           "on_miss": {
             "$ref": "#/components/schemas/ToolPolicyOnMiss",
             "description": "Behavior when no recorded call matches."
@@ -6106,6 +6128,19 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "experiment_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment run the insights belong to.",
+            "title": "Experiment Run Id"
+          },
           "insights": {
             "description": "Insight reports to create, in input order.",
             "items": {
@@ -6624,6 +6659,19 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "experiment_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment run the insight belongs to.",
+            "title": "Experiment Run Id"
           },
           "findings": {
             "description": "Ordered findings inside this report.",
@@ -13736,6 +13784,24 @@
             "title": "Cache Key",
             "type": "string"
           },
+          "ignored_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.",
+            "title": "Ignored Args"
+          },
           "occurrence": {
             "anyOf": [
               {
@@ -14519,7 +14585,7 @@
   },
   "info": {
     "title": "Kitaru",
-    "version": "0.28.0+dev"
+    "version": "0.29.0+dev"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -20645,7 +20711,7 @@
         ]
       },
       "post": {
-        "description": "Score every input session with every evaluator, as one job.\n\nClients observe HTTP 201 on success, 404 when an evaluator or version\ndoes not exist, 409 when an input session is not finished, and 422 when\nthe pair count exceeds the cap or an input session does not exist.\n\nArgs:\n    body: Evaluation batch create request.\n    service: Job service.\n    actor: Caller context.\n\nReturns:\n    Created job.",
+        "description": "Score every input session with every evaluator, as one job.\n\nClients observe HTTP 201 on success, 404 when an evaluator, version, or\ncohort version does not exist, 409 when an input session is not\nfinished, and 422 when the pair count exceeds the cap, an input session\ndoes not exist, or the cohort version has no sessions.\n\nArgs:\n    body: Evaluation batch create request.\n    service: Job service.\n    starter: Ephemeral worker starter.\n    actor: Caller context.\n\nReturns:\n    Created job.",
         "operationId": "create_evaluations_api_v1_evaluations_post",
         "parameters": [
           {
@@ -21935,7 +22001,7 @@
     },
     "/api/v1/experiment-runs/{experiment_run_id}": {
       "delete": {
-        "description": "Delete an experiment run and its replays.\n\nClients observe HTTP 204 on success and 404 when no run has this id.\n\nArgs:\n    experiment_run_id: Id of the run.\n    service: Experiment run service.\n    actor: Caller context.",
+        "description": "Delete an experiment run, its replays, and any linked insights.\n\nClients observe HTTP 204 on success and 404 when no run has this id.\n\nArgs:\n    experiment_run_id: Id of the run.\n    service: Experiment run service.\n    actor: Caller context.",
         "operationId": "delete_experiment_run_api_v1_experiment_runs__experiment_run_id__delete",
         "parameters": [
           {

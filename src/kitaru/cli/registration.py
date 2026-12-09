@@ -131,7 +131,13 @@ def page_result(page: Page[Any], *, size: int) -> CommandResult:
     )
 
 
-async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
+async def resolve_asset(
+    resource: Any,
+    reference: str,
+    label: str,
+    *,
+    agent_id: uuid.UUID | None = None,
+) -> Any:
     """Resolve one parent through the shared bounded reference helper."""
     try:
         kind = ParentKind(label.lower())
@@ -140,7 +146,9 @@ async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
             "internal_error", f"Unsupported asset kind {label!r}."
         ) from error
     try:
-        return await resolve_parent_resource(resource, kind, reference)
+        return await resolve_parent_resource(
+            resource, kind, reference, agent_id=agent_id
+        )
     except ReferenceResolutionError as error:
         raise CLIError(
             error.code,
@@ -707,7 +715,9 @@ def plugin_parent_request(
 ) -> ImporterCreateRequest | EvaluatorCreateRequest | AnalyzerCreateRequest:
     """Build one kind-specific plugin parent request."""
     if agent_id is not None and kind != "evaluator":
-        raise CLIError("invalid_arguments", "--agent-id is only valid for evaluators.")
+        raise CLIError(
+            "invalid_arguments", "--agent/--agent-id is only valid for evaluators."
+        )
     kwargs: dict[str, Any] = {
         "name": name,
         "description": description,

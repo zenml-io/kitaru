@@ -77,4 +77,20 @@ describe("tool cache keys", () => {
       computeToolCacheKey("search", { value: Number.NaN }),
     ).toBeUndefined();
   });
+
+  it("matches the Python key with ignored arguments left out", () => {
+    const expected =
+      "522c2ae91326621931200daeaf3ed60b15b4a842b3e572727672160c72c5c8f0";
+    expect(
+      computeToolCacheKey("search", { q: "how do i rotate my key", limit: 3 }, [
+        "q",
+      ]),
+    ).toBe(expected);
+    expect(
+      computeToolCacheKey("search", { q: "rotate key", limit: 3 }, ["q"]),
+    ).toBe(expected);
+    expect(
+      computeToolCacheKey("search", { q: "rotate key", limit: 5 }, ["q"]),
+    ).not.toBe(expected);
+  });
 });

@@ -1415,13 +1415,15 @@ export interface paths {
          * Create Evaluations
          * @description Score every input session with every evaluator, as one job.
          *
-         *     Clients observe HTTP 201 on success, 404 when an evaluator or version
-         *     does not exist, 409 when an input session is not finished, and 422 when
-         *     the pair count exceeds the cap or an input session does not exist.
+         *     Clients observe HTTP 201 on success, 404 when an evaluator, version, or
+         *     cohort version does not exist, 409 when an input session is not
+         *     finished, and 422 when the pair count exceeds the cap, an input session
+         *     does not exist, or the cohort version has no sessions.
          *
          *     Args:
          *         body: Evaluation batch create request.
          *         service: Job service.
+         *         starter: Ephemeral worker starter.
          *         actor: Caller context.
          *
          *     Returns:
@@ -1726,7 +1728,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Experiment Run
-         * @description Delete an experiment run and its replays.
+         * @description Delete an experiment run, its replays, and any linked insights.
          *
          *     Clients observe HTTP 204 on success and 404 when no run has this id.
          *
@@ -6035,6 +6037,11 @@ export interface components {
          */
         EvaluationBatchCreateRequest: {
             /**
+             * Cohort Version Id
+             * @description Cohort version whose sessions are scored.
+             */
+            cohort_version_id?: string | null;
+            /**
              * Evaluators
              * @description Evaluators run against every session.
              */
@@ -6043,7 +6050,7 @@ export interface components {
              * Input Session Ids
              * @description Sessions to score, all belonging to one agent.
              */
-            input_session_ids: string[];
+            input_session_ids?: string[];
         };
         /**
          * EvaluationDataType
@@ -6249,7 +6256,7 @@ export interface components {
             target_score?: number | null;
             /**
              * Value Counts
-             * @description Occurrences per value, only for categorical evaluations.
+             * @description Occurrences per value for categorical evaluations and bounded label-like string evaluations.
              */
             value_counts?: {
                 [key: string]: number;
@@ -7045,6 +7052,11 @@ export interface components {
          * @description History tool config.
          */
         HistoryConfig: {
+            /**
+             * Ignore Args
+             * @description Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.
+             */
+            ignore_args?: string[];
             /** @description Behavior when no recorded call matches. */
             on_miss: components["schemas"]["ToolPolicyOnMiss"];
             /** @description Source of recorded calls to replay from. */
@@ -7591,6 +7603,11 @@ export interface components {
              */
             agent_id: string;
             /**
+             * Experiment Run Id
+             * @description Experiment run the insights belong to.
+             */
+            experiment_run_id?: string | null;
+            /**
              * Insights
              * @description Insight reports to create, in input order.
              */
@@ -7808,6 +7825,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Experiment Run Id
+             * @description Experiment run the insight belongs to.
+             */
+            experiment_run_id?: string | null;
             /**
              * Findings
              * @description Ordered findings inside this report.
@@ -11525,6 +11547,11 @@ export interface components {
              * @description Call cache key.
              */
             cache_key: string;
+            /**
+             * Ignored Args
+             * @description Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.
+             */
+            ignored_args?: string[] | null;
             /**
              * Occurrence
              * @description Zero-based match position in baseline order, the newest match when unset.

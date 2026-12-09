@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import pytest
 
@@ -44,6 +45,8 @@ from kitaru.server.application.services.insight_service import InsightService
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     FakeAgentRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
     FakeInsightRepository,
     override_idempotency,
 )
@@ -62,12 +65,19 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
         )
     )
     agent_repository = FakeAgentRepository()
-    insight_repository = FakeInsightRepository()
+    experiment_repository = FakeExperimentRepository()
+    experiment_run_repository = FakeExperimentRunRepository()
+    insight_repository = FakeInsightRepository(
+        experiment_run_repository=experiment_run_repository
+    )
     app.dependency_overrides[get_agent_service] = lambda: AgentService(
         repository=agent_repository
     )
     app.dependency_overrides[get_insight_service] = lambda: InsightService(
-        repository=insight_repository, agent_repository=agent_repository
+        repository=insight_repository,
+        agent_repository=agent_repository,
+        experiment_run_repository=experiment_run_repository,
+        experiment_repository=experiment_repository,
     )
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
@@ -200,3 +210,25 @@ async def test_delete(api_client: KitaruAPIClient) -> None:
     await api_client.insights.delete(created.id)
     with pytest.raises(NotFoundError):
         await api_client.insights.get(created.id)
+
+
+async def test_create_omits_unset_experiment_run_id_on_wire(
+    api_client: KitaruAPIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omit experiment_run_id from the JSON body when None for older servers."""
+    agent_id = await _make_agent(api_client)
+    sent_bodies: list[dict[str, object]] = []
+    original_request = api_client.request
+
+    async def recording_request(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "POST" and path == "/api/v1/insights":
+            body = kwargs.get("json")
+            assert isinstance(body, dict)
+            sent_bodies.append(body)
+        return await original_request(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "request", recording_request)
+    await api_client.insights.create(agent_id, [_insight_input()])
+
+    assert len(sent_bodies) == 1
+    assert "experiment_run_id" not in sent_bodies[0]

@@ -176,7 +176,6 @@ from kitaru.api_models.v1.plugin import AnalyzerConfig, EvaluatorConfig
 created_import = await client.imports.create(
     ImportCreateRequest(
         importer="kitaru/langfuse",
-        version=1,
         agent_id=agent_id,
         agent_version_id=agent_version_id,
         source=BlobImportSource(blob_id=blob_id),
@@ -202,7 +201,6 @@ The REST request uses the same structure:
 ```json
 {
   "importer": "kitaru/langfuse",
-  "version": 1,
   "agent_id": "00000000-0000-0000-0000-000000000000",
   "agent_version_id": "00000000-0000-0000-0000-000000000001",
   "source": {

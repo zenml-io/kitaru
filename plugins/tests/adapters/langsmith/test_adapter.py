@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langsmith.schemas import Run
+from langsmith.types.run import Run
 
 from kitaru import importer_adapter
 from kitaru.api_models.v1.session import (
