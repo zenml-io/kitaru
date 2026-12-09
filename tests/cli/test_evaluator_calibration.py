@@ -78,27 +78,19 @@ def _summary(labeled: int) -> EvaluatorCalibrationSummary:
     return EvaluatorCalibrationSummary.model_validate(values)
 
 
-def _calibration() -> EvaluatorCalibrationResponse:
-    """Build a calibration whose sets differ by labeled count."""
+def _calibration(split: ExpectationSplit) -> EvaluatorCalibrationResponse:
+    """Build one set's calibration, as the server returns it.
+
+    The labeled count follows the set's position, so the sets differ.
+    """
+    entry = {"split": split, "summary": _summary(SPLITS.index(split) + 1)}
     return EvaluatorCalibrationResponse(
         version=2,
         compared_version=1,
-        split=ExpectationSplit.TRAIN,
+        split=split,
         names=["policy_compliant"],
-        splits=[
-            {"split": split, "summary": _summary(index + 1)}
-            for index, split in enumerate(SPLITS)
-        ],
-        versions=[
-            {
-                "version": version,
-                "splits": [
-                    {"split": split, "summary": _summary(index + 1)}
-                    for index, split in enumerate(SPLITS)
-                ],
-            }
-            for version in (1, 2)
-        ],
+        splits=[entry],
+        versions=[{"version": version, "splits": [entry]} for version in (1, 2)],
         rows=[],
         truncated=False,
     )
@@ -176,8 +168,8 @@ class StubEvaluators:
         split: ExpectationSplit | None = None,
         compare_to: int | None = None,
     ) -> EvaluatorCalibrationResponse:
-        """Return a calibration of every set."""
-        return _calibration()
+        """Return the requested set's calibration."""
+        return _calibration(split or ExpectationSplit.TRAIN)
 
 
 class StubClient:
@@ -346,10 +338,10 @@ def test_version_download_writes_the_source_once(
     assert "package-backed" in payload["error"]["message"]
 
 
-def test_calibration_get_keeps_only_the_chosen_set(
+def test_calibration_get_flattens_the_chosen_set(
     client: StubClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Leave the other sets' summaries out of the output."""
+    """Report the set's summary at the top level of the output."""
     code, payload = _run(
         [
             "evaluator",

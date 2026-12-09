@@ -13,8 +13,8 @@
 #  permissions and limitations under the License.
 """Evaluator expectation, source download, and calibration CLI operations."""
 
+import asyncio
 import json
-import os
 import tempfile
 import uuid
 from pathlib import Path
@@ -35,11 +35,14 @@ from kitaru.api_models.v1.evaluator_expectation import (
 )
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.plugin import ScriptPluginSource
-from kitaru.cli import invocation_context, receipts, registration, scaffold
+from kitaru.cli import files, invocation_context, receipts, registration, scaffold
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.task.evaluator import SessionView
 
 _LABEL = "Evaluator"
+# Bound parallel session downloads so a large set does not flood the server.
+_SESSION_FETCH_CONCURRENCY = 8
 
 
 async def _resolve_evaluator(client: KitaruAPIClient, reference: str) -> Any:
@@ -101,23 +104,18 @@ async def create_expectation(
     source: ExpectationSource,
 ) -> CommandResult:
     """Create one expectation of an evaluator for a session."""
-    fields: dict[str, Any] = {
-        "session_id": session_id,
-        "name": name,
-        "status": status,
-        "source": source,
-    }
-    for field, item in (
-        ("passed", passed),
-        ("value", value),
-        ("score", score),
-        ("tolerance", tolerance),
-        ("note", note),
-        ("split", split),
-    ):
-        if item is not None:
-            fields[field] = item
-    request = EvaluatorExpectationCreateRequest.model_validate(fields)
+    request = EvaluatorExpectationCreateRequest(
+        session_id=session_id,
+        name=name,
+        passed=passed,
+        value=value,
+        score=score,
+        tolerance=tolerance,
+        note=note,
+        split=split,
+        status=status,
+        source=source,
+    )
     async with invocation_context.open_asset_client() as client:
         evaluator = await _resolve_evaluator(client, reference)
         created = await client.evaluators.create_expectation(evaluator.id, request)
@@ -153,23 +151,6 @@ async def confirm_expectations(
         return CommandResult(items=[item.model_dump(mode="json") for item in confirmed])
 
 
-def _write_new_file(path: Path, content: bytes, *, force: bool) -> None:
-    """Write a file atomically, refusing to replace one unless forced."""
-    if path.exists() and not force:
-        raise CLIError(
-            "conflict", f"{path} already exists; pass --force to overwrite it."
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
 async def download_version_source(
     reference: str, *, to: Path, force: bool
 ) -> CommandResult:
@@ -186,7 +167,9 @@ async def download_version_source(
                 f"{source.requirement} to read its source.",
             )
         content = await client.blobs.download(source.blob_id)
-    _write_new_file(to, content, force=force)
+    files.check_writable_target(to, force=force, label="File")
+    to.parent.mkdir(parents=True, exist_ok=True)
+    files.write_atomically(to, content)
     return CommandResult(
         item={
             "path": str(to),
@@ -201,16 +184,16 @@ async def download_version_source(
 def get_split_calibration(
     calibration: EvaluatorCalibrationResponse, split: ExpectationSplit
 ) -> dict[str, Any]:
-    """Project a calibration onto one set, leaving the other sets out.
+    """Flatten a calibration the server already limited to one set.
 
     Args:
-        calibration: Calibration of every set.
-        split: Set to keep.
+        calibration: Calibration of one set.
+        split: The set the calibration covers.
 
     Returns:
         The set's summary, change counts, per-version summaries, and rows.
     """
-    current = next(item for item in calibration.splits if item.split == split)
+    [current] = calibration.splits
     return {
         "version": calibration.version,
         "compared_version": calibration.compared_version,
@@ -230,7 +213,6 @@ def get_split_calibration(
             }
             for version in calibration.versions
             for entry in version.splits
-            if entry.split == split
         ],
         "rows": [row.model_dump(mode="json") for row in calibration.rows],
         "truncated": calibration.truncated,
@@ -432,21 +414,28 @@ async def calibrate_local(
                 evaluator.id, list_params
             )
         ]
-        views = []
-        for session_id in sorted({item.session_id for item in expectations}, key=str):
-            full = await client.sessions.get_with_nodes(session_id)
-            views.append(
-                {
-                    "session": full.session.model_dump(mode="json"),
-                    "nodes": [node.model_dump(mode="json") for node in full.nodes],
-                }
+        fetches = asyncio.Semaphore(_SESSION_FETCH_CONCURRENCY)
+
+        async def fetch_view(session_id: uuid.UUID) -> dict[str, Any]:
+            async with fetches:
+                full = await client.sessions.get_with_nodes(session_id)
+            return SessionView(session=full.session, nodes=full.nodes).model_dump(
+                mode="json"
             )
-        compared_summary = None
-        if compare_to is not None:
+
+        async def get_compared_summary() -> dict[str, Any] | None:
+            if compare_to is None:
+                return None
             calibration = await client.evaluators.get_calibration(
                 evaluator.id, compare_to, None, split, None
             )
-            compared_summary = get_split_calibration(calibration, split)["summary"]
+            return calibration.splits[0].summary.model_dump(mode="json")
+
+        session_ids = sorted({item.session_id for item in expectations}, key=str)
+        views, compared_summary = await asyncio.gather(
+            asyncio.gather(*(fetch_view(session_id) for session_id in session_ids)),
+            get_compared_summary(),
+        )
 
     with tempfile.TemporaryDirectory(prefix="kitaru-calibration-") as temporary:
         sessions_path = Path(temporary) / "sessions.json"
