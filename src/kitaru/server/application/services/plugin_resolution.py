@@ -28,6 +28,7 @@ from kitaru.server.application.services.connection_resolution import (
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.names import get_namespace
 from kitaru.server.domain.plugin import Plugin, PluginConfig, PluginKind, PluginVersion
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import RESERVED_LABEL_PREFIX
 
 
@@ -130,6 +131,8 @@ async def resolve_plugin_config(
         PluginNotFound: No plugin has this kind and name.
         PluginVersionNotFound: The resolved version has no matching plugin
             version.
+        IncompatiblePluginVersion: The resolved built-in version cannot run
+            on this server.
         ConnectionNotFound: No connection has the named id.
 
     Returns:
@@ -137,6 +140,7 @@ async def resolve_plugin_config(
     """
     plugin = await resolve_plugin(name, kind, plugin_repository)
     plugin_version = await resolve_plugin_version(plugin, version, plugin_repository)
+    check_plugin_version_runnable(plugin, plugin_version)
     connection_id, requires_credentials = await resolve_plugin_credentials(
         plugin, connection_id, connection_repository
     )
