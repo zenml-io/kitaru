@@ -7,7 +7,7 @@ icon: gauge-high
 
 Kitaru includes ten deterministic evaluator plugins for recorded and imported sessions. They read stored session evidence and return repeatable diagnostics or policy results. They do not run the agent, call a model provider, replay a session, invoke a live tool, or read an external service.
 
-The default Kitaru server installation includes the `kitaru-evaluator` package. At startup, Kitaru registers its three basic evaluators and the ten deterministic evaluators below. A fresh workspace creates version 1 for each evaluator.
+The default Kitaru server installation includes the `kitaru-evaluator` package. At startup, Kitaru registers its three basic evaluators and the ten deterministic evaluators below. A fresh workspace creates version 1 for each evaluator. An upgraded workspace keeps that version and adds a higher number when the pinned package changes, so `@1` is the current release only on a fresh workspace.
 
 Although these evaluators never call a model provider, workers resolve the pinned `kitaru-evaluator` package with `uv` on first run, which requires PyPI access by default. For restricted or air-gapped environments, pre-download the plugin wheels as described in [Workers in production](../deploy/workers.md).
 
@@ -19,11 +19,11 @@ Use these five bundles first when you are investigating unfamiliar traces:
 
 | Evaluator | What it reports |
 |---|---|
-| `kitaru/session-diagnostics@1` | Session terminality, node ordering, parent linkage, chronology, payload coverage, counts, duration, resource coverage, and malformed negative resource values. |
-| `kitaru/trajectory-signals@1` | Exact adjacent tool-call repetition, exact retry after a recorded failure, and bounded short tool-name cycles. |
-| `kitaru/tool-health@1` | Recorded tool failures, null or empty results, error/status inconsistencies, and adjacent failures of the same tool. |
-| `kitaru/timing-profile@1` | Wall-clock duration, node timing coverage, slowest recorded nodes, invalid intervals, and overlapping intervals. |
-| `kitaru/llm-call-signals@1` | Recorded LLM failures, null or empty results, exact adjacent repeated inputs, requested/served model mismatches, and metadata coverage. |
+| `kitaru/session-diagnostics@latest` | Session terminality, node ordering, parent linkage, chronology, payload coverage, counts, duration, resource coverage, and malformed negative resource values. |
+| `kitaru/trajectory-signals@latest` | Exact adjacent tool-call repetition, exact retry after a recorded failure, and bounded short tool-name cycles. |
+| `kitaru/tool-health@latest` | Recorded tool failures, null or empty results, error/status inconsistencies, and adjacent failures of the same tool. |
+| `kitaru/timing-profile@latest` | Wall-clock duration, node timing coverage, slowest recorded nodes, invalid intervals, and overlapping intervals. |
+| `kitaru/llm-call-signals@latest` | Recorded LLM failures, null or empty results, exact adjacent repeated inputs, requested/served model mismatches, and metadata coverage. |
 
 These results are descriptive. They leave `passed` unset because a repeated call, a slow span, or a failure marker is not by itself a judgment about agent quality or correctness.
 
@@ -31,11 +31,11 @@ Run the first pass from the CLI:
 
 ```bash
 kitaru session evaluate "$SESSION_ID" \
-  --evaluator kitaru/session-diagnostics@1 \
-  --evaluator kitaru/trajectory-signals@1 \
-  --evaluator kitaru/tool-health@1 \
-  --evaluator kitaru/timing-profile@1 \
-  --evaluator kitaru/llm-call-signals@1 \
+  --evaluator kitaru/session-diagnostics@latest \
+  --evaluator kitaru/trajectory-signals@latest \
+  --evaluator kitaru/tool-health@latest \
+  --evaluator kitaru/timing-profile@latest \
+  --evaluator kitaru/llm-call-signals@latest \
   --wait
 ```
 
@@ -47,20 +47,20 @@ The other five bundles produce pass or fail verdicts only for rules you supply:
 
 | Evaluator | Parameters |
 |---|---|
-| `kitaru/output-contract@1` | `expected` for exact non-null JSON equality; `required_paths` for RFC 6901 JSON Pointer presence; `type_requirements` mapping pointers to `null`, `boolean`, `number`, `integer`, `string`, `array`, or `object`. Supply at least one rule. |
-| `kitaru/resource-budget@1` | One or more inclusive non-negative ceilings: `max_duration_seconds`, `max_cost`, `max_total_tokens`, `max_nodes`, `max_llm_calls`, or `max_tool_calls`. Node and call-count ceilings must be integers. |
-| `kitaru/tool-policy@1` | One or more of `required_tools`, `forbidden_tools`, `max_calls_per_tool`, or `numeric_rules` over recorded tool inputs or outputs. Tool names are exact and case-sensitive. |
-| `kitaru/model-policy@1` | One or more of `allowed_models`, `allowed_providers`, or `require_requested_model_match`. Allowlists are exact and case-sensitive; requested/served comparisons also recognize explicitly supported provider-specific aliases. |
-| `kitaru/workflow-conformance@1` | Required `expected_tools` plus `mode`: `exact_order`, `in_order`, `contains_all`, or `exact_set`. |
+| `kitaru/output-contract@latest` | `expected` for exact non-null JSON equality; `required_paths` for RFC 6901 JSON Pointer presence; `type_requirements` mapping pointers to `null`, `boolean`, `number`, `integer`, `string`, `array`, or `object`. Supply at least one rule. |
+| `kitaru/resource-budget@latest` | One or more inclusive non-negative ceilings: `max_duration_seconds`, `max_cost`, `max_total_tokens`, `max_nodes`, `max_llm_calls`, or `max_tool_calls`. Node and call-count ceilings must be integers. |
+| `kitaru/tool-policy@latest` | One or more of `required_tools`, `forbidden_tools`, `max_calls_per_tool`, or `numeric_rules` over recorded tool inputs or outputs. Tool names are exact and case-sensitive. |
+| `kitaru/model-policy@latest` | One or more of `allowed_models`, `allowed_providers`, or `require_requested_model_match`. Allowlists are exact and case-sensitive; requested/served comparisons also recognize explicitly supported provider-specific aliases. |
+| `kitaru/workflow-conformance@latest` | Required `expected_tools` plus `mode`: `exact_order`, `in_order`, `contains_all`, or `exact_set`. |
 
 For example, apply recorded resource ceilings and a tool policy:
 
 ```bash
 kitaru session evaluate "$SESSION_ID" \
-  --evaluator kitaru/resource-budget@1 \
-  --evaluator-params 'kitaru/resource-budget@1={"max_duration_seconds":120,"max_tool_calls":20,"max_total_tokens":50000}' \
-  --evaluator kitaru/tool-policy@1 \
-  --evaluator-params 'kitaru/tool-policy@1={"required_tools":["search"],"forbidden_tools":["delete_account"]}' \
+  --evaluator kitaru/resource-budget@latest \
+  --evaluator-params 'kitaru/resource-budget@latest={"max_duration_seconds":120,"max_tool_calls":20,"max_total_tokens":50000}' \
+  --evaluator kitaru/tool-policy@latest \
+  --evaluator-params 'kitaru/tool-policy@latest={"required_tools":["search"],"forbidden_tools":["delete_account"]}' \
   --wait
 ```
 
@@ -81,8 +81,8 @@ For example, require every accepted refund to be at most 200:
 
 ```bash
 kitaru session evaluate "$SESSION_ID" \
-  --evaluator kitaru/tool-policy@1 \
-  --evaluator-params 'kitaru/tool-policy@1={"numeric_rules":[{"name":"accepted_refund_ceiling","tool_name":"issue_refund","source":"outputs","path":"/amount","operator":"lte","limit":"200.00","when":{"source":"outputs","path":"/accepted","equals":true}}]}' \
+  --evaluator kitaru/tool-policy@latest \
+  --evaluator-params 'kitaru/tool-policy@latest={"numeric_rules":[{"name":"accepted_refund_ceiling","tool_name":"issue_refund","source":"outputs","path":"/amount","operator":"lte","limit":"200.00","when":{"source":"outputs","path":"/accepted","equals":true}}]}' \
   --wait
 ```
 
@@ -143,7 +143,7 @@ Finding results use compact JSON in `value`:
 }
 ```
 
-Evidence uses node indexes or index windows. Most bundles retain at most 20 findings while keeping the full `total` and a `truncated` flag. `timing-profile` accepts `evidence_limit` from 1 to 100.
+Evidence locates nodes by their position in the session's materialized node order, starting at 0. Findings carry `index`, `indexes`, or a `start_index`/`end_index` window. Most bundles retain at most 20 findings while keeping the full `total` and a `truncated` flag. `timing-profile` accepts `evidence_limit` from 1 to 100.
 
 If any structured result value would exceed 64,000 UTF-8 bytes, Kitaru retains its SHA-256 hash and original byte count instead of allowing the evaluator task to exceed the worker result limit. Verdicts are computed from the full evidence before this result encoding limit is applied.
 
@@ -153,7 +153,7 @@ The short-cycle detector examines tool-name cycles with periods from two through
 
 ## Run through the Python SDK
 
-Use the existing evaluation request and pin the registered version. This example uses a fresh workspace, where the version is 1:
+Use the existing evaluation request. Omit `version` to run the latest registered release. Pin a number only when you need a stable contract.
 
 ```python
 import uuid
@@ -169,11 +169,11 @@ async def start_diagnostics(session_ids: list[uuid.UUID]) -> str:
             EvaluationBatchCreateRequest(
                 input_session_ids=session_ids,
                 evaluators=[
-                    EvaluatorConfig(evaluator="kitaru/session-diagnostics", version=1),
-                    EvaluatorConfig(evaluator="kitaru/trajectory-signals", version=1),
-                    EvaluatorConfig(evaluator="kitaru/tool-health", version=1),
-                    EvaluatorConfig(evaluator="kitaru/timing-profile", version=1),
-                    EvaluatorConfig(evaluator="kitaru/llm-call-signals", version=1),
+                    EvaluatorConfig(evaluator="kitaru/session-diagnostics"),
+                    EvaluatorConfig(evaluator="kitaru/trajectory-signals"),
+                    EvaluatorConfig(evaluator="kitaru/tool-health"),
+                    EvaluatorConfig(evaluator="kitaru/timing-profile"),
+                    EvaluatorConfig(evaluator="kitaru/llm-call-signals"),
                 ],
             )
         )
@@ -182,7 +182,7 @@ async def start_diagnostics(session_ids: list[uuid.UUID]) -> str:
 
 ## Run through MCP
 
-Start `kitaru-mcp` in `standard` mode. Discover each evaluator parent and exact version with `kitaru_registry_read`, then pass their IDs to `kitaru_workflow_start`:
+Start `kitaru-mcp` in `standard` mode. Discover each evaluator parent with `kitaru_registry_read` and pass the version number that call returned. `kitaru_workflow_start` requires that number; it does not accept an omitted version or `@latest`. The example uses 1. On an upgraded workspace the number `kitaru_registry_read` returns is higher than 1.
 
 ```json
 {
@@ -225,5 +225,7 @@ The evaluator bundles see Kitaru's canonical session and node models. They canno
 ## Versioning
 
 All built-in evaluators share the `kitaru-evaluator` distribution. When that package version changes, startup registration creates a new immutable version for each evaluator definition. Pin the registered evaluator version when you need a stable contract. Re-executing an older version is deterministic only when the fetched materialized view and worker runtime are also equivalent.
+
+On an upgraded workspace the current release is higher than version 1. Omit the version, or select `@latest`, to run that release. Versions the running server cannot execute stay stored and readable, and a request to run one is rejected with an error that names `@latest`.
 
 Built-in evaluators are ordinary package-backed workspace plugins. Kitaru registers them at server startup with no owner and reserves their `kitaru/` names.
