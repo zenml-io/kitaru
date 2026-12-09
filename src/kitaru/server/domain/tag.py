@@ -33,7 +33,9 @@ class TagNotFound(NotFoundError):
         Args:
             tag_id: Id of the missing tag.
         """
-        super().__init__(f"Tag {tag_id} was not found")
+        super().__init__(
+            f"Tag {tag_id} was not found", resource="tag", resource_id=tag_id
+        )
 
 
 class DuplicateTagName(ConflictError):
@@ -65,7 +67,13 @@ class TagLinkNotFound(NotFoundError):
             resource_id: Id of the linked resource.
         """
         super().__init__(
-            f"Tag link {tag_id}/{resource_type}/{resource_id} was not found"
+            f"Tag link {tag_id}/{resource_type}/{resource_id} was not found",
+            resource="tag_link",
+            details={
+                "tag_id": str(tag_id),
+                "resource_type": resource_type.value,
+                "resource_id": str(resource_id),
+            },
         )
 
 

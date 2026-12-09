@@ -13,7 +13,11 @@
 #  permissions and limitations under the License.
 """Shared domain primitives."""
 
+from collections.abc import Mapping
+
 from pydantic import BaseModel, ConfigDict
+
+from kitaru.api_models.v1.base import JsonValue
 
 
 class DomainModel(BaseModel):
@@ -25,9 +29,52 @@ class DomainModel(BaseModel):
 class DomainError(Exception):
     """Base exception for domain rule violations visible to callers."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        details: Mapping[str, JsonValue] | None = None,
+    ) -> None:
+        """Initialize the error.
+
+        Args:
+            message: Human-readable error message.
+            code: Optional machine-readable error code.
+            details: Optional structured details safe to expose to callers.
+        """
+        super().__init__(message)
+        self.code = code
+        self.details = dict(details) if details is not None else None
+
 
 class NotFoundError(DomainError):
     """Raised when a lookup does not resolve in the caller's scope."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        resource: str | None = None,
+        resource_id: object | None = None,
+        code: str | None = None,
+        details: Mapping[str, JsonValue] | None = None,
+    ) -> None:
+        """Initialize the error.
+
+        Args:
+            message: Human-readable error message.
+            resource: Optional resource kind that was not found.
+            resource_id: Optional identifier of the missing resource.
+            code: Optional machine-readable error code.
+            details: Optional structured details safe to expose to callers.
+        """
+        structured: dict[str, JsonValue] = dict(details) if details is not None else {}
+        if resource is not None:
+            structured["resource"] = resource
+        if resource_id is not None:
+            structured["id"] = str(resource_id)
+        super().__init__(message, code=code, details=structured or None)
 
 
 class ForbiddenError(DomainError):
@@ -48,6 +95,18 @@ class PayloadTooLargeError(DomainError):
 
 class ValidationError(DomainError):
     """Raised when input fails domain shape or invariant checks."""
+
+
+class InvalidCursorError(ValidationError):
+    """Raised when a pagination cursor is malformed or does not match the query."""
+
+    def __init__(self) -> None:
+        """Initialize the invalid cursor error."""
+        super().__init__(
+            "Invalid cursor",
+            code="invalid_cursor",
+            details={"argument": "cursor"},
+        )
 
 
 class QueryTimeoutError(DomainError):

@@ -16,7 +16,7 @@
 import httpx
 import pytest
 
-from kitaru.api_models.v1.base import ErrorBody
+from kitaru.api_models.v1.base import ErrorBody, ValidationErrorBody
 from kitaru.client.exceptions import (
     APIError,
     AuthenticationError,
@@ -33,15 +33,33 @@ from kitaru.client.exceptions import (
 def test_error_body_accepts_optional_code() -> None:
     """Describe both legacy and structured errors in the shared DTO."""
     assert ErrorBody(detail="conflict").code is None
+    assert ErrorBody(detail="conflict").details is None
     assert ErrorBody(detail="conflict", code="future_code").code == "future_code"
+    structured = ErrorBody(
+        detail="Session missing",
+        code="session_not_found",
+        details={"resource": "session", "id": "123"},
+    )
+    assert structured.details == {"resource": "session", "id": "123"}
+    validation = ValidationErrorBody(
+        detail="Invalid cursor",
+        code="invalid_cursor",
+        details={"argument": "cursor"},
+    )
+    assert validation.code == "invalid_cursor"
+    assert validation.details == {"argument": "cursor"}
 
 
 def test_api_error_preserves_constructor_and_string() -> None:
     """Keep existing exception construction and display compatible."""
     legacy = APIError(409, "conflict")
     assert legacy.code is None
-    structured = APIError(409, "conflict", code="future_code")
+    assert legacy.details is None
+    structured = APIError(
+        409, "conflict", code="future_code", details={"field": "name"}
+    )
     assert structured.code == "future_code"
+    assert structured.details == {"field": "name"}
     assert str(legacy) == str(structured) == "409: conflict"
 
 
@@ -117,3 +135,98 @@ def test_oauth_error_remains_compatible() -> None:
     assert error.value.error == "access_denied"
     assert error.value.detail == "Denied"
     assert error.value.code is None
+    assert error.value.details is None
+
+
+def test_error_response_retains_structured_details() -> None:
+    """Retain optional structured details alongside detail and code."""
+    response = httpx.Response(
+        422,
+        json={
+            "detail": "Field 'no_such_field' is not filterable",
+            "code": "unknown_filter_field",
+            "details": {
+                "argument": "filter",
+                "field": "no_such_field",
+                "allowed_fields": ["created", "status"],
+            },
+        },
+    )
+    with pytest.raises(ValidationError) as error:
+        raise_for_response(response)
+    assert error.value.code == "unknown_filter_field"
+    assert error.value.details == {
+        "argument": "filter",
+        "field": "no_such_field",
+        "allowed_fields": ["created", "status"],
+    }
+
+
+@pytest.mark.parametrize("details", [0, True, ["rpc-detail"], "not-an-object"])
+def test_non_object_details_is_ignored_without_breaking_status_errors(
+    details: object,
+) -> None:
+    """Ignore non-object details so HTTP status and OAuth errors stay intact."""
+    with pytest.raises(AuthenticationError) as auth_error:
+        raise_for_response(
+            httpx.Response(401, json={"detail": "expired", "details": details})
+        )
+    assert auth_error.value.details is None
+
+    with pytest.raises(TokenGrantError) as oauth_error:
+        raise_for_response(
+            httpx.Response(
+                400,
+                json={
+                    "error": "authorization_pending",
+                    "error_description": "Waiting",
+                    "details": details,
+                },
+            )
+        )
+    assert oauth_error.value.error == "authorization_pending"
+    assert oauth_error.value.details is None
+
+
+def test_fastapi_422_detail_list_extracts_sanitized_issues_once() -> None:
+    """Extract FastAPI 422 issues without input/ctx and preserve code."""
+    response = httpx.Response(
+        422,
+        json={
+            "code": "invalid_request",
+            "detail": [
+                {
+                    "type": "string_pattern_mismatch",
+                    "loc": ["query", 0, True, {"bad": "obj"}, "sort"],
+                    "msg": "String should match pattern",
+                    "input": "Bearer super-secret-value",
+                    "ctx": {"pattern": "^[a-z]+:(asc|desc)$"},
+                }
+            ],
+        },
+    )
+    with pytest.raises(ValidationError) as error:
+        raise_for_response(response)
+    assert error.value.code == "invalid_request"
+    assert error.value.details == {
+        "issues": [
+            {
+                "type": "string_pattern_mismatch",
+                "location": ["query", "0", "sort"],
+                "message": "String should match pattern",
+            }
+        ]
+    }
+
+    # A string detail that looks like JSON is never promoted into issues.
+    prose_response = httpx.Response(
+        422,
+        json={
+            "detail": (
+                '{"detail":[{"type":"fake","loc":["query","x"],"msg":"injected"}]}'
+            )
+        },
+    )
+    with pytest.raises(ValidationError) as prose_error:
+        raise_for_response(prose_response)
+    assert prose_error.value.details is None

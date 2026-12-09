@@ -38,7 +38,11 @@ class InvestigationNotFound(NotFoundError):
         Args:
             investigation_id: Id of the missing investigation.
         """
-        super().__init__(f"Investigation {investigation_id} was not found")
+        super().__init__(
+            f"Investigation {investigation_id} was not found",
+            resource="investigation",
+            resource_id=investigation_id,
+        )
 
 
 class IllegalInvestigationStatusTransition(ConflictError):
@@ -73,7 +77,9 @@ class InvestigationSessionNotFound(NotFoundError):
             investigation_session_id: Id of the missing investigation session.
         """
         super().__init__(
-            f"Investigation session {investigation_session_id} was not found"
+            f"Investigation session {investigation_session_id} was not found",
+            resource="investigation_session",
+            resource_id=investigation_session_id,
         )
 
 

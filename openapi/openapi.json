@@ -3080,6 +3080,19 @@
             "description": "Error message.",
             "title": "Detail",
             "type": "string"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured error details.",
+            "title": "Details"
           }
         },
         "required": [
@@ -14112,6 +14125,18 @@
       "ValidationErrorBody": {
         "description": "Validation error body.",
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Machine-readable error code.",
+            "title": "Code"
+          },
           "detail": {
             "anyOf": [
               {
@@ -14126,6 +14151,19 @@
             ],
             "description": "Error detail.",
             "title": "Detail"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured error details.",
+            "title": "Details"
           }
         },
         "required": [

@@ -38,7 +38,11 @@ class ImportNotFound(NotFoundError):
         Args:
             import_id: Id of the missing import.
         """
-        super().__init__(f"Import {import_id} was not found")
+        super().__init__(
+            f"Import {import_id} was not found",
+            resource="import",
+            resource_id=import_id,
+        )
 
 
 class ImportWithoutImporterVersion(NotFoundError):
@@ -50,7 +54,12 @@ class ImportWithoutImporterVersion(NotFoundError):
         Args:
             import_id: Id of the import.
         """
-        super().__init__(f"Import {import_id} no longer names an importer version")
+        super().__init__(
+            f"Import {import_id} no longer names an importer version",
+            code="import_without_importer_version",
+            resource="import",
+            resource_id=import_id,
+        )
 
 
 class InvalidImportSource(ValidationError):

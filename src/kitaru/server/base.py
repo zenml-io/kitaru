@@ -20,6 +20,7 @@ from typing import ClassVar
 
 from pydantic import Field, field_validator
 
+from kitaru.api_models.v1.base import JsonValue
 from kitaru.base import FrozenModel
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.filtering import (
@@ -57,9 +58,24 @@ class ListFilter(FrozenModel):
         Returns:
             Validated sort string.
         """
-        field, _, direction = value.partition(":")
-        if direction not in ("asc", "desc") or field not in cls.sortable_fields:
-            raise ValidationError(f"Invalid sort '{value}'")
+        field, sep, direction = value.partition(":")
+        if (
+            not sep
+            or direction not in ("asc", "desc")
+            or field not in cls.sortable_fields
+        ):
+            details: dict[str, JsonValue] = {
+                "argument": "sort",
+                "allowed_fields": sorted(cls.sortable_fields),
+                "allowed_directions": ["asc", "desc"],
+            }
+            if field:
+                details["field"] = field
+            raise ValidationError(
+                f"Invalid sort '{value}'",
+                code="invalid_sort",
+                details=details,
+            )
         return value
 
     @field_validator("expression")

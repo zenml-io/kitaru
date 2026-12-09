@@ -190,7 +190,10 @@ async def test_get_importer_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/importers/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Plugin {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Plugin {missing_id} was not found",
+        "details": {"resource": "plugin", "id": str(missing_id)},
+    }
 
 
 async def test_update_importer(client: httpx.AsyncClient) -> None:
@@ -299,7 +302,10 @@ async def test_create_importer_version_missing_blob(client: httpx.AsyncClient) -
         },
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Blob {missing_blob_id} was not found"}
+    assert response.json() == {
+        "detail": f"Blob {missing_blob_id} was not found",
+        "details": {"resource": "blob", "id": str(missing_blob_id)},
+    }
 
 
 async def test_list_importer_versions(client: httpx.AsyncClient) -> None:
