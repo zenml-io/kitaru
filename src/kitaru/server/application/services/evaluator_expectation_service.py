@@ -38,7 +38,6 @@ from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.calibration_status import (
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
-    is_measurement,
 )
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationChanges,
@@ -400,36 +399,20 @@ class EvaluatorExpectationService:
         statuses = []
         for evaluator_id in evaluator_ids:
             evaluator = await self._get_evaluator(evaluator_id)
-            if not evaluator.latest_version:
-                pairs = await self._repository.list_calibration_pairs(
-                    evaluator_id, None
-                )
-                statuses.append(
-                    get_evaluator_calibration_status(evaluator_id, None, [], pairs)
-                )
-                continue
-            version = await self._plugins.get_version(
-                evaluator_id, evaluator.latest_version
+            version = (
+                await self._plugins.get_version(evaluator_id, evaluator.latest_version)
+                if evaluator.latest_version
+                else None
             )
-            declared = [
-                result
-                for result in (version.spec.results if version.spec else [])
-                if result.name is not None
-            ]
             pairs = await self._repository.list_calibration_pairs(
-                evaluator_id, version.id
+                evaluator_id, version.id if version else None
             )
             statuses.append(
                 get_evaluator_calibration_status(
                     evaluator_id,
-                    version.version,
-                    [result.name for result in declared if result.name],
+                    version.version if version else None,
+                    version.spec.results if version and version.spec else [],
                     pairs,
-                    [
-                        result.name
-                        for result in declared
-                        if result.name and is_measurement(result)
-                    ],
                 )
             )
         return statuses

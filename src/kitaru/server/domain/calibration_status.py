@@ -219,9 +219,8 @@ def get_result_calibration_status(
 def get_evaluator_calibration_status(
     evaluator_id: uuid.UUID,
     version: int | None,
-    names: Iterable[str],
+    declared: Iterable[EvaluatorResultSpec],
     pairs: Iterable[CalibrationPair],
-    measurements: Iterable[str] = (),
 ) -> EvaluatorCalibrationStatus:
     """Work out how far an evaluator's calibration has come.
 
@@ -229,10 +228,10 @@ def get_evaluator_calibration_status(
         evaluator_id: Id of the evaluator.
         version: Number of the version the pairs were scored by, None when
             the evaluator has no version.
-        names: Result names the version declares, beside those expected.
+        declared: Results the version declares, beside those expected.
+            Unnamed results are skipped.
         pairs: The evaluator's expectations paired with the version's
             evaluations.
-        measurements: Names of the results that only measure the session.
 
     Returns:
         Status per result in name order, and the evaluator's status: that
@@ -240,10 +239,16 @@ def get_evaluator_calibration_status(
         to, not applicable when it applies to none, or not calibrated when
         no result is known.
     """
-    by_name: dict[str, list[CalibrationPair]] = {name: [] for name in names}
+    by_name: dict[str, list[CalibrationPair]] = {}
+    measured: set[str] = set()
+    for result in declared:
+        if result.name is None:
+            continue
+        by_name[result.name] = []
+        if is_measurement(result):
+            measured.add(result.name)
     for pair in pairs:
         by_name.setdefault(pair.expectation.name, []).append(pair)
-    measured = set(measurements)
     results = [
         get_result_calibration_status(name, by_name[name], name in measured)
         for name in sorted(by_name)
