@@ -29,15 +29,15 @@ from kitaru.server.domain.plugin import (
 
 logger = logging.getLogger(__name__)
 
-# Only confirmed crashes belong here. These first releases declare a dependency
-# on Kitaru 0.27.0 or later, but their older versions write or summarize
-# sessions and are not confirmed to crash, so they stay runnable until reviewed:
-# kitaru-jsonl-importer 0.2.0; kitaru-braintrust-importer, kitaru-langfuse-importer,
-# kitaru-langsmith-importer, kitaru-logfire-importer, and kitaru-phoenix-importer
-# 0.4.0; kitaru-mlflow-importer 0.2.0 (0.1.0's changelog does not name 0.27);
-# kitaru-post-import-insights 0.3.0 (0.6.0 requires Kitaru 0.28.0).
+# Confirmed crashes only. The logfire, phoenix, and mlflow importers were
+# checked and have no removed-field crashes, so they are intentionally left out.
 BUILTIN_MIN_VERSIONS: dict[str, Version] = {
+    "kitaru-braintrust-importer": Version("0.4.0"),
     "kitaru-evaluator": Version("0.2.0"),
+    "kitaru-jsonl-importer": Version("0.2.0"),
+    "kitaru-langfuse-importer": Version("0.4.0"),
+    "kitaru-langsmith-importer": Version("0.4.0"),
+    "kitaru-post-import-insights": Version("0.6.0"),
 }
 
 

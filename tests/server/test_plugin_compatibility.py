@@ -133,7 +133,16 @@ def _unchecked_version(plugin: Plugin, requirement: str) -> PluginVersion:
 
 @pytest.mark.parametrize(
     "requirement",
-    ["kitaru-evaluator==0.1.3", "Kitaru_Evaluator==0.1.3"],
+    [
+        "kitaru-evaluator==0.1.3",
+        "Kitaru_Evaluator==0.1.3",
+        "kitaru-jsonl-importer==0.1.2",
+        "kitaru-braintrust-importer==0.3.0",
+        "kitaru-langfuse-importer==0.3.0",
+        "kitaru-langsmith-importer==0.3.0",
+        "kitaru-post-import-insights==0.5.0",
+        "kitaru-post-import-insights[openai]==0.5.0",
+    ],
 )
 def test_old_exact_pin_is_blocked(requirement: str) -> None:
     """Block a built-in pin below the confirmed minimum."""
@@ -144,7 +153,16 @@ def test_old_exact_pin_is_blocked(requirement: str) -> None:
 
 @pytest.mark.parametrize(
     "requirement",
-    ["kitaru-evaluator==0.2.0", "kitaru-evaluator==0.3.1"],
+    [
+        "kitaru-evaluator==0.2.0",
+        "kitaru-evaluator==0.3.1",
+        "kitaru-jsonl-importer==0.2.0",
+        "kitaru-braintrust-importer==0.4.0",
+        "kitaru-langfuse-importer==0.4.0",
+        "kitaru-langsmith-importer==0.4.0",
+        "kitaru-post-import-insights==0.6.0",
+        "kitaru-post-import-insights[openai]==0.6.0",
+    ],
 )
 def test_minimum_and_newer_pins_are_allowed(requirement: str) -> None:
     """Allow the minimum pin and a newer pin."""
@@ -191,13 +209,13 @@ def test_non_exact_pin_is_not_blocked(caplog: pytest.LogCaptureFixture) -> None:
 
 def test_package_outside_the_table_is_not_blocked() -> None:
     """Leave a built-in distribution with no confirmed minimum runnable."""
-    plugin = _plugin(name="kitaru/kitaru-jsonl", kind=PluginKind.IMPORTER)
+    plugin = _plugin(name="kitaru/logfire", kind=PluginKind.IMPORTER)
     check_plugin_version_runnable(
         plugin,
         _version(
             plugin,
-            "kitaru-jsonl-importer==0.1.0",
-            entrypoint="kitaru_jsonl_importer.importer:parse",
+            "kitaru-logfire-importer==0.1.0",
+            entrypoint="kitaru_logfire_importer.importer:importer",
         ),
     )
 
@@ -227,6 +245,9 @@ async def _builtin_versions(
     kind: PluginKind,
     name: str,
     entrypoint: str,
+    *,
+    old_requirement: str = "kitaru-evaluator==0.1.2",
+    current_requirement: str = "kitaru-evaluator==0.3.1",
 ) -> tuple[Plugin, PluginVersion, PluginVersion]:
     """Store a built-in with an old pin at version 1 and a current pin at 2.
 
@@ -235,6 +256,8 @@ async def _builtin_versions(
         kind: Plugin kind.
         name: Built-in plugin name.
         entrypoint: Package entrypoint shared by both versions.
+        old_requirement: Exact pin stored as version 1.
+        current_requirement: Exact pin stored as version 2, the latest.
 
     Returns:
         Reloaded plugin, the old version, and the current version.
@@ -242,17 +265,13 @@ async def _builtin_versions(
     plugin = await create_plugin(services.plugins, None, kind, name=name)
     old = await services.plugins.create_version(
         plugin.id,
-        PackagePluginSource(
-            requirement="kitaru-evaluator==0.1.2", entrypoint=entrypoint
-        ),
-        display_version="0.1.2",
+        PackagePluginSource(requirement=old_requirement, entrypoint=entrypoint),
+        display_version=old_requirement.split("==", 1)[1],
     )
     current = await services.plugins.create_version(
         plugin.id,
-        PackagePluginSource(
-            requirement="kitaru-evaluator==0.3.1", entrypoint=entrypoint
-        ),
-        display_version="0.3.1",
+        PackagePluginSource(requirement=current_requirement, entrypoint=entrypoint),
+        display_version=current_requirement.split("==", 1)[1],
     )
     return await services.plugins.get(plugin.id), old, current
 
@@ -358,18 +377,16 @@ async def _import_command(
 async def test_import_request_rejects_an_old_version_and_accepts_latest(
     services: JobAndTaskServices,
 ) -> None:
-    """Reject version 1 of a built-in importer and accept latest.
-
-    The importer pins ``kitaru-evaluator`` because importer distributions are
-    not in the compatibility table yet.
-    """
+    """Reject version 1 of a built-in importer and accept latest."""
     plugin, _old, current = await _builtin_versions(
         services,
         PluginKind.IMPORTER,
-        "kitaru/legacy-importer",
+        "kitaru/kitaru-jsonl",
         "kitaru_jsonl_importer.importer:parse",
+        old_requirement="kitaru-jsonl-importer==0.1.2",
+        current_requirement="kitaru-jsonl-importer==0.2.0",
     )
-    with pytest.raises(IncompatiblePluginVersion, match="kitaru/legacy-importer@1"):
+    with pytest.raises(IncompatiblePluginVersion, match="kitaru/kitaru-jsonl@1"):
         await services.import_service.create_import(
             await _import_command(services, plugin.name, version=1), actor=ACTOR
         )
