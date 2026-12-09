@@ -37,6 +37,13 @@ def test_load_ui_release_accepts_a_tag_only_rc_declaration(tmp_path: Path) -> No
     assert json.loads(release.to_json())["allow_prerelease"] is True
 
 
+def test_stable_core_requires_a_stable_frontend(tmp_path: Path) -> None:
+    _write_declaration(tmp_path, "0.28.0")
+
+    with pytest.raises(UIReleaseError, match="requires a stable frontend"):
+        load_ui_release("0.28.0", tmp_path)
+
+
 def test_load_ui_release_requires_the_requested_version(tmp_path: Path) -> None:
     _write_declaration(
         tmp_path,

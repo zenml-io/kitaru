@@ -3652,7 +3652,7 @@
                 "type": "null"
               }
             ],
-            "description": "Occurrences per value, only for categorical evaluations.",
+            "description": "Occurrences per value for categorical evaluations and bounded label-like string evaluations.",
             "title": "Value Counts"
           }
         },
@@ -5344,6 +5344,17 @@
         "additionalProperties": false,
         "description": "History tool config.",
         "properties": {
+          "ignore_args": {
+            "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Ignore Args",
+            "type": "array"
+          },
           "on_miss": {
             "$ref": "#/components/schemas/ToolPolicyOnMiss",
             "description": "Behavior when no recorded call matches."
@@ -14000,6 +14011,24 @@
             "title": "Cache Key",
             "type": "string"
           },
+          "ignored_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.",
+            "title": "Ignored Args"
+          },
           "occurrence": {
             "anyOf": [
               {
@@ -14783,7 +14812,7 @@
   },
   "info": {
     "title": "Kitaru",
-    "version": "0.28.0+dev"
+    "version": "0.29.0+dev"
   },
   "openapi": "3.1.0",
   "paths": {

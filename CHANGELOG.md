@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.29.0] - 2026-12-07
+
+### Added
+
+- Added `--agent` (accepting an agent name or UUID, with `--agent-id` kept as an alias) to `kitaru evaluator register`, added an optional positional `EXPERIMENT` reference to `kitaru experiment run list`, and surfaced structured option formats in CLI `--help` output along with inline `--session-question` and `--session-highlights` examples on `kitaru investigation create`. The `cli` extra now requires `cyclopts>=5.4.0`.
+- Added `cohort_version_id` to `POST /api/v1/evaluations` as an alternative to `input_session_ids`, scoring every session of a cohort version. The request is rejected when the cohort version exceeds the evaluation pair limit.
+- Added `--target skills` to `kitaru feedback` and `target="skills"` to `kitaru_feedback_draft` so prefilled GitHub issue links can open against `zenml-io/kitaru-skills` as well as `zenml-io/kitaru`.
+- The one-line installer now reports one anonymous install event through `kitaru setup`. Set `KITARU_DISABLE_CLIENT_ANALYTICS=1` to turn it off.
+
+### Changed
+
+- Bulk-load session evaluations in `GET /api/v1/ui/sessions` in a single query and enable `GZipMiddleware` for API responses over 1 KB, reducing database queries and response payload sizes for large runs and cohorts.
+- Bundle Kitaru UI `0.8.0`, adding session and cohort evaluator runs, failure-driven evaluator creation, an agents list on the workspace home with Sessions first, a compare-to-baseline control in the session thread toolbar, and prompt handoffs to Kaizen, Claude Code, and Codex.
+- Kitaru Docker images now use Debian 13 (Trixie) base images (`python:3.13-slim-trixie`, with `node:22-trixie-slim` aligned in the onboarding sandbox), upgrading Python's system OpenSSL to 3.5 so standard Python TLS connections (`ssl`, `httpx`, `asyncpg`) can negotiate hybrid post-quantum key exchange (`X25519MLKEM768`) with compatible TLS 1.3 peers.
+- Manual evaluations started with `POST /api/v1/evaluations` now start an ephemeral worker when an ephemeral worker backend is configured. It runs any evaluator, without `KITARU_SERVER_EPHEMERAL_WORKER__ENV` or `KITARU_SERVER_EPHEMERAL_WORKER__SELECTORS`.
+
+### Fixed
+
+- Populated `value_counts` on experiment-run evaluation aggregates for bounded, label-like `str` evaluations while skipping long, multi-line, JSON-container, and high-cardinality string values.
+- Fixed `kitaru cohort create` with a session selector returning a stale `cohort.latest_version` of `0` instead of reflecting the newly created version.
+
 ## [0.28.0] - 2026-11-30
 
 ### Added
