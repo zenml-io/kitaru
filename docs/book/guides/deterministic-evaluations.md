@@ -182,7 +182,7 @@ async def start_diagnostics(session_ids: list[uuid.UUID]) -> str:
 
 ## Run through MCP
 
-Start `kitaru-mcp` in `standard` mode. Discover each evaluator parent with `kitaru_registry_read` and pass the version number that call returned. `kitaru_workflow_start` requires that number; it does not accept an omitted version or `@latest`. The example uses 1. On an upgraded workspace the number `kitaru_registry_read` returns is higher than 1.
+Start `kitaru-mcp` in `standard` mode. Read each evaluator parent with `kitaru_registry_read` (`operation: "get"`, `kind: "evaluator"`) and pass its `id` and `latest_version` to `kitaru_workflow_start`. `kitaru_workflow_start` requires an explicit version number; it does not accept an omitted version or `@latest`. The example uses 1, which is `latest_version` only on a fresh workspace; on an upgraded workspace `latest_version` is higher than 1.
 
 ```json
 {
