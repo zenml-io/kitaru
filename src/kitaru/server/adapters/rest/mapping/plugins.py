@@ -174,6 +174,7 @@ def plugin_version_to_response(
         _VERSION_PARENT_FIELD[response_class]: version.plugin_id,
         "version": version.version,
         "display_version": version.display_version,
+        "description": version.description,
         "source": plugin_source_to_wire(version.source),
         "created": version.created,
         "updated": version.updated,

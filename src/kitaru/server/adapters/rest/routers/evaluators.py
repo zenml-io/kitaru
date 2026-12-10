@@ -201,6 +201,7 @@ async def create_evaluator_version(
         EvaluatorVersionResponse,
         actor=actor,
         spec=body.spec,
+        description=body.description,
     )
 
 

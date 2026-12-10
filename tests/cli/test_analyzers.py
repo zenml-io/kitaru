@@ -53,6 +53,7 @@ class StubResource:
         self.versions: list[StubModel] = []
         self.created_requests: list[Any] = []
         self.version_requests: list[tuple[uuid.UUID, Any]] = []
+        self.version_updates: list[tuple[uuid.UUID, int, Any]] = []
         self.parent = StubModel("created")
         self.version = StubModel("version", version=2)
 
@@ -99,6 +100,13 @@ class StubResource:
         """Record version creation."""
         del idempotency_key
         self.version_requests.append((parent_id, request))
+        return self.version
+
+    async def update_version(
+        self, parent_id: uuid.UUID, version: int, request: Any
+    ) -> StubModel:
+        """Record a version update."""
+        self.version_updates.append((parent_id, version, request))
         return self.version
 
 
@@ -376,3 +384,55 @@ def test_cli_analyzer_version_register_list_and_get(
     assert app_module.main(["analyzer", "version", "get", f"{analyzer.id}@2"]) == 0
     fetched = json.loads(capsys.readouterr().out)
     assert fetched["item"]["version"] == 2
+
+
+def test_cli_analyzer_version_update_sets_and_clears_the_description(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The version update command sends only the description to the version."""
+    client = StubClient()
+    analyzer = StubModel("quality", latest_version=2)
+    client.analyzers.items = [analyzer]
+    client.analyzers.versions = [StubModel("quality-version", version=2)]
+
+    @asynccontextmanager
+    async def fake_open_client():
+        yield client
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    reference = f"{analyzer.id}@latest"
+
+    assert (
+        app_module.main(
+            ["analyzer", "version", "update", reference, "--description", "Stricter."]
+        )
+        == 0
+    )
+    assert (
+        app_module.main(
+            ["analyzer", "version", "update", reference, "--clear-description"]
+        )
+        == 0
+    )
+    updates = client.analyzers.version_updates
+    assert [(item[0], item[1]) for item in updates] == [(analyzer.id, 2)] * 2
+    assert updates[0][2].model_dump(exclude_unset=True) == {"description": "Stricter."}
+    assert updates[1][2].model_dump(exclude_unset=True) == {"description": None}
+    capsys.readouterr()
+
+    assert app_module.main(["analyzer", "version", "update", reference]) == 2
+    assert (
+        app_module.main(
+            [
+                "analyzer",
+                "version",
+                "update",
+                reference,
+                "--description",
+                "x",
+                "--clear-description",
+            ]
+        )
+        == 2
+    )
+    assert len(updates) == 2

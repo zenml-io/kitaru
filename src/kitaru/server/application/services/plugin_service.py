@@ -179,6 +179,7 @@ class PluginService:
         display_version: str | None,
         actor: AuthContext,
         spec: EvaluatorSpec | None = None,
+        description: str | None = None,
     ) -> PluginVersion:
         """Create a plugin version with a server-assigned version number.
 
@@ -189,6 +190,7 @@ class PluginService:
             actor: Caller context.
             spec: Declared spec, required for evaluator versions and
                 rejected for every other plugin kind.
+            description: What changed in this version.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -206,7 +208,7 @@ class PluginService:
         if isinstance(source, ScriptPluginSource):
             await self._blob_repository.get(source.blob_id)
         version = await self._repository.create_version(
-            plugin_id, source, display_version, spec
+            plugin_id, source, display_version, spec, description
         )
         if self._analytics is not None:
             self._analytics.track(
@@ -281,4 +283,6 @@ class PluginService:
         plugin_version = await self._repository.get_version(plugin_id, version)
         if "display_version" in command.model_fields_set:
             plugin_version.update_display_version(command.display_version)
+        if "description" in command.model_fields_set:
+            plugin_version.update_description(command.description)
         return await self._repository.update_version(plugin_version)
