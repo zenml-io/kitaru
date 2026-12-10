@@ -758,6 +758,11 @@ async def test_update_insight_rejects_dangling_highlight_and_unknown_field(
     assert sparse.status_code == 200
     assert sparse.json()["summary"] == long_summary
 
+    empty_title = await client.patch(
+        f"/api/v1/insights/{created['id']}", json={"title": ""}
+    )
+    assert empty_title.status_code == 422
+
 
 async def test_update_insight_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing insight."""

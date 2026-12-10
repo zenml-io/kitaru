@@ -283,9 +283,7 @@ class InsightUpdateRequest(RequestModel):
     name: str | None = Field(
         default=None, min_length=1, max_length=255, description="New insight name."
     )
-    title: str | None = Field(
-        default=None, min_length=1, max_length=255, description="New insight title."
-    )
+    title: str | None = Field(default=None, description="New insight title.")
     summary: str | None = Field(default=None, description="New insight summary.")
     status: InsightStatus | None = Field(default=None, description="New review status.")
     source_provider: str | None = Field(
