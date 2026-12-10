@@ -1841,6 +1841,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evaluator Version Calibration
+         * @description Compare an evaluator version's evaluations with its expectations.
+         *
+         *     Every confirmed expectation of the evaluator is paired with the
+         *     version's newest evaluation of the same session and name. Rows cover the
+         *     requested set or every set, ordered regressions first, then other
+         *     mismatches, incomparable, unscored, and matching ones, and capped at
+         *     1000. Summaries cover every confirmed expectation of the requested set,
+         *     or of each set when none is requested, for the version and for every
+         *     version of the evaluator. Clients observe
+         *     HTTP 200 on success and 404 when the evaluator or one of the versions
+         *     does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator expectation service.
+         *         actor: Caller context.
+         *         name: Evaluation name, None covers every name.
+         *         split: Set to list rows of, None covers every set.
+         *         compare_to: Second version number to compare alongside, None
+         *             resolves to the newest earlier version that scored an
+         *             expectation in any set.
+         *
+         *     Returns:
+         *         Evaluator calibration.
+         */
+        get: operations["get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/experiment-runs": {
         parameters: {
             query?: never;
@@ -3911,6 +3955,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/evaluators/calibration-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Evaluator Calibration Statuses
+         * @description Work out how far each evaluator's latest version is calibrated.
+         *
+         *     A result needs at least 20 confirmed expectations, one outside the train
+         *     set, and, for a verdict, both outcomes. Agreement is measured on the
+         *     test set when the latest version compared any of it, else on the
+         *     validation set. A code result that never sets a verdict and returns
+         *     only numbers or free text is not applicable until someone labels it. An
+         *     evaluator takes the status of its least calibrated applicable result.
+         *     Clients observe HTTP 200 on success, 404 when no evaluator has one of
+         *     the ids, and 422 for no id or more than 100.
+         *
+         *     Args:
+         *         evaluator_id: Ids of the evaluators.
+         *         service: Evaluator expectation service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         One status per id, in the order given.
+         */
+        get: operations["list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/evaluators/{evaluator_id}/calibration": {
         parameters: {
             query?: never;
@@ -5505,6 +5586,24 @@ export interface components {
             file: string;
         };
         /**
+         * CalibrationGap
+         * @description Reason confirmed expectations are not yet enough to calibrate on.
+         * @enum {string}
+         */
+        CalibrationGap: "too_few" | "no_held_out" | "one_outcome";
+        /**
+         * CalibrationQuality
+         * @description Band of an evaluator result's agreement on held-out expectations.
+         * @enum {string}
+         */
+        CalibrationQuality: "poor" | "weak" | "good";
+        /**
+         * CalibrationState
+         * @description How far an evaluator result's calibration has come.
+         * @enum {string}
+         */
+        CalibrationState: "not_applicable" | "not_calibrated" | "needs_labels" | "not_run" | "out_of_date" | "calibrated";
+        /**
          * CategoricalArtifact
          * @description Ranked bars, focus-within-total, baseline-tick, path bars, split, or donut.
          */
@@ -6738,6 +6837,32 @@ export interface components {
             split: components["schemas"]["ExpectationSplit"];
             /** @description Summary over every confirmed expectation of the set. */
             summary: components["schemas"]["EvaluatorCalibrationSummary"];
+        };
+        /**
+         * EvaluatorCalibrationStatusResponse
+         * @description Calibration status of an evaluator's latest version.
+         */
+        EvaluatorCalibrationStatusResponse: {
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Id of the evaluator.
+             */
+            evaluator_id: string;
+            /** @description Quality band of the least calibrated result. */
+            quality: components["schemas"]["CalibrationQuality"] | null;
+            /**
+             * Results
+             * @description Status of each result the version declares or has expectations for, by name.
+             */
+            results: components["schemas"]["ResultCalibrationStatusResponse"][];
+            /** @description State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known. */
+            state: components["schemas"]["CalibrationState"];
+            /**
+             * Version
+             * @description Latest version number, null when the evaluator has none.
+             */
+            version: number | null;
         };
         /**
          * EvaluatorCalibrationSummary
@@ -10040,6 +10165,53 @@ export interface components {
          * @enum {string}
          */
         ReplayStatus: "pending" | "evaluating" | "completed" | "failed" | "canceled";
+        /**
+         * ResultCalibrationStatusResponse
+         * @description Calibration status of one evaluator result.
+         */
+        ResultCalibrationStatusResponse: {
+            /**
+             * Agreement
+             * @description Share of held-out expectations matched, null before the result has enough expectations or any is compared.
+             */
+            agreement: number | null;
+            /**
+             * Gaps
+             * @description Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.
+             */
+            gaps: components["schemas"]["CalibrationGap"][];
+            /**
+             * Held Out Compared
+             * @description Number of held-out expectations the agreement covers.
+             */
+            held_out_compared: number;
+            /** @description Set the agreement is measured on, the test set when the version compared any of it, else the validation set. */
+            held_out_split: components["schemas"]["ExpectationSplit"] | null;
+            /**
+             * Labeled
+             * @description Number of confirmed expectations.
+             */
+            labeled: number;
+            /**
+             * Name
+             * @description Result name.
+             */
+            name: string;
+            /**
+             * Proposed
+             * @description Number of expectations awaiting review.
+             */
+            proposed: number;
+            /** @description Band of the agreement: good from 0.9, weak from 0.75, poor below. */
+            quality: components["schemas"]["CalibrationQuality"] | null;
+            /** @description How far calibration has come. */
+            state: components["schemas"]["CalibrationState"];
+            /**
+             * Unscored
+             * @description Number of confirmed expectations the version has not scored.
+             */
+            unscored: number;
+        };
         /**
          * ResultMethod
          * @description How a result is computed.
@@ -18528,6 +18700,81 @@ export interface operations {
             };
         };
     };
+    get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get: {
+        parameters: {
+            query?: {
+                /** @description Evaluation name, an omitted value covers every name. */
+                name?: string | null;
+                /** @description Set to cover, an omitted value covers every set. */
+                split?: components["schemas"]["ExpectationSplit"] | null;
+                /** @description Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation. */
+                compare_to?: number | null;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorCalibrationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_experiment_runs_api_v1_experiment_runs_get: {
         parameters: {
             query?: {
@@ -24251,6 +24498,74 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get: {
+        parameters: {
+            query: {
+                /** @description Evaluator ids, repeated, at most 100. */
+                evaluator_id: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorCalibrationStatusResponse"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

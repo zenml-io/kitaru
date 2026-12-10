@@ -162,6 +162,44 @@
           "title": "ParentKind",
           "type": "string"
         },
+        "RegistryGetCalibrationRequest": {
+          "additionalProperties": false,
+          "description": "One set's calibration.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_calibration",
+              "title": "Operation",
+              "type": "string"
+            },
+            "split": {
+              "enum": [
+                "train",
+                "validation",
+                "test"
+              ],
+              "title": "Split",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version",
+            "split"
+          ],
+          "title": "RegistryGetCalibrationRequest",
+          "type": "object"
+        },
         "RegistryGetRequest": {
           "additionalProperties": false,
           "description": "Get a registry parent by UUID or exact case-sensitive name.",
@@ -440,6 +478,7 @@
           "discriminator": {
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
+              "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
@@ -462,6 +501,9 @@
             },
             {
               "$ref": "#/$defs/RegistryGetVersionRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetCalibrationRequest"
             }
           ],
           "title": "Request"
@@ -793,6 +835,19 @@
               "title": "Created",
               "type": "string"
             },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -852,6 +907,22 @@
             "source"
           ],
           "title": "AnalyzerVersionResponse",
+          "type": "object"
+        },
+        "CalibrationRead": {
+          "additionalProperties": false,
+          "description": "Calibration of one set.",
+          "properties": {
+            "calibration": {
+              "additionalProperties": true,
+              "title": "Calibration",
+              "type": "object"
+            }
+          },
+          "required": [
+            "calibration"
+          ],
+          "title": "CalibrationRead",
           "type": "object"
         },
         "CohortResponse": {
@@ -1437,6 +1508,19 @@
               "title": "Created",
               "type": "string"
             },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -1779,6 +1863,19 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
             },
             "display_version": {
               "anyOf": [
@@ -2881,6 +2978,9 @@
             },
             {
               "$ref": "#/$defs/PageData_Union_CohortResponse__ExperimentResponse__ImporterResponse__EvaluatorResponse__AnalyzerResponse__AgentVersionResponse__CohortVersionResponse__ImporterVersionResponse__EvaluatorVersionResponse__AnalyzerVersionResponse__AgentResponse__TagResponse__WorkerResponse__"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRead"
             },
             {
               "type": "null"

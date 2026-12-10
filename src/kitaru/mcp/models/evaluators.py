@@ -146,7 +146,24 @@ class EvaluatorVersionUpdate(MCPModel):
         return self
 
 
+class ExpectationCreate(MCPModel):
+    """Propose an expected result for a person to confirm."""
+
+    operation: Literal["create_expectation"]
+    evaluator_id: uuid.UUID
+    session_id: uuid.UUID
+    name: str = Field(min_length=1)
+    passed: bool | None = None
+    value: str | None = None
+    score: float | None = None
+    tolerance: float | None = Field(default=None, ge=0)
+
+
 EvaluatorsManageRequest = Annotated[
-    EvaluatorCreate | EvaluatorUpdate | EvaluatorVersionCreate | EvaluatorVersionUpdate,
+    EvaluatorCreate
+    | EvaluatorUpdate
+    | EvaluatorVersionCreate
+    | EvaluatorVersionUpdate
+    | ExpectationCreate,
     Field(discriminator="operation"),
 ]

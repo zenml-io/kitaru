@@ -16,14 +16,8 @@
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
-    EvaluatorCalibrationCreateRequest,
-    EvaluatorExpectationCreateRequest,
-    EvaluatorExpectationListParams,
-    EvaluatorExpectationResponse,
-    EvaluatorExpectationUpdateRequest,
-)
-from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationChanges,
+    EvaluatorCalibrationCreateRequest,
     EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationLabelMetric,
     EvaluatorCalibrationResponse,
@@ -32,6 +26,15 @@ from kitaru.api_models.v1.ui import (
     EvaluatorCalibrationSummary,
     EvaluatorCalibrationVersionSplitSummary,
     EvaluatorCalibrationVersionSummary,
+    EvaluatorExpectationCreateRequest,
+    EvaluatorExpectationListParams,
+    EvaluatorExpectationResponse,
+    EvaluatorExpectationUpdateRequest,
+    ExpectationSplit,
+)
+from kitaru.api_models.v1.ui import (
+    EvaluatorCalibrationStatusResponse,
+    ResultCalibrationStatusResponse,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
@@ -45,6 +48,7 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.job import EvaluationBatchCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
+from kitaru.server.domain.calibration_status import EvaluatorCalibrationStatus
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationSummary,
     EvaluatorCalibration,
@@ -251,15 +255,27 @@ def _calibration_summary_to_response(
 
 def evaluator_calibration_to_response(
     calibration: EvaluatorCalibration,
+    *,
+    only_requested_split: bool = False,
 ) -> EvaluatorCalibrationResponse:
     """Convert an evaluator calibration to its response DTO.
 
     Args:
         calibration: Evaluator calibration.
+        only_requested_split: Leave out the summaries of every set but the
+            calibration's requested one, when it requested one.
 
     Returns:
         Evaluator calibration response.
     """
+
+    def keep(split: ExpectationSplit) -> bool:
+        return not (
+            only_requested_split
+            and calibration.split is not None
+            and split != calibration.split
+        )
+
     return EvaluatorCalibrationResponse(
         version=calibration.version,
         compared_version=calibration.compared_version,
@@ -283,6 +299,7 @@ def evaluator_calibration_to_response(
                 else None,
             )
             for item in calibration.splits
+            if keep(item.split)
         ],
         versions=[
             EvaluatorCalibrationVersionSummary(
@@ -293,6 +310,7 @@ def evaluator_calibration_to_response(
                         summary=_calibration_summary_to_response(entry.summary),
                     )
                     for entry in item.splits
+                    if keep(entry.split)
                 ],
             )
             for item in calibration.versions
@@ -323,4 +341,38 @@ def evaluator_calibration_to_response(
             for row in calibration.rows
         ],
         truncated=calibration.truncated,
+    )
+
+
+def evaluator_calibration_status_to_response(
+    status: EvaluatorCalibrationStatus,
+) -> EvaluatorCalibrationStatusResponse:
+    """Convert an evaluator calibration status to its response DTO.
+
+    Args:
+        status: Evaluator calibration status.
+
+    Returns:
+        Evaluator calibration status response.
+    """
+    return EvaluatorCalibrationStatusResponse(
+        evaluator_id=status.evaluator_id,
+        version=status.version,
+        state=status.state,
+        quality=status.quality,
+        results=[
+            ResultCalibrationStatusResponse(
+                name=result.name,
+                state=result.state,
+                gaps=result.gaps,
+                labeled=result.labeled,
+                proposed=result.proposed,
+                unscored=result.unscored,
+                held_out_split=result.held_out_split,
+                held_out_compared=result.held_out_compared,
+                agreement=result.agreement,
+                quality=result.quality,
+            )
+            for result in status.results
+        ],
     )

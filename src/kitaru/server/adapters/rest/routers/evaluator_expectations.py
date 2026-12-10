@@ -19,8 +19,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query, status
 
 from kitaru.api_models.v1.base import Page
+from kitaru.api_models.v1.evaluation import EvaluationName
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
+    EvaluatorCalibrationResponse,
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
@@ -36,6 +38,7 @@ from kitaru.server.adapters.rest.dependencies import (
 )
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
     evaluator_calibration_create_to_command,
+    evaluator_calibration_to_response,
     evaluator_expectation_create_to_command,
     evaluator_expectation_list_params_to_filter,
     evaluator_expectation_to_response,
@@ -43,7 +46,7 @@ from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
 )
 from kitaru.server.adapters.rest.mapping.jobs import job_to_response
 from kitaru.server.adapters.rest.responses import error_responses
-from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent, read_only
 from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.evaluator_expectation_service import (
@@ -268,3 +271,68 @@ async def calibrate_evaluator_version(
         for session_ids in sessions.values()
     ]
     return [job_to_response(job) for job in jobs]
+
+
+@router.get(
+    "/{evaluator_id}/versions/{version}/calibration",
+    responses=error_responses(404),
+)
+@read_only
+async def get_evaluator_version_calibration(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+    name: Annotated[
+        EvaluationName | None,
+        Query(description="Evaluation name, an omitted value covers every name."),
+    ] = None,
+    split: Annotated[
+        ExpectationSplit | None,
+        Query(description="Set to cover, an omitted value covers every set."),
+    ] = None,
+    compare_to: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=plugins.INT32_MAX,
+            description=(
+                "Second version number to compare alongside, an omitted value "
+                "resolves to the newest earlier version that scored an "
+                "expectation."
+            ),
+        ),
+    ] = None,
+) -> EvaluatorCalibrationResponse:
+    """Compare an evaluator version's evaluations with its expectations.
+
+    Every confirmed expectation of the evaluator is paired with the
+    version's newest evaluation of the same session and name. Rows cover the
+    requested set or every set, ordered regressions first, then other
+    mismatches, incomparable, unscored, and matching ones, and capped at
+    1000. Summaries cover every confirmed expectation of the requested set,
+    or of each set when none is requested, for the version and for every
+    version of the evaluator. Clients observe
+    HTTP 200 on success and 404 when the evaluator or one of the versions
+    does not exist.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator expectation service.
+        actor: Caller context.
+        name: Evaluation name, None covers every name.
+        split: Set to list rows of, None covers every set.
+        compare_to: Second version number to compare alongside, None
+            resolves to the newest earlier version that scored an
+            expectation in any set.
+
+    Returns:
+        Evaluator calibration.
+    """
+    calibration = await service.get_calibration(
+        evaluator_id, version, name, split, compare_to, actor=actor
+    )
+    return evaluator_calibration_to_response(calibration, only_requested_split=True)

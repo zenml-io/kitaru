@@ -35,6 +35,10 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.calibration_status import (
+    EvaluatorCalibrationStatus,
+    get_evaluator_calibration_status,
+)
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationChanges,
     CalibrationPair,
@@ -375,6 +379,43 @@ class EvaluatorExpectationService:
             )
         )
         return sorted(versions, key=lambda item: item.version)
+
+    async def list_calibration_statuses(
+        self, evaluator_ids: list[uuid.UUID], actor: AuthContext
+    ) -> list[EvaluatorCalibrationStatus]:
+        """Work out how far each evaluator's latest version is calibrated.
+
+        Args:
+            evaluator_ids: Ids of the evaluators.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No evaluator has one of the ids.
+
+        Returns:
+            One status per id, in the order given.
+        """
+        _ = actor
+        statuses = []
+        for evaluator_id in evaluator_ids:
+            evaluator = await self._get_evaluator(evaluator_id)
+            version = (
+                await self._plugins.get_version(evaluator_id, evaluator.latest_version)
+                if evaluator.latest_version
+                else None
+            )
+            pairs = await self._repository.list_calibration_pairs(
+                evaluator_id, version.id if version else None
+            )
+            statuses.append(
+                get_evaluator_calibration_status(
+                    evaluator_id,
+                    version.version if version else None,
+                    version.spec.results if version and version.spec else [],
+                    pairs,
+                )
+            )
+        return statuses
 
     async def get_calibration(
         self,

@@ -90,6 +90,9 @@ class AnalyzerVersionCreateRequest(RequestModel):
     display_version: str | None = Field(
         default=None, description="Human-readable designator."
     )
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
 
 
 class AnalyzerVersionUpdateRequest(RequestModel):
@@ -97,6 +100,9 @@ class AnalyzerVersionUpdateRequest(RequestModel):
 
     display_version: str | None = Field(
         default=None, description="New human-readable designator."
+    )
+    description: str | None = Field(
+        default=None, description="New version description, null clears it."
     )
 
 
@@ -107,4 +113,7 @@ class AnalyzerVersionResponse(TimestampedResponseModel):
     analyzer_id: uuid.UUID = Field(description="Analyzer this version belongs to.")
     version: int = Field(description="Server-assigned version number.")
     display_version: str | None = Field(description="Human-readable designator.")
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
     source: PluginSource = Field(description="Analyzer code to load.")

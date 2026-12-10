@@ -162,6 +162,44 @@
           "title": "ParentKind",
           "type": "string"
         },
+        "RegistryGetCalibrationRequest": {
+          "additionalProperties": false,
+          "description": "One set's calibration.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_calibration",
+              "title": "Operation",
+              "type": "string"
+            },
+            "split": {
+              "enum": [
+                "train",
+                "validation",
+                "test"
+              ],
+              "title": "Split",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version",
+            "split"
+          ],
+          "title": "RegistryGetCalibrationRequest",
+          "type": "object"
+        },
         "RegistryGetRequest": {
           "additionalProperties": false,
           "description": "Get a registry parent by UUID or exact case-sensitive name.",
@@ -440,6 +478,7 @@
           "discriminator": {
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
+              "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
@@ -462,6 +501,9 @@
             },
             {
               "$ref": "#/$defs/RegistryGetVersionRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetCalibrationRequest"
             }
           ],
           "title": "Request"
@@ -793,6 +835,19 @@
               "title": "Created",
               "type": "string"
             },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -852,6 +907,22 @@
             "source"
           ],
           "title": "AnalyzerVersionResponse",
+          "type": "object"
+        },
+        "CalibrationRead": {
+          "additionalProperties": false,
+          "description": "Calibration of one set.",
+          "properties": {
+            "calibration": {
+              "additionalProperties": true,
+              "title": "Calibration",
+              "type": "object"
+            }
+          },
+          "required": [
+            "calibration"
+          ],
+          "title": "CalibrationRead",
           "type": "object"
         },
         "CohortResponse": {
@@ -1437,6 +1508,19 @@
               "title": "Created",
               "type": "string"
             },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -1779,6 +1863,19 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
             },
             "display_version": {
               "anyOf": [
@@ -2881,6 +2978,9 @@
             },
             {
               "$ref": "#/$defs/PageData_Union_CohortResponse__ExperimentResponse__ImporterResponse__EvaluatorResponse__AnalyzerResponse__AgentVersionResponse__CohortVersionResponse__ImporterVersionResponse__EvaluatorVersionResponse__AnalyzerVersionResponse__AgentResponse__TagResponse__WorkerResponse__"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRead"
             },
             {
               "type": "null"
@@ -24020,6 +24120,62 @@
           "title": "BaselineEvaluationMode",
           "type": "string"
         },
+        "CalibrationStart": {
+          "additionalProperties": false,
+          "description": "Score a version on one set.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pass a fresh unique string per logical request. Reuse it only when retrying this exact call after a lost or failed response, so the retry returns the original result instead of acting twice.",
+              "title": "Idempotency Key"
+            },
+            "operation": {
+              "const": "calibration",
+              "title": "Operation",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": true,
+              "title": "Params",
+              "type": "object"
+            },
+            "split": {
+              "enum": [
+                "train",
+                "validation",
+                "test"
+              ],
+              "title": "Split",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version",
+            "split"
+          ],
+          "title": "CalibrationStart",
+          "type": "object"
+        },
         "EvaluationStart": {
           "additionalProperties": false,
           "description": "Start one bounded evaluation batch.",
@@ -24261,6 +24417,7 @@
           "discriminator": {
             "mapping": {
               "analysis": "#/$defs/AnalysisStart",
+              "calibration": "#/$defs/CalibrationStart",
               "evaluation": "#/$defs/EvaluationStart",
               "experiment_run": "#/$defs/ExperimentRunStart"
             },
@@ -24275,6 +24432,9 @@
             },
             {
               "$ref": "#/$defs/ExperimentRunStart"
+            },
+            {
+              "$ref": "#/$defs/CalibrationStart"
             }
           ],
           "title": "Request"
@@ -24408,6 +24568,30 @@
           ],
           "title": "BaselineEvaluationMode",
           "type": "string"
+        },
+        "CalibrationStartReceipt": {
+          "additionalProperties": false,
+          "description": "Queued calibration jobs.",
+          "properties": {
+            "operation": {
+              "const": "calibration",
+              "title": "Operation",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/JobResponse"
+              },
+              "title": "Result",
+              "type": "array"
+            }
+          },
+          "required": [
+            "operation",
+            "result"
+          ],
+          "title": "CalibrationStartReceipt",
+          "type": "object"
         },
         "EvaluationSelectionReceipt": {
           "additionalProperties": false,
@@ -24890,6 +25074,9 @@
               "$ref": "#/$defs/ExperimentRunStartReceipt"
             },
             {
+              "$ref": "#/$defs/CalibrationStartReceipt"
+            },
+            {
               "type": "null"
             }
           ],
@@ -25207,6 +25394,89 @@
           "title": "EvaluatorVersionUpdate",
           "type": "object"
         },
+        "ExpectationCreate": {
+          "additionalProperties": false,
+          "description": "Propose an expected result for a person to confirm.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "operation": {
+              "const": "create_expectation",
+              "title": "Operation",
+              "type": "string"
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Passed"
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Score"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "tolerance": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tolerance"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Value"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "session_id",
+            "name"
+          ],
+          "title": "ExpectationCreate",
+          "type": "object"
+        },
         "PackagePluginSource": {
           "additionalProperties": false,
           "description": "Package plugin source.",
@@ -25270,6 +25540,7 @@
           "discriminator": {
             "mapping": {
               "create": "#/$defs/EvaluatorCreate",
+              "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
               "update": "#/$defs/EvaluatorUpdate",
               "update_version": "#/$defs/EvaluatorVersionUpdate"
@@ -25288,6 +25559,9 @@
             },
             {
               "$ref": "#/$defs/EvaluatorVersionUpdate"
+            },
+            {
+              "$ref": "#/$defs/ExpectationCreate"
             }
           ],
           "title": "Request"
@@ -25677,6 +25951,19 @@
               "title": "Created",
               "type": "string"
             },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -25757,6 +26044,22 @@
             "method"
           ],
           "title": "EvaluatorVersionResponse",
+          "type": "object"
+        },
+        "ExpectationWrite": {
+          "additionalProperties": false,
+          "description": "Created expectation.",
+          "properties": {
+            "expectation": {
+              "additionalProperties": true,
+              "title": "Expectation",
+              "type": "object"
+            }
+          },
+          "required": [
+            "expectation"
+          ],
+          "title": "ExpectationWrite",
           "type": "object"
         },
         "PackagePluginSource": {
@@ -25896,6 +26199,9 @@
             },
             {
               "$ref": "#/$defs/EvaluatorVersionResponse"
+            },
+            {
+              "$ref": "#/$defs/ExpectationWrite"
             },
             {
               "type": "null"
@@ -26433,6 +26739,19 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "What changed in this version, as Markdown.",
+              "title": "Description"
             },
             "display_version": {
               "anyOf": [

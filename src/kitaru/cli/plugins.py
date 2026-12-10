@@ -16,9 +16,18 @@
 from pathlib import Path
 from typing import Any, Literal
 
-from kitaru.api_models.v1.analyzer import AnalyzerUpdateRequest
-from kitaru.api_models.v1.evaluator import EvaluatorUpdateRequest
-from kitaru.api_models.v1.importer import ImporterUpdateRequest
+from kitaru.api_models.v1.analyzer import (
+    AnalyzerUpdateRequest,
+    AnalyzerVersionUpdateRequest,
+)
+from kitaru.api_models.v1.evaluator import (
+    EvaluatorUpdateRequest,
+    EvaluatorVersionUpdateRequest,
+)
+from kitaru.api_models.v1.importer import (
+    ImporterUpdateRequest,
+    ImporterVersionUpdateRequest,
+)
 from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import IDEMPOTENCY_KEY_PARAMETER
 from kitaru.cli.output import CLIError, CommandResult
@@ -38,6 +47,13 @@ PLUGIN_SOURCE_PARAMETERS = (
     ),
     ParameterSpec(
         "--display-version", "string", "option", False, "Human-readable version."
+    ),
+    ParameterSpec(
+        "--version-description",
+        "string",
+        "option",
+        False,
+        "What changed in this version, as Markdown.",
     ),
 )
 
@@ -152,6 +168,60 @@ def build_plugin_version_register_parameters(kind: str) -> tuple[ParameterSpec, 
     )
 
 
+def build_plugin_version_update_parameters(kind: str) -> tuple[ParameterSpec, ...]:
+    """Build metadata for one plugin version update command."""
+    return (
+        ParameterSpec(
+            f"{kind.upper()}@VERSION",
+            "reference",
+            "argument",
+            True,
+            "Exact version reference, or PARENT@latest.",
+        ),
+        ParameterSpec(
+            "--description",
+            "string",
+            "option",
+            False,
+            "What changed in this version, as Markdown.",
+        ),
+        ParameterSpec(
+            "--clear-description",
+            "boolean",
+            "option",
+            False,
+            "Clear the version description.",
+        ),
+    )
+
+
+def build_plugin_version_update_request(
+    kind: str, *, description: str | None, clear_description: bool
+) -> (
+    ImporterVersionUpdateRequest
+    | EvaluatorVersionUpdateRequest
+    | AnalyzerVersionUpdateRequest
+):
+    """Validate the version description options and construct the request."""
+    _reject_set_and_clear(description, clear_description, "description")
+    if description is None and not clear_description:
+        raise CLIError(
+            "invalid_arguments",
+            "Select --description or --clear-description.",
+        )
+    request_type = registration.get_plugin_version_update_request_type(kind)
+    return request_type(description=description)
+
+
+def _reject_set_and_clear(value: object, clear: bool, option: str) -> None:
+    """Refuse an option given together with its clearing flag."""
+    if value is not None and clear:
+        raise CLIError(
+            "invalid_arguments",
+            f"--{option} and --clear-{option} cannot be used together.",
+        )
+
+
 def build_plugin_update_request(
     kind: str,
     *,
@@ -164,22 +234,11 @@ def build_plugin_update_request(
     clear_connection_schema: bool,
 ) -> ImporterUpdateRequest | EvaluatorUpdateRequest | AnalyzerUpdateRequest:
     """Validate selected plugin update options and construct the request model."""
-    if description is not None and clear_description:
-        raise CLIError(
-            "invalid_arguments",
-            "--description and --clear-description cannot be used together.",
-        )
-    if logo_url is not None and clear_logo_url:
-        raise CLIError(
-            "invalid_arguments",
-            "--logo-url and --clear-logo-url cannot be used together.",
-        )
-    if connection_schema is not None and clear_connection_schema:
-        raise CLIError(
-            "invalid_arguments",
-            "--connection-schema and --clear-connection-schema cannot be used "
-            "together.",
-        )
+    _reject_set_and_clear(description, clear_description, "description")
+    _reject_set_and_clear(logo_url, clear_logo_url, "logo-url")
+    _reject_set_and_clear(
+        connection_schema, clear_connection_schema, "connection-schema"
+    )
     fields: dict[str, Any] = {}
     if description is not None:
         fields["description"] = description
@@ -249,6 +308,7 @@ async def register_plugin_command(
     display_version: str | None,
     connection_schema: Path | None = None,
     spec_file: Path | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Run one kind-specific parent-plus-version registration."""
     if agent is not None and not agent.strip():
@@ -305,6 +365,7 @@ async def register_plugin_command(
             source=source,
             display_version=display_version,
             spec=spec,
+            version_description=version_description,
         )
 
 
@@ -347,6 +408,7 @@ async def register_plugin_version_command(
     description: str | None = None,
     idempotency_key: str | None = None,
     spec_file: Path | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Run one kind-specific version registration."""
     source = registration.prepare_plugin_source(
@@ -367,6 +429,7 @@ async def register_plugin_version_command(
             description=description,
             idempotency_key=idempotency_key,
             spec=spec,
+            version_description=version_description,
         )
 
 
@@ -411,6 +474,27 @@ async def list_plugin_versions_command(
         return registration.page_result(
             await resource.list_versions(parent.id, params), size=size
         )
+
+
+async def update_plugin_version_command(
+    kind: str,
+    reference: str,
+    *,
+    description: str | None,
+    clear_description: bool,
+) -> CommandResult:
+    """Set or clear the description of one exact plugin version."""
+    request = build_plugin_version_update_request(
+        kind, description=description, clear_description=clear_description
+    )
+    async with invocation_context.open_asset_client() as client:
+        resource = registration.get_plugin_resource(client, kind)
+        parent, item = await registration.get_plugin_version(
+            resource, reference, kind.title()
+        )
+        registration.reject_builtin_plugin(parent, kind)
+        updated = await resource.update_version(parent.id, item.version, request)
+        return CommandResult(item=updated.model_dump(mode="json"))
 
 
 async def get_plugin_version_command(kind: str, reference: str) -> CommandResult:
