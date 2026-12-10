@@ -118,12 +118,15 @@ class ControlPlaneUser(BaseModel):
 
 
 class ControlPlaneAuthorization(BaseModel):
-    """Control plane API user authorized on a workspace."""
+    """Control plane API user authorized on a workspace.
+
+    The workspace is None when the control plane does not report it.
+    """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     user: ControlPlaneUser
-    workspace: ControlPlaneWorkspace
+    workspace: ControlPlaneWorkspace | None
 
 
 class ControlPlaneClient:
@@ -169,23 +172,38 @@ class ControlPlaneClient:
     ) -> ControlPlaneAuthorization:
         """Validate a caller credential for direct server access.
 
+        A control plane without the workspace's authorize route answers 404
+        there. Its older route makes the same checks and answers the user
+        alone.
+
         Args:
             credential: Bearer token supplied by the caller.
             server_id: Workspace this server serves.
 
         Raises:
-            ControlPlaneError: The response does not describe a user and a
-                workspace.
+            ControlPlaneError: The response does not describe a user, or the
+                workspace's authorize route does not describe a workspace.
 
         Returns:
             Control plane user the credential identifies, with the workspace
-            the control plane authorized it on.
+            the control plane authorized it on if it reports one.
         """
-        payload = await self._request_json(
-            "GET", f"/workspaces/{server_id}/authorize", token=credential
+        response = await self._send(
+            "GET", f"/workspaces/{server_id}/authorize", credential, None, None, None
         )
+        reports_workspace = response.status_code != httpx.codes.NOT_FOUND
+        if reports_workspace:
+            payload = self._read_json(response)
+        else:
+            user = await self._request_json(
+                "GET",
+                "/users/authorize_server",
+                token=credential,
+                query={"server_id": str(server_id)},
+            )
+            payload = {"user": user, "workspace": None}
         try:
-            return ControlPlaneAuthorization.model_validate(payload)
+            authorization = ControlPlaneAuthorization.model_validate(payload)
         except ValidationError as exc:
             # Log only where and how it failed, never the values it carried.
             logger.warning(
@@ -195,6 +213,11 @@ class ControlPlaneClient:
             raise ControlPlaneError(
                 "Control plane API returned no recognizable authorization."
             ) from exc
+        if reports_workspace and authorization.workspace is None:
+            raise ControlPlaneError(
+                "Control plane API returned no recognizable authorization."
+            )
+        return authorization
 
     async def _request_json(
         self,
@@ -223,7 +246,23 @@ class ControlPlaneClient:
         Returns:
             Decoded JSON response, or an empty object for empty responses.
         """
-        response = await self._send(method, path, token, query, json_body, form_body)
+        return self._read_json(
+            await self._send(method, path, token, query, json_body, form_body)
+        )
+
+    @staticmethod
+    def _read_json(response: httpx.Response) -> Any:
+        """Decode the JSON of one control plane API response.
+
+        Args:
+            response: HTTP response, including error statuses.
+
+        Raises:
+            ControlPlaneError: The response is an error or not valid JSON.
+
+        Returns:
+            Decoded JSON response, or an empty object for empty responses.
+        """
         if response.status_code >= 400:
             raise ControlPlaneError(
                 f"Control plane API returned HTTP {response.status_code}."
@@ -317,19 +356,20 @@ class ControlPlaneAuthenticator:
         """
         authorization = await self._client.authorize_user(credential, self._server_id)
         workspace = authorization.workspace
-        if workspace.workspace_id != self._server_id:
-            raise ControlPlaneError(
-                f"Control plane API authorized workspace {workspace.workspace_id}, "
-                f"not this server's workspace {self._server_id}."
-            )
-        try:
-            identity = workspace.to_identity()
-        except ValidationError as exc:
-            logger.warning(
-                "Ignoring an invalid control plane workspace identity: %s",
-                [(error["loc"], error["type"]) for error in exc.errors()],
-            )
-            identity = None
+        identity = None
+        if workspace is not None:
+            if workspace.workspace_id != self._server_id:
+                raise ControlPlaneError(
+                    f"Control plane API authorized workspace {workspace.workspace_id}, "
+                    f"not this server's workspace {self._server_id}."
+                )
+            try:
+                identity = workspace.to_identity()
+            except ValidationError as exc:
+                logger.warning(
+                    "Ignoring an invalid control plane workspace identity: %s",
+                    [(error["loc"], error["type"]) for error in exc.errors()],
+                )
         if identity is not None:
             stored = await self._server_settings_repository.get_workspace_identity()
             if stored != identity:

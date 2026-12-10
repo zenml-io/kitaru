@@ -110,7 +110,7 @@ class FakeControlPlaneClient(ControlPlaneClient):
         self,
         user: ControlPlaneUser | None = None,
         error: ControlPlaneError | None = None,
-        workspace: WorkspaceIdentity = _CONTROL_PLANE_WORKSPACE,
+        workspace: WorkspaceIdentity | None = _CONTROL_PLANE_WORKSPACE,
         workspace_id: uuid.UUID | None = None,
     ) -> None:
         """Create a fake control plane API client.
@@ -118,7 +118,8 @@ class FakeControlPlaneClient(ControlPlaneClient):
         Args:
             user: User returned by authorize_user.
             error: Error raised by authorize_user instead of returning.
-            workspace: Workspace returned by authorize_user.
+            workspace: Workspace returned by authorize_user, None returns
+                none.
             workspace_id: Id of the returned workspace, None returns the
                 requested one.
         """
@@ -149,6 +150,8 @@ class FakeControlPlaneClient(ControlPlaneClient):
         if self.error is not None:
             raise self.error
         assert self.user is not None
+        if self.workspace is None:
+            return ControlPlaneAuthorization(user=self.user, workspace=None)
         return ControlPlaneAuthorization(
             user=self.user,
             workspace=ControlPlaneWorkspace(
