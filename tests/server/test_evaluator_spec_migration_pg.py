@@ -153,6 +153,17 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 data_type="str",
                 string_value="unavailable",
             )
+            crowded = await _insert_version(session, "evaluator")
+            for index in range(501):
+                await _insert_evaluation(
+                    session,
+                    owner_id=owner.id,
+                    version_id=crowded,
+                    session_id=session_id,
+                    name=f"rule.{index}",
+                    data_type="float",
+                    numerical_value=1.0,
+                )
             await session.commit()
 
         await alembic.upgrade(SPEC_REVISION)
@@ -166,6 +177,9 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 ).all()
             }
         assert rows[importer] == (None, None)
+        # More names than a spec may hold: no spec rather than one that
+        # fails to load.
+        assert rows[crowded] == (None, None)
         assert rows[unused][1] == "inferred"
         assert EvaluatorSpec.model_validate(rows[unused][0]).results == []
         spec_document, origin = rows[used]

@@ -34,6 +34,15 @@ from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
+from .records import (
+    InvalidImport,
+    get_parent_run_id,
+    get_project_identities,
+    get_run_id,
+    get_source_instance,
+    get_trace_id,
+)
+
 _MAX_NESTED_DEPTH = 64
 _CACHE_WRITE_DETAIL_KEYS = (
     "cache_creation",
@@ -47,6 +56,7 @@ _DEFAULT_JOIN_PATHS = (
     "metadata.thread_id",
     "metadata.session_id",
     "metadata.conversation_id",
+    "thread_id",
 )
 _METADATA_KEYS = {
     "assistant_id",
@@ -372,10 +382,6 @@ def _populate_node_fields(nodes: list[ImportedNode]) -> None:
             node.reasoning_selectors = _reasoning_selectors(node.outputs)
 
 
-class InvalidImport(ValueError):
-    """Raised when a LangSmith payload cannot be normalized."""
-
-
 def _safe_failure_text(value: str) -> str:
     """Escape lone surrogates so failure diagnostics remain JSON serializable."""
     return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
@@ -533,61 +539,6 @@ def _path_value(value: Any, path: str) -> Any:
             continue
         return None
     return _decode_json(current)
-
-
-def _trace_id(record: dict[str, Any]) -> str:
-    """Return the stable trace identifier for one run."""
-    value = record.get("trace_id") or record.get("traceId")
-    if value in (None, "") and record.get("is_root") is True:
-        value = record.get("id")
-    if value in (None, ""):
-        raise InvalidImport("A LangSmith run has no trace id")
-    return str(value)
-
-
-def _run_id(record: dict[str, Any]) -> str:
-    """Return the stable run identifier."""
-    value = record.get("id") or record.get("run_id")
-    if value in (None, ""):
-        raise InvalidImport("A LangSmith run has no run id")
-    return str(value)
-
-
-def _normalize_identity(value: Any, field: str) -> str | None:
-    """Validate and trim a project identity without coercing other types."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise InvalidImport(f"{field} must be a string")
-    return value.strip() or None
-
-
-def _get_project_identities(records: list[dict[str, Any]]) -> set[str]:
-    """Prefer embedded project IDs over names, validating both kinds."""
-    project_ids: set[str] = set()
-    project_names: set[str] = set()
-    for record in records:
-        for field in ("session_id", "project_id"):
-            if identity := _normalize_identity(record.get(field), field):
-                project_ids.add(identity)
-        for field in ("session_name", "project_name"):
-            if identity := _normalize_identity(record.get(field), field):
-                project_names.add(identity)
-    return project_ids or project_names
-
-
-def _get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
-    """Resolve explicit identity, its provider alias, then embedded identity."""
-    selected = _normalize_identity(params.get("source_instance"), "source_instance")
-    alias = _normalize_identity(params.get("project_name"), "project_name")
-    source = selected or alias or next(iter(projects), None)
-    if source is None:
-        raise InvalidImport(
-            "LangSmith export has no project identity; provide source_instance "
-            "or project_name in import params, for example "
-            '--params \'{"source_instance":"my-project"}\'.'
-        )
-    return source
 
 
 def _default_join_match(record: dict[str, Any]) -> tuple[str, str] | None:
@@ -846,8 +797,8 @@ class LangSmithRunImporter:
         duplicate_traces: set[str] = set()
         for line, record in enumerate(records, start=1):
             try:
-                trace_id = _trace_id(record)
-                run_id = _run_id(record)
+                trace_id = get_trace_id(record)
+                run_id = get_run_id(record)
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
@@ -875,12 +826,12 @@ class LangSmithRunImporter:
                         f"Trace '{trace_id}' contains duplicate run ids"
                     )
                 roots = self._get_roots(rows, trace_id)
-                source_instances = _get_project_identities(rows)
+                source_instances = get_project_identities(rows)
                 if len(source_instances) > 1:
                     raise InvalidImport(
                         f"Trace '{trace_id}' contains conflicting project identities"
                     )
-                source_instance = _get_source_instance(source_instances, params)
+                source_instance = get_source_instance(source_instances, params)
                 join_values = {_join_value(row, params, trace_id) for row in roots}
                 values = {value for value, _, _ in join_values}
                 if len(values) != 1:
@@ -907,7 +858,7 @@ class LangSmithRunImporter:
         # grouping traces, so ingestion follows payload order.
         for key, traces in grouped.items():
             try:
-                projects = _get_project_identities(
+                projects = get_project_identities(
                     [row for _, rows in traces for row in rows]
                 )
                 if len(projects) > 1:
@@ -941,14 +892,14 @@ class LangSmithRunImporter:
         self, records: list[dict[str, Any]], trace_id: str
     ) -> list[dict[str, Any]]:
         """Return root runs in stable order."""
-        ids = {_run_id(record) for record in records}
+        ids = {get_run_id(record) for record in records}
         roots = [
             record
             for record in records
             if record.get("is_root") is True
-            or record.get("parent_run_id") in (None, "")
-            or str(record.get("parent_run_id")) == _run_id(record)
-            or str(record.get("parent_run_id")) not in ids
+            or (parent_id := get_parent_run_id(record)) is None
+            or parent_id == get_run_id(record)
+            or parent_id not in ids
         ]
         if not roots:
             raise InvalidImport(f"Trace '{trace_id}' contains no root run")
@@ -956,7 +907,7 @@ class LangSmithRunImporter:
             roots,
             key=lambda record: (
                 _started_at(record) or datetime.min.replace(tzinfo=UTC),
-                _run_id(record),
+                get_run_id(record),
             ),
         )
 
@@ -1002,19 +953,18 @@ class LangSmithRunImporter:
                     ),
                 )
             )
-            ids = {_run_id(record) for record in records}
+            ids = {get_run_id(record) for record in records}
             ordered = sorted(
                 records,
                 key=lambda record: (
                     str(record.get("dotted_order") or ""),
                     _started_at(record) or datetime.min.replace(tzinfo=UTC),
-                    _run_id(record),
+                    get_run_id(record),
                 ),
             )
             for record in ordered:
-                run_id = _run_id(record)
-                parent = record.get("parent_run_id")
-                parent_id = str(parent) if parent not in (None, "") else None
+                run_id = get_run_id(record)
+                parent_id = get_parent_run_id(record)
                 if parent_id == run_id:
                     parent_id = None
                 if parent_id and parent_id not in ids:

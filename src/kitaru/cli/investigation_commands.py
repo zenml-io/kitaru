@@ -321,17 +321,20 @@ async def insight_delete(
                 "SESSION:KEY=QUESTION[]",
                 "option",
                 False,
-                "Keyed question for a session selected with --session; repeat for "
-                "each question. Every --session requires at least one "
-                "--session-question.",
+                "Keyed question as SESSION:KEY=QUESTION (for example "
+                'SESSION:verdict="Was the answer grounded?") for a session '
+                "selected with --session; repeat for each question. Every "
+                "--session requires at least one --session-question.",
             ),
             ParameterSpec(
                 "--session-highlights",
                 "SESSION:KEY=JSON_ARRAY[]",
                 "option",
                 False,
-                "Curated highlights for a question added with --session-question; "
-                "repeat for each entry.",
+                "Curated highlights as SESSION:KEY=JSON_ARRAY (for example "
+                'SESSION:verdict=\'[{"selector": {"node_id": "NODE_ID"}, '
+                '"description": "..."}]\') for a question added with '
+                "--session-question; repeat for each entry.",
             ),
             IDEMPOTENCY_KEY_PARAMETER,
         ),

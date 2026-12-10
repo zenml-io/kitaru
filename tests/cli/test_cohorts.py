@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Cohort and immutable cohort-version CLI behavior."""
 
+import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -35,7 +36,7 @@ from kitaru.api_models.v1.cohort_version import (
 from kitaru.api_models.v1.filter import FilterCondition
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.cli import app as app_module
-from kitaru.cli import cohorts, invocation_context
+from kitaru.cli import cohorts, invocation_context, registration_receipts
 from kitaru.cli.output import CLIError
 
 
@@ -70,6 +71,7 @@ class StubCohortClient:
                 "agent_id": str(self.agent.id),
                 "metadata": {"team": "eval"},
                 "latest_version": 2,
+                "updated": "before version creation",
             },
         )
         self.version_one = StubModel(
@@ -100,6 +102,8 @@ class StubCohortClient:
         self.created_versions: list[tuple[uuid.UUID, CohortVersionCreateRequest]] = []
         self.version_idempotency_keys: list[str | None] = []
         self.version_error: Exception | None = None
+        self.post_version_refresh_error: Exception | None = None
+        self.post_version_refresh_delay: float = 0.0
         self.version_list_calls: list[tuple[uuid.UUID, ListParams]] = []
         self.version_get_calls: list[uuid.UUID] = []
         self.version_update_calls: list[
@@ -149,11 +153,24 @@ class StubCohortClient:
         ) -> StubModel:
             self.owner.created_cohorts.append(request)
             self.owner.create_idempotency_keys.append(idempotency_key)
-            return self.owner.cohort
+            return StubModel(
+                self.owner.cohort.id,
+                {
+                    **self.owner.cohort.values,
+                    "latest_version": 0,
+                    "updated": "before version creation",
+                },
+            )
 
         async def get(self, cohort_id: uuid.UUID) -> StubModel:
             self.owner.cohort_lookups += 1
             assert cohort_id == self.owner.cohort.id
+            # Only fault the post-write refresh, not earlier resolution reads.
+            if self.owner.created_versions:
+                if self.owner.post_version_refresh_delay > 0:
+                    await asyncio.sleep(self.owner.post_version_refresh_delay)
+                if self.owner.post_version_refresh_error is not None:
+                    raise self.owner.post_version_refresh_error
             return self.owner.cohort
 
         async def iter(self):
@@ -183,6 +200,10 @@ class StubCohortClient:
             self.owner.version_idempotency_keys.append(idempotency_key)
             if self.owner.version_error is not None:
                 raise self.owner.version_error
+            self.owner.cohort.values["latest_version"] = max(
+                self.owner.cohort.latest_version, self.owner.version_two.version
+            )
+            self.owner.cohort.values["updated"] = "after version creation"
             return self.owner.version_two
 
         async def list_versions(self, cohort_id: uuid.UUID, params: ListParams) -> Any:
@@ -306,8 +327,67 @@ async def test_cohort_create_snapshots_a_tag_selection() -> None:
         session.id for session in client.selected_sessions
     ]
     assert request.display_version == "discovery-v1"
+    assert result.item["cohort"]["latest_version"] == 2
+    assert result.item["cohort"]["updated"] == "after version creation"
     assert result.item["reference"] == "regression@2"
     assert result.item["session_count"] == 2
+    assert result.warnings == []
+
+
+async def test_cohort_create_preserves_higher_refreshed_latest_version() -> None:
+    """A refresh observing a concurrent version preserves the higher server counter."""
+    client = StubCohortClient()
+    client.cohort.values["latest_version"] = 5
+
+    result = await cohorts.create_cohort(
+        client,
+        "nightly",
+        agent="assistant",
+        description="Nightly cases",
+        metadata=None,
+        tag="baseline",
+        display_version="discovery-v1",
+    )
+
+    assert result.exit_code == 0
+    assert result.item["cohort"]["latest_version"] == 5
+    assert result.item["cohort"]["updated"] == "after version creation"
+    assert result.item["version"]["version"] == 2
+    assert result.item["reference"] == "regression@2"
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("failure_mode", ["error", "timeout"])
+async def test_cohort_create_falls_back_when_refresh_fails_or_times_out(
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """A failed or stalled post-write refresh still succeeds with a warning."""
+    client = StubCohortClient()
+    if failure_mode == "error":
+        client.post_version_refresh_error = RuntimeError("read unavailable")
+    else:
+        monkeypatch.setattr(registration_receipts, "_REFRESH_TIMEOUT_SECONDS", 0.01)
+        client.post_version_refresh_delay = 1.0
+
+    result = await cohorts.create_cohort(
+        client,
+        "nightly",
+        agent="assistant",
+        description="Nightly cases",
+        metadata=None,
+        tag="baseline",
+        display_version="discovery-v1",
+    )
+
+    assert result.exit_code == 0
+    assert result.item["cohort"]["latest_version"] == 2
+    assert result.item["cohort"]["updated"] == "before version creation"
+    assert result.item["version"]["version"] == 2
+    assert len(client.created_cohorts) == 1
+    assert len(client.created_versions) == 1
+    assert len(result.warnings) == 1
+    assert "Cohort creation succeeded" in result.warnings[0]
+    assert "Do not retry cohort creation" in result.warnings[0]
 
 
 async def test_cohort_create_forwards_idempotency_key_to_parent_create_only() -> None:

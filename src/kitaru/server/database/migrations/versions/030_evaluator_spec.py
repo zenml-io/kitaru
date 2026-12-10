@@ -36,6 +36,7 @@ _SPEC_CHECK = "ck_plugin_version_spec_spec_origin"
 # Above this many distinct values a categorical result reads as free text,
 # so its inferred spec allows any label instead of listing them.
 _MAX_INFERRED_LABELS = 50
+_MAX_INFERRED_RESULTS = 500
 
 
 def _get_verdict(any_set: bool, any_unset: bool) -> str:
@@ -106,6 +107,10 @@ def _build_inferred_specs(connection: sa.Connection) -> dict[Any, dict[str, Any]
             )
     specs: dict[Any, dict[str, Any]] = {}
     for version_id, by_name in results.items():
+        # A spec holds at most this many results, so a version that returned
+        # more names keeps no spec rather than one that fails to load.
+        if len(by_name) > _MAX_INFERRED_RESULTS:
+            continue
         specs[version_id] = {
             "spec_version": 1,
             "params_schema": None,

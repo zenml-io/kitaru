@@ -37,6 +37,7 @@ from kitaru.cli.registration import (
     resolve_asset,
     version_list_params,
 )
+from kitaru.cli.registration_receipts import refresh_parent_after_version
 from kitaru.cli.session_selection import (
     get_cohort_version as resolve_cohort_version,
 )
@@ -47,6 +48,12 @@ from kitaru.cli.session_selection import (
 from kitaru.client.dashboard_urls import get_cohort_url
 
 _INLINE_RETRY_SESSION_LIMIT = 10
+_COHORT_REFRESH_WARNING = (
+    "Cohort creation succeeded, but the cohort could not be refreshed. "
+    "Cohort fields use the earlier snapshot with latest_version advanced "
+    "to at least the confirmed version. Do not retry cohort creation; "
+    "read the cohort to obtain its current state."
+)
 
 
 async def create_cohort(
@@ -156,7 +163,13 @@ async def create_cohort(
             },
             hint=hint,
         ) from error
-    links, warnings = await resolve_dashboard_links(
+    cohort_data, refresh_warnings = await refresh_parent_after_version(
+        client.cohorts,
+        created_cohort,
+        version,
+        warning=_COHORT_REFRESH_WARNING,
+    )
+    links, link_warnings = await resolve_dashboard_links(
         client,
         lambda base: {
             "dashboard": get_cohort_url(
@@ -170,13 +183,13 @@ async def create_cohort(
     )
     return CommandResult(
         item={
-            "cohort": created_cohort.model_dump(mode="json"),
+            "cohort": cohort_data,
             "version": version.model_dump(mode="json"),
-            "reference": f"{created_cohort.name}@{version.version}",
+            "reference": f"{cohort_data['name']}@{version.version}",
             "session_count": len(selected_session_ids),
         },
         links=links,
-        warnings=warnings,
+        warnings=[*refresh_warnings, *link_warnings],
     )
 
 

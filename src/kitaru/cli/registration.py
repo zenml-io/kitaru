@@ -715,7 +715,9 @@ def plugin_parent_request(
 ) -> ImporterCreateRequest | EvaluatorCreateRequest | AnalyzerCreateRequest:
     """Build one kind-specific plugin parent request."""
     if agent_id is not None and kind != "evaluator":
-        raise CLIError("invalid_arguments", "--agent-id is only valid for evaluators.")
+        raise CLIError(
+            "invalid_arguments", "--agent/--agent-id is only valid for evaluators."
+        )
     kwargs: dict[str, Any] = {
         "name": name,
         "description": description,

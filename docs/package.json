@@ -14,29 +14,29 @@
   },
   "dependencies": {
     "@takumi-rs/image-response": "^0.73.1",
-    "fumadocs-core": "16.19.7",
+    "fumadocs-core": "16.19.8",
     "fumadocs-mdx": "15.6.4",
     "fumadocs-python": "1.0.5",
-    "fumadocs-ui": "16.19.7",
-    "lucide-react": "^1.79.0",
+    "fumadocs-ui": "16.19.8",
+    "lucide-react": "^1.85.0",
     "next": "16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "shiki": "^4.6.0",
-    "tailwind-merge": "^3.7.1"
+    "tailwind-merge": "^3.7.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
+    "@biomejs/biome": "^2.6.9",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/mdx": "^2.0.14",
-    "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "serve": "^14.2.8",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "wrangler": "4.167.0"
+    "wrangler": "4.170.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

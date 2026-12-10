@@ -380,6 +380,16 @@ def _apply_connection_rules(defs: dict[str, Any]) -> None:
         update["required"] = sorted({*update["required"], "expected_updated"})
 
 
+def _apply_history_rules(defs: dict[str, Any]) -> None:
+    """Draw history configs that pass the rule their schema cannot express.
+
+    `ignore_args` is only valid with the baseline scope, which a JSON schema
+    drawn field by field would ignore, so the fuzzer leaves it out.
+    """
+    if history := defs.get("HistoryConfig"):
+        history["properties"].pop("ignore_args", None)
+
+
 # Other model-only constraints, such as unique memberships and pinned plugin
 # requirements, still use the validation filter. Keep the health check scoped.
 _SCHEMA_SETTINGS = settings(
@@ -405,6 +415,7 @@ def _schema_strategy(name: str) -> st.SearchStrategy[Any]:
                 r"^[^\x00-\x08\x0b\x0c\x0e-\x1f]*$"
             )
     _apply_connection_rules(defs)
+    _apply_history_rules(defs)
     if name == "kitaru_session_import":
         strategy = _session_import_strategy(schema, defs)
     else:

@@ -3,7 +3,13 @@
 import pytest
 from scripts.check_pr_description import check_pr
 
-BODY = "## What changed?\n\nThings.\n\n## Reviewer Notes\n\nWalkthrough.\n"
+NOTES = "## What changed?\n\nThings.\n\n## Reviewer Notes\n\nWalkthrough.\n"
+DISCLOSURES = (
+    "\n<details>\n<summary>Release context</summary>\n\n</details>\n"
+    "\n<details>\n<summary>Reproduction</summary>\n\nSteps.\n\n</details>\n"
+    "\n<details>\n<summary>Local checks run (all passed)</summary>\n\n</details>\n"
+)
+BODY = NOTES + DISCLOSURES
 
 
 @pytest.mark.parametrize(
@@ -56,7 +62,9 @@ def test_plain_titles_pass(title: str) -> None:
 )
 def test_body_needs_reviewer_notes_heading(body: str) -> None:
     """Require Reviewer Notes as an H2 or H3 heading."""
-    assert [problem.split(":")[0] for problem in check_pr("Add tags", body)] == ["Body"]
+    problems = check_pr("Add tags", body + DISCLOSURES)
+    assert len(problems) == 1
+    assert "Reviewer Notes" in problems[0]
 
 
 @pytest.mark.parametrize(
@@ -80,4 +88,32 @@ def test_body_needs_reviewer_notes_heading(body: str) -> None:
 )
 def test_filled_reviewer_notes_pass(body: str) -> None:
     """Accept Reviewer Notes with text in the section or its subsections."""
-    assert check_pr("Add tags", body) == []
+    assert check_pr("Add tags", body + DISCLOSURES) == []
+
+
+def test_unfolded_pr_sections_need_collapsed_blocks() -> None:
+    """Reject the former plain headings for the three secondary sections."""
+    body = NOTES + "\n## Release context\n\n## Reproduction\n\n## Local checks run\n"
+
+    assert check_pr("Add tags", body) == [
+        "Body: add the collapsed 'Release context' block from the PR template.",
+        "Body: add the collapsed 'Reproduction' block from the PR template.",
+        "Body: add the collapsed 'Local checks run' block from the PR template.",
+    ]
+
+
+def test_collapsed_summary_can_follow_details_on_the_same_line() -> None:
+    """Accept inline opening tags with the same rendered disclosure."""
+    assert check_pr("Add tags", BODY.replace("<details>\n", "<details>")) == []
+
+
+def test_commented_out_or_open_disclosures_do_not_count() -> None:
+    """Require visible summaries and collapsed details."""
+    body = BODY.replace("<details>", "<details open>", 1).replace(
+        "<summary>Reproduction</summary>", "<!-- <summary>Reproduction</summary> -->"
+    )
+
+    assert check_pr("Add tags", body) == [
+        "Body: add the collapsed 'Release context' block from the PR template.",
+        "Body: add the collapsed 'Reproduction' block from the PR template.",
+    ]

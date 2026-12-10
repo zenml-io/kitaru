@@ -143,11 +143,31 @@ export function assertInterceptableTool(
   }
 }
 
+// Enough to show which argument changed without flooding the error.
+const MISS_ARGS_PREVIEW_CHARS = 500;
+
+function missMessage(
+  entry: ToolLedgerEntry,
+  policy: "history" | "static",
+): string {
+  const message = `No ${policy} result for tool '${entry.toolName}'`;
+  if (policy !== "history") {
+    return message;
+  }
+  const called = JSON.stringify(entry.inputs);
+  const chars = Array.from(called);
+  const preview =
+    chars.length > MISS_ARGS_PREVIEW_CHARS
+      ? `${chars.slice(0, MISS_ARGS_PREVIEW_CHARS).join("")}...`
+      : called;
+  return `${message} called with ${preview}`;
+}
+
 function policyMiss(
   entry: ToolLedgerEntry,
   policy: "history" | "static",
   onMiss: "error_result" | "fail" | "passthrough",
-  message = `No ${policy} result for tool '${entry.toolName}'`,
+  reason?: string,
 ): ToolPolicyDecision {
   if (onMiss === "passthrough") {
     entry.policy = undefined;
@@ -155,6 +175,8 @@ function policyMiss(
   }
   entry.policy = policy;
   if (onMiss === "error_result") {
+    const message =
+      reason ?? `No ${policy} result for tool '${entry.toolName}'`;
     const output = { error: message };
     entry.mocked = true;
     entry.output = output;
@@ -162,6 +184,7 @@ function policyMiss(
     entry.outcome = "failed";
     return { output, type: "mocked_error" };
   }
+  const message = reason ?? missMessage(entry, policy);
   const error = new ToolPolicyMissError(message);
   entry.error = { message, name: error.name };
   entry.outcome = "failed";
@@ -226,6 +249,7 @@ export async function decideToolCall(
       input.toolName,
       input.inputs,
       input.inputsLossy === true,
+      policy.ignore_args ?? [],
     );
     if (cacheKey === undefined) {
       // A call with no key of its own never gets to look: the lookup would
@@ -247,6 +271,9 @@ export async function decideToolCall(
       cache_key: cacheKey,
       tool_name: input.toolName,
     };
+    if (policy.ignore_args && policy.ignore_args.length > 0) {
+      request.ignored_args = policy.ignore_args;
+    }
     // Baseline lookups walk repeated identical calls through the recorded
     // occurrences in order; other scopes have no stable per-run ordering, so
     // they take the server's default (newest match) instead.

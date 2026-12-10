@@ -1,5 +1,8 @@
 [tool.uv]
 exclude-newer = "3 days"
+# Exempt ty from the cooldown so ty 1.0.0 (2026-12-01) can land immediately.
+# Remove this entry once ty 1.0.0 is older than the 3-day cooldown window.
+exclude-newer-package = { ty = false }
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -41,7 +44,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.11",
-    "ty>=0.0.1a7",
+    "ty>=1.0.0",
     "hypothesis>=6.165",
     "coverage>=7.10",
     "pytest-xdist>=3.8",
@@ -123,11 +126,12 @@ missing-type-argument = "error"
 blanket-ignore-comment = "error"
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
-ignore-comment-unknown-rule = "error"
+unknown-rule-in-ignore-comment = "error"
 invalid-ignore-comment = "error"
 redundant-cast = "error"
 
 [tool.pytest.ini_options]
+addopts = "--maxprocesses=4"
 testpaths = ["tests"]
 pythonpath = [".", ".."]
 asyncio_mode = "auto"

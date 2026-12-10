@@ -411,6 +411,7 @@ updates:
           - openapi-typescript
           - typescript
           - vitest
+          - "@vitest/*"
         update-types:
           - minor
           - patch
@@ -461,6 +462,7 @@ updates:
           - openapi-typescript
           - typescript
           - vitest
+          - "@vitest/*"
           # mirrors vercel-ai
           - ai
           - "@ai-sdk/*"

@@ -19,6 +19,7 @@ async def handle_feedback_draft(
         expected=request.expected,
         proposed_fix=request.proposed_fix,
         context=f"mode `{state.settings.mode.value}`",
+        target=request.target,
     )
     return FeedbackDraftData(
         issue_url=draft.url, body=draft.body, truncated=draft.truncated
