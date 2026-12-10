@@ -227,6 +227,20 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: printf 'KITARU_VERSION=%s\n' "$REQUESTED_VERSION" >> "$GITHUB_ENV"
+      - name: Remove preinstalled uv before fresh installer run
+        if: github.event_name == 'pull_request' && runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$HOME/.local/bin/uv" "$HOME/.local/bin/uv.exe"
+          while uv_bin="$(command -v uv 2>/dev/null || true)" && [ -n "$uv_bin" ]; do
+            rm -f "$uv_bin" "${uv_bin}.exe"
+            hash -r
+          done
+          if command -v uv >/dev/null 2>&1; then
+            echo "uv is still on PATH: $(command -v uv)" >&2
+            exit 1
+          fi
       - name: Run the installer as a user would
         shell: bash
         env:
