@@ -1,1 +1,0 @@
-- Added optional `experiment_run_id` linking on structured insight reports across the REST API, Python SDK, CLI (`kitaru insight create --experiment-run`, `kitaru insight list --experiment` / `--experiment-run`), and MCP (`kitaru_review_manage`), allowing insights to be tied to and filtered by experiment runs and experiments.

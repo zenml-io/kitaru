@@ -150,7 +150,7 @@ def test_default_requirements_are_derived_from_release_units() -> None:
         "kitaru-evaluator==0.3.1",
         "kitaru-jsonl-importer==0.2.0",
         "kitaru-langfuse-importer==0.6.0",
-        "kitaru-langsmith-importer==0.5.0",
+        "kitaru-langsmith-importer==0.6.0",
         "kitaru-mlflow-importer==0.2.0",
         "kitaru-logfire-importer==0.5.1",
         "kitaru-phoenix-importer==0.5.0",

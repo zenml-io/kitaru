@@ -2,6 +2,7 @@
 
 - One resource class per API resource under `resources/`, named `<X>sResource`, registered as an attribute in `KitaruAPIClient.__init__`.
 - Methods mirror endpoints one to one. When a request DTO exists for the endpoint, the method takes it as a parameter instead of unpacked field arguments and sends `model_dump(mode="json", exclude_unset=True)`, so only fields the caller set reach the wire and partial updates stay partial. Endpoints without a request DTO, such as the form-encoded login, take plain parameters. Validate the response with `<X>Response.model_validate` (or `Page[<X>Response]` for lists).
+- Named resources keep `get(uuid.UUID)` 1:1 with the endpoint and expose `resolve()` (and `resolve_version()` on versioned resources) for bounded UUID, exact-name, `PARENT@N`, and `PARENT@latest` lookup through `client/references.py`.
 - List methods take the `XListParams` model, defaulting to a fresh instance, and send `model_dump(mode="json", exclude_unset=True)` as query params.
 - Each resource also exposes `iter()` alongside `list()`, following `next_cursor` across pages until it is exhausted.
 - The SDK reuses `api_models` DTOs and carries no business rules. The server re-validates everything.
