@@ -113,6 +113,7 @@ class PluginRepository(Protocol):
         source: PluginSource,
         display_version: str | None,
         spec: EvaluatorSpec | None = None,
+        description: str | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -121,6 +122,7 @@ class PluginRepository(Protocol):
             source: Plugin code source.
             display_version: Human-readable designator.
             spec: Declared evaluator spec, None for other plugin kinds.
+            description: What changed in this version.
 
         Raises:
             PluginNotFound: No plugin has this id.
