@@ -25,6 +25,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.evaluator_expectation import (
@@ -49,6 +50,7 @@ from kitaru.server.domain.plugin import (
     Plugin,
     PluginKind,
     PluginNotFound,
+    PluginVersion,
     PluginVersionNotFound,
 )
 from kitaru.server.domain.session import SessionNotEvaluatable
@@ -527,3 +529,76 @@ async def test_get_calibration_summarizes_every_set(harness: Harness) -> None:
     assert [item.summary.labeled for item in filtered.splits] == [0, 0, 1]
     assert [item.summary.labeled for item in filtered.versions[0].splits] == [0, 0, 1]
     assert len(filtered.rows) == 1
+
+
+async def _create_declared_version(
+    harness: Harness, evaluator: Plugin
+) -> PluginVersion:
+    """Store a version declaring an exact result and a result name pattern."""
+    spec = EvaluatorSpec.model_validate(
+        {
+            "results": [
+                {
+                    "name": "accuracy",
+                    "types": ["bool"],
+                    "verdict": "always",
+                    "method": "code",
+                    "description": "Whether the answer is right.",
+                },
+                {
+                    "name_pattern": "{question}_correct",
+                    "types": ["bool"],
+                    "verdict": "always",
+                    "method": "model",
+                    "description": "Whether each question is answered.",
+                },
+            ]
+        }
+    )
+    return await harness.plugins.create_version(evaluator.id, SOURCE, None, spec=spec)
+
+
+async def test_create_rejects_a_name_the_declared_spec_does_not_cover(
+    harness: Harness,
+) -> None:
+    """Catch a mistyped result name before it becomes a label nothing scores."""
+    evaluator = await harness.create_evaluator()
+    await _create_declared_version(harness, evaluator)
+    session_id = await harness.create_session()
+
+    await harness.service.create_expectation(evaluator.id, _create(session_id), ACTOR)
+    await harness.service.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(
+            session_id=session_id, name="refund_correct", passed=True
+        ),
+        ACTOR,
+    )
+    with pytest.raises(
+        InvalidEvaluatorExpectation, match=r"accuracy, \{question\}_correct"
+    ):
+        await harness.service.create_expectation(
+            evaluator.id,
+            EvaluatorExpectationCreate(
+                session_id=session_id, name="acuracy", passed=True
+            ),
+            ACTOR,
+        )
+
+
+async def test_create_accepts_any_name_under_an_inferred_spec(harness: Harness) -> None:
+    """Leave names alone when the spec only reflects results seen so far."""
+    evaluator = await harness.create_evaluator()
+    version = await _create_declared_version(harness, evaluator)
+    harness.plugins._versions[version.id] = version.model_copy(
+        update={"spec_origin": EvaluatorSpecOrigin.INFERRED}
+    )
+    session_id = await harness.create_session()
+
+    created = await harness.service.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(session_id=session_id, name="latency", passed=True),
+        ACTOR,
+    )
+
+    assert created.name == "latency"
