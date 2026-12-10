@@ -15,7 +15,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
@@ -75,6 +75,20 @@ from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
 from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
+from kitaru.client.exceptions import (
+    AmbiguousReferenceError,
+    InvalidReferenceError,
+    ReferenceNotFoundError,
+)
+from kitaru.client.references import (
+    parse_version_reference as parse_sdk_version_reference,
+)
+from kitaru.client.references import (
+    resolve_plugin_version as resolve_sdk_plugin_version,
+)
+from kitaru.client.references import (
+    resolve_version_by_number,
+)
 
 _MAX_REQUIREMENT_LENGTH = 255
 _RESERVED_PLUGIN_NAMESPACE_PREFIX = "kitaru/"
@@ -157,50 +171,37 @@ async def resolve_asset(
         ) from error
 
 
-def parse_version_reference(reference: str, label: str) -> tuple[str, int | str]:
+def parse_version_reference(
+    reference: str, label: str
+) -> tuple[str, int | Literal["latest"]]:
     """Parse ``PARENT@VERSION`` with optional ``latest`` reads."""
-    parent, separator, version = reference.rpartition("@")
-    if not separator or not parent or not version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version reference must be PARENT@VERSION.",
-        )
-    if version == "latest":
-        return parent, version
     try:
-        number = int(version)
-    except ValueError as error:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a positive integer or 'latest'.",
-        ) from error
-    if number < 1 or str(number) != version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a canonical positive integer or 'latest'.",
-        )
-    return parent, number
+        return parse_sdk_version_reference(reference, label)
+    except InvalidReferenceError as error:
+        raise CLIError("invalid_arguments", str(error)) from error
 
 
 async def get_agent_version(client: Any, reference: str) -> tuple[Any, Any]:
     """Resolve an agent and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, "Agent")
     agent = await resolve_asset(client.agents, parent_reference, "Agent")
-    version = agent.latest_version if requested == "latest" else requested
-    matches = [
-        item
-        async for item in client.agents.iter_versions(agent.id)
-        if item.version == version
-    ]
-    if not matches:
-        raise CLIError("not_found", f"Agent {agent.name!r} has no version {version}.")
-    if len(matches) > 1:
+    target = agent.latest_version if requested == "latest" else requested
+    try:
+        version = await resolve_version_by_number(
+            agent,
+            target,
+            client.agents.iter_versions,
+            label="Agent",
+        )
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
+    except AmbiguousReferenceError as error:
         raise CLIError(
             "conflict",
-            f"Agent {agent.name!r} has multiple records for version {version}.",
-            details={"ids": [str(item.id) for item in matches]},
-        )
-    return agent, matches[0]
+            str(error),
+            details={"ids": [str(item_id) for item_id in error.ids]},
+        ) from error
+    return agent, version
 
 
 async def get_plugin_version(
@@ -209,8 +210,15 @@ async def get_plugin_version(
     """Resolve an importer/evaluator and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, label)
     parent = await resolve_asset(resource, parent_reference, label)
-    version = parent.latest_version if requested == "latest" else requested
-    item = await resource.get_version(parent.id, version)
+    try:
+        item = await resolve_sdk_plugin_version(
+            parent,
+            requested,
+            resource.get_version,
+            label=label,
+        )
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
     return parent, item
 
 

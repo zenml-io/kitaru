@@ -24,7 +24,6 @@ from pydantic import BaseModel
 
 from kitaru.api_models.v1.agent import (
     AgentCreateRequest,
-    AgentListParams,
     AgentResponse,
 )
 from kitaru.api_models.v1.agent_version import (
@@ -33,8 +32,9 @@ from kitaru.api_models.v1.agent_version import (
     AgentVersionResponse,
     RunSpec,
 )
-from kitaru.api_models.v1.base import Page
-from kitaru.api_models.v1.experiment import ExperimentListParams, ExperimentResponse
+from kitaru.api_models.v1.cohort import CohortResponse
+from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunResponse,
@@ -59,11 +59,8 @@ from kitaru.api_models.v1.session import (
 )
 from kitaru.api_models.v1.session_node import SessionNodeResponse
 from kitaru.client.api_client import KitaruAPIClient, validate_idempotency_key
-from kitaru.client.exceptions import (
-    AgentRegistrationError,
-    KitaruClientError,
-    NotFoundError,
-)
+from kitaru.client.exceptions import AgentRegistrationError
+from kitaru.client.references import parse_uuid
 
 TERMINAL_REPLAY_STATUSES = frozenset(
     {ReplayStatus.COMPLETED, ReplayStatus.FAILED, ReplayStatus.CANCELED}
@@ -77,8 +74,6 @@ TERMINAL_EXPERIMENT_RUN_STATUSES = frozenset(
 )
 
 
-NamedT = TypeVar("NamedT", AgentResponse, ExperimentResponse)
-ListParamsT = TypeVar("ListParamsT", AgentListParams, ExperimentListParams)
 StatusT = TypeVar("StatusT", ReplayResponse, ExperimentRunResponse)
 
 
@@ -137,22 +132,80 @@ class KitaruClient:
         await self.close()
 
     async def get_agent(self, agent: uuid.UUID | str) -> AgentResponse:
-        """Get an agent by id or name.
+        """Get an agent by id or exact name.
 
         Args:
-            agent: Id or name of the agent.
+            agent: Id (UUID or UUID string) or exact name of the agent.
 
         Raises:
-            APIError: The request failed, including 404 for a missing agent.
+            ValueError: The string reference is blank.
+            NotFoundError: No agent matches the id or name.
+            AmbiguousReferenceError: More than one agent has the exact name.
+            APIError: The request failed.
 
         Returns:
             Stored agent.
         """
-        if isinstance(agent, uuid.UUID):
-            return await self._api_client.agents.get(agent)
-        return await self._get_by_name(
-            "agent", agent, AgentListParams, self._api_client.agents.list
-        )
+        return await self._api_client.agents.resolve(agent)
+
+    async def get_agent_version(
+        self, agent_version: uuid.UUID | str
+    ) -> AgentVersionResponse:
+        """Get an agent version by id or ``PARENT@VERSION`` reference.
+
+        Args:
+            agent_version: Agent version UUID, ``PARENT@N``, or
+                ``PARENT@latest``, where ``PARENT`` is an agent id or exact
+                name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The agent or version was not found.
+            AmbiguousReferenceError: Multiple agents or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored agent version.
+        """
+        return await self._api_client.agents.resolve_version(agent_version)
+
+    async def get_cohort(self, cohort: uuid.UUID | str) -> CohortResponse:
+        """Get a cohort by id or exact name.
+
+        Args:
+            cohort: Id (UUID or UUID string) or exact name of the cohort.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No cohort matches the id or name.
+            AmbiguousReferenceError: More than one cohort has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort.
+        """
+        return await self._api_client.cohorts.resolve(cohort)
+
+    async def get_cohort_version(
+        self, cohort_version: uuid.UUID | str
+    ) -> CohortVersionResponse:
+        """Get a cohort version by id or ``PARENT@VERSION`` reference.
+
+        Args:
+            cohort_version: Cohort version UUID, ``PARENT@N``, or
+                ``PARENT@latest``, where ``PARENT`` is a cohort id or exact
+                name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The cohort or version was not found.
+            AmbiguousReferenceError: Multiple cohorts or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort version.
+        """
+        return await self._api_client.cohorts.resolve_version(cohort_version)
 
     async def register_agent(
         self,
@@ -276,9 +329,7 @@ class KitaruClient:
             run_spec=run_spec,
             capabilities=capabilities,
         )
-        agent_id = (
-            agent if isinstance(agent, uuid.UUID) else (await self.get_agent(agent)).id
-        )
+        agent_id = parse_uuid(agent) or (await self.get_agent(agent)).id
         return await self._api_client.agents.create_version(
             agent_id, version_request, idempotency_key=idempotency_key
         )
@@ -347,7 +398,7 @@ class KitaruClient:
         self,
         session_id: uuid.UUID,
         evaluators: list[EvaluatorConfig],
-        agent_version_id: uuid.UUID | None = None,
+        agent_version_id: uuid.UUID | str | None = None,
         override: ReplayOverride | None = None,
         tool_policy: ToolPolicy | None = None,
         baseline_evaluation_mode: BaselineEvaluationMode = (
@@ -361,7 +412,8 @@ class KitaruClient:
         Args:
             session_id: Id of the session to replay.
             evaluators: Evaluators run against the result session.
-            agent_version_id: Agent version to replay with, the session's
+            agent_version_id: Agent version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference to replay with, or the session's
                 recorded version when unset.
             override: Override to apply.
             tool_policy: Tool policy to apply.
@@ -370,6 +422,7 @@ class KitaruClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
+            ValueError: An agent version reference is blank or malformed.
             APIError: The request failed, including 404 for a missing session
                 or agent version.
             TimeoutError: The replay did not finish within the timeout.
@@ -377,9 +430,15 @@ class KitaruClient:
         Returns:
             Replay, in a terminal status when waited for.
         """
+        resolved_agent_version_id: uuid.UUID | None = None
+        if agent_version_id is not None:
+            resolved_agent_version_id = (
+                parse_uuid(agent_version_id)
+                or (await self.get_agent_version(agent_version_id)).id
+            )
         request = ReplayCreateRequest(
             baseline_session_id=session_id,
-            agent_version_id=agent_version_id,
+            agent_version_id=resolved_agent_version_id,
             override=override,
             tool_policy=tool_policy,
             evaluators=evaluators,
@@ -432,26 +491,23 @@ class KitaruClient:
         )
 
     async def get_experiment(self, experiment: uuid.UUID | str) -> ExperimentResponse:
-        """Get an experiment by id or name.
+        """Get an experiment by id or exact name.
 
         Args:
-            experiment: Id or name of the experiment.
+            experiment: Id (UUID or UUID string) or exact name of the
+                experiment.
 
         Raises:
-            APIError: The request failed, including 404 for a missing
-                experiment.
+            ValueError: The string reference is blank.
+            NotFoundError: No experiment matches the id or name.
+            AmbiguousReferenceError: More than one experiment has the exact
+                name.
+            APIError: The request failed.
 
         Returns:
             Stored experiment.
         """
-        if isinstance(experiment, uuid.UUID):
-            return await self._api_client.experiments.get(experiment)
-        return await self._get_by_name(
-            "experiment",
-            experiment,
-            ExperimentListParams,
-            self._api_client.experiments.list,
-        )
+        return await self._api_client.experiments.resolve(experiment)
 
     def list_experiments(self) -> AsyncIterator[ExperimentResponse]:
         """Iterate over all experiments.
@@ -464,8 +520,8 @@ class KitaruClient:
     async def run_experiment(
         self,
         experiment: uuid.UUID | str,
-        cohort_version_id: uuid.UUID,
-        agent_version_id: uuid.UUID,
+        cohort_version_id: uuid.UUID | str,
+        agent_version_id: uuid.UUID | str,
         baseline_evaluation_mode: BaselineEvaluationMode = (
             BaselineEvaluationMode.IF_MISSING
         ),
@@ -475,14 +531,17 @@ class KitaruClient:
         """Start an experiment run and optionally wait for it to finish.
 
         Args:
-            experiment: Id or name of the experiment.
-            cohort_version_id: Cohort version whose sessions are replayed.
-            agent_version_id: Agent version to replay with.
+            experiment: Id or exact name of the experiment.
+            cohort_version_id: Cohort version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference whose sessions are replayed.
+            agent_version_id: Agent version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference to replay with.
             baseline_evaluation_mode: How to score each baseline session.
             wait: Whether to wait for the run to reach a terminal status.
             timeout: Seconds to wait before giving up.
 
         Raises:
+            ValueError: A reference is blank or malformed.
             APIError: The request failed, including 404 for a missing
                 experiment, cohort version, or agent version.
             TimeoutError: The run did not finish within the timeout.
@@ -491,9 +550,17 @@ class KitaruClient:
             Experiment run, in a terminal status when waited for.
         """
         experiment_id = (await self.get_experiment(experiment)).id
+        resolved_cohort_version_id = (
+            parse_uuid(cohort_version_id)
+            or (await self.get_cohort_version(cohort_version_id)).id
+        )
+        resolved_agent_version_id = (
+            parse_uuid(agent_version_id)
+            or (await self.get_agent_version(agent_version_id)).id
+        )
         request = ExperimentRunCreateRequest(
-            cohort_version_id=cohort_version_id,
-            agent_version_id=agent_version_id,
+            cohort_version_id=resolved_cohort_version_id,
+            agent_version_id=resolved_agent_version_id,
             baseline_evaluation_mode=baseline_evaluation_mode,
         )
         run = await self._api_client.experiments.start_run(experiment_id, request)
@@ -541,39 +608,6 @@ class KitaruClient:
             timeout=timeout,
             poll_interval=poll_interval,
         )
-
-    async def _get_by_name(
-        self,
-        kind: str,
-        name: str,
-        params_type: type[ListParamsT],
-        load_page: Callable[[ListParamsT], Awaitable[Page[NamedT]]],
-    ) -> NamedT:
-        """Get one resource by its exact name.
-
-        Args:
-            kind: Resource kind used in error messages.
-            name: Name of the resource.
-            params_type: List params type of the resource.
-            load_page: List method of the resource.
-
-        Raises:
-            NotFoundError: No resource has the name.
-            KitaruClientError: More than one resource has the name.
-
-        Returns:
-            Matching resource.
-        """
-        params = params_type(
-            size=2, filter=FilterCondition(field="name", op=FilterOp.EQ, value=name)
-        )
-        page = await load_page(params)
-        matches = [item for item in page.items if item.name == name]
-        if not matches:
-            raise NotFoundError(404, f"{kind.title()} {name!r} was not found")
-        if len(matches) > 1:
-            raise KitaruClientError(f"More than one {kind} has the exact name {name!r}")
-        return matches[0]
 
     async def _wait_for_status(
         self,

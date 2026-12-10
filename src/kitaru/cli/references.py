@@ -24,8 +24,14 @@ from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.connection import ConnectionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.experiment import ExperimentListParams
-from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
+from kitaru.client.exceptions import (
+    AmbiguousReferenceError,
+    InvalidReferenceError,
+    ReferenceNotFoundError,
+)
+from kitaru.client.references import resolve_named_resource
 
 
 class ParentKind(StrEnum):
@@ -67,18 +73,6 @@ async def resolve_parent_resource(
     agent_id: uuid.UUID | None = None,
 ) -> Any:
     """Resolve one parent with one direct get or one size-two list request."""
-    normalized = reference.strip()
-    if not normalized:
-        raise ReferenceResolutionError(
-            "invalid_arguments", f"{kind.value.title()} reference cannot be blank."
-        )
-    try:
-        item_id = uuid.UUID(normalized)
-    except ValueError:
-        item_id = None
-    if item_id is not None:
-        return await resource.get(item_id)
-
     params_type = {
         ParentKind.AGENT: AgentListParams,
         ParentKind.ANALYZER: AnalyzerListParams,
@@ -88,33 +82,26 @@ async def resolve_parent_resource(
         ParentKind.IMPORTER: ImporterListParams,
         ParentKind.EVALUATOR: EvaluatorListParams,
     }[kind]
-    name_filter = FilterCondition(field="name", op=FilterOp.EQ, value=normalized)
-    query_filter = (
-        AndFilter.model_validate(
-            {
-                "and": [
-                    name_filter,
-                    FilterCondition(
-                        field="agent_id", op=FilterOp.EQ, value=str(agent_id)
-                    ),
-                ]
-            }
-        )
+    extra_filter = (
+        FilterCondition(field="agent_id", op=FilterOp.EQ, value=str(agent_id))
         if agent_id is not None
-        else name_filter
+        else None
     )
-    params = params_type(size=2, filter=query_filter)
-    page = await resource.list(params)
-    matches = [item for item in page.items if item.name == normalized]
-    label = kind.value.title()
-    if not matches:
-        raise ReferenceResolutionError(
-            "not_found", f"{label} {normalized!r} was not found."
+    try:
+        return await resolve_named_resource(
+            resource,
+            reference,
+            label=kind.value.title(),
+            params_type=params_type,
+            extra_filter=extra_filter,
         )
-    if len(matches) > 1:
+    except InvalidReferenceError as error:
+        raise ReferenceResolutionError("invalid_arguments", str(error)) from error
+    except ReferenceNotFoundError as error:
+        raise ReferenceResolutionError("not_found", error.detail) from error
+    except AmbiguousReferenceError as error:
         raise ReferenceResolutionError(
             "conflict",
-            f"More than one {kind.value} has the exact name {normalized!r}.",
-            details={"ids": [str(item.id) for item in matches[:2]]},
-        )
-    return matches[0]
+            str(error),
+            details={"ids": [str(conflict_id) for conflict_id in error.ids]},
+        ) from error
