@@ -28,11 +28,11 @@ jobs:
           - name: mcp-boundary
             sync-command: uv sync --frozen --extra server --extra cli --extra mcp
             recipe: fuzz-mcp-boundary
-            pytest-addopts: -n 4
+            pytest-addopts: -n 4 --maxschedchunk=1
           - name: mcp-redaction
             sync-command: uv sync --frozen --extra server --extra cli --extra mcp
             recipe: fuzz-mcp-redaction
-            pytest-addopts: -n 4
+            pytest-addopts: -n 4 --maxschedchunk=1
           - name: adapters
             sync-command: uv sync --project plugins --frozen --all-packages
             recipe: fuzz-adapters
