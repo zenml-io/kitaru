@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Evaluator spec models, declared spec rules, and result fit."""
 
+import time
 import uuid
 from typing import Any
 
@@ -24,6 +25,8 @@ from kitaru.api_models.v1.evaluator_spec import (
     EvaluatorMethod,
     EvaluatorSpec,
     EvaluatorSpecOrigin,
+    compile_name_pattern,
+    match_name_pattern,
 )
 from kitaru.server.domain.evaluator_spec import (
     InvalidEvaluatorSpec,
@@ -171,6 +174,38 @@ def test_exact_name_wins_over_a_matching_pattern() -> None:
     [pattern] = spec.find_result_specs("numeric_rule.max_amount")
     assert pattern.name_pattern == "numeric_rule.{rule}"
     assert spec.find_result_specs("other") == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "name", "matches"),
+    [
+        ("numeric_rule.{rule}", "numeric_rule.total", True),
+        ("numeric_rule.{rule}", "numeric_rule.", False),
+        ("{a}.{b}", "x.y.z", True),
+        ("{a}.{b}", "x.", False),
+        ("{a}{b}", "xy", True),
+        ("{a}{b}", "x", False),
+        ("a_{x}_b", "a__b", False),
+        ("a_{x}_b", "a___b", True),
+        ("{x}_rate", "rate", False),
+        ("{x}", "has space", False),
+    ],
+)
+def test_match_name_pattern_agrees_with_the_pattern_regex(
+    pattern: str, name: str, matches: bool
+) -> None:
+    assert match_name_pattern(pattern, name) is matches
+    assert (compile_name_pattern(pattern).fullmatch(name) is not None) is matches
+
+
+def test_match_name_pattern_does_not_backtrack() -> None:
+    """Return at once where a regex of greedy placeholders backtracks for ages."""
+    pattern = "{p}" * 12 + "z"
+    started = time.perf_counter()
+
+    assert not match_name_pattern(pattern, "a" * 200)
+    assert match_name_pattern(pattern, "a" * 200 + "z")
+    assert time.perf_counter() - started < 0.1
 
 
 def _violations(spec: EvaluatorSpec, *results: dict[str, Any]) -> list[str]:

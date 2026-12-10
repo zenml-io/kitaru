@@ -13,7 +13,6 @@
 #  permissions and limitations under the License.
 """Shared importer, evaluator, and analyzer CLI operations."""
 
-import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -83,7 +82,14 @@ def build_plugin_register_parameters(kind: str) -> tuple[ParameterSpec, ...]:
         )
     if kind == "evaluator":
         parent.append(
-            ParameterSpec("--agent-id", "UUID", "option", False, "Scoping agent.")
+            ParameterSpec(
+                "--agent/--agent-id",
+                "reference",
+                "option",
+                False,
+                "Scoping agent UUID or case-sensitive name. --agent-id aliases "
+                "--agent; supply only one.",
+            )
         )
         parent.append(EVALUATOR_SPEC_PARAMETER)
     return (*parent, *PLUGIN_SOURCE_PARAMETERS)
@@ -239,12 +245,14 @@ async def register_plugin_command(
     description: str | None,
     provider: str | None,
     metadata: str | None,
-    agent_id: uuid.UUID | None,
+    agent: str | None,
     display_version: str | None,
     connection_schema: Path | None = None,
     spec_file: Path | None = None,
 ) -> CommandResult:
     """Run one kind-specific parent-plus-version registration."""
+    if agent is not None and not agent.strip():
+        raise CLIError("invalid_arguments", "Agent reference cannot be blank.")
     source = registration.prepare_plugin_source(
         script=script, package=package, entrypoint=entrypoint
     )
@@ -260,16 +268,36 @@ async def register_plugin_command(
         if isinstance(source, registration.ScriptSource)
         else None
     )
-    parent = registration.plugin_parent_request(
-        kind,
-        name,
-        description=resolved_description,
-        provider=provider,
-        metadata=metadata,
-        agent_id=agent_id,
-        connection_schema=connection_schema,
-    )
+    parent = None
+    if agent is None:
+        parent = registration.plugin_parent_request(
+            kind,
+            name,
+            description=resolved_description,
+            provider=provider,
+            metadata=metadata,
+            agent_id=None,
+            connection_schema=connection_schema,
+        )
+    else:
+        # Validate local JSON and file options before opening a remote client.
+        registration.parse_json_object(metadata, option="--metadata")
+        registration.read_json_object(connection_schema, option="--connection-schema")
     async with invocation_context.open_asset_client() as client:
+        if agent is not None:
+            resolved_agent = await registration.resolve_asset(
+                client.agents, agent, "Agent"
+            )
+            parent = registration.plugin_parent_request(
+                kind,
+                name,
+                description=resolved_description,
+                provider=provider,
+                metadata=metadata,
+                agent_id=resolved_agent.id,
+                connection_schema=connection_schema,
+            )
+        assert parent is not None
         return await registration.register_plugin(
             client,
             kind=kind,

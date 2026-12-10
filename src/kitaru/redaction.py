@@ -232,6 +232,10 @@ def _redact_data(
         active_ids.add(identity)
         try:
             if isinstance(value, dict):
+                if mask and key == "value_counts":
+                    return _redact_value_counts(
+                        value, depth=depth, active_ids=active_ids
+                    )
                 reserved = {item_key for item_key in value if isinstance(item_key, str)}
                 result: dict[str, Any] = {}
                 for item_key, item in value.items():
@@ -273,6 +277,39 @@ def _redact_data(
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return "[unavailable]"
+
+
+def _redact_value_counts(
+    value: dict[Any, Any], *, depth: int, active_ids: set[int]
+) -> dict[str, Any]:
+    """Mask credential text in value-count labels while keeping integer counts."""
+    result: dict[str, Any] = {}
+    for item_key, item in value.items():
+        redacted_key = redact(str(item_key))
+        is_count = isinstance(item, int) and not isinstance(item, bool)
+        if is_count:
+            existing = result.get(redacted_key)
+            if isinstance(existing, int) and not isinstance(existing, bool):
+                result[redacted_key] = existing + item
+                continue
+        output_key = redacted_key
+        if output_key in result:
+            suffix = 2
+            while f"{redacted_key} [{suffix}]" in result:
+                suffix += 1
+            output_key = f"{redacted_key} [{suffix}]"
+        result[output_key] = (
+            item
+            if is_count
+            else _redact_data(
+                item,
+                key=str(item_key),
+                depth=depth + 1,
+                active_ids=active_ids,
+                mask=True,
+            )
+        )
+    return result
 
 
 def _should_mask_key(key: str, value: Any) -> bool:

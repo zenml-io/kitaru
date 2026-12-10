@@ -58,12 +58,12 @@ A suite of evaluators comes **built in**, registered at server startup under the
 
 One evaluation is one named result for one session. The data type is derived from what you set, never declared:
 
-| You set                     | Stored type   | How to read a batch of them    |
-| --------------------------- | ------------- | ------------------------------ |
-| `score=0.87`                | `float`       | numbers average                |
-| `score=True`                | `bool`        | pass rates count               |
-| `value="escalated"`         | `str`         | free text gets read            |
-| `score=0.9, value="polite"` | `categorical` | labels count, transitions diff |
+| You set                     | Stored type   | How to read a batch of them                      |
+| --------------------------- | ------------- | ------------------------------------------------ |
+| `score=0.87`                | `float`       | numbers average                                  |
+| `score=True`                | `bool`        | pass rates count                                 |
+| `value="escalated"`         | `str`         | short discrete labels count; free text gets read |
+| `score=0.9, value="polite"` | `categorical` | labels count, transitions diff                   |
 
 `passed` is an independent optional verdict, based on a threshold you decided in the evaluator rather than something derived from `score`. `explanation` says why, which is the part you read when a regression gate goes red.
 

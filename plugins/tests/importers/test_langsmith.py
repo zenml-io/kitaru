@@ -699,3 +699,52 @@ def test_project_id_on_one_run_takes_priority_over_child_project_name() -> None:
         )
     )
     assert session.external_id == "project-1:thread-1"
+
+
+def test_v2_parent_run_ids_and_top_level_thread_id_parse_cleanly() -> None:
+    """Parse v2 runs using parent_run_ids ancestor chains and top-level thread_id."""
+    root = {
+        "id": "root-1",
+        "trace_id": "root-1",
+        "project_id": "project-1",
+        "is_root": True,
+        "parent_run_ids": [],
+        "name": "agent",
+        "run_type": "CHAIN",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:00Z",
+        "end_time": "2026-07-24T10:00:05Z",
+        "thread_id": "thread-v2",
+        "inputs": {"input": "hi"},
+        "outputs": {"output": "hello"},
+    }
+    mid = {
+        "id": "mid-1",
+        "trace_id": "root-1",
+        "project_id": "project-1",
+        "is_root": False,
+        "parent_run_ids": ["root-1"],
+        "name": "step",
+        "run_type": "CHAIN",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:01Z",
+        "end_time": "2026-07-24T10:00:04Z",
+    }
+    leaf = {
+        "id": "leaf-1",
+        "trace_id": "root-1",
+        "project_id": "project-1",
+        "is_root": False,
+        "parent_run_ids": ["root-1", "mid-1"],
+        "name": "lookup",
+        "run_type": "TOOL",
+        "status": "SUCCESS",
+        "start_time": "2026-07-24T10:00:02Z",
+        "end_time": "2026-07-24T10:00:03Z",
+    }
+    [session] = sessions(jsonl(root, mid, leaf))
+    assert session.external_id == "project-1:thread-v2"
+    assert session.metadata["langsmith.join_paths"] == ["thread_id"]
+    assert [n.name for n in session.nodes] == ["agent"]
+    assert [n.name for n in session.nodes[0].children] == ["step"]
+    assert [n.name for n in session.nodes[0].children[0].children] == ["lookup"]

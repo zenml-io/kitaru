@@ -130,6 +130,11 @@ class ExperimentRunEvaluationService:
             evaluator_name, evaluator_version = evaluator_info.get(
                 evaluator_version_id, (None, None)
             )
+            baseline_stats, result_stats = EvaluationStats.aggregate_pair(
+                data_type,
+                baseline_groups.get(key, []),
+                result_groups.get(key, []),
+            )
             aggregates.append(
                 EvaluationAggregate(
                     name=name,
@@ -137,12 +142,8 @@ class ExperimentRunEvaluationService:
                     evaluator_name=evaluator_name,
                     evaluator_version=evaluator_version,
                     data_type=data_type,
-                    baseline=EvaluationStats.aggregate(
-                        data_type, baseline_groups.get(key, [])
-                    ),
-                    result=EvaluationStats.aggregate(
-                        data_type, result_groups.get(key, [])
-                    ),
+                    baseline=baseline_stats,
+                    result=result_stats,
                     replays=[
                         ReplayEvaluations(
                             replay_id=replay.id,

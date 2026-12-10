@@ -573,6 +573,36 @@ class FakeEvaluationRepository:
             for replay_id, evaluation_id in links
         ]
 
+    async def list_by_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> list[EvaluationWithEvaluator]:
+        """Load every evaluation of the given sessions, newest first.
+
+        Args:
+            session_ids: Ids of the sessions.
+
+        Returns:
+            Matching evaluations ordered by id descending, each paired with
+            its evaluator name and version.
+        """
+        session_id_set = set(session_ids)
+        matching = sorted(
+            (
+                evaluation
+                for evaluation in self._evaluations.values()
+                if evaluation.session_id in session_id_set
+            ),
+            key=lambda evaluation: evaluation.id,
+            reverse=True,
+        )
+        return [
+            EvaluationWithEvaluator(
+                evaluation.model_copy(),
+                *self._evaluator_info(evaluation.evaluator_version_id),
+            )
+            for evaluation in matching
+        ]
+
 
 async def create_evaluation(
     repository: FakeEvaluationRepository,

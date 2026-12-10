@@ -416,6 +416,69 @@ class FakeSessionNodeRepository:
             return None
         return matches[occurrence].model_copy()
 
+    async def list_finished_tool_calls_in_session(
+        self,
+        session_id: uuid.UUID,
+        tool_name: str,
+        *,
+        offset: int = 0,
+        limit: int = 100,
+        completed_only: bool = False,
+        newest_first: bool = False,
+    ) -> list[SessionNode]:
+        """Read a page of finished calls of one tool for input rehashing.
+
+        Args:
+            session_id: Id of the session to search.
+            tool_name: Tool whose calls to list.
+            offset: Zero-based row offset within the ordered candidates.
+            limit: Maximum number of candidate rows to return.
+            completed_only: Whether to restrict results to completed calls.
+            newest_first: Whether to order newest-first instead of position order.
+
+        Returns:
+            Candidate nodes with ``outputs`` and ``attributes`` omitted.
+        """
+        statuses = (
+            (NodeStatus.COMPLETED,)
+            if completed_only
+            else (NodeStatus.COMPLETED, NodeStatus.FAILED)
+        )
+        ordered = sorted(
+            (
+                node
+                for node in self._nodes.values()
+                if node.session_id == session_id
+                and node.tool_name == tool_name
+                and node.cache_key is not None
+                and node.status in statuses
+            ),
+            key=_node_position_key,
+        )
+        if newest_first:
+            ordered.reverse()
+        return [
+            node.model_copy(update={"outputs": None, "attributes": None})
+            for node in ordered[offset : offset + limit]
+        ]
+
+    async def get_tool_lookup_node(
+        self, session_id: uuid.UUID, node_id: uuid.UUID
+    ) -> SessionNode | None:
+        """Load one matched tool-call node with its lookup payloads.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the matched node.
+
+        Returns:
+            Matched node with ``inputs`` omitted, or ``None`` if absent.
+        """
+        node = self._nodes.get(node_id)
+        if node is None or node.session_id != session_id:
+            return None
+        return node.model_copy(update={"inputs": None})
+
     async def find_latest_by_cache_key_in_agent(
         self, agent_id: uuid.UUID, cache_key: str
     ) -> SessionNode | None:

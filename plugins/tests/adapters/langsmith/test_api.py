@@ -18,8 +18,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
-from langsmith.schemas import Run
+from langsmith import RateLimitError
+from langsmith.types.run import Run
 from langsmith.utils import LangSmithRateLimitError
 
 import kitaru_langsmith_importer.api as api_module
@@ -246,20 +248,28 @@ async def test_fetch_time_window_lists_roots_and_batches_runs_into_one_payload(
         )
     )
 
+    assert fake_langsmith_api.project_lookup_calls == [
+        {"project_id": None, "project_name": "my-project"}
+    ]
     assert len(fake_langsmith_api.root_listing_calls) == 1
     root_call = fake_langsmith_api.root_listing_calls[0]
-    assert root_call["project_name"] == "my-project"
+    assert root_call["project_ids"] == [PROJECT_ID]
     assert root_call["is_root"] is True
-    assert root_call["start_time"] == since
+    assert root_call["min_start_time"] == since
+    assert root_call["max_start_time"] == until
     assert root_call["filter"] == f'lt(end_time, "{until.isoformat()}")'
+    assert "ID" in root_call["selects"]
+    assert "INPUTS" not in root_call["selects"]
 
     assert len(fake_langsmith_api.range_calls) == 1
     range_call = fake_langsmith_api.range_calls[0]
-    assert range_call["project_name"] == "my-project"
-    assert range_call["start_time"] == since
+    assert range_call["project_ids"] == [PROJECT_ID]
+    assert range_call["min_start_time"] == since
     latest_end = max(root.end_time for root in roots if root.end_time is not None)
     # The range reaches one second past the latest root end.
+    assert range_call["max_start_time"] == latest_end + timedelta(seconds=1)
     assert _range_end(range_call["filter"]) == latest_end + timedelta(seconds=1)
+    assert {"ID", "PARENT_RUN_IDS", "INPUTS", "OUTPUTS"} <= set(range_call["selects"])
 
     assert len(payloads) == 1
     sessions = [
@@ -300,7 +310,7 @@ async def test_fetch_time_window_yields_one_payload_per_batch(
 
     # Batch ranges are contiguous: each starts where the previous ended.
     ranges = [
-        (call["start_time"], _range_end(call["filter"]))
+        (call["min_start_time"], _range_end(call["filter"]))
         for call in fake_langsmith_api.range_calls
     ]
     assert ranges == [
@@ -449,8 +459,11 @@ async def test_fetch_time_window_falls_back_to_the_default_project(
 
     await collect_payloads(fetch({"since": "2026-07-01T00:00:00Z"}))
 
+    assert fake_langsmith_api.project_lookup_calls == [
+        {"project_id": None, "project_name": fake_langsmith_api.default_project_name}
+    ]
     call = fake_langsmith_api.root_listing_calls[0]
-    assert call["project_name"] == fake_langsmith_api.default_project_name
+    assert call["project_ids"] == [PROJECT_ID]
     assert fake_langsmith_api.range_calls == []
 
 
@@ -530,7 +543,7 @@ async def test_fetch_time_window_bounds_concurrency_across_batches(
 async def test_fetch_waits_out_a_rate_limit_and_succeeds(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sleep for the fixed delay once, then fetch the unthrottled payload."""
+    """Sleep for Retry-After on v2 RateLimitError, falling back to 60s."""
     sleeps: list[float] = []
 
     async def _sleep(seconds: float) -> None:
@@ -539,12 +552,55 @@ async def test_fetch_waits_out_a_rate_limit_and_succeeds(
     monkeypatch.setattr(importer_module.asyncio, "sleep", _sleep)
     trace_id = str(uuid.uuid4())
     fake_langsmith_api.runs_builders = [build_complete_runs]
-    fake_langsmith_api.raise_once = LangSmithRateLimitError("rate limit exceeded")
+    request = httpx.Request("POST", "https://api.smith.langchain.com/api/v2/runs/query")
+    response = httpx.Response(429, headers={"Retry-After": "7"}, request=request)
+    fake_langsmith_api.raise_once = RateLimitError(
+        "rate limit exceeded", response=response, body=None
+    )
+
+    payloads = await collect_payloads(fetch({"trace_ids": [trace_id]}))
+
+    assert sleeps == [7.0]
+    assert payloads == [serialize_runs(build_complete_runs(trace_id))]
+
+
+async def test_fetch_waits_out_legacy_project_lookup_rate_limit(
+    fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sleep for the fixed delay when project lookup hits LangSmithRateLimitError."""
+    sleeps: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(importer_module.asyncio, "sleep", _sleep)
+    trace_id = str(uuid.uuid4())
+    fake_langsmith_api.runs_builders = [build_complete_runs]
+    fake_langsmith_api.raise_project_once = LangSmithRateLimitError(
+        "rate limit exceeded"
+    )
 
     payloads = await collect_payloads(fetch({"trace_ids": [trace_id]}))
 
     assert sleeps == [60.0]
     assert payloads == [serialize_runs(build_complete_runs(trace_id))]
+
+
+async def test_fetch_by_trace_ids_uses_epoch_without_since_and_honors_since(
+    fake_langsmith_api: FakeLangSmith,
+) -> None:
+    """Bypass the v2 1-day default min_start_time when fetching arbitrary trace ids."""
+    trace_id = str(uuid.uuid4())
+    fake_langsmith_api.runs_builders = [build_complete_runs]
+    await collect_payloads(fetch({"trace_ids": [trace_id]}))
+    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == api_module._EPOCH
+
+    explicit_since = datetime(2026, 7, 1, tzinfo=UTC)
+    fake_langsmith_api.runs_builders = [build_complete_runs]
+    await collect_payloads(
+        fetch({"trace_ids": [trace_id], "since": explicit_since.isoformat()})
+    )
+    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == explicit_since
 
 
 async def test_fetch_propagates_a_non_rate_limit_error(
