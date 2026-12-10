@@ -253,8 +253,8 @@ DEFAULT_PLUGIN_DEFINITIONS: tuple[DefaultPluginDefinition, ...] = (
         description="Import LangSmith run-query and bulk-export records.",
         provider="langsmith",
         entrypoint="kitaru_langsmith_importer.importer:importer",
-        requirement="kitaru-langsmith-importer==0.5.0",
-        display_version="0.5.0",
+        requirement="kitaru-langsmith-importer==0.6.0",
+        display_version="0.6.0",
         connection_schema=LangsmithConnection,
     ),
     DefaultPluginDefinition(
