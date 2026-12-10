@@ -469,6 +469,23 @@ def test_windows_git_bash_uv_bootstrap_uses_powershell_installer(
     working.chmod(0o755)
     uv_stub.unlink()
 
+    # Build a PATH without any host-installed pwsh/powershell so the
+    # powershell.exe fallback case is not shadowed on runners with /usr/bin/pwsh.
+    clean_sys_bin = tmp_path / "sys-bin"
+    clean_sys_bin.mkdir()
+    excluded = {"pwsh", "powershell", "powershell.exe", "uv", "uv.exe"}
+    for sys_dir in ("/usr/bin", "/bin"):
+        sys_path = Path(sys_dir)
+        if not sys_path.is_dir():
+            continue
+        for entry in sys_path.iterdir():
+            if entry.name in excluded:
+                continue
+            target = clean_sys_bin / entry.name
+            if not os.path.lexists(target):
+                target.symlink_to(entry)
+    env["PATH"] = f"{stub_dir}:{clean_sys_bin}"
+
     uname_stub = stub_dir / "uname"
     uname_stub.write_text("#!/bin/bash\necho MINGW64_NT-10.0-20348\n")
     uname_stub.chmod(0o755)
