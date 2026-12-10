@@ -43,9 +43,10 @@ _WORKER_START_PARAMETERS = (
         "option",
         False,
         "Claim the worker serves: agent, evaluator, importer, analyzer, or "
-        "agent=AGENT_VERSION_ID. Repeat for multiple claims. Any --claim replaces "
-        "the default claims (agent, evaluator, importer, analyzer). agent=ID serves "
-        "only that version.",
+        "agent=AGENT_VERSION_ID. Repeat for multiple claims. Defaults to "
+        "evaluator, importer, and analyzer (agent tasks are opt-in so local "
+        "workers do not claim another machine's replays). Any --claim replaces "
+        "the defaults. agent=ID serves only that version.",
     ),
     ParameterSpec(
         "--selector",
@@ -130,9 +131,10 @@ async def worker_start(
         Parameter(
             name="--claim",
             help="Claim the worker serves: agent, evaluator, importer, analyzer, "
-            "or agent=AGENT_VERSION_ID. Repeat for multiple claims. Any --claim "
-            "replaces the default claims (agent, evaluator, importer, analyzer). "
-            "agent=ID serves only that version.",
+            "or agent=AGENT_VERSION_ID. Repeat for multiple claims. Defaults to "
+            "evaluator, importer, and analyzer (agent tasks are opt-in so local "
+            "workers do not claim another machine's replays). Any --claim replaces "
+            "the defaults. agent=ID serves only that version.",
         ),
     ] = None,
     selectors: Annotated[

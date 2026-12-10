@@ -85,7 +85,19 @@ class WorkerProc:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log_file = log_path.open("wb")
         self._proc = subprocess.Popen(
-            [str(cli), "worker", "start"],
+            [
+                str(cli),
+                "worker",
+                "start",
+                "--claim",
+                "agent",
+                "--claim",
+                "evaluator",
+                "--claim",
+                "importer",
+                "--claim",
+                "analyzer",
+            ],
             env=env,
             stdout=self._log_file,
             stderr=subprocess.STDOUT,

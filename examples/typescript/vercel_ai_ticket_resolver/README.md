@@ -99,7 +99,7 @@ source .state/run.env
 
 Version 1 records its sessions from this shell in step 3, so its run spec needs no agent identity. Any version a worker executes does: the worker gives the process only the Kitaru API URL, a task token, the task ID and inputs, and the version's own `--env` pairs. Step 7 therefore registers the replayed strict version with `KITARU_AGENT_ID` in its run spec, using the ID exported in step 3.
 
-Start a worker in a second terminal from this directory and leave it active:
+Start a worker in a second terminal from this directory and leave it active for the baseline evaluations:
 
 ```bash
 set -a; source .env; set +a
@@ -107,7 +107,7 @@ source .state/run.env
 uv run --frozen kitaru worker start --name "$WORKER_NAME"
 ```
 
-Attach exactly one worker to this server while running the walkthrough. A worker claims any queued task the server offers it, so a second worker started for another agent or example can claim these replay jobs and run them in its own directory.
+Default workers claim `evaluator`, `importer`, and `analyzer` tasks, not `agent` tasks, so they will not steal another machine's replays in a shared workspace. Step 8 adds a version-pinned `--claim agent=<AGENT_VERSION_ID>` worker for the strict candidate replay.
 
 ## 3. Record the exact deterministic baseline
 
@@ -459,6 +459,19 @@ uv run kitaru experiment create \
 ```
 
 ## 8. Replay both cohorts and wait for terminal state
+
+Because default workers exclude `agent` tasks, stop the baseline worker with `Ctrl-C` and restart it pinned to the strict candidate's version UUID alongside `evaluator`:
+
+```bash
+STRICT_AGENT_VERSION_ID="$(
+  uv run kitaru --output json agent version get "${AGENT_NAME}@2" \
+  | jq -r '.item.id'
+)"
+uv run --frozen kitaru worker start \
+  --name "$WORKER_NAME" \
+  --claim "agent=${STRICT_AGENT_VERSION_ID}" \
+  --claim evaluator
+```
 
 Resolve the immutable cohort-version IDs and run both cohorts through the strict version:
 

@@ -23,10 +23,10 @@ The CLI and SDK read `KITARU_API_URL` and `KITARU_API_KEY` from the environment;
 A replay, import, or evaluation that sits in `pending` almost always means **no worker is claiming it**:
 
 - Is a worker running? `kitaru worker list` shows workers and liveness.
-- Can this worker claim this task? A worker started with `--claim` or `--selector` skips tasks outside its scope; a bare `kitaru worker start` claims anything except an API import or analyzer that needs provider credentials from the worker's environment, which only a worker started with `--selector kitaru/requires-credentials=<provider>` claims.
+- Can this worker claim this task? A bare `kitaru worker start` claims `evaluator`, `importer`, and `analyzer` tasks only (excluding `agent` tasks, and excluding any API import or analyzer that needs provider credentials from the worker's environment unless `--selector kitaru/requires-credentials=<provider>` is set). A worker started with `--claim` or `--selector` skips tasks outside its scope.
 - Watch the job directly: `kitaru job watch <job-id>` shows tasks moving through `pending → claimed → running`.
 
-For example, a worker started with `--claim importer --claim analyzer --claim evaluator` cannot run a replay. Start a worker with `--claim agent` in your agent's environment, or `--claim agent=<AGENT_VERSION_ID>` for the replay's exact agent version. Conversely, an agent-only worker cannot finish evaluations; those need a worker with an `evaluator` claim.
+For example, a default worker (or one started with `--claim importer --claim analyzer --claim evaluator`) cannot run a replay. Start a worker with `--claim agent=<AGENT_VERSION_ID>` in your agent's environment (or `--claim agent` in an isolated environment). Conversely, an agent-only worker cannot finish evaluations; those need a worker with an `evaluator` claim.
 
 A worker marked `live` has a recent heartbeat; that does not guarantee it can claim your task. If its scope matches but the task stays pending, check the worker's logs for claim failures.
 
@@ -36,6 +36,7 @@ A worker marked `live` has a recent heartbeat; that does not guarantee it can cl
 
 - **The agent version has no run command:** register it with `--command`; that command is what the worker executes.
 - **Missing dependencies or keys:** the subprocess runs in the worker's environment. Start the worker in the same virtualenv as your agent, with the provider keys exported.
+- **Missing working directory or wrong teammate's worker (`No such file or directory`):** on a shared server, another live worker started with an unversioned `--claim agent` can claim your replay and try to run your local `working_dir` on the wrong machine. Check `kitaru worker list` for unversioned `agent` workers, and pin local replay workers with `--claim agent=<AGENT_VERSION_ID>`.
 - **A tool call missed under `on_miss="fail"`:** the fork took a path the recording doesn't answer. See [Tool policies](../guides/tool-policies.md) for the options.
 
 ## The server

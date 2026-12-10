@@ -51,6 +51,8 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
 )
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
+from kitaru.api_models.v1.task import TaskKind
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task import get_task_inputs
 from kitaru.worker import Worker, WorkerConfig
@@ -135,6 +137,9 @@ async def check(live_judge: bool) -> None:
             worker = Worker(
                 WorkerConfig(
                     name="typescript-evaluator-check",
+                    scope=WorkerScope(
+                        claims=[WorkerClaim(kind=kind) for kind in TaskKind],
+                    ),
                     concurrency=1,
                     poll_interval=0.2,
                     heartbeat_interval=0.5,
