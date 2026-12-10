@@ -6825,6 +6825,96 @@
         "additionalProperties": false,
         "description": "Insight update request.",
         "properties": {
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New session coverage accounting."
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/InsightFinding"
+                },
+                "maxItems": 30,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New ordered findings inside this report.",
+            "title": "Findings"
+          },
+          "highlight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightHighlight"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New finding and artifact shown on the grid tile."
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New opaque producer metadata.",
+            "title": "Metadata"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New insight name.",
+            "title": "Name"
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New top-of-report recommended next step."
+          },
+          "source_provider": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New trace source label.",
+            "title": "Source Provider"
+          },
           "status": {
             "anyOf": [
               {
@@ -6842,6 +6932,22 @@
             "description": "New review status.",
             "title": "Status"
           },
+          "suggested_questions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SuggestedQuestion"
+                },
+                "maxItems": 5,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New report-level follow-up chat questions.",
+            "title": "Suggested Questions"
+          },
           "summary": {
             "anyOf": [
               {
@@ -6857,6 +6963,8 @@
           "title": {
             "anyOf": [
               {
+                "maxLength": 255,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -24978,7 +25086,7 @@
         ]
       },
       "patch": {
-        "description": "Update an insight's title, summary, or status.\n\nClients observe HTTP 200 on success, 404 when no insight has this id,\nand 422 when the update clears a required field.\n\nArgs:\n    insight_id: Id of the insight.\n    body: Insight update request.\n    service: Insight service.\n    actor: Caller context.\n\nReturns:\n    Updated insight.",
+        "description": "Update an insight's report content or review status.\n\nClients observe HTTP 200 on success, 404 when no insight has this id,\nand 422 when the update clears a required field or fails validation.\n\nArgs:\n    insight_id: Id of the insight.\n    body: Insight update request.\n    service: Insight service.\n    actor: Caller context.\n\nReturns:\n    Updated insight.",
         "operationId": "update_insight_api_v1_insights__insight_id__patch",
         "parameters": [
           {

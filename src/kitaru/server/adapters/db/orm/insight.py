@@ -135,6 +135,49 @@ class InsightORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     params_hash: Mapped[str | None] = mapped_column(String(64))
 
+    @staticmethod
+    def _mutable_fields(insight: Insight) -> dict[str, Any]:
+        """Serialize mutable report content and status columns from a domain insight."""
+        return {
+            "source_provider": insight.source_provider,
+            "name": insight.name,
+            "title": insight.title,
+            "summary": insight.summary,
+            "status": insight.status,
+            "coverage": (
+                insight.coverage.model_dump(mode="json")
+                if insight.coverage is not None
+                else None
+            ),
+            "highlight": (
+                insight.highlight.model_dump(mode="json")
+                if insight.highlight is not None
+                else None
+            ),
+            "next_step": (
+                insight.next_step.model_dump(mode="json")
+                if insight.next_step is not None
+                else None
+            ),
+            "findings": [
+                finding.model_dump(mode="json") for finding in insight.findings
+            ],
+            "suggested_questions": [
+                question.model_dump(mode="json")
+                for question in insight.suggested_questions
+            ],
+            "metadata_": insight.metadata,
+        }
+
+    def apply_domain(self, insight: Insight) -> None:
+        """Copy mutable report content and status fields onto this row.
+
+        Args:
+            insight: Domain insight carrying updated values.
+        """
+        for attr, value in self._mutable_fields(insight).items():
+            setattr(self, attr, value)
+
     @classmethod
     def from_domain(cls, insight: Insight) -> "InsightORM":
         """Build a row from a domain insight.
@@ -154,34 +197,9 @@ class InsightORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             import_id=insight.import_id,
             experiment_run_id=insight.experiment_run_id,
             invocation_id=insight.invocation_id,
-            source_provider=insight.source_provider,
-            name=insight.name,
-            title=insight.title,
-            summary=insight.summary,
-            status=insight.status,
-            coverage=(
-                insight.coverage.model_dump(mode="json")
-                if insight.coverage is not None
-                else None
-            ),
-            highlight=(
-                insight.highlight.model_dump(mode="json")
-                if insight.highlight is not None
-                else None
-            ),
-            next_step=(
-                insight.next_step.model_dump(mode="json")
-                if insight.next_step is not None
-                else None
-            ),
-            findings=[finding.model_dump(mode="json") for finding in insight.findings],
-            suggested_questions=[
-                question.model_dump(mode="json")
-                for question in insight.suggested_questions
-            ],
-            metadata_=insight.metadata,
             analyzer_params=insight.analyzer_params,
             params_hash=insight.params_hash,
+            **cls._mutable_fields(insight),
         )
 
     def to_domain(self) -> Insight:

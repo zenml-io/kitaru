@@ -23,8 +23,13 @@ from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.insight import (
     CategoricalArtifact,
     CategoryValue,
+    InsightAction,
+    InsightCoverage,
     InsightFinding,
+    InsightHighlight,
     InsightInput,
+    InsightUpdateRequest,
+    SuggestedQuestion,
     TextArtifact,
 )
 from kitaru.server.application.models.auth import AuthContext
@@ -372,6 +377,147 @@ async def test_update_insight_not_found(service: InsightService) -> None:
         await service.update_insight(
             uuid.uuid4(), InsightUpdate(title="x"), actor=ACTOR
         )
+
+
+def test_insight_update_command_matches_request_fields() -> None:
+    """Keep InsightUpdate in sync with InsightUpdateRequest so mapping never 500s."""
+    assert set(InsightUpdateRequest.model_fields) == set(InsightUpdate.model_fields)
+
+
+async def test_update_insight_replaces_full_report_content_and_clears_optionals(
+    service: InsightService, agent_id: uuid.UUID
+) -> None:
+    """Replace report content in place while preserving id and review status."""
+    created = (
+        await service.create_insights(
+            InsightCreate(
+                agent_id=agent_id,
+                insights=[
+                    InsightInput(
+                        name="v1-report",
+                        title="Original",
+                        summary="Original summary",
+                        source_provider="Langfuse",
+                        coverage=InsightCoverage(sessions_analyzed=10),
+                        highlight=InsightHighlight(finding_id="f1", artifact_index=0),
+                        next_step=InsightAction(
+                            label="Inspect", prompt="Inspect failures."
+                        ),
+                        findings=[
+                            InsightFinding(
+                                id="f1",
+                                title="Old finding",
+                                artifacts=[TextArtifact(content="old")],
+                            )
+                        ],
+                        suggested_questions=[SuggestedQuestion(label="Why?")],
+                        metadata={"version": 1},
+                    )
+                ],
+            ),
+            actor=ACTOR,
+        )
+    )[0]
+    await service.update_insight(
+        created.id, InsightUpdate(status="reviewed"), actor=ACTOR
+    )
+
+    updated = await service.update_insight(
+        created.id,
+        InsightUpdate(
+            name="v2-report",
+            title="Revised",
+            summary=None,
+            source_provider=None,
+            coverage=InsightCoverage(sessions_analyzed=25, caveats=["capped at 25"]),
+            highlight=InsightHighlight(finding_id="f2", artifact_index=0),
+            next_step=None,
+            findings=[
+                InsightFinding(
+                    id="f2",
+                    title="New finding",
+                    artifacts=[TextArtifact(content="new")],
+                )
+            ],
+            suggested_questions=[],
+            metadata={"version": 2},
+        ),
+        actor=ACTOR,
+    )
+
+    assert updated.id == created.id
+    assert updated.status == "reviewed"
+    assert updated.name == "v2-report"
+    assert updated.title == "Revised"
+    assert updated.summary is None
+    assert updated.source_provider is None
+    assert updated.coverage is not None
+    assert updated.coverage.sessions_analyzed == 25
+    assert updated.coverage.caveats == ["capped at 25"]
+    assert updated.highlight == InsightHighlight(finding_id="f2", artifact_index=0)
+    assert updated.next_step is None
+    assert [finding.id for finding in updated.findings] == ["f2"]
+    assert updated.suggested_questions == []
+    assert updated.metadata == {"version": 2}
+
+
+async def test_update_insight_rejects_cleared_required_fields_and_bad_highlight(
+    service: InsightService, agent_id: uuid.UUID
+) -> None:
+    """Reject clearing required report fields or breaking highlight consistency."""
+    created = (
+        await service.create_insights(
+            InsightCreate(
+                agent_id=agent_id,
+                insights=[
+                    InsightInput(
+                        name="report",
+                        title="Report",
+                        highlight=InsightHighlight(finding_id="f1", artifact_index=0),
+                        findings=[
+                            InsightFinding(
+                                id="f1",
+                                title="First",
+                                artifacts=[TextArtifact(content="a")],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            actor=ACTOR,
+        )
+    )[0]
+
+    for command, message in [
+        (InsightUpdate(name=None), "Insight name cannot be cleared"),
+        (InsightUpdate(findings=None), "Insight findings cannot be cleared"),
+        (InsightUpdate(findings=[]), "at least one finding"),
+        (
+            InsightUpdate(suggested_questions=None),
+            "suggested_questions cannot be cleared",
+        ),
+        (InsightUpdate(metadata=None), "Insight metadata cannot be cleared"),
+        (
+            InsightUpdate(
+                findings=[
+                    InsightFinding(
+                        id="renamed-finding",
+                        title="Renamed",
+                        artifacts=[TextArtifact(content="b")],
+                    )
+                ]
+            ),
+            "does not match any finding",
+        ),
+        (
+            InsightUpdate(
+                highlight=InsightHighlight(finding_id="f1", artifact_index=2)
+            ),
+            "out of range",
+        ),
+    ]:
+        with pytest.raises(ValidationError, match=message):
+            await service.update_insight(created.id, command, actor=ACTOR)
 
 
 async def test_delete_insight(service: InsightService, agent_id: uuid.UUID) -> None:

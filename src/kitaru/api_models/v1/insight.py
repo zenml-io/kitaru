@@ -193,6 +193,29 @@ class InsightFinding(RequestModel):
     )
 
 
+def check_findings_and_highlight(
+    findings: list[InsightFinding],
+    highlight: InsightHighlight | None,
+) -> None:
+    """Require unique finding IDs and a valid highlight pointer when set."""
+    by_id: dict[str, InsightFinding] = {}
+    for finding in findings:
+        if finding.id in by_id:
+            raise ValueError(f"Duplicate finding id '{finding.id}'.")
+        by_id[finding.id] = finding
+    if highlight is not None:
+        target = by_id.get(highlight.finding_id)
+        if target is None:
+            raise ValueError(
+                f"Highlight finding_id '{highlight.finding_id}' does not "
+                "match any finding."
+            )
+        if highlight.artifact_index >= max(len(target.artifacts), 1):
+            raise ValueError(
+                "Highlight artifact_index is out of range for the target finding."
+            )
+
+
 class InsightInput(RequestModel):
     """Structured insight report input."""
 
@@ -235,25 +258,7 @@ class InsightInput(RequestModel):
     @model_validator(mode="after")
     def _validate_findings_and_highlight(self) -> Self:
         """Require unique finding IDs and a valid highlight pointer when set."""
-        by_id: dict[str, InsightFinding] = {}
-        for finding in self.findings:
-            if finding.id in by_id:
-                raise ValueError(f"Duplicate finding id '{finding.id}'.")
-            by_id[finding.id] = finding
-        if self.highlight is not None:
-            target = by_id.get(self.highlight.finding_id)
-            if target is None:
-                raise ValueError(
-                    f"Highlight finding_id '{self.highlight.finding_id}' does not "
-                    "match any finding."
-                )
-            if (
-                target.artifacts
-                and self.highlight.artifact_index >= len(target.artifacts)
-            ) or (not target.artifacts and self.highlight.artifact_index > 0):
-                raise ValueError(
-                    "Highlight artifact_index is out of range for the target finding."
-                )
+        check_findings_and_highlight(self.findings, self.highlight)
         return self
 
 
@@ -275,9 +280,48 @@ class InsightBatchCreateRequest(RequestModel):
 class InsightUpdateRequest(RequestModel):
     """Insight update request."""
 
-    title: str | None = Field(default=None, description="New insight title.")
+    name: str | None = Field(
+        default=None, min_length=1, max_length=255, description="New insight name."
+    )
+    title: str | None = Field(
+        default=None, min_length=1, max_length=255, description="New insight title."
+    )
     summary: str | None = Field(default=None, description="New insight summary.")
     status: InsightStatus | None = Field(default=None, description="New review status.")
+    source_provider: str | None = Field(
+        default=None, max_length=80, description="New trace source label."
+    )
+    coverage: InsightCoverage | None = Field(
+        default=None, description="New session coverage accounting."
+    )
+    highlight: InsightHighlight | None = Field(
+        default=None, description="New finding and artifact shown on the grid tile."
+    )
+    next_step: InsightAction | None = Field(
+        default=None, description="New top-of-report recommended next step."
+    )
+    findings: list[InsightFinding] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_FINDINGS_PER_INSIGHT,
+        description="New ordered findings inside this report.",
+    )
+    suggested_questions: list[SuggestedQuestion] | None = Field(
+        default=None,
+        max_length=MAX_SUGGESTED_QUESTIONS,
+        description="New report-level follow-up chat questions.",
+    )
+    metadata: dict[str, JsonValue] | None = Field(
+        default=None, description="New opaque producer metadata."
+    )
+
+    @model_validator(mode="after")
+    def _validate_findings_and_highlight(self) -> Self:
+        """Require unique finding IDs and a valid highlight when both are provided."""
+        if self.findings is not None:
+            highlight = self.highlight if "highlight" in self.model_fields_set else None
+            check_findings_and_highlight(self.findings, highlight)
+        return self
 
 
 class InsightListParams(FilterableListParams):

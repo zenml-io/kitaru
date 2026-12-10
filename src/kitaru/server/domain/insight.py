@@ -26,6 +26,7 @@ from kitaru.api_models.v1.insight import (
     InsightHighlight,
     InsightStatus,
     SuggestedQuestion,
+    check_findings_and_highlight,
 )
 from kitaru.server.domain.base import DomainModel, NotFoundError, ValidationError
 from kitaru.server.domain.ids import uuid7
@@ -63,6 +64,28 @@ def validate_title(value: str) -> str:
     return value
 
 
+def validate_findings_and_highlight(
+    findings: list[InsightFinding],
+    highlight: InsightHighlight | None,
+) -> None:
+    """Require non-empty findings with unique IDs and a valid highlight pointer.
+
+    Args:
+        findings: Report findings.
+        highlight: Optional grid highlight pointer.
+
+    Raises:
+        ValidationError: Findings are empty, duplicate an ID, or do not satisfy
+            the highlight pointer.
+    """
+    if not findings:
+        raise ValidationError("Insight must include at least one finding")
+    try:
+        check_findings_and_highlight(findings, highlight)
+    except ValueError as error:
+        raise ValidationError(str(error)) from None
+
+
 Title = Annotated[str, AfterValidator(validate_title)]
 
 
@@ -93,6 +116,14 @@ class Insight(DomainModel):
     created: datetime | None = None
     updated: datetime | None = None
 
+    def update_name(self, name: str) -> None:
+        """Set a new insight name.
+
+        Args:
+            name: New name.
+        """
+        self.name = name
+
     def update_title(self, title: str) -> None:
         """Set a new insight title.
 
@@ -116,3 +147,60 @@ class Insight(DomainModel):
             status: New review status.
         """
         self.status = status
+
+    def update_source_provider(self, source_provider: str | None) -> None:
+        """Set a new trace source label.
+
+        Args:
+            source_provider: New source provider label, or None to clear it.
+        """
+        self.source_provider = source_provider
+
+    def update_coverage(self, coverage: InsightCoverage | None) -> None:
+        """Set new session coverage accounting.
+
+        Args:
+            coverage: New coverage accounting, or None to clear it.
+        """
+        self.coverage = coverage
+
+    def update_next_step(self, next_step: InsightAction | None) -> None:
+        """Set a new top-level recommended next step.
+
+        Args:
+            next_step: New next-step action, or None to clear it.
+        """
+        self.next_step = next_step
+
+    def update_findings_and_highlight(
+        self,
+        findings: list[InsightFinding],
+        highlight: InsightHighlight | None,
+    ) -> None:
+        """Set findings and highlight together after validating consistency.
+
+        Args:
+            findings: New ordered findings.
+            highlight: New highlight pointer, or None to clear it.
+        """
+        validate_findings_and_highlight(findings, highlight)
+        self.findings = findings
+        self.highlight = highlight
+
+    def update_suggested_questions(
+        self, suggested_questions: list[SuggestedQuestion]
+    ) -> None:
+        """Set new report-level suggested questions.
+
+        Args:
+            suggested_questions: New suggested questions.
+        """
+        self.suggested_questions = suggested_questions
+
+    def update_metadata(self, metadata: dict[str, Any]) -> None:
+        """Set new opaque producer metadata.
+
+        Args:
+            metadata: New metadata mapping.
+        """
+        self.metadata = metadata

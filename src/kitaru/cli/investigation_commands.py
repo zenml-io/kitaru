@@ -238,7 +238,7 @@ async def insight_get(insight: uuid.UUID, /) -> CommandResult:
     insight_app,
     build_spec(
         ("insight", "update"),
-        "Update selected insight fields.",
+        "Update selected insight fields or replace report content from a file.",
         parameters=(
             ParameterSpec("INSIGHT", "UUID", "argument", True, "Insight ID."),
             ParameterSpec("--title", "string", "option", False, "New title."),
@@ -257,6 +257,15 @@ async def insight_get(insight: uuid.UUID, /) -> CommandResult:
                 False,
                 "New review status.",
             ),
+            ParameterSpec(
+                "--insight-file",
+                "path",
+                "option",
+                False,
+                "UTF-8 JSON file with one insight object (or a one-item array) "
+                "replacing all report content; cannot be combined with --title, "
+                "--summary, or --clear-summary.",
+            ),
         ),
         read_only=False,
         side_effects=("mutates_remote_state",),
@@ -272,8 +281,9 @@ async def insight_update(
     summary: str | None = None,
     clear_summary: bool = False,
     status: InsightStatus | None = None,
+    insight_file: Path | None = None,
 ) -> CommandResult:
-    """Update selected fields on one insight."""
+    """Update selected fields or replace report content on one insight."""
     async with invocation_context.open_asset_client() as client:
         return await insights.update_insight(
             client,
@@ -282,6 +292,7 @@ async def insight_update(
             summary=summary,
             clear_summary=clear_summary,
             status=status,
+            insight_file=insight_file,
         )
 
 

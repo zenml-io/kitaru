@@ -649,20 +649,114 @@ async def test_update_insight_omitted_summary_leaves_it_unchanged(
     assert body["summary"] == "old summary"
 
 
-async def test_update_insight_rejects_name(
+async def test_update_insight_replaces_full_report_content(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
-    """Observe HTTP 422 when the update body carries a name field."""
+    """Replace full report content via PATCH while keeping the insight id."""
     created = (
         await client.post(
             "/api/v1/insights",
-            json={"agent_id": agent_id, "insights": [_text_insight()]},
+            json={
+                "agent_id": agent_id,
+                "insights": [
+                    {
+                        **_text_insight(
+                            "original",
+                            name="original",
+                            summary="old summary",
+                            source_provider="Langfuse",
+                        ),
+                        "highlight": {"finding_id": "f1", "artifact_index": 0},
+                        "next_step": {"label": "Check", "prompt": "Check traces."},
+                    }
+                ],
+            },
         )
     ).json()[0]
+
     response = await client.patch(
-        f"/api/v1/insights/{created['id']}", json={"name": "renamed"}
+        f"/api/v1/insights/{created['id']}",
+        json={
+            "name": "updated-report",
+            "title": "Updated report",
+            "summary": None,
+            "source_provider": None,
+            "coverage": {"sessions_analyzed": 42, "caveats": ["sampled"]},
+            "highlight": {"finding_id": "f2", "artifact_index": 0},
+            "next_step": None,
+            "findings": [
+                {
+                    "id": "f2",
+                    "title": "Revised finding",
+                    "artifacts": [{"type": "text", "content": "Updated details."}],
+                }
+            ],
+            "suggested_questions": [{"label": "What changed?"}],
+            "metadata": {"revision": 2},
+        },
     )
-    assert response.status_code == 422
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == created["id"]
+    assert body["status"] == "new"
+    assert body["name"] == "updated-report"
+    assert body["title"] == "Updated report"
+    assert body["summary"] is None
+    assert body["source_provider"] is None
+    assert body["coverage"]["sessions_analyzed"] == 42
+    assert body["highlight"] == {"finding_id": "f2", "artifact_index": 0}
+    assert body["next_step"] is None
+    assert [finding["id"] for finding in body["findings"]] == ["f2"]
+    assert body["suggested_questions"] == [{"label": "What changed?", "prompt": None}]
+    assert body["metadata"] == {"revision": 2}
+
+
+async def test_update_insight_rejects_dangling_highlight_and_unknown_field(
+    client: httpx.AsyncClient, agent_id: str
+) -> None:
+    """Observe HTTP 422 for an unknown field or dangling highlight pointer."""
+    created = (
+        await client.post(
+            "/api/v1/insights",
+            json={
+                "agent_id": agent_id,
+                "insights": [
+                    {
+                        **_text_insight(),
+                        "highlight": {"finding_id": "f1", "artifact_index": 0},
+                    }
+                ],
+            },
+        )
+    ).json()[0]
+
+    unknown = await client.patch(
+        f"/api/v1/insights/{created['id']}", json={"agent_id": agent_id}
+    )
+    assert unknown.status_code == 422
+
+    dangling = await client.patch(
+        f"/api/v1/insights/{created['id']}",
+        json={
+            "findings": [
+                {
+                    "id": "f2",
+                    "title": "Different finding",
+                    "artifacts": [{"type": "text", "content": "Different."}],
+                }
+            ]
+        },
+    )
+    assert dangling.status_code == 422
+    assert "Stored Highlight finding_id 'f1'" in dangling.json()["detail"]
+    assert "Pass highlight (or null) alongside findings." in dangling.json()["detail"]
+
+    long_summary = "x" * 400
+    sparse = await client.patch(
+        f"/api/v1/insights/{created['id']}", json={"summary": long_summary}
+    )
+    assert sparse.status_code == 200
+    assert sparse.json()["summary"] == long_summary
 
 
 async def test_update_insight_not_found(client: httpx.AsyncClient) -> None:

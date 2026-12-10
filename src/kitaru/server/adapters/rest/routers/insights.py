@@ -123,10 +123,10 @@ async def update_insight(
     service: Annotated[InsightService, Depends(get_insight_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> InsightResponse:
-    """Update an insight's title, summary, or status.
+    """Update an insight's report content or review status.
 
     Clients observe HTTP 200 on success, 404 when no insight has this id,
-    and 422 when the update clears a required field.
+    and 422 when the update clears a required field or fails validation.
 
     Args:
         insight_id: Id of the insight.
