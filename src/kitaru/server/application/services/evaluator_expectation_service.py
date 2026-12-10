@@ -22,6 +22,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpecOrigin
 from kitaru.server.application.interfaces.evaluator_expectation_repository import (
     EvaluatorExpectationRepository,
 )
@@ -50,6 +51,7 @@ from kitaru.server.domain.evaluator_expectation import (
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    InvalidEvaluatorExpectation,
     get_expectation_change,
     summarize_calibration,
 )
@@ -195,6 +197,7 @@ class EvaluatorExpectationService:
             raise ValidationError(
                 f"Evaluator '{evaluator.name}' is scoped to a different agent"
             )
+        await self._check_declared_name(evaluator, command.name)
         split = command.split
         if split is None:
             split = random.choices(
@@ -216,6 +219,38 @@ class EvaluatorExpectationService:
             split=split,
         )
         return await self._repository.create(expectation)
+
+    async def _check_declared_name(self, evaluator: Plugin, name: str) -> None:
+        """Reject a result name the latest version's declared spec does not cover.
+
+        An inferred spec only reflects results seen so far, so it does not
+        reject names, the same as for evaluation results.
+
+        Args:
+            evaluator: Stored evaluator.
+            name: Expected result name.
+
+        Raises:
+            InvalidEvaluatorExpectation: The latest version declares its results
+                and none of them matches the name.
+        """
+        if not evaluator.latest_version:
+            return
+        version = await self._plugins.get_version(
+            evaluator.id, evaluator.latest_version
+        )
+        if (
+            version.spec is None
+            or version.spec_origin is not EvaluatorSpecOrigin.DECLARED
+        ):
+            return
+        if any(result.matches_name(name) for result in version.spec.results):
+            return
+        declared = ", ".join(result.label for result in version.spec.results)
+        raise InvalidEvaluatorExpectation(
+            f"Evaluator '{evaluator.name}' version {version.version} returns no "
+            f"result named '{name}'; it declares: {declared}"
+        )
 
     async def list_expectations(
         self, expectation_filter: EvaluatorExpectationFilter, actor: AuthContext
