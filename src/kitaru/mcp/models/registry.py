@@ -74,6 +74,24 @@ class RegistryGetCalibrationRequest(MCPModel):
     evaluator_reference: str = Field(min_length=1)
     version: int = Field(ge=1)
     split: Literal["train", "validation", "test"]
+    compare_to: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Second version to compare alongside; omitted means the newest "
+            "earlier version that scored an expected result."
+        ),
+    )
+
+
+class RegistryListExpectationsRequest(PageOptions):
+    """One page of an evaluator's expected results in one set."""
+
+    operation: Literal["list_expectations"]
+    evaluator_reference: str = Field(min_length=1)
+    split: Literal["train", "validation", "test"]
+    status: Literal["proposed", "confirmed"] | None = None
+    name: str | None = Field(default=None, min_length=1)
 
 
 RegistryReadRequest = Annotated[
@@ -82,6 +100,7 @@ RegistryReadRequest = Annotated[
     | RegistryListVersionsRequest
     | RegistryGetWorkerRequest
     | RegistryGetVersionRequest
-    | RegistryGetCalibrationRequest,
+    | RegistryGetCalibrationRequest
+    | RegistryListExpectationsRequest,
     Field(discriminator="operation"),
 ]

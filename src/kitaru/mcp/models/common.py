@@ -138,10 +138,19 @@ class CalibrationRead(MCPModel):
     calibration: dict[str, JsonValue]
 
 
+class ExpectationPage(MCPModel):
+    """One page of expected results."""
+
+    expectations: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
-    data: RegistryItem | PageData[RegistryItem] | CalibrationRead | None = None
+    data: (
+        RegistryItem | PageData[RegistryItem] | CalibrationRead | ExpectationPage | None
+    ) = None
 
 
 # Keep job activity output fully typed without repeating the API model's verbose
