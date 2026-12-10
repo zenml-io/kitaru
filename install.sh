@@ -191,7 +191,14 @@ ensure_path() {
 }
 UV_BIN_DIR="${UV_INSTALL_DIR:-${CARGO_DIST_FORCE_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}}}}}"
 UV_BIN_DIR="${UV_BIN_DIR:-$HOME/.local/bin}"
-if [ "$UV_BIN_DIR" = "${CARGO_HOME:-$HOME/.cargo}" ]; then UV_BIN_DIR="$UV_BIN_DIR/bin"; fi
+UV_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    UV_BIN_DIR="$(cygpath -u "$UV_BIN_DIR" 2>/dev/null || echo "$UV_BIN_DIR")"
+    UV_CARGO_HOME="$(cygpath -u "$UV_CARGO_HOME" 2>/dev/null || echo "$UV_CARGO_HOME")"
+    ;;
+esac
+if [ "$UV_BIN_DIR" = "$UV_CARGO_HOME" ]; then UV_BIN_DIR="$UV_BIN_DIR/bin"; fi
 for candidate in "$UV_BIN_DIR" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
   if [ -x "$candidate/uv" ] && "$candidate/uv" --version >/dev/null 2>&1; then
     ensure_path "$candidate"
@@ -208,21 +215,50 @@ uv_version_of() { "$1" --version 2>/dev/null | awk '{print $2}'; }
 
 install_uv() {
   step "Installing uv (Python package manager, from astral.sh)"
-  # Download to a file first: `quiet` closes stdin, so piping into `sh -s`
-  # would hand the installer an empty script.
-  UV_INSTALLER="$(mktemp)"
-  trap 'rm -f "$UV_INSTALLER"' EXIT
-  fetch_to_stdout https://astral.sh/uv/install.sh >"$UV_INSTALLER" \
-    || die "Could not download the uv installer from https://astral.sh/uv/install.sh"
   if [ "$KITARU_NO_MODIFY_PATH" = "1" ]; then
     export UV_NO_MODIFY_PATH=1
   fi
-  quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$UV_BIN_DIR" sh "$UV_INSTALLER" --quiet \
-    || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
-  rm -f "$UV_INSTALLER"; trap - EXIT
+  local ps_bin="" candidate_ps="" uv_installer_win="" uv_bin_win=""
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      # Git Bash on Windows often lacks `unzip`, which astral.sh/uv/install.sh
+      # requires for Windows .zip archives; use Astral's PowerShell installer
+      # (built-in Expand-Archive) when PowerShell is available.
+      for candidate_ps in pwsh powershell.exe powershell; do
+        if command -v "$candidate_ps" >/dev/null 2>&1; then
+          ps_bin="$candidate_ps"
+          break
+        fi
+      done
+      ;;
+  esac
+  if [ -n "$ps_bin" ]; then
+    UV_INSTALLER_DIR="$(mktemp -d)"
+    UV_INSTALLER="$UV_INSTALLER_DIR/install.ps1"
+    trap 'rm -rf "$UV_INSTALLER_DIR"' EXIT
+    fetch_to_stdout https://astral.sh/uv/install.ps1 >"$UV_INSTALLER" \
+      || die "Could not download the uv installer from https://astral.sh/uv/install.ps1"
+    uv_installer_win="$(cygpath -w "$UV_INSTALLER")"
+    uv_bin_win="$(cygpath -w "$UV_BIN_DIR")"
+    quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$uv_bin_win" \
+      "$ps_bin" -NoProfile -ExecutionPolicy Bypass -File "$uv_installer_win" \
+      || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
+    rm -rf "$UV_INSTALLER_DIR"; trap - EXIT
+  else
+    # Download to a file first: `quiet` closes stdin, so piping into `sh -s`
+    # would hand the installer an empty script.
+    UV_INSTALLER="$(mktemp)"
+    trap 'rm -f "$UV_INSTALLER"' EXIT
+    fetch_to_stdout https://astral.sh/uv/install.sh >"$UV_INSTALLER" \
+      || die "Could not download the uv installer from https://astral.sh/uv/install.sh"
+    quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$UV_BIN_DIR" sh "$UV_INSTALLER" --quiet \
+      || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
+    rm -f "$UV_INSTALLER"; trap - EXIT
+  fi
   # Use the binary we just installed by absolute path, and put its directory
   # in front so an older uv earlier on PATH (or bash's hashed path) can't win.
   UV="$UV_BIN_DIR/uv"
+  if [ ! -x "$UV" ] && [ -x "$UV.exe" ]; then UV="$UV.exe"; fi
   export PATH="$UV_BIN_DIR:$PATH"; hash -r
   [ -x "$UV" ] || die "uv installed but $UV is missing. Install it from https://docs.astral.sh/uv/ and re-run."
   version_ge "$(uv_version_of "$UV")" "$KITARU_MIN_UV" \

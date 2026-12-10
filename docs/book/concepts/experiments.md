@@ -12,6 +12,8 @@ The split of responsibilities is deliberate:
 - The **experiment** holds the _change_: an override (model, prompt, params), a tool policy, and the evaluator list. It is reusable. Once an experiment has runs, its replay config (override, tool policy, and evaluators) is frozen; create a new experiment to test different settings.
 - An **experiment run** supplies the _population and the code_: one cohort version and one agent version. Run the same experiment against next week's cohort version, or the same cohort against your PR's agent version.
 
+## Create and run an experiment
+
 ```python
 import asyncio
 import os
@@ -101,3 +103,88 @@ Statistics cover every evaluation linked to the run's replays. Numeric `mean` av
 Cost and token totals ([tracked per model call](../guides/llm-calls.md)) remain on each result session. The end-to-end workflow, including gating CI on a frozen cohort version, is in [Build a regression suite from production](../guides/regression-suite.md).
 
 A failed replay fails the run. Aggregates describe the available evaluation rows, so inspect each side's counts and the run's progress before interpreting the comparison. Watch a run with `kitaru experiment run watch <run>`, inspect its jobs with `kitaru experiment run jobs <run>`, and cancel with `kitaru experiment run cancel <run>`; already finished replays keep their results.
+
+## Experiment insights
+
+Evaluation aggregates give you the summary numbers for a run, but they do not capture the narrative behind what changed, which regressions matter, or which specific replays prove the point. You can attach one or more structured [insight reports](analyzers.md) directly to an experiment run so the analysis stays beside the run's replays and aggregates.
+
+Experiment-linked insights appear in two places in the Kitaru dashboard: on the experiment run's **Insights** tab, and on the workspace Insights page (where source filters let you narrow the list to experiment insights).
+
+Attach a report from the CLI with `--experiment-run`, using either `--insight-file` (one JSON object or an array of them) or repeatable `--insight` JSON arguments, and read linked insights back by experiment or by run:
+
+```bash
+kitaru insight create \
+  --agent support-agent \
+  --experiment-run <run-id> \
+  --insight-file run-report.json
+
+kitaru insight list --experiment cheaper-model
+kitaru insight list --experiment-run <run-id>
+```
+
+From the Python SDK, pass `experiment_run_id` to `client.insights.create(...)` and filter with `experiment_run_id` or `experiment_id` on `client.insights.list(...)`:
+
+```python
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
+from kitaru.api_models.v1.insight import (
+    ComparisonArtifact,
+    ComparisonRow,
+    InsightFinding,
+    InsightInput,
+    InsightListParams,
+)
+
+created = await client.insights.create(
+    agent_id,
+    [
+        InsightInput(
+            name="cheaper-model-summary",
+            title="gpt-5-nano holds on refund tickets at lower cost",
+            summary="Refund check passed on 47 of 50 replays while cutting mean session cost by 41%.",
+            findings=[
+                InsightFinding(
+                    id="pass-rate-and-cost",
+                    title="Pass rate vs. baseline",
+                    artifacts=[
+                        ComparisonArtifact(
+                            presentation="side_by_side",
+                            before_label="Baseline",
+                            after_label="gpt-5-nano",
+                            unit="%",
+                            rows=[
+                                ComparisonRow(
+                                    label="refund-check pass rate",
+                                    before=96.0,
+                                    after=94.0,
+                                    before_detail="48 of 50",
+                                    after_detail="47 of 50",
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+    ],
+    experiment_run_id=run.id,
+)
+
+run_insights = await client.insights.list(
+    InsightListParams(
+        filter=FilterCondition(
+            field="experiment_run_id",
+            op=FilterOp.EQ,
+            value=str(run.id),
+        )
+    )
+)
+```
+
+The REST equivalents are `POST /api/v1/insights` (with `experiment_run_id` in the request body) and `GET /api/v1/insights` with a filter on `experiment_run_id` or `experiment_id`. From a coding agent over MCP, call `kitaru_review_manage` with `operation: "create_insights"` and `experiment_run_id`, and read them back with `kitaru_review_read` (`operation: "list"`, `kind: "insight"`, filtered by `experiment_run_id` or `experiment_id`).
+
+Two lifecycle rules apply to experiment-linked insights:
+
+- The experiment run must belong to the same `agent_id` as the insight; linking to a run from another agent is rejected.
+- Deleting an experiment run deletes any insights linked to it.
+
+Experiment-scoped insights are skipped by `kitaru workspace push` because experiments and experiment runs are not copied between servers. See [Move a workspace to another server](../guides/push-workspace.md).
