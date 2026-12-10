@@ -14,13 +14,27 @@
 """In-memory insight fake and builders that wire services to the fakes."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from fastapi import FastAPI
+
+from kitaru.server.adapters.rest.dependencies import (
+    authorize,
+    authorize_with_task,
+    get_agent_service,
+    get_cohort_service,
+    get_cohort_version_service,
+    get_session_service,
+    get_tag_service,
+)
+from kitaru.server.api.app import create_app
 from kitaru.server.api.composition import register_subscribers
+from kitaru.server.api.config import APISettings
 from kitaru.server.application.events import EventDispatcher
 from kitaru.server.application.models.auth import (
+    AuthContext,
     GrantKind,
     TaskAuthContext,
     TaskPrincipal,
@@ -30,6 +44,11 @@ from kitaru.server.application.models.auth import (
 from kitaru.server.application.models.insight import InsightFilter
 from kitaru.server.application.models.task import TaskPolicy
 from kitaru.server.application.payload_store import PayloadStore
+from kitaru.server.application.services.agent_service import AgentService
+from kitaru.server.application.services.cohort_service import CohortService
+from kitaru.server.application.services.cohort_version_service import (
+    CohortVersionService,
+)
 from kitaru.server.application.services.experiment_run_service import (
     ExperimentRunService,
 )
@@ -37,12 +56,17 @@ from kitaru.server.application.services.experiment_service import ExperimentServ
 from kitaru.server.application.services.import_service import ImportService
 from kitaru.server.application.services.job_service import JobService
 from kitaru.server.application.services.replay_service import ReplayService
+from kitaru.server.application.services.session_service import SessionService
+from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.application.services.task_service import TaskService
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.insight import Insight, InsightNotFound
 from kitaru.server.domain.plugin import PluginVersionIdNotFound
+from kitaru.server.filtering import FilterCondition
+from kitaru_test_support.accounts import override_idempotency
 from kitaru_test_support.blobs_plugins import (
     FakeBlobRepository,
     FakePluginRepository,
@@ -55,6 +79,7 @@ from kitaru_test_support.cohorts_workers import (
 )
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
+    _matches_condition,
     _paginate_fake,
     _renewed_timestamp,
 )
@@ -84,15 +109,20 @@ class FakeInsightRepository:
     def __init__(
         self,
         plugin_repository: FakePluginRepository | None = None,
+        experiment_run_repository: FakeExperimentRunRepository | None = None,
     ) -> None:
         """Initialize the repository.
 
         Args:
             plugin_repository: Fake plugin repository, consulted to mirror
                 the analyzer version foreign key.
+            experiment_run_repository: Fake experiment run repository,
+                consulted for experiment run foreign key checks and
+                ``experiment_id`` filtering.
         """
         self._insights: dict[uuid.UUID, Insight] = {}
         self._plugin_repository = plugin_repository
+        self._experiment_run_repository = experiment_run_repository
 
     async def create_many(self, insights: list[Insight]) -> list[Insight]:
         """Persist a batch of new insights in one transaction.
@@ -103,6 +133,7 @@ class FakeInsightRepository:
         Raises:
             PluginVersionIdNotFound: No plugin version has the analyzer
                 version id.
+            ExperimentRunNotFound: No experiment run has the experiment run id.
 
         Returns:
             Stored insights in input order, with timestamps set.
@@ -116,6 +147,13 @@ class FakeInsightRepository:
             and analyzer_version_id not in self._plugin_repository._versions
         ):
             raise PluginVersionIdNotFound(analyzer_version_id)
+        experiment_run_id = insights[0].experiment_run_id
+        if (
+            experiment_run_id is not None
+            and self._experiment_run_repository is not None
+            and experiment_run_id not in self._experiment_run_repository._runs
+        ):
+            raise ExperimentRunNotFound(experiment_run_id)
         now = datetime.now(UTC)
         stored = [
             insight.model_copy(update={"created": now, "updated": now})
@@ -155,13 +193,27 @@ class FakeInsightRepository:
         """
         insights = list(self._insights.values())
         if insight_filter.expression is not None:
+            resolvers = {"experiment_id": self._evaluate_experiment_condition}
             insights = [
                 insight
                 for insight in insights
-                if _evaluate_filter_expression(insight, insight_filter.expression)
+                if _evaluate_filter_expression(
+                    insight, insight_filter.expression, resolvers
+                )
             ]
         page, next_cursor = _paginate_fake(insights, insight_filter)
         return [insight.model_copy() for insight in page], next_cursor
+
+    def _evaluate_experiment_condition(
+        self, insight: Insight, condition: FilterCondition
+    ) -> bool:
+        """Evaluate an experiment_id condition against an insight."""
+        if insight.experiment_run_id is None or self._experiment_run_repository is None:
+            return False
+        run = self._experiment_run_repository._runs.get(insight.experiment_run_id)
+        if run is None:
+            return False
+        return _matches_condition(run.experiment_id, condition)
 
     async def update(self, insight: Insight) -> Insight:
         """Persist changes to an existing insight.
@@ -604,3 +656,56 @@ def build_task_actor(
             grants=grants,
         ),
     )
+
+
+def _provide_service(service: Any) -> Callable[[], Any]:
+    """Return a FastAPI dependency override yielding one shared service."""
+    return lambda: service
+
+
+def build_cohort_test_app(account: Account | None = None) -> FastAPI:
+    """Build a fake-backed FastAPI app wired for agent, session, and cohort APIs."""
+    active_account = account or Account(id=uuid.uuid4(), name="ann")
+    app = create_app(
+        APISettings(
+            DB_HOST="localhost",
+            SECRET_ENCRYPTION_KEY="test-encryption-key",
+            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+        )
+    )
+    agent_repository = FakeAgentRepository()
+    session_repository = FakeSessionRepository()
+    cohort_repository = FakeCohortRepository()
+    tag_repository = FakeTagRepository()
+    cohort_version_repository = FakeCohortVersionRepository(
+        cohorts=cohort_repository,
+        sessions=session_repository,
+        tags=tag_repository,
+    )
+    services: dict[Any, Any] = {
+        get_agent_service: AgentService(repository=agent_repository),
+        get_session_service: SessionService(
+            repository=session_repository,
+            task_repository=FakeTaskRepository(),
+            agent_version_repository=FakeAgentVersionRepository(agent_repository),
+            replay_repository=FakeReplayRepository(),
+            import_repository=FakeImportRepository(),
+            payload_store=build_payload_store().store,
+        ),
+        get_cohort_service: CohortService(
+            repository=cohort_repository, agent_repository=agent_repository
+        ),
+        get_cohort_version_service: CohortVersionService(
+            repository=cohort_version_repository,
+            cohort_repository=cohort_repository,
+            session_repository=session_repository,
+        ),
+        get_tag_service: TagService(repository=tag_repository),
+    }
+    for dependency, service in services.items():
+        app.dependency_overrides[dependency] = _provide_service(service)
+    auth_context = AuthContext(account=active_account)
+    app.dependency_overrides[authorize] = _provide_service(auth_context)
+    app.dependency_overrides[authorize_with_task] = _provide_service(auth_context)
+    override_idempotency(app, active_account)
+    return app

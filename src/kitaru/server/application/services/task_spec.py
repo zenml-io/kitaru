@@ -36,6 +36,7 @@ from kitaru.server.application.services.agent_version_resolution import (
 from kitaru.server.domain.connection import ConnectionNotFound
 from kitaru.server.domain.imports import Import, ImportWithoutImporterVersion
 from kitaru.server.domain.plugin import Plugin, PluginVersion, ScriptPluginSource
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import (
     AgentTask,
     AgentTaskDetails,
@@ -104,6 +105,8 @@ class TaskSpecBuilder:
 
         Raises:
             ValueError: The task is not one of the known kinds.
+            IncompatiblePluginVersion: An evaluation, import, or analysis task
+                names a built-in plugin version this server cannot run.
 
         Returns:
             Execution spec.
@@ -169,6 +172,8 @@ class TaskSpecBuilder:
 
         Raises:
             PluginVersionIdNotFound: The task names an unknown plugin version.
+            IncompatiblePluginVersion: The evaluator version cannot run on
+                this server.
             BlobNotFound: The script plugin names an unknown blob.
 
         Returns:
@@ -176,6 +181,7 @@ class TaskSpecBuilder:
         """
         plugin_version = await self._plugins.get_version_by_id(task.plugin_version_id)
         plugin = await self._plugins.get(plugin_version.plugin_id)
+        check_plugin_version_runnable(plugin, plugin_version)
         try:
             env, secret_env, unset_env = await self._get_connection_env(
                 plugin, task.connection_id, task.env
@@ -219,6 +225,8 @@ class TaskSpecBuilder:
                 deleted.
             PluginVersionIdNotFound: The import names an unknown plugin
                 version.
+            IncompatiblePluginVersion: The importer version cannot run on
+                this server.
             ConnectionNotFound: The import names an unknown connection.
             SecretNotFound: The connection names an unknown secret.
             BlobNotFound: The script plugin or the payload names an unknown
@@ -234,6 +242,7 @@ class TaskSpecBuilder:
             import_.importer_version_id
         )
         plugin = await self._plugins.get(plugin_version.plugin_id)
+        check_plugin_version_runnable(plugin, plugin_version)
         source = await self._import_source_spec(import_, plugin_version)
         env, secret_env, unset_env = await self._get_connection_env(
             plugin, import_.connection_id, task.env
@@ -286,6 +295,8 @@ class TaskSpecBuilder:
 
         Raises:
             PluginVersionIdNotFound: The task names an unknown plugin version.
+            IncompatiblePluginVersion: The analyzer version cannot run on
+                this server.
             BlobNotFound: The script plugin names an unknown blob.
 
         Returns:
@@ -293,6 +304,7 @@ class TaskSpecBuilder:
         """
         plugin_version = await self._plugins.get_version_by_id(task.plugin_version_id)
         plugin = await self._plugins.get(plugin_version.plugin_id)
+        check_plugin_version_runnable(plugin, plugin_version)
         try:
             env, secret_env, unset_env = await self._get_connection_env(
                 plugin, task.connection_id, task.env

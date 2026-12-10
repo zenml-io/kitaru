@@ -5,7 +5,7 @@
 """Construction-time LangChain middleware for replay overrides."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -27,7 +27,10 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 
 from .capability import ToolPolicyError, ToolPolicyMissError
 from .capture import capture_value
@@ -64,13 +67,26 @@ def _tool_policy(recorder: InvocationRecorder, name: str) -> ToolConfig | None:
 
 
 async def _lookup_history_match(
-    recorder: InvocationRecorder, name: str, cache_key: str, occurrence: int | None
+    recorder: InvocationRecorder,
+    name: str,
+    cache_key: str,
+    occurrence: int | None,
+    ignore_args: Sequence[str] = (),
 ) -> ToolLookupMatch | None:
     assert recorder.replay is not None
-    lookup = await recorder.client.replays.tool_lookup(
-        recorder.replay.id,
-        ToolLookupRequest(tool_name=name, cache_key=cache_key, occurrence=occurrence),
+    request = (
+        ToolLookupRequest(
+            tool_name=name,
+            cache_key=cache_key,
+            occurrence=occurrence,
+            ignored_args=list(ignore_args),
+        )
+        if ignore_args
+        else ToolLookupRequest(
+            tool_name=name, cache_key=cache_key, occurrence=occurrence
+        )
     )
+    lookup = await recorder.client.replays.tool_lookup(recorder.replay.id, request)
     if "match" not in lookup.model_fields_set:
         raise ToolPolicyError(
             "Kitaru server tool lookup response does not include 'match'; "
@@ -213,7 +229,14 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                     )
                 )
                 return result
-            error = ToolPolicyMissError(message)
+            error = ToolPolicyMissError(
+                format_tool_policy_miss_message(
+                    policy.type,
+                    name,
+                    arguments,
+                    include_arguments=policy.type == "history",
+                )
+            )
             bridge.run(
                 recorder.record_tool_substitution(
                     tool_call_id=call_id,
@@ -332,7 +355,14 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                 policy_name=policy_name,
             )
             return result
-        error = ToolPolicyMissError(message)
+        error = ToolPolicyMissError(
+            format_tool_policy_miss_message(
+                policy_name,
+                name,
+                arguments,
+                include_arguments=policy_name == "history",
+            )
+        )
         await recorder.record_tool_substitution(
             tool_call_id=call_id,
             tool_name=name,
@@ -355,7 +385,7 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
         captured = capture_value(arguments, recorder.policy)
         if not captured.replayable:
             return None
-        cache_key = compute_tool_cache_key(name, arguments)
+        cache_key = compute_tool_cache_key(name, arguments, policy.ignore_args)
         if cache_key is None or recorder.replay is None:
             return None
         if policy.scope is HistoryScope.BASELINE:
@@ -365,12 +395,14 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
             async with lock:
                 occurrence = recorder.history_occurrences.get(cache_key, 0)
                 match = await _lookup_history_match(
-                    recorder, name, cache_key, occurrence
+                    recorder, name, cache_key, occurrence, policy.ignore_args
                 )
                 if match is not None:
                     recorder.history_occurrences[cache_key] = occurrence + 1
         else:
-            match = await _lookup_history_match(recorder, name, cache_key, None)
+            match = await _lookup_history_match(
+                recorder, name, cache_key, None, policy.ignore_args
+            )
         if match is None:
             return None
         if match.status is NodeStatus.COMPLETED:

@@ -18,6 +18,7 @@ import json
 import re
 
 import pytest
+from rich.console import Console
 
 from kitaru.cli import app as _registered_app
 from kitaru.cli import app as app_module
@@ -169,10 +170,13 @@ def test_command_schema_contains_behavior_and_error_contracts() -> None:
     assert {"--provider", "--connection-schema"} <= analyzer_register_names
 
     [evaluator_register] = describe_schema(("evaluator", "register"))
-    evaluator_register_names = {
-        parameter["name"] for parameter in evaluator_register["parameters"]
+    evaluator_register_params = {
+        parameter["name"]: parameter for parameter in evaluator_register["parameters"]
     }
-    assert {"--provider", "--connection-schema"} <= evaluator_register_names
+    assert {"--provider", "--connection-schema", "--agent/--agent-id"} <= set(
+        evaluator_register_params
+    )
+    assert evaluator_register_params["--agent/--agent-id"]["type"] == "reference"
 
     for plugin_kind in ("importer", "evaluator", "analyzer"):
         [plugin_update] = describe_schema((plugin_kind, "update"))
@@ -516,6 +520,14 @@ def test_experiment_schema_describes_crud_and_run_lifecycle() -> None:
     assert start_errors["remote_failed"] == 8
     assert start_errors["remote_canceled"] == 9
 
+    run_list = commands["experiment.run.list"]
+    run_list_params = {
+        parameter["name"]: parameter for parameter in run_list["parameters"]
+    }
+    assert run_list_params["EXPERIMENT"]["kind"] == "argument"
+    assert run_list_params["EXPERIMENT"]["required"] is False
+    assert run_list_params["EXPERIMENT"]["type"] == "reference"
+
     watch = commands["experiment.run.watch"]
     assert watch["read_only"] is True
     assert watch["streams"] is True
@@ -594,6 +606,42 @@ def test_help_exposes_only_the_schema_command_surface(capsys) -> None:
         "analyzer). agent=ID serves only that version."
     ) in worker_help
 
+    assert app_module.main(["evaluator", "register", "--help"]) == 0
+    evaluator_help = _normalize_help_text(capsys.readouterr().out)
+    assert "--agent --agent-id" in evaluator_help
+
+    assert app_module.main(["experiment", "run", "list", "--help"]) == 0
+    run_list_help = _normalize_help_text(capsys.readouterr().out)
+    assert "EXPERIMENT" in run_list_help
+    assert "--sort FIELD:DIRECTION" in run_list_help
+
+    assert app_module.main(["investigation", "create", "--help"]) == 0
+    investigation_help = _normalize_help_text(capsys.readouterr().out)
+    assert "--session-question" in investigation_help
+    assert "SESSION:KEY=QUESTION..." in investigation_help
+    assert 'SESSION:verdict="Was the answer grounded?"' in investigation_help
+    assert "--session-highlights" in investigation_help
+    assert "SESSION:KEY=JSON_ARRAY..." in investigation_help
+    assert 'SESSION:verdict=\'[{"selector": {"node_id": "NODE_ID"},' in (
+        investigation_help
+    )
+    assert '"description": "..."}]\'' in investigation_help
+
+    assert app_module.main(["experiment", "create", "--help"]) == 0
+    exp_create_help_80 = _normalize_help_text(capsys.readouterr().out)
+    assert "EVALUATOR@VERSION=JSON_OBJECT parameters;" in exp_create_help_80
+    assert "EVALUATOR@VERSION=CONNECTION binding;" in exp_create_help_80
+
+    wide_console = Console(width=140, record=True)
+    command_registry.app.help_print(["experiment", "create"], console=wide_console)
+    exp_create_help = _normalize_help_text(wide_console.export_text())
+    assert "EVALUATOR@VERSION=JSON_OBJECT..." in exp_create_help
+    assert "EVALUATOR@VERSION=CONNECTION..." in exp_create_help
+
+    assert app_module.main(["agent", "register", "--help"]) == 0
+    agent_register_help = _normalize_help_text(capsys.readouterr().out)
+    assert "--env KEY=VALUE..." in agent_register_help
+
     [job_get] = describe_schema(("job", "get"))
     assert job_get["side_effects"]["reads_local_file"] is True
 
@@ -671,3 +719,42 @@ def test_idempotency_key_option_covers_only_single_create_commands() -> None:
         [command] = describe_schema(path)
         names = {parameter["name"] for parameter in command["parameters"]}
         assert "--idempotency-key" not in names, path
+
+
+def test_derived_metavars_cover_only_expected_structured_option_types() -> None:
+    """Automatic Cyclopts metavars apply only to the expected custom-syntax types."""
+    from typing import Annotated, get_args, get_origin
+
+    from cyclopts import Parameter
+
+    matched_types: dict[str, set[str]] = {}
+    for function, spec in command_registry.FUNCTION_SPECS.items():
+        local_parameters = spec.parameters[len(command_registry.GLOBAL_PARAMETERS) :]
+        option_specs = {
+            _normalize_parameter_name(parameter): parameter
+            for parameter in local_parameters
+            if parameter.kind == "option"
+        }
+        for param_name, annotation in function.__annotations__.items():
+            if get_origin(annotation) is not Annotated:
+                continue
+            spec_param = option_specs.get(param_name)
+            if spec_param is None:
+                continue
+            for meta in get_args(annotation)[1:]:
+                if isinstance(meta, Parameter) and meta.metavar is not None:
+                    matched_types.setdefault(spec_param.type, set()).add(meta.metavar)
+
+    assert matched_types == {
+        "AGENT@VERSION": {"AGENT@VERSION"},
+        "ANALYZER@VERSION[]": {"ANALYZER@VERSION..."},
+        "ANALYZER@VERSION=CONNECTION[]": {"ANALYZER@VERSION=CONNECTION..."},
+        "ANALYZER@VERSION=JSON_OBJECT[]": {"ANALYZER@VERSION=JSON_OBJECT..."},
+        "EVALUATOR@VERSION[]": {"EVALUATOR@VERSION..."},
+        "EVALUATOR@VERSION=CONNECTION[]": {"EVALUATOR@VERSION=CONNECTION..."},
+        "EVALUATOR@VERSION=JSON_OBJECT[]": {"EVALUATOR@VERSION=JSON_OBJECT..."},
+        "KEY=VALUE[]": {"KEY=VALUE..."},
+        "SESSION:KEY=JSON_ARRAY[]": {"SESSION:KEY=JSON_ARRAY..."},
+        "SESSION:KEY=QUESTION[]": {"SESSION:KEY=QUESTION..."},
+        "field:direction": {"FIELD:DIRECTION"},
+    }

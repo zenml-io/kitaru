@@ -1,0 +1,1 @@
+- Reject a built-in evaluator, importer, or post-import insights analyzer version whose pinned package cannot run on this server, when it is requested and when a queued task is claimed, and point the error at `@latest`.

@@ -17,7 +17,13 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Literal, Protocol, TypeVar
 
-from kitaru.api_models.v1.filter import FilterableListParams, FilterCondition, FilterOp
+from kitaru.api_models.v1.filter import (
+    AndFilter,
+    Filter,
+    FilterableListParams,
+    FilterCondition,
+    FilterOp,
+)
 from kitaru.client.exceptions import (
     AmbiguousReferenceError,
     InvalidReferenceError,
@@ -149,6 +155,7 @@ async def resolve_named_resource(
     *,
     label: str,
     params_type: type[ListParamsT],
+    extra_filter: Filter | None = None,
 ) -> NamedT:
     """Resolve one resource with one direct get or one size-two name query.
 
@@ -157,6 +164,8 @@ async def resolve_named_resource(
         reference: Resource UUID or exact name.
         label: Resource label used in error messages.
         params_type: List params class for the resource.
+        extra_filter: Optional additional filter combined with the exact-name
+            condition via ``and``.
 
     Raises:
         InvalidReferenceError: The string reference is blank.
@@ -177,10 +186,13 @@ async def resolve_named_resource(
     if item_id is not None:
         return await resource.get(item_id)
 
-    params = params_type(
-        size=2,
-        filter=FilterCondition(field="name", op=FilterOp.EQ, value=normalized),
+    name_filter = FilterCondition(field="name", op=FilterOp.EQ, value=normalized)
+    query_filter: Filter = (
+        AndFilter.model_validate({"and": [name_filter, extra_filter]})
+        if extra_filter is not None
+        else name_filter
     )
+    params = params_type(size=2, filter=query_filter)
     page = await resource.list(params)
     matches = [item for item in page.items if item.name == normalized]
     if not matches:

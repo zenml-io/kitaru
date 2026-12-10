@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Bounded UUID-or-name reference lookup for CLI commands."""
 
+import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -23,6 +24,7 @@ from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.connection import ConnectionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.experiment import ExperimentListParams
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.client.exceptions import (
     AmbiguousReferenceError,
@@ -64,7 +66,11 @@ async def resolve_parent(client: Any, kind: ParentKind, reference: str) -> Any:
 
 
 async def resolve_parent_resource(
-    resource: Any, kind: ParentKind, reference: str
+    resource: Any,
+    kind: ParentKind,
+    reference: str,
+    *,
+    agent_id: uuid.UUID | None = None,
 ) -> Any:
     """Resolve one parent with one direct get or one size-two list request."""
     params_type = {
@@ -76,12 +82,18 @@ async def resolve_parent_resource(
         ParentKind.IMPORTER: ImporterListParams,
         ParentKind.EVALUATOR: EvaluatorListParams,
     }[kind]
+    extra_filter = (
+        FilterCondition(field="agent_id", op=FilterOp.EQ, value=str(agent_id))
+        if agent_id is not None
+        else None
+    )
     try:
         return await resolve_named_resource(
             resource,
             reference,
             label=kind.value.title(),
             params_type=params_type,
+            extra_filter=extra_filter,
         )
     except InvalidReferenceError as error:
         raise ReferenceResolutionError("invalid_arguments", str(error)) from error

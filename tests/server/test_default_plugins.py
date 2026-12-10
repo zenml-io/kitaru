@@ -23,7 +23,14 @@ from kitaru.server.api.bootstrap import (
     register_default_plugins,
 )
 from kitaru.server.domain.names import RESERVED_NAMESPACE
-from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru.server.domain.plugin import (
+    IncompatiblePluginVersion,
+    PackagePluginSource,
+    Plugin,
+    PluginKind,
+    PluginVersion,
+)
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru_test_support import FakeBlobRepository, FakePluginRepository
 
 
@@ -214,6 +221,70 @@ async def test_register_creates_new_version_on_version_bump(
         plugin = await repository.get_by_name(definition.kind, definition.name)
         expected_version = 2 if definition.name == bumped_name else 1
         assert plugin.latest_version == expected_version
+
+
+async def test_register_keeps_an_incompatible_version_and_rejects_it(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep version 1 unchanged when a later pin is registered, and reject it."""
+    older = tuple(
+        definition.model_copy(
+            update={
+                "requirement": "kitaru-evaluator==0.1.2",
+                "display_version": "0.1.2",
+            }
+        )
+        if definition.requirement.startswith("kitaru-evaluator==")
+        else definition
+        for definition in DEFAULT_PLUGIN_DEFINITIONS
+    )
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", older)
+    await register_default_plugins(repository)
+    monkeypatch.setattr(
+        bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFAULT_PLUGIN_DEFINITIONS
+    )
+    await register_default_plugins(repository)
+
+    plugin = await repository.get_by_name(PluginKind.EVALUATOR, "kitaru/tool-policy")
+    old = await repository.get_version(plugin.id, 1)
+    latest = await repository.get_version(plugin.id, plugin.latest_version)
+    assert isinstance(old.source, PackagePluginSource)
+    assert old.source.requirement == "kitaru-evaluator==0.1.2"
+    assert old.source.entrypoint == ("kitaru_evaluator.deterministic:tool_policy")
+    current = next(
+        definition
+        for definition in DEFAULT_PLUGIN_DEFINITIONS
+        if definition.name == "kitaru/tool-policy"
+    )
+    assert isinstance(latest.source, PackagePluginSource)
+    assert latest.source == PackagePluginSource(
+        requirement=current.requirement, entrypoint=current.entrypoint
+    )
+    assert plugin.latest_version == 2
+    with pytest.raises(IncompatiblePluginVersion, match=r"currently @2"):
+        check_plugin_version_runnable(plugin, old)
+    check_plugin_version_runnable(plugin, latest)
+
+
+def test_default_definitions_meet_builtin_minimums() -> None:
+    """Keep every shipped built-in pin at or above its compatibility minimum."""
+    for definition in DEFAULT_PLUGIN_DEFINITIONS:
+        plugin = Plugin(
+            owner_id=None,
+            kind=definition.kind,
+            name=definition.name,
+            latest_version=1,
+        )
+        version = PluginVersion(
+            plugin_id=plugin.id,
+            version=1,
+            source=PackagePluginSource(
+                requirement=definition.requirement,
+                entrypoint=definition.entrypoint,
+            ),
+        )
+        check_plugin_version_runnable(plugin, version)
 
 
 def test_default_definitions_have_unique_identities() -> None:

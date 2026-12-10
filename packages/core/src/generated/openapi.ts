@@ -1728,7 +1728,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Experiment Run
-         * @description Delete an experiment run and its replays.
+         * @description Delete an experiment run, its replays, and any linked insights.
          *
          *     Clients observe HTTP 204 on success and 404 when no run has this id.
          *
@@ -6256,7 +6256,7 @@ export interface components {
             target_score?: number | null;
             /**
              * Value Counts
-             * @description Occurrences per value, only for categorical evaluations.
+             * @description Occurrences per value for categorical evaluations and bounded label-like string evaluations.
              */
             value_counts?: {
                 [key: string]: number;
@@ -7052,6 +7052,11 @@ export interface components {
          * @description History tool config.
          */
         HistoryConfig: {
+            /**
+             * Ignore Args
+             * @description Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.
+             */
+            ignore_args?: string[];
             /** @description Behavior when no recorded call matches. */
             on_miss: components["schemas"]["ToolPolicyOnMiss"];
             /** @description Source of recorded calls to replay from. */
@@ -7598,6 +7603,11 @@ export interface components {
              */
             agent_id: string;
             /**
+             * Experiment Run Id
+             * @description Experiment run the insights belong to.
+             */
+            experiment_run_id?: string | null;
+            /**
              * Insights
              * @description Insight reports to create, in input order.
              */
@@ -7815,6 +7825,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Experiment Run Id
+             * @description Experiment run the insight belongs to.
+             */
+            experiment_run_id?: string | null;
             /**
              * Findings
              * @description Ordered findings inside this report.
@@ -11532,6 +11547,11 @@ export interface components {
              * @description Call cache key.
              */
             cache_key: string;
+            /**
+             * Ignored Args
+             * @description Top-level argument names left out when computing cache_key; must match the tool's configured ignore_args when set.
+             */
+            ignored_args?: string[] | null;
             /**
              * Occurrence
              * @description Zero-based match position in baseline order, the newest match when unset.

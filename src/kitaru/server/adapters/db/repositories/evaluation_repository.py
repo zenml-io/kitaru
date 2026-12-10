@@ -447,3 +447,37 @@ class SQLEvaluationRepository(BaseSQLRepository[EvaluationORM]):
             )
             for replay_id, row in rows
         ]
+
+    async def list_by_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> list[EvaluationWithEvaluator]:
+        """Load every evaluation of the given sessions, newest first.
+
+        Args:
+            session_ids: Ids of the sessions.
+
+        Returns:
+            Matching evaluations ordered by id descending, each paired with
+            its evaluator name and version.
+        """
+        if not session_ids:
+            return []
+        statement = (
+            select(EvaluationORM)
+            .where(EvaluationORM.session_id.in_(session_ids))
+            .order_by(EvaluationORM.id.desc())
+        )
+        rows = (await self._session.scalars(statement)).all()
+        version_ids = {
+            row.evaluator_version_id
+            for row in rows
+            if row.evaluator_version_id is not None
+        }
+        evaluators = await self._load_evaluators(version_ids)
+        return [
+            EvaluationWithEvaluator(
+                row.to_domain(),
+                *evaluators.get(row.evaluator_version_id, (None, None)),
+            )
+            for row in rows
+        ]

@@ -84,7 +84,7 @@ kitaru analyzer register session-outcomes \
   --script session_outcomes_analyzer.py --entrypoint analyzer
 ```
 
-Analyzers are versioned like evaluators: registering the next version with `kitaru analyzer version register session-outcomes --script ...` creates version 2, and every insight remembers exactly which version wrote it. There is no `--agent-id` option: analyzers are global plugins, never scoped to one agent. When `--description` is omitted on `kitaru analyzer register --script ...`, Kitaru reads a top-level `DESCRIPTION` string literal or the module docstring; update parent fields later with `kitaru analyzer update`.
+Analyzers are versioned like evaluators: registering the next version with `kitaru analyzer version register session-outcomes --script ...` creates version 2, and every insight remembers exactly which version wrote it. There is no `--agent` option: analyzers are global plugins, never scoped to one agent. When `--description` is omitted on `kitaru analyzer register --script ...`, Kitaru reads a top-level `DESCRIPTION` string literal or the module docstring; update parent fields later with `kitaru analyzer update`.
 
 ## Run it on an import
 
@@ -107,7 +107,6 @@ from kitaru.api_models.v1.plugin import AnalyzerConfig
 created_import = await client.imports.create(
     ImportCreateRequest(
         importer="kitaru/kitaru-jsonl",
-        version=1,
         agent_id=agent_id,
         agent_version_id=agent_version_id,
         source=BlobImportSource(blob_id=blob_id),

@@ -46,7 +46,10 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 from kitaru.client import KitaruAPIClient
 
 from .inputs import (
@@ -231,14 +234,21 @@ def _copy_history_tool(
     async def request_lookup(
         cache_key: str, occurrence: int | None
     ) -> ToolLookupMatch | None:
-        response = await client.replays.tool_lookup(
-            replay.id,
+        request = (
             ToolLookupRequest(
                 tool_name=tool.name,
                 cache_key=cache_key,
                 occurrence=occurrence,
-            ),
+                ignored_args=list(policy.ignore_args),
+            )
+            if policy.ignore_args
+            else ToolLookupRequest(
+                tool_name=tool.name,
+                cache_key=cache_key,
+                occurrence=occurrence,
+            )
         )
+        response = await client.replays.tool_lookup(replay.id, request)
         if "match" not in response.model_fields_set:
             raise ToolPolicyError(
                 "Kitaru server tool lookup response does not include 'match'; "
@@ -247,7 +257,7 @@ def _copy_history_tool(
         return response.match
 
     async def lookup(arguments: Any) -> ToolLookupMatch | None:
-        cache_key = compute_tool_cache_key(tool.name, arguments)
+        cache_key = compute_tool_cache_key(tool.name, arguments, policy.ignore_args)
         if cache_key is None:
             raise ToolPolicyError(
                 f"Arguments for tool '{tool.name}' cannot be replayed safely"
@@ -293,7 +303,11 @@ def _copy_history_tool(
         message = f"No history result for tool '{tool.name}'"
         if policy.on_miss is ToolPolicyOnMiss.ERROR_RESULT:
             return {"error": message}
-        raise ToolPolicyMissError(message)
+        raise ToolPolicyMissError(
+            format_tool_policy_miss_message(
+                "history", tool.name, arguments, include_arguments=True
+            )
+        )
 
     copied_tool.on_invoke_tool = invoke
     return copied_tool
