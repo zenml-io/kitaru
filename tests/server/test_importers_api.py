@@ -381,6 +381,41 @@ async def test_update_importer_version(client: httpx.AsyncClient) -> None:
     assert response.json()["display_version"] == "v1.0.1"
 
 
+async def test_importer_version_description(client: httpx.AsyncClient) -> None:
+    """Store a version description on create, then replace and clear it."""
+    created = (
+        await client.post("/api/v1/importers", json={"name": "langfuse-import"})
+    ).json()
+    version = (
+        await client.post(
+            f"/api/v1/importers/{created['id']}/versions",
+            json={
+                "source": {
+                    "type": "package",
+                    "requirement": "kitaru-importer==1.0.0",
+                    "entrypoint": "pkg:run",
+                },
+                "display_version": "v1",
+                "description": "First cut.",
+            },
+        )
+    ).json()
+    assert version["description"] == "First cut."
+    path = f"/api/v1/importers/{created['id']}/versions/{version['version']}"
+
+    response = await client.patch(path, json={"description": "Maps tool spans."})
+    assert response.status_code == 200
+    assert response.json()["description"] == "Maps tool spans."
+    assert response.json()["display_version"] == "v1"
+
+    unchanged = await client.patch(path, json={"display_version": "v1.0.1"})
+    assert unchanged.json()["description"] == "Maps tool spans."
+
+    cleared = await client.patch(path, json={"description": None})
+    assert cleared.json()["description"] is None
+    assert (await client.get(path)).json()["description"] is None
+
+
 async def test_update_importer_version_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for an unknown version number."""
     created = (

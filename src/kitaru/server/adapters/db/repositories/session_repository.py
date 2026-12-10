@@ -36,6 +36,9 @@ from kitaru.server.adapters.db.orm.cohort_version_session import (
     CohortVersionSessionORM,
 )
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
+from kitaru.server.adapters.db.orm.evaluator_expectation import (
+    EvaluatorExpectationORM,
+)
 from kitaru.server.adapters.db.orm.investigation_session import (
     INVESTIGATION_SESSION_SESSION_ID_FOREIGN_KEY,
 )
@@ -156,6 +159,12 @@ SESSION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
         scope_column=SessionGroupSessionORM.session_group_id,
     ),
     "experiment_run_id": _scopes_to_experiment_run,
+    # Negated, this selects the sessions an evaluator has no expected result for.
+    "expectation_evaluator_id": build_scope_condition_binding(
+        local_column=SessionORM.id,
+        related_key=EvaluatorExpectationORM.session_id,
+        scope_column=EvaluatorExpectationORM.evaluator_id,
+    ),
     "has_evaluation": _compile_has_evaluation_condition,
     "started_at": SessionORM.started_at,
     "ended_at": SessionORM.ended_at,

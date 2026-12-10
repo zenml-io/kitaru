@@ -22,11 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationName
-from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationResponse,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
-    EvaluatorCalibrationResponse,
+    EvaluatorCalibrationStatusResponse,
     SampleDataCreateRequest,
     SampleDataResponse,
     SessionDetailWithEvaluationsResponse,
@@ -43,6 +46,7 @@ from kitaru.server.adapters.rest.dependencies import (
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
+    evaluator_calibration_status_to_response,
     evaluator_calibration_to_response,
 )
 from kitaru.server.adapters.rest.mapping.experiment_runs import (
@@ -207,6 +211,48 @@ async def list_experiment_run_evaluation_aggregates(
         experiment_run_id, actor=actor
     )
     return [evaluation_aggregate_to_response(aggregate) for aggregate in aggregates]
+
+
+MAX_CALIBRATION_STATUS_EVALUATORS = 100
+
+
+@router.get("/evaluators/calibration-status", responses=error_responses(404))
+@read_only
+async def list_evaluator_calibration_statuses(
+    evaluator_id: Annotated[
+        list[uuid.UUID],
+        Query(
+            min_length=1,
+            max_length=MAX_CALIBRATION_STATUS_EVALUATORS,
+            description="Evaluator ids, repeated, at most 100.",
+        ),
+    ],
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> list[EvaluatorCalibrationStatusResponse]:
+    """Work out how far each evaluator's latest version is calibrated.
+
+    A result needs at least 20 confirmed expectations, one outside the train
+    set, and, for a verdict, both outcomes. Agreement is measured on the
+    test set when the latest version compared any of it, else on the
+    validation set. A code result that never sets a verdict and returns
+    only numbers or free text is not applicable until someone labels it. An
+    evaluator takes the status of its least calibrated applicable result.
+    Clients observe HTTP 200 on success, 404 when no evaluator has one of
+    the ids, and 422 for no id or more than 100.
+
+    Args:
+        evaluator_id: Ids of the evaluators.
+        service: Evaluator expectation service.
+        actor: Caller context.
+
+    Returns:
+        One status per id, in the order given.
+    """
+    statuses = await service.list_calibration_statuses(evaluator_id, actor=actor)
+    return [evaluator_calibration_status_to_response(item) for item in statuses]
 
 
 @router.get("/evaluators/{evaluator_id}/calibration", responses=error_responses(404))

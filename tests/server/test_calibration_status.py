@@ -1,0 +1,284 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Tests for the calibration status rules."""
+
+import uuid
+
+import pytest
+
+from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationGap,
+    CalibrationQuality,
+    CalibrationState,
+    ExpectationSplit,
+    ExpectationStatus,
+)
+from kitaru.api_models.v1.evaluator_spec import EvaluatorResultSpec
+from kitaru.server.domain.calibration_status import (
+    MIN_CALIBRATION_LABELS,
+    get_evaluator_calibration_status,
+    get_quality,
+    get_result_calibration_status,
+    is_measurement,
+)
+from kitaru.server.domain.evaluation import Evaluation
+from kitaru.server.domain.evaluator_expectation import (
+    CalibrationPair,
+    EvaluatorExpectation,
+)
+
+OWNER_ID = uuid.uuid4()
+EVALUATOR_ID = uuid.uuid4()
+
+
+def _pair(
+    expected: bool,
+    returned: bool | None = None,
+    split: ExpectationSplit = ExpectationSplit.VALIDATION,
+    status: ExpectationStatus = ExpectationStatus.CONFIRMED,
+    name: str = "safe",
+) -> CalibrationPair:
+    """Pair a verdict expectation with a returned verdict, None for unscored."""
+    session_id = uuid.uuid4()
+    expectation = EvaluatorExpectation(
+        owner_id=OWNER_ID,
+        evaluator_id=EVALUATOR_ID,
+        session_id=session_id,
+        name=name,
+        passed=expected,
+        split=split,
+        status=status,
+    )
+    if returned is None:
+        return CalibrationPair(expectation=expectation)
+    result = EvaluationResult(name=name, score=returned, passed=returned)
+    evaluation = Evaluation(
+        owner_id=OWNER_ID,
+        evaluator_version_id=uuid.uuid4(),
+        session_id=session_id,
+        name=name,
+        data_type=result.data_type,
+        score=result.score,
+        passed=returned,
+    )
+    return CalibrationPair(expectation=expectation, evaluation=evaluation)
+
+
+def _balanced(
+    count: int = MIN_CALIBRATION_LABELS,
+    split: ExpectationSplit = ExpectationSplit.VALIDATION,
+    scored: bool = True,
+) -> list[CalibrationPair]:
+    """Build confirmed expectations alternating pass and fail, all matched."""
+    return [
+        _pair(index % 2 == 0, (index % 2 == 0) if scored else None, split)
+        for index in range(count)
+    ]
+
+
+def test_no_confirmed_expectation_is_not_calibrated() -> None:
+    status = get_result_calibration_status(
+        "safe", [_pair(True, status=ExpectationStatus.PROPOSED)]
+    )
+
+    assert status.state is CalibrationState.NOT_CALIBRATED
+    assert status.labeled == 0
+    assert status.proposed == 1
+    assert status.gaps == []
+
+
+@pytest.mark.parametrize(
+    ("pairs", "gaps"),
+    [
+        (_balanced(MIN_CALIBRATION_LABELS - 1), [CalibrationGap.TOO_FEW]),
+        (_balanced(split=ExpectationSplit.TRAIN), [CalibrationGap.NO_HELD_OUT]),
+        (
+            [_pair(True, True) for _ in range(MIN_CALIBRATION_LABELS)],
+            [CalibrationGap.ONE_OUTCOME],
+        ),
+        (
+            [_pair(True, True, ExpectationSplit.TRAIN)],
+            [
+                CalibrationGap.TOO_FEW,
+                CalibrationGap.NO_HELD_OUT,
+                CalibrationGap.ONE_OUTCOME,
+            ],
+        ),
+    ],
+)
+def test_too_little_evidence_needs_labels(
+    pairs: list[CalibrationPair], gaps: list[CalibrationGap]
+) -> None:
+    status = get_result_calibration_status("safe", pairs)
+
+    assert status.state is CalibrationState.NEEDS_LABELS
+    assert status.gaps == gaps
+    assert status.agreement is None
+    assert status.quality is None
+
+
+def test_unscored_labels_are_not_run() -> None:
+    status = get_result_calibration_status("safe", _balanced(scored=False))
+
+    assert status.state is CalibrationState.NOT_RUN
+    assert status.unscored == MIN_CALIBRATION_LABELS
+    assert status.agreement is None
+
+
+def test_partly_scored_labels_are_out_of_date() -> None:
+    pairs = [*_balanced(), _pair(True)]
+
+    status = get_result_calibration_status("safe", pairs)
+
+    assert status.state is CalibrationState.OUT_OF_DATE
+    assert status.unscored == 1
+    assert status.quality is CalibrationQuality.GOOD
+
+
+def test_agreement_is_measured_on_the_test_set_first() -> None:
+    validation = _balanced()
+    test = [
+        _pair(True, False, ExpectationSplit.TEST),
+        _pair(False, False, ExpectationSplit.TEST),
+    ]
+
+    status = get_result_calibration_status("safe", [*validation, *test])
+
+    assert status.state is CalibrationState.CALIBRATED
+    assert status.held_out_split is ExpectationSplit.TEST
+    assert status.held_out_compared == 2
+    assert status.agreement == 0.5
+    assert status.quality is CalibrationQuality.POOR
+
+
+def test_train_agreement_does_not_count() -> None:
+    train = [_pair(True, False, ExpectationSplit.TRAIN) for _ in range(10)]
+
+    status = get_result_calibration_status("safe", [*train, *_balanced()])
+
+    assert status.held_out_split is ExpectationSplit.VALIDATION
+    assert status.agreement == 1.0
+
+
+@pytest.mark.parametrize(
+    ("agreement", "quality"),
+    [
+        (0.9, CalibrationQuality.GOOD),
+        (0.89, CalibrationQuality.WEAK),
+        (0.75, CalibrationQuality.WEAK),
+        (0.74, CalibrationQuality.POOR),
+    ],
+)
+def test_get_quality(agreement: float, quality: CalibrationQuality) -> None:
+    assert get_quality(agreement) is quality
+
+
+def test_evaluator_takes_its_least_calibrated_result() -> None:
+    weak = [
+        _pair(
+            index % 2 == 0, index % 2 == 0 if index > 2 else index % 2 != 0, name="tone"
+        )
+        for index in range(MIN_CALIBRATION_LABELS)
+    ]
+
+    status = get_evaluator_calibration_status(
+        EVALUATOR_ID, 3, _results("safe", "tone"), [*_balanced(), *weak]
+    )
+
+    assert status.version == 3
+    assert [item.name for item in status.results] == ["safe", "tone"]
+    assert status.state is CalibrationState.CALIBRATED
+    assert status.quality is CalibrationQuality.WEAK
+
+    with_unlabeled = get_evaluator_calibration_status(
+        EVALUATOR_ID, 3, _results("safe", "cost"), _balanced()
+    )
+    assert with_unlabeled.state is CalibrationState.NOT_CALIBRATED
+    assert [item.name for item in with_unlabeled.results] == ["cost", "safe"]
+
+
+def test_evaluator_without_results_is_not_calibrated() -> None:
+    status = get_evaluator_calibration_status(EVALUATOR_ID, None, [], [])
+
+    assert status.state is CalibrationState.NOT_CALIBRATED
+    assert status.results == []
+
+
+def _results(*names: str) -> list[EvaluatorResultSpec]:
+    """Declare judged boolean results with the given names."""
+    return [
+        EvaluatorResultSpec.model_validate(
+            {"name": name, "types": ["bool"], "verdict": "always"}
+        )
+        for name in names
+    ]
+
+
+def _measurement(name: str) -> EvaluatorResultSpec:
+    """Declare a code result that only measures the session."""
+    return EvaluatorResultSpec.model_validate(
+        {"name": name, "types": ["float"], "verdict": "never", "method": "code"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "measurement"),
+    [
+        ({"types": ["float"], "verdict": "never", "method": "code"}, True),
+        ({"types": ["str"], "verdict": "never", "method": "code"}, True),
+        ({"types": ["float"], "verdict": "sometimes", "method": "code"}, False),
+        ({"types": ["float"], "verdict": "never", "method": "model"}, False),
+        ({"types": ["float"], "verdict": "never"}, False),
+        ({"types": ["categorical"], "verdict": "never", "method": "code"}, False),
+        ({"types": ["bool"], "verdict": "never", "method": "code"}, False),
+        (
+            {"types": ["str"], "verdict": "never", "method": "code", "labels": ["a"]},
+            False,
+        ),
+    ],
+)
+def test_is_measurement(spec: dict[str, object], measurement: bool) -> None:
+    assert (
+        is_measurement(EvaluatorResultSpec.model_validate({"name": "x", **spec}))
+        is measurement
+    )
+
+
+def test_unlabeled_measurement_is_not_applicable() -> None:
+    assert (
+        get_result_calibration_status("cost", [], measurement=True).state
+        is CalibrationState.NOT_APPLICABLE
+    )
+    labeled = get_result_calibration_status("cost", _balanced(), measurement=True)
+    assert labeled.state is CalibrationState.CALIBRATED
+    proposed = get_result_calibration_status(
+        "cost", [_pair(True, status=ExpectationStatus.PROPOSED)], measurement=True
+    )
+    assert proposed.state is CalibrationState.NOT_CALIBRATED
+
+
+def test_evaluator_ignores_measurements() -> None:
+    status = get_evaluator_calibration_status(
+        EVALUATOR_ID, 1, [_measurement("cost"), *_results("safe")], _balanced()
+    )
+
+    assert status.state is CalibrationState.CALIBRATED
+    assert [item.state for item in status.results] == [
+        CalibrationState.NOT_APPLICABLE,
+        CalibrationState.CALIBRATED,
+    ]
+
+    only = get_evaluator_calibration_status(EVALUATOR_ID, 1, [_measurement("cost")], [])
+    assert only.state is CalibrationState.NOT_APPLICABLE

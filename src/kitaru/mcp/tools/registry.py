@@ -12,14 +12,21 @@ from kitaru.api_models.v1.base import ListParams, Page, ResponseModel
 from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.cohort_version import CohortVersionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.experiment import ExperimentListParams
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.tag import TagListParams
 from kitaru.api_models.v1.worker import WorkerListParams
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.common import PageData, PageMetadata, RegistryItem
+from kitaru.mcp.models.common import (
+    CalibrationRead,
+    PageData,
+    PageMetadata,
+    RegistryItem,
+)
 from kitaru.mcp.models.registry import (
+    RegistryGetCalibrationRequest,
     RegistryGetRequest,
     RegistryGetVersionRequest,
     RegistryGetWorkerRequest,
@@ -41,6 +48,8 @@ async def handle_registry_read(
 ) -> object:
     """Execute one bounded registry operation."""
     client = state.client
+    if isinstance(request, RegistryGetCalibrationRequest):
+        return await _get_calibration(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -135,6 +144,21 @@ async def _get_version(
     return await resolve_plugin_version(
         state.client, PluginKind(request.kind), parent.id, request.version
     )
+
+
+async def _get_calibration(
+    state: MCPServerState, request: RegistryGetCalibrationRequest
+) -> CalibrationRead:
+    """Read one set's calibration of an evaluator version."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    calibration = await state.client.evaluators.get_calibration(
+        evaluator.id,
+        request.version,
+        split=ExpectationSplit(request.split),
+    )
+    return CalibrationRead(calibration=calibration.model_dump(mode="json"))
 
 
 PageItemT = TypeVar("PageItemT", bound=ResponseModel)

@@ -296,6 +296,24 @@ async def test_calibration_lists_unscored_expectations(
     ]
     assert body["truncated"] is False
 
+    public = await client.get(
+        f"/api/v1/evaluators/{evaluator_id}/versions/1/calibration",
+        params={"name": "accuracy"},
+    )
+    assert public.status_code == 200
+    assert public.json() == body
+    one_set = (
+        await client.get(
+            f"/api/v1/evaluators/{evaluator_id}/versions/1/calibration",
+            params={"split": "validation"},
+        )
+    ).json()
+    assert [item["split"] for item in one_set["splits"]] == ["validation"]
+    assert [item["split"] for item in one_set["versions"][0]["splits"]] == [
+        "validation"
+    ]
+    assert one_set["splits"][0]["summary"]["labeled"] == 1
+
     response = await client.get(path, params={"version": 1, "split": "test"})
     assert response.json()["split"] == "test"
     assert response.json()["rows"] == []
@@ -344,3 +362,113 @@ async def test_confirm_proposed_expectations(
     assert response.status_code == 200
     assert [item["status"] for item in response.json()] == ["confirmed", "confirmed"]
     assert [item["source"] for item in response.json()] == ["agent", "agent"]
+
+
+async def test_list_sessions_without_an_expectation_for_an_evaluator(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Select the sessions an evaluator has no expected result for, either status."""
+    confirmed = await _create_session(client, "confirmed-agent")
+    proposed = await _create_session(client, "proposed-agent")
+    unlabeled = await _create_session(client, "unlabeled-agent")
+    other = (await client.post("/api/v1/evaluators", json={"name": "other"})).json()
+    await client.post(f"/api/v1/evaluators/{other['id']}/versions", json=VERSION_BODY)
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    for session_id, status in ((confirmed, "confirmed"), (proposed, "proposed")):
+        response = await client.post(
+            base,
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "score": 0.8,
+                "status": status,
+            },
+        )
+        assert response.status_code == 201
+    response = await client.post(
+        f"/api/v1/evaluators/{other['id']}/expectations",
+        json={"session_id": unlabeled, "name": "accuracy", "score": 0.5},
+    )
+    assert response.status_code == 201
+
+    has_expectation = {
+        "field": "expectation_evaluator_id",
+        "op": "eq",
+        "value": evaluator_id,
+    }
+    response = await client.get(
+        "/api/v1/sessions", params={"filter": json.dumps({"not": has_expectation})}
+    )
+
+    assert response.status_code == 200
+    ids = {item["id"] for item in response.json()["items"]}
+    assert unlabeled in ids
+    assert confirmed not in ids
+    assert proposed not in ids
+
+
+async def test_calibration_status_per_evaluator(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Report each evaluator's calibration status in the order requested."""
+    path = "/api/v1/ui/evaluators/calibration-status"
+    unversioned = (
+        await client.post("/api/v1/evaluators", json={"name": "tone"})
+    ).json()["id"]
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    for passed in (True, False):
+        await client.post(
+            base,
+            json={
+                "session_id": await _create_session(client, f"agent-{passed}"),
+                "name": "accuracy",
+                "passed": passed,
+                "split": "validation",
+            },
+        )
+    await client.post(
+        f"/api/v1/evaluators/{unversioned}/expectations",
+        json={
+            "session_id": await _create_session(client, "proposed"),
+            "name": "friendly",
+            "passed": True,
+            "status": "proposed",
+            "split": "test",
+        },
+    )
+
+    response = await client.get(
+        path, params={"evaluator_id": [unversioned, evaluator_id]}
+    )
+
+    assert response.status_code == 200
+    first, second = response.json()
+    assert first["evaluator_id"] == unversioned
+    assert first["version"] is None
+    assert first["state"] == "not_calibrated"
+    assert [item["proposed"] for item in first["results"]] == [1]
+    assert second["evaluator_id"] == evaluator_id
+    assert second["version"] == 1
+    assert second["state"] == "needs_labels"
+    assert second["quality"] is None
+    accuracy = next(item for item in second["results"] if item["name"] == "accuracy")
+    assert accuracy == {
+        "name": "accuracy",
+        "state": "needs_labels",
+        "gaps": ["too_few"],
+        "labeled": 2,
+        "proposed": 0,
+        "unscored": 2,
+        "held_out_split": None,
+        "held_out_compared": 0,
+        "agreement": None,
+        "quality": None,
+    }
+
+    missing = await client.get(path, params={"evaluator_id": str(uuid.uuid4())})
+    assert missing.status_code == 404
+    assert (await client.get(path)).status_code == 422
+    too_many = [str(uuid.uuid4()) for _ in range(101)]
+    assert (
+        await client.get(path, params={"evaluator_id": too_many})
+    ).status_code == 422

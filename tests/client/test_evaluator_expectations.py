@@ -23,6 +23,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationUpdateRequest,
+    ExpectationSplit,
     ExpectationStatus,
 )
 from kitaru.api_models.v1.session import SessionStatus
@@ -39,7 +40,7 @@ from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
 from kitaru.server.domain.account import Account
-from kitaru.server.domain.plugin import PluginKind
+from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
@@ -75,6 +76,11 @@ async def setup() -> AsyncGenerator[Setup, None]:
     )
     evaluator = await create_plugin(
         plugins, ACCOUNT.id, PluginKind.EVALUATOR, "accuracy"
+    )
+    await plugins.create_version(
+        evaluator.id,
+        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
+        None,
     )
     session = await create_session(
         sessions, ACCOUNT.id, agent_id=uuid.uuid4(), status=SessionStatus.COMPLETED
@@ -134,3 +140,30 @@ async def test_create_conflict(setup: Setup) -> None:
     with pytest.raises(APIError) as error:
         await client.evaluators.create_expectation(evaluator_id, request)
     assert error.value.status_code == 409
+
+
+async def test_get_calibration(setup: Setup) -> None:
+    """Read a version's calibration limited to one set."""
+    client, evaluator_id, session_id = setup
+    created = await client.evaluators.create_expectation(
+        evaluator_id,
+        EvaluatorExpectationCreateRequest(
+            session_id=session_id,
+            name="accuracy",
+            passed=True,
+            split=ExpectationSplit.TRAIN,
+        ),
+    )
+
+    calibration = await client.evaluators.get_calibration(
+        evaluator_id, 1, name="accuracy", split=ExpectationSplit.TRAIN
+    )
+
+    assert calibration.version == 1
+    assert calibration.split == ExpectationSplit.TRAIN
+    assert [row.expectation.id for row in calibration.rows] == [created.id]
+    assert calibration.rows[0].evaluation is None
+    assert [item.split for item in calibration.splits] == [ExpectationSplit.TRAIN]
+    assert calibration.splits[0].summary.labeled == 1
+    with pytest.raises(NotFoundError):
+        await client.evaluators.get_calibration(evaluator_id, 9)

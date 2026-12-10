@@ -126,6 +126,7 @@ async def importer_register(
     connection_schema: Path | None = None,
     metadata: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Create an importer parent, source, and initial version."""
     return await plugins.register_plugin_command(
@@ -139,6 +140,7 @@ async def importer_register(
         metadata=metadata,
         agent=None,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
     )
 
@@ -241,6 +243,7 @@ async def importer_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
@@ -252,6 +255,7 @@ async def importer_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
     )
@@ -305,6 +309,34 @@ async def importer_version_list(
 async def importer_version_get(importer_version: str, /) -> CommandResult:
     """Get one exact importer version, accepting @latest for reads."""
     return await plugins.get_plugin_version_command("importer", importer_version)
+
+
+@register_command(
+    importer_version_app,
+    build_spec(
+        ("importer", "version", "update"),
+        "Set or clear the description of an exact importer version.",
+        parameters=plugins.build_plugin_version_update_parameters("importer"),
+        read_only=False,
+        side_effects=("mutates_remote_state",),
+        idempotency="idempotent replacement",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def importer_version_update(
+    importer_version: str,
+    /,
+    *,
+    description: str | None = None,
+    clear_description: bool = False,
+) -> CommandResult:
+    """Set or clear what one exact importer version says changed."""
+    return await plugins.update_plugin_version_command(
+        "importer",
+        importer_version,
+        description=description,
+        clear_description=clear_description,
+    )
 
 
 @register_command(
@@ -384,6 +416,7 @@ async def evaluator_register(
     connection_schema: Path | None = None,
     agent: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     spec: Path | None = None,
 ) -> CommandResult:
     """Create an evaluator parent, source, and initial version."""
@@ -398,6 +431,7 @@ async def evaluator_register(
         metadata=metadata,
         agent=agent,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
         spec_file=spec,
     )
@@ -501,6 +535,7 @@ async def evaluator_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
     spec: Path | None = None,
@@ -513,6 +548,7 @@ async def evaluator_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
         spec_file=spec,
@@ -570,6 +606,34 @@ async def evaluator_version_get(evaluator_version: str, /) -> CommandResult:
 
 
 @register_command(
+    evaluator_version_app,
+    build_spec(
+        ("evaluator", "version", "update"),
+        "Set or clear the description of an exact evaluator version.",
+        parameters=plugins.build_plugin_version_update_parameters("evaluator"),
+        read_only=False,
+        side_effects=("mutates_remote_state",),
+        idempotency="idempotent replacement",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def evaluator_version_update(
+    evaluator_version: str,
+    /,
+    *,
+    description: str | None = None,
+    clear_description: bool = False,
+) -> CommandResult:
+    """Set or clear what one exact evaluator version says changed."""
+    return await plugins.update_plugin_version_command(
+        "evaluator",
+        evaluator_version,
+        description=description,
+        clear_description=clear_description,
+    )
+
+
+@register_command(
     analyzer_app,
     build_spec(
         ("analyzer", "register"),
@@ -593,6 +657,7 @@ async def analyzer_register(
     connection_schema: Path | None = None,
     metadata: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
 ) -> CommandResult:
     """Create an analyzer parent, source, and initial version."""
     return await plugins.register_plugin_command(
@@ -606,6 +671,7 @@ async def analyzer_register(
         metadata=metadata,
         agent=None,
         display_version=display_version,
+        version_description=version_description,
         connection_schema=connection_schema,
     )
 
@@ -708,6 +774,7 @@ async def analyzer_version_register(
     package: str | None = None,
     entrypoint: str | None = None,
     display_version: str | None = None,
+    version_description: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
@@ -719,6 +786,7 @@ async def analyzer_version_register(
         package=package,
         entrypoint=entrypoint,
         display_version=display_version,
+        version_description=version_description,
         description=description,
         idempotency_key=idempotency_key,
     )
@@ -772,3 +840,31 @@ async def analyzer_version_list(
 async def analyzer_version_get(analyzer_version: str, /) -> CommandResult:
     """Get one exact analyzer version, accepting @latest for reads."""
     return await plugins.get_plugin_version_command("analyzer", analyzer_version)
+
+
+@register_command(
+    analyzer_version_app,
+    build_spec(
+        ("analyzer", "version", "update"),
+        "Set or clear the description of an exact analyzer version.",
+        parameters=plugins.build_plugin_version_update_parameters("analyzer"),
+        read_only=False,
+        side_effects=("mutates_remote_state",),
+        idempotency="idempotent replacement",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def analyzer_version_update(
+    analyzer_version: str,
+    /,
+    *,
+    description: str | None = None,
+    clear_description: bool = False,
+) -> CommandResult:
+    """Set or clear what one exact analyzer version says changed."""
+    return await plugins.update_plugin_version_command(
+        "analyzer",
+        analyzer_version,
+        description=description,
+        clear_description=clear_description,
+    )
