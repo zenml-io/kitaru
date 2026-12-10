@@ -39,7 +39,15 @@ async def handle_evaluators_manage(
         # server assigns the set at random, so an agent cannot choose where
         # its own proposals land.
         fields = request.model_dump(
-            include={"session_id", "name", "passed", "value", "score", "tolerance"},
+            include={
+                "session_id",
+                "name",
+                "passed",
+                "value",
+                "score",
+                "tolerance",
+                "note",
+            },
             exclude_none=True,
         )
         try:

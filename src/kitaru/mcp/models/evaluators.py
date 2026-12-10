@@ -157,6 +157,9 @@ class ExpectationCreate(MCPModel):
     value: str | None = None
     score: float | None = None
     tolerance: float | None = Field(default=None, ge=0)
+    note: str | None = Field(
+        default=None, description="Why this is the expected result, for the reviewer."
+    )
 
 
 EvaluatorsManageRequest = Annotated[

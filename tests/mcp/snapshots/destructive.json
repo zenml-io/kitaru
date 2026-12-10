@@ -166,6 +166,20 @@
           "additionalProperties": false,
           "description": "One set's calibration.",
           "properties": {
+            "compare_to": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Second version to compare alongside; omitted means the newest earlier version that scored an expected result.",
+              "title": "Compare To"
+            },
             "evaluator_reference": {
               "minLength": 1,
               "title": "Evaluator Reference",
@@ -312,6 +326,92 @@
             "worker_id"
           ],
           "title": "RegistryGetWorkerRequest",
+          "type": "object"
+        },
+        "RegistryListExpectationsRequest": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's expected results in one set.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "operation": {
+              "const": "list_expectations",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            },
+            "split": {
+              "enum": [
+                "train",
+                "validation",
+                "test"
+              ],
+              "title": "Split",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "proposed",
+                    "confirmed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Status"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "split"
+          ],
+          "title": "RegistryListExpectationsRequest",
           "type": "object"
         },
         "RegistryListRequest": {
@@ -482,6 +582,7 @@
               "get_version": "#/$defs/RegistryGetVersionRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
+              "list_expectations": "#/$defs/RegistryListExpectationsRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
@@ -504,6 +605,9 @@
             },
             {
               "$ref": "#/$defs/RegistryGetCalibrationRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListExpectationsRequest"
             }
           ],
           "title": "Request"
@@ -1601,6 +1705,29 @@
             "method"
           ],
           "title": "EvaluatorVersionResponse",
+          "type": "object"
+        },
+        "ExpectationPage": {
+          "additionalProperties": false,
+          "description": "One page of expected results.",
+          "properties": {
+            "expectations": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Expectations",
+              "type": "array"
+            },
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            }
+          },
+          "required": [
+            "expectations",
+            "page"
+          ],
+          "title": "ExpectationPage",
           "type": "object"
         },
         "ExperimentResponse": {
@@ -2981,6 +3108,9 @@
             },
             {
               "$ref": "#/$defs/CalibrationRead"
+            },
+            {
+              "$ref": "#/$defs/ExpectationPage"
             },
             {
               "type": "null"
@@ -25407,6 +25537,19 @@
               "minLength": 1,
               "title": "Name",
               "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why this is the expected result, for the reviewer.",
+              "title": "Note"
             },
             "operation": {
               "const": "create_expectation",

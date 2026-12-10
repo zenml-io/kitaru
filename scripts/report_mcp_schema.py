@@ -26,7 +26,7 @@ EXPECTED_TOOL_COUNTS = {
 # so the context budgets below count only the tools the model sees.
 MAX_MODEL_TOOLS = 19
 MAX_TOOL_SCHEMA_BYTES = 104 * 1024
-MAX_DESTRUCTIVE_MODEL_DISCOVERY_BYTES = 368 * 1024
+MAX_DESTRUCTIVE_MODEL_DISCOVERY_BYTES = 369 * 1024
 
 
 def _canonical_bytes(value: object) -> bytes:

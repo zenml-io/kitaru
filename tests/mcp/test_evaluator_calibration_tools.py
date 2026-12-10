@@ -68,12 +68,14 @@ async def test_create_expectation_is_always_an_agent_proposal() -> None:
             "session_id": str(uuid.uuid4()),
             "name": "policy_compliant",
             "passed": False,
+            "note": "Refunds a final-sale item that is not defective.",
         }
     )
 
     data = await handle_evaluators_manage(_get_state(client), request)
 
     sent = requests[0]
+    assert sent.note == "Refunds a final-sale item that is not defective."
     assert sent.status == ExpectationStatus.PROPOSED
     assert sent.source == ExpectationSource.AGENT
     assert "split" not in sent.model_fields_set
@@ -99,7 +101,7 @@ def test_create_expectation_rejects_status_source_and_split(field: str) -> None:
 
 async def test_get_calibration_reads_one_set() -> None:
     """Resolve the evaluator by name and ask for one set only."""
-    calls: list[tuple[uuid.UUID, int, Any]] = []
+    calls: list[tuple[uuid.UUID, int, Any, int | None]] = []
 
     async def list_evaluators(params: Any) -> Any:
         return SimpleNamespace(
@@ -108,9 +110,13 @@ async def test_get_calibration_reads_one_set() -> None:
         )
 
     async def get_calibration(
-        evaluator_id: uuid.UUID, version: int, split: Any = None, **_: Any
+        evaluator_id: uuid.UUID,
+        version: int,
+        split: Any = None,
+        compare_to: int | None = None,
+        **_: Any,
     ) -> Any:
-        calls.append((evaluator_id, version, split))
+        calls.append((evaluator_id, version, split, compare_to))
         return SimpleNamespace(model_dump=lambda mode: {"version": version})
 
     client = SimpleNamespace(
@@ -124,12 +130,13 @@ async def test_get_calibration_reads_one_set() -> None:
             "evaluator_reference": "returns-policy",
             "version": 2,
             "split": "train",
+            "compare_to": 1,
         }
     )
 
     data = await handle_registry_read(_get_state(client), request)
 
-    assert calls == [(EVALUATOR_ID, 2, ExpectationSplit.TRAIN)]
+    assert calls == [(EVALUATOR_ID, 2, ExpectationSplit.TRAIN, 1)]
     envelope = success_result(RegistryReadResult, to_json_data(data))
     assert envelope.model_dump(mode="json")["data"] == {"calibration": {"version": 2}}
 
@@ -216,3 +223,76 @@ async def test_create_expectation_without_a_result_is_a_client_error() -> None:
     with pytest.raises(MCPToolError) as raised:
         await handle_evaluators_manage(_get_state(client), request)
     assert raised.value.code == "invalid_arguments"
+
+
+async def test_list_expectations_reads_one_set_with_filters() -> None:
+    """Resolve the evaluator by name and filter one set by status and name."""
+    calls: list[tuple[uuid.UUID, Any]] = []
+    expectation = EvaluatorExpectationResponse(
+        id=uuid.uuid4(),
+        owner_id=uuid.uuid4(),
+        created=NOW,
+        updated=NOW,
+        evaluator_id=EVALUATOR_ID,
+        session_id=uuid.uuid4(),
+        name="policy_compliant",
+        passed=True,
+        note="Matches the refund policy.",
+        status=ExpectationStatus.PROPOSED,
+        source=ExpectationSource.AGENT,
+        split=ExpectationSplit.TRAIN,
+    )
+
+    async def list_evaluators(params: Any) -> Any:
+        return SimpleNamespace(
+            items=[SimpleNamespace(id=EVALUATOR_ID, name="returns-policy")],
+            next_cursor=None,
+        )
+
+    async def list_expectations(evaluator_id: uuid.UUID, params: Any) -> Any:
+        calls.append((evaluator_id, params))
+        return SimpleNamespace(items=[expectation], next_cursor="next")
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(
+            list=list_evaluators, list_expectations=list_expectations
+        )
+    )
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "list_expectations",
+            "evaluator_reference": "returns-policy",
+            "split": "train",
+            "status": "proposed",
+            "name": "policy_compliant",
+            "size": 5,
+        }
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    evaluator_id, params = calls[0]
+    assert evaluator_id == EVALUATOR_ID
+    assert params.size == 5
+    conditions = {(item.field, item.value) for item in params.filter.and_}
+    assert conditions == {
+        ("split", "train"),
+        ("status", "proposed"),
+        ("name", "policy_compliant"),
+    }
+    envelope = success_result(RegistryReadResult, to_json_data(data))
+    dumped = envelope.model_dump(mode="json")["data"]
+    assert dumped["page"] == {"size": 5, "next_cursor": "next", "has_more": True}
+    assert dumped["expectations"][0]["note"] == "Matches the refund policy."
+    assert dumped["expectations"][0]["status"] == "proposed"
+
+
+def test_list_expectations_requires_a_split() -> None:
+    """Make reading the test set's expected results deliberate."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(RegistryReadRequest).validate_python(
+            {
+                "operation": "list_expectations",
+                "evaluator_reference": "returns-policy",
+            }
+        )
