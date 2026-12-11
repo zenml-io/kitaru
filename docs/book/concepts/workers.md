@@ -7,13 +7,13 @@ icon: gears
 
 Nothing in Kitaru executes on the server. Replays, imports, evaluations, and analyses are **tasks**; a **worker** is the process that claims tasks from the server and runs each one as a subprocess in _your_ environment, with _your_ virtualenv, credentials, and network. The server coordinates, your infrastructure executes, and session payloads are read from the server your team already hosts.
 
-Start one wherever your agent's code can run:
+Start one to handle imports, evaluations, and analyses:
 
 ```bash
 kitaru worker start --concurrency 4
 ```
 
-The worker registers itself, polls for pending tasks, heartbeats while work is in flight, and reports results. Stop it with Ctrl-C: the first signal drains in-flight tasks, a second one exits immediately.
+The worker registers itself, polls for pending tasks, heartbeats while work is in flight, and reports results. Stop it with Ctrl-C: the first signal drains in-flight tasks, a second one exits immediately. By default it claims portable plugin tasks (`evaluator`, `importer`, and `analyzer`), not `agent` tasks; replays opt in with `--claim agent=<AGENT_VERSION_ID>` or `--claim agent`.
 
 ## What a worker executes
 
@@ -30,20 +30,33 @@ The worker hands each subprocess its context through environment variables: `KIT
 
 ## Scoping workers
 
-By default a worker claims any pending task. Narrow it when environments differ:
+By default a worker claims `evaluator`, `importer`, and `analyzer` tasks — portable plugin work that runs in isolated `uv` environments on any machine. It does **not** claim `agent` tasks unless you opt in, because `agent` tasks execute a version's shell command and local working directory.
 
 ```bash
-# only imports and evaluations; no agent code runs here
-kitaru worker start --claim importer --claim evaluator
+# default: imports, evaluations, and analyses only (safe on shared workspaces)
+kitaru worker start
 
-# only tasks for a specific agent version's environment
+# run replays for one specific agent version on this machine
 kitaru worker start --claim agent=<AGENT_VERSION_ID>
 
-# drain one job, then exit; useful in CI
-kitaru worker start --job-id <job-id>
+# run replays and evaluations together for one agent version
+kitaru worker start --claim agent=<AGENT_VERSION_ID> --claim evaluator
+
+# drain one replay or agent job, then exit; useful in CI
+kitaru worker start --claim agent --claim evaluator --job-id <job-id>
 ```
 
-Explicit `--claim` options replace the default claims. An import can finish parsing and then queue analyzer tasks in the same job. To run those too, keep the existing claims and add `--claim analyzer`, or start a separate analyzer worker. Replays need an `agent` claim, and their evaluation tasks need an `evaluator` claim. Label selectors and provider credential requirements must also match.
+Explicit `--claim` options replace the default claims. An import can finish parsing and then queue analyzer tasks in the same job. If you narrow a worker with explicit `--claim` flags, keep `--claim analyzer` when you want it to run post-import analyses, or leave a default worker running alongside it. Replays need an `agent` claim (`agent=<AGENT_VERSION_ID>` or `agent`), and their evaluation tasks need an `evaluator` claim. Label selectors and provider credential requirements must also match.
+
+## Shared workspaces and team workflows
+
+When multiple teammates share one Kitaru server, each developer's local checkout, branch, virtualenv, and `working_dir` path exist only on their own machine. Keeping `agent` out of the default worker scope stops an idle teammate's general worker from claiming your replay and failing with a missing working directory (or running their local branch by mistake).
+
+Use this split in any shared workspace:
+
+- **General work (imports, evaluators, analyzers):** run bare `kitaru worker start` (or a shared utility pool). Any worker in the workspace can safely run these tasks.
+- **Local replays and experiments:** always pin the worker to your candidate's exact version UUID with `kitaru worker start --claim agent=<AGENT_VERSION_ID>` (add `--claim evaluator` if no evaluator worker is running). Avoid unversioned `--claim agent` on a shared server, because an unversioned `agent` worker can claim replay tasks for *any* teammate's agent version.
+- **Dedicated containers or CI runners:** use `--claim agent=<AGENT_VERSION_ID>` for long-lived version pools, or `--claim agent --claim evaluator --job-id <job-id>` when the runner owns that single job.
 
 Every option is also an environment variable with the `KITARU_WORKER_` prefix (`KITARU_WORKER_CONCURRENCY`, `KITARU_WORKER_SCOPE__CLAIMS`, …), so a containerized worker can be configured without flags. Deployment patterns, including long-running workers on Kubernetes and one-shot workers in CI, are in [Workers in production](../deploy/workers.md).
 

@@ -5,7 +5,7 @@ This demo records and replays a real Mastra `Agent` using OpenAI `gpt-5-nano`. T
 - `lookupAccount` and `lookupOrder` read versioned fixtures.
 - `queueRefundReview` appends one line on every real call.
 
-The TypeScript driver uses `@zenml-io/kitaru/node` to read the login selected by the Python `kitaru` CLI. It registers the agent command and evaluator, creates a session-run job, and starts `kitaru worker start --job-id JOB_ID` as a dedicated subprocess. It then creates and runs the replay job through another exact-job worker. There is no TypeScript CLI and no token-export step.
+The TypeScript driver uses `@zenml-io/kitaru/node` to read the login selected by the Python `kitaru` CLI. It registers the agent command and evaluator, creates a session-run job, and starts `kitaru worker start --claim agent --claim evaluator --job-id JOB_ID` as a dedicated subprocess. It then creates and runs the replay job through another exact-job worker. There is no TypeScript CLI and no token-export step.
 
 During replay, Kitaru returns the original `queueRefundReview` result from history, so the append-only outbox stays at one line. The replay also replaces the input, system instructions, and `maxOutputTokens`, then runs three Python evaluations against the result session.
 
@@ -47,7 +47,7 @@ Mastra 1.67 continues the model call in the background when this reader is left 
 
 Each invocation creates an owner-only `.state/<run-id>/` directory. Its outbox, worker caches, exact remote IDs, account and server identity, cancellation records, and operation journal are isolated from every other invocation. Each worker started by this driver restricts its own claims to the job ID recorded for that run, so it cannot take work from another demo invocation.
 
-Job scoping does not reserve the task on the server. An already-running broad worker can still claim the task before this exact-job worker does. Stop broad workers, or scope them away from these jobs, before running the demo on a shared server. Preventing that race completely requires a server-side claim-isolation primitive that the current API does not provide.
+Job scoping does not reserve the task on the server. Default workers do not claim `agent` tasks, but an already-running worker started with an unversioned `--claim agent` can still claim the task before this exact-job worker does. Stop unversioned `--claim agent` workers, or pin them with `--claim agent=<AGENT_VERSION_ID>`, before running the demo on a shared server. Preventing that race completely requires a server-side claim-isolation primitive that the current API does not provide.
 
 Resume an interrupted run by passing the printed state directory:
 
