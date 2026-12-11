@@ -39,6 +39,11 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
 )
 from kitaru.api_models.v1.job import JobResponse
+from kitaru.client.references import (
+    parse_version_reference,
+    resolve_named_resource,
+    resolve_plugin_version,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -97,6 +102,29 @@ class EvaluatorsResource:
             "GET", f"/api/v1/evaluators/{evaluator_id}"
         )
         return EvaluatorResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> EvaluatorResponse:
+        """Resolve an evaluator by id or exact name.
+
+        Args:
+            reference: Evaluator UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No evaluator matches the UUID or exact name.
+            AmbiguousReferenceError: More than one evaluator has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored evaluator.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Evaluator",
+            params_type=EvaluatorListParams,
+        )
 
     async def list(
         self, params: EvaluatorListParams | None = None
@@ -265,6 +293,29 @@ class EvaluatorsResource:
             "GET", f"/api/v1/evaluators/{evaluator_id}/versions/{version}"
         )
         return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def resolve_version(self, reference: str) -> EvaluatorVersionResponse:
+        """Resolve an evaluator version by ``PARENT@VERSION`` or ``PARENT@latest``.
+
+        Args:
+            reference: Version reference where ``PARENT`` is an evaluator UUID
+                or exact name.
+
+        Raises:
+            ValueError: The reference is malformed.
+            NotFoundError: The evaluator or version was not found.
+            AmbiguousReferenceError: More than one evaluator has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored evaluator version.
+        """
+        parent_reference, requested = parse_version_reference(reference, "Evaluator")
+        parent = await self.resolve(parent_reference)
+        return await resolve_plugin_version(
+            parent, requested, self.get_version, label="Evaluator"
+        )
 
     async def update_version(
         self,

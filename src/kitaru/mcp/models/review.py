@@ -128,6 +128,13 @@ class InsightsCreate(MCPModel):
 
     operation: Literal["create_insights"]
     agent_id: uuid.UUID
+    experiment_run_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Experiment run to link; must belong to agent_id. Deleting the run "
+            "deletes these insights."
+        ),
+    )
     insights: list[InsightInput] = Field(
         min_length=1, max_length=MAX_INSIGHT_BATCH_SIZE
     )

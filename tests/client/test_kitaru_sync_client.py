@@ -295,3 +295,145 @@ def test_replay_wait_true_returns_terminal_replay(
 
     assert result.status == ReplayStatus.COMPLETED
     api_client.replays.get.assert_awaited_once_with(pending.id)
+
+
+def test_sync_client_resolves_cohorts_and_versions(
+    mock_client: tuple[KitaruAPIClient, KitaruSyncClient],
+) -> None:
+    """Expose synchronous parity for cohort and @latest version lookups."""
+    from kitaru.api_models.v1.cohort import CohortResponse
+    from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+
+    api_client, client = mock_client
+    now = datetime.now(UTC)
+    agent_version = _agent_version_response(version=2)
+    cohort = CohortResponse(
+        id=uuid.uuid4(),
+        owner_id=uuid.uuid4(),
+        created=now,
+        updated=now,
+        name="smoke",
+        description=None,
+        agent_id=agent_version.agent_id,
+        metadata={},
+        latest_version=1,
+    )
+    cohort_version = CohortVersionResponse(
+        id=uuid.uuid4(),
+        owner_id=cohort.owner_id,
+        created=now,
+        updated=now,
+        cohort_id=cohort.id,
+        version=1,
+        display_version=None,
+        session_count=2,
+    )
+    api_client.agents.resolve_version = AsyncMock(return_value=agent_version)
+    api_client.cohorts.resolve = AsyncMock(return_value=cohort)
+    api_client.cohorts.resolve_version = AsyncMock(return_value=cohort_version)
+
+    assert client.get_agent_version("assistant@latest") == agent_version
+    assert client.get_cohort("smoke") == cohort
+    assert client.get_cohort_version("smoke@latest") == cohort_version
+
+
+def test_sync_client_replay_and_run_experiment_resolve_version_references(
+    mock_client: tuple[KitaruAPIClient, KitaruSyncClient],
+) -> None:
+    """Expose synchronous parity for @latest version refs in replay and experiments."""
+    from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+    from kitaru.api_models.v1.experiment import ExperimentResponse
+    from kitaru.api_models.v1.experiment_run import (
+        ExperimentRunCreateRequest,
+        ExperimentRunProgress,
+        ExperimentRunResponse,
+        ExperimentRunStatus,
+    )
+    from kitaru.api_models.v1.replay_config import PassthroughConfig, ToolPolicy
+
+    api_client, client = mock_client
+    now = datetime.now(UTC)
+    agent_version = _agent_version_response(version=3)
+    cohort_version = CohortVersionResponse(
+        id=uuid.uuid4(),
+        owner_id=agent_version.owner_id,
+        created=now,
+        updated=now,
+        cohort_id=uuid.uuid4(),
+        version=2,
+        display_version=None,
+        session_count=4,
+    )
+    experiment = ExperimentResponse(
+        id=uuid.uuid4(),
+        owner_id=agent_version.owner_id,
+        created=now,
+        updated=now,
+        name="regression",
+        description=None,
+        agent_id=agent_version.agent_id,
+        override=None,
+        tool_policy=ToolPolicy(default=PassthroughConfig()),
+        evaluators=[EvaluatorConfig(evaluator="accuracy", version=1)],
+    )
+    pending_replay = _replay_response(status=ReplayStatus.PENDING)
+    completed_run = ExperimentRunResponse(
+        id=uuid.uuid4(),
+        owner_id=experiment.owner_id,
+        created=now,
+        updated=now,
+        experiment_id=experiment.id,
+        number=1,
+        status=ExperimentRunStatus.COMPLETED,
+        cohort_version_id=cohort_version.id,
+        agent_version_id=agent_version.id,
+        evaluate_baselines=False,
+        baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
+        started_at=None,
+        ended_at=None,
+        error=None,
+        progress=ExperimentRunProgress(
+            pending=0,
+            evaluating=0,
+            completed=1,
+            failed=0,
+            canceled=0,
+            total=1,
+        ),
+    )
+
+    api_client.agents.resolve_version = AsyncMock(return_value=agent_version)
+    api_client.cohorts.resolve_version = AsyncMock(return_value=cohort_version)
+    api_client.experiments.list = AsyncMock(
+        return_value=Page(items=[experiment], next_cursor=None)
+    )
+    api_client.replays.create = AsyncMock(return_value=pending_replay)
+    api_client.experiments.start_run = AsyncMock(return_value=completed_run)
+
+    replay = client.replay(
+        uuid.uuid4(),
+        evaluators=[EvaluatorConfig(evaluator="accuracy")],
+        agent_version_id="assistant@latest",
+        wait=False,
+    )
+    assert replay is pending_replay
+    assert api_client.replays.create.await_args is not None
+    assert api_client.replays.create.await_args.args[0].agent_version_id == (
+        agent_version.id
+    )
+
+    run = client.run_experiment(
+        "regression",
+        cohort_version_id="smoke@latest",
+        agent_version_id="assistant@latest",
+        wait=False,
+    )
+    assert run is completed_run
+    api_client.experiments.start_run.assert_awaited_once_with(
+        experiment.id,
+        ExperimentRunCreateRequest(
+            cohort_version_id=cohort_version.id,
+            agent_version_id=agent_version.id,
+            baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
+        ),
+    )

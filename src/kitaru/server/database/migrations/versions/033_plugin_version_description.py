@@ -13,8 +13,8 @@
 #  permissions and limitations under the License.
 """Plugin version description Alembic revision.
 
-Revision ID: 032_plugin_version_description
-Revises: 031_evaluator_expectation
+Revision ID: 033_plugin_version_description
+Revises: 032_evaluator_expectation
 Create Date: 2026-12-08
 
 """
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "032_plugin_version_description"
-down_revision = "031_evaluator_expectation"
+revision = "033_plugin_version_description"
+down_revision = "032_evaluator_expectation"
 branch_labels = None
 depends_on = None
 

@@ -580,7 +580,7 @@ async def test_create_rejects_a_name_the_declared_spec_does_not_cover(
         await harness.service.create_expectation(
             evaluator.id,
             EvaluatorExpectationCreate(
-                session_id=session_id, name="acuracy", passed=True
+                session_id=session_id, name="precision", passed=True
             ),
             ACTOR,
         )

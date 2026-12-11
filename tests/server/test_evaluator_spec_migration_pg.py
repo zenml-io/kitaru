@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""PostgreSQL backfill and downgrade tests for migration 030."""
+"""PostgreSQL backfill and downgrade tests for migration 031."""
 
 import json
 import uuid
@@ -32,8 +32,8 @@ from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 
-SPEC_REVISION = "030_evaluator_spec"
-PREVIOUS_REVISION = "029_structured_insight_reports"
+SPEC_REVISION = "031_evaluator_spec"
+PREVIOUS_REVISION = "030_insight_experiment_run"
 
 
 async def _insert_version(session: AsyncSession, kind: str) -> uuid.UUID:
