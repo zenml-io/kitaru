@@ -13,8 +13,8 @@
 #  permissions and limitations under the License.
 """Evaluator expectation.
 
-Revision ID: 032_evaluator_expectation
-Revises: 031_evaluator_spec
+Revision ID: 033_evaluator_expectation
+Revises: 032_evaluator_spec
 Create Date: 2026-12-01
 
 """
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "032_evaluator_expectation"
-down_revision = "031_evaluator_spec"
+revision = "033_evaluator_expectation"
+down_revision = "032_evaluator_spec"
 branch_labels = None
 depends_on = None
 
