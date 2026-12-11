@@ -62,8 +62,10 @@ from kitaru.server.application.services.task_service import TaskService
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.insight import Insight, InsightNotFound
 from kitaru.server.domain.plugin import PluginVersionIdNotFound
+from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.accounts import override_idempotency
 from kitaru_test_support.blobs_plugins import (
     FakeBlobRepository,
@@ -77,6 +79,7 @@ from kitaru_test_support.cohorts_workers import (
 )
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
+    _matches_condition,
     _paginate_fake,
     _renewed_timestamp,
 )
@@ -106,15 +109,20 @@ class FakeInsightRepository:
     def __init__(
         self,
         plugin_repository: FakePluginRepository | None = None,
+        experiment_run_repository: FakeExperimentRunRepository | None = None,
     ) -> None:
         """Initialize the repository.
 
         Args:
             plugin_repository: Fake plugin repository, consulted to mirror
                 the analyzer version foreign key.
+            experiment_run_repository: Fake experiment run repository,
+                consulted for experiment run foreign key checks and
+                ``experiment_id`` filtering.
         """
         self._insights: dict[uuid.UUID, Insight] = {}
         self._plugin_repository = plugin_repository
+        self._experiment_run_repository = experiment_run_repository
 
     async def create_many(self, insights: list[Insight]) -> list[Insight]:
         """Persist a batch of new insights in one transaction.
@@ -125,6 +133,7 @@ class FakeInsightRepository:
         Raises:
             PluginVersionIdNotFound: No plugin version has the analyzer
                 version id.
+            ExperimentRunNotFound: No experiment run has the experiment run id.
 
         Returns:
             Stored insights in input order, with timestamps set.
@@ -138,6 +147,13 @@ class FakeInsightRepository:
             and analyzer_version_id not in self._plugin_repository._versions
         ):
             raise PluginVersionIdNotFound(analyzer_version_id)
+        experiment_run_id = insights[0].experiment_run_id
+        if (
+            experiment_run_id is not None
+            and self._experiment_run_repository is not None
+            and experiment_run_id not in self._experiment_run_repository._runs
+        ):
+            raise ExperimentRunNotFound(experiment_run_id)
         now = datetime.now(UTC)
         stored = [
             insight.model_copy(update={"created": now, "updated": now})
@@ -177,13 +193,27 @@ class FakeInsightRepository:
         """
         insights = list(self._insights.values())
         if insight_filter.expression is not None:
+            resolvers = {"experiment_id": self._evaluate_experiment_condition}
             insights = [
                 insight
                 for insight in insights
-                if _evaluate_filter_expression(insight, insight_filter.expression)
+                if _evaluate_filter_expression(
+                    insight, insight_filter.expression, resolvers
+                )
             ]
         page, next_cursor = _paginate_fake(insights, insight_filter)
         return [insight.model_copy() for insight in page], next_cursor
+
+    def _evaluate_experiment_condition(
+        self, insight: Insight, condition: FilterCondition
+    ) -> bool:
+        """Evaluate an experiment_id condition against an insight."""
+        if insight.experiment_run_id is None or self._experiment_run_repository is None:
+            return False
+        run = self._experiment_run_repository._runs.get(insight.experiment_run_id)
+        if run is None:
+            return False
+        return _matches_condition(run.experiment_id, condition)
 
     async def update(self, insight: Insight) -> Insight:
         """Persist changes to an existing insight.

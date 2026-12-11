@@ -1942,7 +1942,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Experiment Run
-         * @description Delete an experiment run and its replays.
+         * @description Delete an experiment run, its replays, and any linked insights.
          *
          *     Clients observe HTTP 204 on success and 404 when no run has this id.
          *
@@ -5059,6 +5059,11 @@ export interface components {
          */
         AnalyzerVersionCreateRequest: {
             /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
+            /**
              * Display Version
              * @description Human-readable designator.
              */
@@ -5086,6 +5091,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
             /**
              * Display Version
              * @description Human-readable designator.
@@ -5119,6 +5129,11 @@ export interface components {
          * @description Analyzer version update request.
          */
         AnalyzerVersionUpdateRequest: {
+            /**
+             * Description
+             * @description New version description, null clears it.
+             */
+            description?: string | null;
             /**
              * Display Version
              * @description New human-readable designator.
@@ -7554,6 +7569,11 @@ export interface components {
          */
         EvaluatorVersionCreateRequest: {
             /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
+            /**
              * Display Version
              * @description Human-readable designator.
              */
@@ -7577,6 +7597,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
             /**
              * Display Version
              * @description Human-readable designator.
@@ -7622,6 +7647,11 @@ export interface components {
          * @description Evaluator version update request.
          */
         EvaluatorVersionUpdateRequest: {
+            /**
+             * Description
+             * @description New version description, null clears it.
+             */
+            description?: string | null;
             /**
              * Display Version
              * @description New human-readable designator.
@@ -8580,6 +8610,11 @@ export interface components {
          */
         ImporterVersionCreateRequest: {
             /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
+            /**
              * Display Version
              * @description Human-readable designator.
              */
@@ -8601,6 +8636,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
             /**
              * Display Version
              * @description Human-readable designator.
@@ -8641,6 +8681,11 @@ export interface components {
          */
         ImporterVersionUpdateRequest: {
             /**
+             * Description
+             * @description New version description, null clears it.
+             */
+            description?: string | null;
+            /**
              * Display Version
              * @description New human-readable designator.
              */
@@ -8678,6 +8723,11 @@ export interface components {
              * @description Agent the insights belong to.
              */
             agent_id: string;
+            /**
+             * Experiment Run Id
+             * @description Experiment run the insights belong to.
+             */
+            experiment_run_id?: string | null;
             /**
              * Insights
              * @description Insight reports to create, in input order.
@@ -8896,6 +8946,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Experiment Run Id
+             * @description Experiment run the insight belongs to.
+             */
+            experiment_run_id?: string | null;
             /**
              * Findings
              * @description Ordered findings inside this report.

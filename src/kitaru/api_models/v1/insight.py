@@ -261,6 +261,10 @@ class InsightBatchCreateRequest(RequestModel):
     """Insight batch create request."""
 
     agent_id: uuid.UUID = Field(description="Agent the insights belong to.")
+    experiment_run_id: uuid.UUID | None = Field(
+        default=None,
+        description="Experiment run the insights belong to.",
+    )
     insights: list[InsightInput] = Field(
         min_length=1,
         max_length=MAX_INSIGHT_BATCH_SIZE,
@@ -287,6 +291,9 @@ class InsightResponse(OwnedResponseModel):
     agent_id: uuid.UUID = Field(description="Agent the insight belongs to.")
     import_id: uuid.UUID | None = Field(
         default=None, description="Import whose sessions produced the insight."
+    )
+    experiment_run_id: uuid.UUID | None = Field(
+        default=None, description="Experiment run the insight belongs to."
     )
     task_id: uuid.UUID | None = Field(
         default=None, description="Analysis task that produced the insight."

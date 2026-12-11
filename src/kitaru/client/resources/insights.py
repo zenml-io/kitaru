@@ -47,6 +47,7 @@ class InsightsResource:
         agent_id: uuid.UUID,
         insights: list[InsightInput],
         idempotency_key: str | None = None,
+        experiment_run_id: uuid.UUID | None = None,
     ) -> list[InsightResponse]:
         """Create a batch of insights for one agent in one shot.
 
@@ -55,15 +56,26 @@ class InsightsResource:
             insights: Insights to create, in input order.
             idempotency_key: Idempotency key overriding the transport's
                 random default.
+            experiment_run_id: Experiment run the insights belong to.
 
         Raises:
-            APIError: The request failed, including 404 when the agent does
-                not exist.
+            APIError: The request failed, including 404 when the agent or
+                experiment run does not exist.
 
         Returns:
             Created insights in input order.
         """
-        request = InsightBatchCreateRequest(agent_id=agent_id, insights=insights)
+        # Leave experiment_run_id unset when None so exclude_unset omits it from
+        # the JSON body and older servers with extra="forbid" still accept creates.
+        request = (
+            InsightBatchCreateRequest(agent_id=agent_id, insights=insights)
+            if experiment_run_id is None
+            else InsightBatchCreateRequest(
+                agent_id=agent_id,
+                insights=insights,
+                experiment_run_id=experiment_run_id,
+            )
+        )
         response = await self._client.request(
             "POST",
             "/api/v1/insights",

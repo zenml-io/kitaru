@@ -20,11 +20,14 @@ from sqlalchemy import select
 
 from kitaru.server.adapters.db.filtering import (
     FilterBinding,
+    build_scope_condition_binding,
     compile_filter_expression,
 )
+from kitaru.server.adapters.db.orm.experiment_run import ExperimentRunORM
 from kitaru.server.adapters.db.orm.insight import (
     INSIGHT_AGENT_ID_FOREIGN_KEY,
     INSIGHT_ANALYZER_VERSION_ID_FOREIGN_KEY,
+    INSIGHT_EXPERIMENT_RUN_ID_FOREIGN_KEY,
     INSIGHT_IMPORT_ID_FOREIGN_KEY,
     INSIGHT_TASK_ID_FOREIGN_KEY,
     InsightORM,
@@ -34,6 +37,7 @@ from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.insight import InsightFilter
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.imports import ImportNotFound
 from kitaru.server.domain.insight import Insight, InsightNotFound
 from kitaru.server.domain.plugin import PluginVersionIdNotFound
@@ -43,6 +47,12 @@ INSIGHT_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": InsightORM.id,
     "agent_id": InsightORM.agent_id,
     "import_id": InsightORM.import_id,
+    "experiment_run_id": InsightORM.experiment_run_id,
+    "experiment_id": build_scope_condition_binding(
+        local_column=InsightORM.experiment_run_id,
+        related_key=ExperimentRunORM.id,
+        scope_column=ExperimentRunORM.experiment_id,
+    ),
     "task_id": InsightORM.task_id,
     "name": InsightORM.name,
     "title": InsightORM.title,
@@ -102,6 +112,11 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
             assert task_id is not None
             return TaskNotFound(task_id)
 
+        def _experiment_run_not_found() -> ExperimentRunNotFound:
+            experiment_run_id = insights[0].experiment_run_id
+            assert experiment_run_id is not None
+            return ExperimentRunNotFound(experiment_run_id)
+
         await self._add_all(
             rows,
             {
@@ -111,6 +126,7 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
                 INSIGHT_TASK_ID_FOREIGN_KEY: _task_not_found,
                 INSIGHT_ANALYZER_VERSION_ID_FOREIGN_KEY: _analyzer_not_found,
                 INSIGHT_IMPORT_ID_FOREIGN_KEY: _import_not_found,
+                INSIGHT_EXPERIMENT_RUN_ID_FOREIGN_KEY: _experiment_run_not_found,
             },
         )
         return [row.to_domain() for row in rows]

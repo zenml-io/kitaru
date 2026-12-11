@@ -107,7 +107,6 @@ from kitaru.api_models.v1.plugin import AnalyzerConfig
 created_import = await client.imports.create(
     ImportCreateRequest(
         importer="kitaru/kitaru-jsonl",
-        version=1,
         agent_id=agent_id,
         agent_version_id=agent_version_id,
         source=BlobImportSource(blob_id=blob_id),

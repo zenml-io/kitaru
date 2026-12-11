@@ -38,9 +38,17 @@ from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.experiment import Experiment
+from kitaru.server.domain.experiment_run import ExperimentRun, ExperimentRunNotFound
 from kitaru.server.domain.insight import InsightNotFound
 from kitaru.server.filtering import FilterCondition
-from kitaru_test_support import FakeAgentRepository, FakeInsightRepository, create_agent
+from kitaru_test_support import (
+    FakeAgentRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
+    FakeInsightRepository,
+    create_agent,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -92,18 +100,38 @@ def agent_repository() -> FakeAgentRepository:
 
 
 @pytest.fixture
-def insight_repository() -> FakeInsightRepository:
+def experiment_repository() -> FakeExperimentRepository:
+    """Provide a fake experiment repository."""
+    return FakeExperimentRepository()
+
+
+@pytest.fixture
+def experiment_run_repository() -> FakeExperimentRunRepository:
+    """Provide a fake experiment run repository."""
+    return FakeExperimentRunRepository()
+
+
+@pytest.fixture
+def insight_repository(
+    experiment_run_repository: FakeExperimentRunRepository,
+) -> FakeInsightRepository:
     """Provide a fake insight repository."""
-    return FakeInsightRepository()
+    return FakeInsightRepository(experiment_run_repository=experiment_run_repository)
 
 
 @pytest.fixture
 def service(
-    insight_repository: FakeInsightRepository, agent_repository: FakeAgentRepository
+    insight_repository: FakeInsightRepository,
+    agent_repository: FakeAgentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+    experiment_repository: FakeExperimentRepository,
 ) -> InsightService:
     """Provide an insight service backed by fake repositories."""
     return InsightService(
-        repository=insight_repository, agent_repository=agent_repository
+        repository=insight_repository,
+        agent_repository=agent_repository,
+        experiment_run_repository=experiment_run_repository,
+        experiment_repository=experiment_repository,
     )
 
 
@@ -366,6 +394,8 @@ async def test_delete_insight_not_found(service: InsightService) -> None:
 async def test_create_insights_tracks_insight_created(
     insight_repository: FakeInsightRepository,
     agent_repository: FakeAgentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+    experiment_repository: FakeExperimentRepository,
     agent_id: uuid.UUID,
 ) -> None:
     """Fire INSIGHT_CREATED once per insight with finding count and artifact types."""
@@ -373,6 +403,8 @@ async def test_create_insights_tracks_insight_created(
     service = InsightService(
         repository=insight_repository,
         agent_repository=agent_repository,
+        experiment_run_repository=experiment_run_repository,
+        experiment_repository=experiment_repository,
         analytics=analytics,
     )
 
@@ -424,3 +456,94 @@ async def test_create_insights_without_analytics_tracker(
         actor=ACTOR,
     )
     assert insights[0].owner_id == ACTOR.account.id
+
+
+async def test_create_insights_with_experiment_run(
+    service: InsightService,
+    experiment_repository: FakeExperimentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+    agent_id: uuid.UUID,
+) -> None:
+    """Attach created insights to an experiment run owned by the same agent."""
+    experiment = await experiment_repository.create(
+        Experiment(
+            owner_id=ACTOR.account.id,
+            name="prompt-ab",
+            agent_id=agent_id,
+            replay_config_id=uuid.uuid4(),
+        )
+    )
+    run = await experiment_run_repository.create(
+        ExperimentRun(
+            owner_id=ACTOR.account.id,
+            experiment_id=experiment.id,
+            number=1,
+            cohort_version_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+        )
+    )
+
+    created = await service.create_insights(
+        InsightCreate(
+            agent_id=agent_id,
+            experiment_run_id=run.id,
+            insights=[_text_input("run-report", "Run #1 report")],
+        ),
+        actor=ACTOR,
+    )
+
+    assert created[0].experiment_run_id == run.id
+
+
+async def test_create_insights_unknown_experiment_run(
+    service: InsightService, agent_id: uuid.UUID
+) -> None:
+    """Raise ExperimentRunNotFound when experiment_run_id does not exist."""
+    missing_run_id = uuid.uuid4()
+    with pytest.raises(ExperimentRunNotFound):
+        await service.create_insights(
+            InsightCreate(
+                agent_id=agent_id,
+                experiment_run_id=missing_run_id,
+                insights=[_text_input()],
+            ),
+            actor=ACTOR,
+        )
+
+
+async def test_create_insights_experiment_run_other_agent(
+    service: InsightService,
+    agent_repository: FakeAgentRepository,
+    experiment_repository: FakeExperimentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+    agent_id: uuid.UUID,
+) -> None:
+    """Reject linking an insight to an experiment run of another agent."""
+    other_agent = await create_agent(agent_repository, ACTOR.account.id, name="other")
+    other_experiment = await experiment_repository.create(
+        Experiment(
+            owner_id=ACTOR.account.id,
+            name="other-exp",
+            agent_id=other_agent.id,
+            replay_config_id=uuid.uuid4(),
+        )
+    )
+    other_run = await experiment_run_repository.create(
+        ExperimentRun(
+            owner_id=ACTOR.account.id,
+            experiment_id=other_experiment.id,
+            number=1,
+            cohort_version_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+        )
+    )
+
+    with pytest.raises(ValidationError, match="does not belong to agent"):
+        await service.create_insights(
+            InsightCreate(
+                agent_id=agent_id,
+                experiment_run_id=other_run.id,
+                insights=[_text_input()],
+            ),
+            actor=ACTOR,
+        )

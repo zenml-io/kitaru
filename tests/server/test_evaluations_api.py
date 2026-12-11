@@ -316,6 +316,48 @@ async def test_create_evaluations(
     assert body["status"] == "pending"
 
 
+async def test_create_evaluations_rejects_an_incompatible_builtin_version(
+    client: httpx.AsyncClient,
+    session_repository: FakeSessionRepository,
+    plugin_repository: FakePluginRepository,
+) -> None:
+    """Return the incompatibility as a client error, not a server failure."""
+    session_id = await _create_session(session_repository)
+    plugin = await create_plugin(
+        plugin_repository, None, PluginKind.EVALUATOR, name="kitaru/tool-policy"
+    )
+    await plugin_repository.create_version(
+        plugin.id,
+        PackagePluginSource(
+            requirement="kitaru-evaluator==0.1.2",
+            entrypoint="kitaru_evaluator.deterministic:tool_policy",
+        ),
+        display_version=None,
+    )
+    await plugin_repository.create_version(
+        plugin.id,
+        PackagePluginSource(
+            requirement="kitaru-evaluator==0.3.1",
+            entrypoint="kitaru_evaluator.deterministic:tool_policy",
+        ),
+        display_version=None,
+    )
+
+    response = await client.post(
+        "/api/v1/evaluations",
+        json={
+            "input_session_ids": [session_id],
+            "evaluators": [{"evaluator": "kitaru/tool-policy", "version": 1}],
+        },
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "kitaru/tool-policy@1" in detail
+    assert "kitaru-evaluator 0.1.2" in detail
+    assert "kitaru/tool-policy@latest" in detail
+    assert "(currently @2)" in detail
+
+
 async def test_create_evaluations_starts_an_ephemeral_worker(
     ephemeral_client: httpx.AsyncClient,
     session_repository: FakeSessionRepository,

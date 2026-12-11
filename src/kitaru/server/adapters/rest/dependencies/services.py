@@ -54,6 +54,9 @@ from kitaru.server.adapters.db.repositories.evaluation_repository import (
 from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
     SQLEvaluatorExpectationRepository,
 )
+from kitaru.server.adapters.db.repositories.experiment_repository import (
+    SQLExperimentRepository,
+)
 from kitaru.server.adapters.db.repositories.experiment_run_repository import (
     SQLExperimentRunRepository,
 )
@@ -650,6 +653,8 @@ def get_insight_service(
     return InsightService(
         repository=SQLInsightRepository(session),
         agent_repository=SQLAgentRepository(session),
+        experiment_run_repository=SQLExperimentRunRepository(session),
+        experiment_repository=SQLExperimentRepository(session),
         analytics=analytics,
     )
 

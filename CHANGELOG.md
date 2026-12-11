@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.30.0] - 2026-12-10
+
+### Added
+
+- Added optional `experiment_run_id` linking on structured insight reports across the REST API, Python SDK, CLI (`kitaru insight create --experiment-run`, `kitaru insight list --experiment` / `--experiment-run`), and MCP (`kitaru_review_manage`), allowing insights to be tied to and filtered by experiment runs and experiments.
+- Added `ignore_args` to `baseline`-scoped `history` tool policies. Replay then matches a recorded call without the listed top-level arguments, so a reworded note or reason no longer misses, and a failing `history` miss now names a redacted preview of the arguments the call carried.
+- Added `resolve()` and `resolve_version()` lookup helpers on `KitaruAPIClient` resources (agents, cohorts, experiments, evaluators, analyzers, importers, and connections) and `get_agent_version()`, `get_cohort()`, `get_cohort_version()`, plus string/version-reference support in `replay()` and `run_experiment()` on `KitaruClient` and `KitaruSyncClient`, exported with `InvalidReferenceError`, `ReferenceNotFoundError`, and `AmbiguousReferenceError`.
+
+### Changed
+
+- Bundle Kitaru UI `0.9.0`, adding the experiment run `Insights` tab and insight source filters, evaluator runs on sample sessions, progressive session score loading, aligned comparison columns, and clearer Agents table timestamps.
+- Raised core's `pydantic` minimum from `pydantic>=2,<3` to `pydantic>=2.12,<3` for `Field(exclude_if=...)`.
+
+### Fixed
+
+- Reject a built-in evaluator, importer, or post-import insights analyzer version whose pinned package cannot run on this server, when it is requested and when a queued task is claimed, and point the error at `@latest`.
+
 ## [0.29.0] - 2026-12-07
 
 ### Added

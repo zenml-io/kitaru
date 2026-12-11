@@ -82,6 +82,8 @@ from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
     FakeConnectionRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
     FakeImportRepository,
     FakeInsightRepository,
     FakeReplayRepository,
@@ -146,6 +148,8 @@ def build_workspace_client() -> KitaruAPIClient:
         task_repository=FakeTaskRepository(),
         payload_store=payload_store,
     )
+    experiment_repository = FakeExperimentRepository()
+    experiment_run_repository = FakeExperimentRunRepository()
     services: dict[Any, Any] = {
         get_agent_service: AgentService(repository=agents),
         get_agent_version_service: AgentVersionService(repository=agent_versions),
@@ -156,7 +160,12 @@ def build_workspace_client() -> KitaruAPIClient:
         get_session_service: session_service,
         get_session_node_service: node_service,
         get_insight_service: InsightService(
-            repository=FakeInsightRepository(), agent_repository=agents
+            repository=FakeInsightRepository(
+                experiment_run_repository=experiment_run_repository
+            ),
+            agent_repository=agents,
+            experiment_run_repository=experiment_run_repository,
+            experiment_repository=experiment_repository,
         ),
     }
     for dependency, service in services.items():
