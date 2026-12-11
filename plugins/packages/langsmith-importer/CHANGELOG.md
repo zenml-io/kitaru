@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require `langsmith>=0.16.12,<1` for the `api` and `adapter` extras so installations replace vulnerable `orjson` with `meteorjson`.
+
 ## 0.6.0 - 2026-12-10
 
 - Migrate LangSmith API reads from the deprecated `client.list_runs()` endpoint to `client.runs.query()` with explicit field selection and `Retry-After` rate-limit handling. Require `langsmith>=0.16,<1` for the `api` and `adapter` extras.
