@@ -274,26 +274,6 @@ async def test_authenticate_stores_the_workspace_only_when_it_changes(
     assert server_settings.workspace_identity == moved
 
 
-async def test_authenticate_keeps_the_stored_workspace_when_none_is_reported(
-    account_repository: FakeAccountRepository,
-) -> None:
-    """Sign the user in and leave the stored workspace as it is."""
-    server_settings = CountingServerSettingsRepository()
-    user = control_plane_user()
-    authenticator, client = build_authenticator(
-        account_repository, user, server_settings_repository=server_settings
-    )
-    client.workspace = WORKSPACE
-    await authenticator.authenticate("credential")
-
-    client.workspace = None
-    context = await authenticator.authenticate("credential")
-
-    assert context.account.external_id == user.id
-    assert server_settings.workspace_writes == 1
-    assert server_settings.workspace_identity == WORKSPACE
-
-
 @pytest.mark.parametrize("name", ["x" * 256, "a\x00b"])
 async def test_authenticate_keeps_the_stored_workspace_when_a_reported_name_is_invalid(
     account_repository: FakeAccountRepository,
@@ -465,42 +445,32 @@ async def test_authorize_user_reads_the_user_and_the_workspace() -> None:
     assert authorization.user.id == user_id
     assert authorization.user.username == "alice"
     assert authorization.user.email == "alice@example.com"
-    assert authorization.workspace is not None
     assert authorization.workspace.workspace_id == SERVER_ID
     assert authorization.workspace.organization_id == WORKSPACE.organization_id
     assert authorization.workspace.workspace_name == WORKSPACE.workspace_name
 
 
-async def test_authorize_user_asks_the_older_route_after_a_404() -> None:
-    """Read the user alone from a control plane without the workspace's route."""
+async def test_authorize_user_asks_no_other_route_after_a_404() -> None:
+    """Refuse the credential on a control plane without the workspace's route."""
     requests: list[httpx.Request] = []
-    user_id = uuid.uuid4()
 
     def answer(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if request.url.path != "/users/authorize_server":
+        if request.url.path == f"/workspaces/{SERVER_ID}/authorize":
             return httpx.Response(404)
-        return httpx.Response(200, json={"id": str(user_id), "username": "alice"})
+        return httpx.Response(200, json={"id": str(uuid.uuid4()), "username": "alice"})
 
     client = _client_routed_to(answer)
 
-    authorization = await client.authorize_user("credential", SERVER_ID)
+    with pytest.raises(ControlPlaneError, match="HTTP 404"):
+        await client.authorize_user("credential", SERVER_ID)
     await client.close()
 
-    assert [r.url.path for r in requests] == [
-        f"/workspaces/{SERVER_ID}/authorize",
-        "/users/authorize_server",
-    ]
-    assert requests[1].url.params["server_id"] == str(SERVER_ID)
-    assert requests[1].headers["Authorization"] == "Bearer credential"
-    assert authorization.user.id == user_id
-    assert authorization.workspace is None
+    assert [r.url.path for r in requests] == [f"/workspaces/{SERVER_ID}/authorize"]
 
 
-async def test_authorize_user_refuses_a_null_workspace_from_the_workspace_route() -> (
-    None
-):
-    """Take no workspace only from the route that never reports one."""
+async def test_authorize_user_refuses_a_null_workspace() -> None:
+    """Take no authorization that names no workspace."""
     payload = {**_build_authorization_payload(), "workspace": None}
     client = _client_routed_to(lambda _: httpx.Response(200, json=payload))
 
