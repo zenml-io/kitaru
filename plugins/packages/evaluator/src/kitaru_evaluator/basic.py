@@ -3,9 +3,27 @@
 from collections import Counter
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
-from kitaru.api_models.v1.session_node import NodeType
+from kitaru.api_models.v1.session import TokenUsage
+from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
 from kitaru_evaluator.deterministic import sum_decimals
+
+
+def _has_nonzero_tokens(tokens: TokenUsage | None) -> bool:
+    """Check whether recorded token usage contains any non-zero count."""
+    if tokens is None:
+        return False
+    return any(
+        isinstance(count, int) and not isinstance(count, bool) and count != 0
+        for count in tokens.model_dump().values()
+    )
+
+
+def _has_model_evidence(node: SessionNodeResponse) -> bool:
+    """Check whether a node indicates model execution even without a cost."""
+    return node.node_type is NodeType.LLM_CALL or bool(
+        node.model or node.requested_model or node.model_provider
+    )
 
 
 def cost(session: SessionView) -> EvaluationResult:
@@ -41,6 +59,7 @@ def cost(session: SessionView) -> EvaluationResult:
     else:
         session_cost = session.session.cost
         no_priced_direct = not any(node.cost is not None for node in direct_nodes)
+        no_priced_nodes = not any(node.cost is not None for node in session.nodes)
         if (
             root_nodes
             and all(node.node_type is NodeType.SPAN for node in root_nodes)
@@ -54,7 +73,7 @@ def cost(session: SessionView) -> EvaluationResult:
                 [node.cost for node in root_nodes if node.cost is not None]
             )
         elif (
-            not any(node.cost is not None for node in session.nodes)
+            no_priced_nodes
             and session_cost is not None
             and session_cost.is_finite()
             and session_cost >= 0
@@ -71,6 +90,19 @@ def cost(session: SessionView) -> EvaluationResult:
         ):
             recorded_cost = sum_decimals(
                 [node.cost for node in direct_nodes if node.cost is not None]
+            )
+        elif (
+            session_cost is None
+            and no_priced_nodes
+            and not any(_has_model_evidence(node) for node in session.nodes)
+            and not _has_nonzero_tokens(session.session.tokens)
+            and not any(_has_nonzero_tokens(node.tokens) for node in session.nodes)
+        ):
+            return EvaluationResult(
+                name="cost",
+                score=0.0,
+                min_score=0.0,
+                explanation="The session recorded no LLM calls or billable costs.",
             )
         else:
             recorded_cost = None
