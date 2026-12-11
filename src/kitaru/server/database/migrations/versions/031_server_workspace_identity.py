@@ -11,11 +11,11 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Plugin version description Alembic revision.
+"""Server workspace identity Alembic revision.
 
-Revision ID: 033_plugin_version_description
-Revises: 032_evaluator_expectation
-Create Date: 2026-12-08
+Revision ID: 031_server_workspace_identity
+Revises: 030_insight_experiment_run
+Create Date: 2026-11-27
 
 """
 
@@ -23,19 +23,27 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "033_plugin_version_description"
-down_revision = "032_evaluator_expectation"
+revision = "031_server_workspace_identity"
+down_revision = "030_insight_experiment_run"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
     """Upgrade database schema and/or data, creating a new revision."""
-    with op.batch_alter_table("plugin_version", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("description", sa.Text(), nullable=True))
+    with op.batch_alter_table("server_settings", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("organization_id", sa.Uuid(), nullable=True))
+        batch_op.add_column(
+            sa.Column("organization_name", sa.String(length=255), nullable=True)
+        )
+        batch_op.add_column(
+            sa.Column("workspace_name", sa.String(length=255), nullable=True)
+        )
 
 
 def downgrade() -> None:
     """Downgrade database schema and/or data back to the previous revision."""
-    with op.batch_alter_table("plugin_version", schema=None) as batch_op:
-        batch_op.drop_column("description")
+    with op.batch_alter_table("server_settings", schema=None) as batch_op:
+        batch_op.drop_column("workspace_name")
+        batch_op.drop_column("organization_name")
+        batch_op.drop_column("organization_id")
