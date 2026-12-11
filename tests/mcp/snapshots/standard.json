@@ -1013,6 +1013,17 @@
           "title": "CopyWorkdirHook",
           "type": "object"
         },
+        "EvaluationDataType": {
+          "description": "Data type an evaluation result carries.",
+          "enum": [
+            "float",
+            "bool",
+            "str",
+            "categorical"
+          ],
+          "title": "EvaluationDataType",
+          "type": "string"
+        },
         "EvaluatorConfig": {
           "additionalProperties": false,
           "description": "Evaluator config.",
@@ -1061,6 +1072,17 @@
           ],
           "title": "EvaluatorConfig",
           "type": "object"
+        },
+        "EvaluatorMethod": {
+          "description": "How an evaluator computes results.",
+          "enum": [
+            "deterministic",
+            "model_judge",
+            "hybrid",
+            "unknown"
+          ],
+          "title": "EvaluatorMethod",
+          "type": "string"
         },
         "EvaluatorResponse": {
           "description": "Evaluator response.",
@@ -1192,6 +1214,220 @@
           "title": "EvaluatorResponse",
           "type": "object"
         },
+        "EvaluatorResultSpec": {
+          "additionalProperties": false,
+          "description": "One returned result.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Meaning of the result.",
+              "title": "Description"
+            },
+            "labels": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 255,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Allowed str or categorical labels, null for any.",
+              "title": "Labels"
+            },
+            "max_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fixed highest float score.",
+              "title": "Max Score"
+            },
+            "method": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResultMethod"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the result is computed."
+            },
+            "min_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fixed lowest float score.",
+              "title": "Min Score"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Model of a model result.",
+              "title": "Model"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exact result name.",
+              "title": "Name"
+            },
+            "name_pattern": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Name pattern with {placeholder} parts, instead of name.",
+              "title": "Name Pattern"
+            },
+            "provider": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Provider of a model result.",
+              "title": "Provider"
+            },
+            "required": {
+              "default": false,
+              "description": "Returned by every run.",
+              "title": "Required",
+              "type": "boolean"
+            },
+            "target_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Float score to reach.",
+              "title": "Target Score"
+            },
+            "types": {
+              "description": "Allowed data types.",
+              "items": {
+                "$ref": "#/$defs/EvaluationDataType"
+              },
+              "minItems": 1,
+              "title": "Types",
+              "type": "array"
+            },
+            "verdict": {
+              "$ref": "#/$defs/ResultVerdict",
+              "description": "Whether the result sets passed."
+            }
+          },
+          "required": [
+            "types",
+            "verdict"
+          ],
+          "title": "EvaluatorResultSpec",
+          "type": "object"
+        },
+        "EvaluatorSpec": {
+          "additionalProperties": false,
+          "description": "Results of an evaluator version.",
+          "properties": {
+            "params_schema": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "JSON Schema of accepted params.",
+              "title": "Params Schema"
+            },
+            "results": {
+              "description": "Returned results.",
+              "items": {
+                "$ref": "#/$defs/EvaluatorResultSpec"
+              },
+              "maxItems": 500,
+              "title": "Results",
+              "type": "array"
+            },
+            "spec_version": {
+              "const": 1,
+              "default": 1,
+              "description": "Spec format version.",
+              "title": "Spec Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "results"
+          ],
+          "title": "EvaluatorSpec",
+          "type": "object"
+        },
+        "EvaluatorSpecOrigin": {
+          "description": "Spec origin.",
+          "enum": [
+            "declared",
+            "inferred"
+          ],
+          "title": "EvaluatorSpecOrigin",
+          "type": "string"
+        },
         "EvaluatorVersionResponse": {
           "description": "Evaluator version response.",
           "properties": {
@@ -1225,6 +1461,10 @@
               "title": "Id",
               "type": "string"
             },
+            "method": {
+              "$ref": "#/$defs/EvaluatorMethod",
+              "description": "Derived from result methods."
+            },
             "source": {
               "description": "Evaluator code to load.",
               "discriminator": {
@@ -1243,6 +1483,14 @@
                 }
               ],
               "title": "Source"
+            },
+            "spec": {
+              "$ref": "#/$defs/EvaluatorSpec",
+              "description": "Results the version returns."
+            },
+            "spec_origin": {
+              "$ref": "#/$defs/EvaluatorSpecOrigin",
+              "description": "declared, or inferred from stored results."
             },
             "updated": {
               "description": "Last modification time.",
@@ -1263,7 +1511,10 @@
             "evaluator_id",
             "version",
             "display_version",
-            "source"
+            "source",
+            "spec",
+            "spec_origin",
+            "method"
           ],
           "title": "EvaluatorVersionResponse",
           "type": "object"
@@ -1863,6 +2114,25 @@
           },
           "title": "ReplayOverride",
           "type": "object"
+        },
+        "ResultMethod": {
+          "description": "How a result is computed.",
+          "enum": [
+            "code",
+            "model"
+          ],
+          "title": "ResultMethod",
+          "type": "string"
+        },
+        "ResultVerdict": {
+          "description": "Whether a result sets passed.",
+          "enum": [
+            "always",
+            "never",
+            "sometimes"
+          ],
+          "title": "ResultVerdict",
+          "type": "string"
         },
         "RunSpec": {
           "additionalProperties": false,
@@ -24917,12 +25187,19 @@
                 }
               ],
               "title": "Source"
+            },
+            "spec": {
+              "additionalProperties": true,
+              "description": "Results the version returns, as {\"results\": [...]}. Each result has name (or name_pattern such as {question}), types (bool, float, str, categorical), verdict (always, never, sometimes), method (code or model), description, and optionally labels, min_score, max_score, provider, model, required.",
+              "title": "Spec",
+              "type": "object"
             }
           },
           "required": [
             "operation",
             "evaluator_id",
-            "source"
+            "source",
+            "spec"
           ],
           "title": "EvaluatorVersionCreate",
           "type": "object"
@@ -25067,6 +25344,28 @@
     "name": "kitaru_evaluators_manage",
     "outputSchema": {
       "$defs": {
+        "EvaluationDataType": {
+          "description": "Data type an evaluation result carries.",
+          "enum": [
+            "float",
+            "bool",
+            "str",
+            "categorical"
+          ],
+          "title": "EvaluationDataType",
+          "type": "string"
+        },
+        "EvaluatorMethod": {
+          "description": "How an evaluator computes results.",
+          "enum": [
+            "deterministic",
+            "model_judge",
+            "hybrid",
+            "unknown"
+          ],
+          "title": "EvaluatorMethod",
+          "type": "string"
+        },
         "EvaluatorResponse": {
           "description": "Evaluator response.",
           "properties": {
@@ -25197,6 +25496,220 @@
           "title": "EvaluatorResponse",
           "type": "object"
         },
+        "EvaluatorResultSpec": {
+          "additionalProperties": false,
+          "description": "One returned result.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Meaning of the result.",
+              "title": "Description"
+            },
+            "labels": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 255,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Allowed str or categorical labels, null for any.",
+              "title": "Labels"
+            },
+            "max_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fixed highest float score.",
+              "title": "Max Score"
+            },
+            "method": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResultMethod"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the result is computed."
+            },
+            "min_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Fixed lowest float score.",
+              "title": "Min Score"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Model of a model result.",
+              "title": "Model"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exact result name.",
+              "title": "Name"
+            },
+            "name_pattern": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Name pattern with {placeholder} parts, instead of name.",
+              "title": "Name Pattern"
+            },
+            "provider": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Provider of a model result.",
+              "title": "Provider"
+            },
+            "required": {
+              "default": false,
+              "description": "Returned by every run.",
+              "title": "Required",
+              "type": "boolean"
+            },
+            "target_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Float score to reach.",
+              "title": "Target Score"
+            },
+            "types": {
+              "description": "Allowed data types.",
+              "items": {
+                "$ref": "#/$defs/EvaluationDataType"
+              },
+              "minItems": 1,
+              "title": "Types",
+              "type": "array"
+            },
+            "verdict": {
+              "$ref": "#/$defs/ResultVerdict",
+              "description": "Whether the result sets passed."
+            }
+          },
+          "required": [
+            "types",
+            "verdict"
+          ],
+          "title": "EvaluatorResultSpec",
+          "type": "object"
+        },
+        "EvaluatorSpec": {
+          "additionalProperties": false,
+          "description": "Results of an evaluator version.",
+          "properties": {
+            "params_schema": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "JSON Schema of accepted params.",
+              "title": "Params Schema"
+            },
+            "results": {
+              "description": "Returned results.",
+              "items": {
+                "$ref": "#/$defs/EvaluatorResultSpec"
+              },
+              "maxItems": 500,
+              "title": "Results",
+              "type": "array"
+            },
+            "spec_version": {
+              "const": 1,
+              "default": 1,
+              "description": "Spec format version.",
+              "title": "Spec Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "results"
+          ],
+          "title": "EvaluatorSpec",
+          "type": "object"
+        },
+        "EvaluatorSpecOrigin": {
+          "description": "Spec origin.",
+          "enum": [
+            "declared",
+            "inferred"
+          ],
+          "title": "EvaluatorSpecOrigin",
+          "type": "string"
+        },
         "EvaluatorVersionResponse": {
           "description": "Evaluator version response.",
           "properties": {
@@ -25230,6 +25743,10 @@
               "title": "Id",
               "type": "string"
             },
+            "method": {
+              "$ref": "#/$defs/EvaluatorMethod",
+              "description": "Derived from result methods."
+            },
             "source": {
               "description": "Evaluator code to load.",
               "discriminator": {
@@ -25248,6 +25765,14 @@
                 }
               ],
               "title": "Source"
+            },
+            "spec": {
+              "$ref": "#/$defs/EvaluatorSpec",
+              "description": "Results the version returns."
+            },
+            "spec_origin": {
+              "$ref": "#/$defs/EvaluatorSpecOrigin",
+              "description": "declared, or inferred from stored results."
             },
             "updated": {
               "description": "Last modification time.",
@@ -25268,7 +25793,10 @@
             "evaluator_id",
             "version",
             "display_version",
-            "source"
+            "source",
+            "spec",
+            "spec_origin",
+            "method"
           ],
           "title": "EvaluatorVersionResponse",
           "type": "object"
@@ -25300,6 +25828,25 @@
           ],
           "title": "PackagePluginSource",
           "type": "object"
+        },
+        "ResultMethod": {
+          "description": "How a result is computed.",
+          "enum": [
+            "code",
+            "model"
+          ],
+          "title": "ResultMethod",
+          "type": "string"
+        },
+        "ResultVerdict": {
+          "description": "Whether a result sets passed.",
+          "enum": [
+            "always",
+            "never",
+            "sometimes"
+          ],
+          "title": "ResultVerdict",
+          "type": "string"
         },
         "ScriptPluginSource": {
           "additionalProperties": false,

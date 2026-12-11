@@ -126,6 +126,7 @@ async def client(
         session_repository=sessions,
         job_repository=job_repository,
         replay_repository=FakeReplayRepository(),
+        plugin_repository=FakePluginRepository(),
         spec_builder=spec_builder,
         transitions=transitions,
         policy=task_policy,

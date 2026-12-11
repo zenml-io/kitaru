@@ -384,6 +384,7 @@ async def evaluator_register(
     connection_schema: Path | None = None,
     agent: str | None = None,
     display_version: str | None = None,
+    spec: Path | None = None,
 ) -> CommandResult:
     """Create an evaluator parent, source, and initial version."""
     return await plugins.register_plugin_command(
@@ -398,6 +399,7 @@ async def evaluator_register(
         agent=agent,
         display_version=display_version,
         connection_schema=connection_schema,
+        spec_file=spec,
     )
 
 
@@ -501,6 +503,7 @@ async def evaluator_version_register(
     display_version: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
+    spec: Path | None = None,
 ) -> CommandResult:
     """Create the next evaluator version."""
     return await plugins.register_plugin_version_command(
@@ -512,6 +515,7 @@ async def evaluator_version_register(
         display_version=display_version,
         description=description,
         idempotency_key=idempotency_key,
+        spec_file=spec,
     )
 
 

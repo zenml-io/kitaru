@@ -5,12 +5,10 @@ import { fileURLToPath } from "node:url";
 import type {
   AgentVersionResponse,
   CohortVersionResponse,
-  EvaluatorVersionResponse,
   ExperimentResponse,
   KitaruClient,
 } from "@zenml-io/kitaru";
 import { describe, expect, it, vi } from "vitest";
-
 import {
   assertSupportedNodeVersion,
   validateWorkflowEnvironment,
@@ -42,6 +40,7 @@ import {
   verifyCompletedJob,
   workflowRequests,
 } from "../src/workflow-runner.js";
+import { createEvaluatorVersionFixture } from "./evaluator-version-fixture.js";
 
 const id = (index: number) =>
   `018f0000-0000-7000-8000-${String(index).padStart(12, "0")}`;
@@ -821,15 +820,7 @@ describe("canonical workflow manifest", () => {
     const store = new WorkflowManifestStore(directory);
     const state = manifest();
     await store.save(state);
-    const remote: EvaluatorVersionResponse = {
-      created: "2026-08-14T00:00:00Z",
-      display_version: "1.0",
-      id: id(30),
-      evaluator_id: id(31),
-      source: { blob_id: id(32), entrypoint: "evaluate", type: "script" },
-      updated: "2026-08-14T00:00:00Z",
-      version: 1,
-    };
+    const remote = createEvaluatorVersionFixture(id(30), id(31), id(32));
     const client = {
       evaluators: {
         iterVersions: vi.fn(async function* () {

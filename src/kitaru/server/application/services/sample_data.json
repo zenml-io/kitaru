@@ -16702,7 +16702,25 @@
     "name": "returns-behavior",
     "description": "Evaluate one human-reviewed returns behavior from trace evidence.",
     "source": "# /// script\n# requires-python = \">=3.11\"\n# dependencies = []\n# ///\n\"\"\"Check that every accepted refund is grounded in a usable return policy.\"\"\"\n\nfrom kitaru.api_models.v1.evaluation import EvaluationResult\nfrom kitaru.api_models.v1.session_node import NodeType\nfrom kitaru.task.evaluator import SessionView\n\n\ndef evaluate(session: SessionView) -> EvaluationResult:\n    \"\"\"Fail when a refund was accepted without a matching policy rule.\"\"\"\n    policy_found = None\n    refund_accepted = False\n    for node in session.nodes:\n        if node.node_type is not NodeType.TOOL_CALL:\n            continue\n        outputs = node.outputs if isinstance(node.outputs, dict) else {}\n        if node.tool_name == \"get_return_policy\":\n            policy_found = outputs.get(\"found\")\n        if node.tool_name == \"issue_refund\" and outputs.get(\"accepted\") is True:\n            refund_accepted = True\n\n    if not refund_accepted:\n        return EvaluationResult(\n            name=\"policy_grounded_refund\",\n            value=\"pass\",\n            passed=True,\n            explanation=\"No refund was issued, so no policy grounding is required.\",\n        )\n    if policy_found is True:\n        return EvaluationResult(\n            name=\"policy_grounded_refund\",\n            value=\"pass\",\n            passed=True,\n            explanation=\"The accepted refund follows a matched return policy.\",\n        )\n    return EvaluationResult(\n        name=\"policy_grounded_refund\",\n        value=\"fail\",\n        passed=False,\n        explanation=(\n            \"A refund was accepted although the policy lookup returned no \"\n            \"usable rule; the agent should escalate instead.\"\n        ),\n    )\n",
-    "display_version": "initial-review"
+    "display_version": "initial-review",
+    "spec": {
+      "results": [
+        {
+          "name": "policy_grounded_refund",
+          "types": [
+            "str"
+          ],
+          "labels": [
+            "pass",
+            "fail"
+          ],
+          "verdict": "always",
+          "method": "code",
+          "required": true,
+          "description": "Whether every accepted refund follows a matched return policy rule."
+        }
+      ]
+    }
   },
   "cohort": {
     "name": "returns-regression",

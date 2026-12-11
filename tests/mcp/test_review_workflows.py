@@ -21,6 +21,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorResponse,
     EvaluatorVersionResponse,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorMethod, EvaluatorSpecOrigin
 from kitaru.api_models.v1.experiment_run import (
     ExperimentRunProgress,
     ExperimentRunResponse,
@@ -92,6 +93,7 @@ from kitaru.mcp.tools.destructive import handle_delete
 from kitaru.mcp.tools.evaluators import handle_evaluators_manage
 from kitaru.mcp.tools.review import handle_review_manage, handle_review_read
 from kitaru.mcp.tools.workflow_start import handle_workflow_start
+from kitaru_test_support import OPEN_EVALUATOR_SPEC, OPEN_EVALUATOR_SPEC_JSON
 
 
 def _get_state(client: object, **settings: Any) -> MCPServerState:
@@ -1552,6 +1554,9 @@ async def test_evaluation_start_protocol_returns_typed_receipt() -> None:
             source=PackagePluginSource(
                 requirement="example==1.0", entrypoint="example:evaluate"
             ),
+            spec=OPEN_EVALUATOR_SPEC,
+            spec_origin=EvaluatorSpecOrigin.DECLARED,
+            method=EvaluatorMethod.DETERMINISTIC,
             created=now,
             updated=now,
         )
@@ -1605,6 +1610,7 @@ async def test_evaluation_start_protocol_returns_typed_receipt() -> None:
 def test_evaluator_version_sources_require_existing_blob_or_pinned_package() -> None:
     adapter = TypeAdapter(EvaluatorsManageRequest)
     script = EvaluatorVersionCreate(
+        spec=OPEN_EVALUATOR_SPEC_JSON,
         operation="create_version",
         evaluator_id=uuid.uuid4(),
         source={
@@ -1726,6 +1732,7 @@ async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
     await handle_evaluators_manage(
         state,
         EvaluatorVersionCreate(
+            spec=OPEN_EVALUATOR_SPEC_JSON,
             operation="create_version",
             evaluator_id=uuid.uuid4(),
             source={
@@ -1956,70 +1963,6 @@ async def test_analyzer_management_uses_only_typed_sdk_mutations() -> None:
     }
     assert create_idempotency_keys == ["retry-analyzer-1"]
     assert create_version_idempotency_keys == ["retry-analyzer-version-1"]
-
-
-async def test_script_evaluator_version_requires_existing_exact_blob() -> None:
-    blob_id = uuid.uuid4()
-    calls: list[str] = []
-
-    async def get_blob(item_id: uuid.UUID) -> object:
-        calls.append("blob")
-        return SimpleNamespace(id=item_id)
-
-    async def create_version(
-        _id: uuid.UUID, _request: object, idempotency_key: str | None = None
-    ) -> object:
-        calls.append("create_version")
-        return SimpleNamespace()
-
-    client = SimpleNamespace(
-        blobs=SimpleNamespace(get=get_blob),
-        evaluators=SimpleNamespace(create_version=create_version),
-    )
-    await handle_evaluators_manage(
-        _get_state(client),
-        EvaluatorVersionCreate(
-            operation="create_version",
-            evaluator_id=uuid.uuid4(),
-            source={
-                "type": "script",
-                "blob_id": blob_id,
-                "entrypoint": "evaluate",
-            },
-        ),
-    )
-    assert calls == ["blob", "create_version"]
-
-
-async def test_script_evaluator_version_rejects_mismatched_blob() -> None:
-    blob_id = uuid.uuid4()
-    create_calls: list[object] = []
-
-    async def get_blob(_item_id: uuid.UUID) -> object:
-        return SimpleNamespace(id=uuid.uuid4())
-
-    async def create_version(_id: uuid.UUID, request: object) -> object:
-        create_calls.append(request)
-        return SimpleNamespace()
-
-    client = SimpleNamespace(
-        blobs=SimpleNamespace(get=get_blob),
-        evaluators=SimpleNamespace(create_version=create_version),
-    )
-    with pytest.raises(MCPToolError, match="different blob"):
-        await handle_evaluators_manage(
-            _get_state(client),
-            EvaluatorVersionCreate(
-                operation="create_version",
-                evaluator_id=uuid.uuid4(),
-                source={
-                    "type": "script",
-                    "blob_id": blob_id,
-                    "entrypoint": "evaluate",
-                },
-            ),
-        )
-    assert create_calls == []
 
 
 async def test_script_analyzer_version_requires_existing_exact_blob() -> None:

@@ -31,6 +31,7 @@ from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PluginKind
 from kitaru_test_support import (
+    OPEN_EVALUATOR_SPEC_JSON,
     FakeAgentRepository,
     FakeBlobRepository,
     FakePluginRepository,
@@ -284,6 +285,7 @@ async def test_create_evaluator_version(client: httpx.AsyncClient) -> None:
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "package",
                 "requirement": "kitaru-scorer==1.0.0",
@@ -308,11 +310,12 @@ async def test_create_evaluator_version_numbers_sequentially(
         await client.post("/api/v1/evaluators", json={"name": "accuracy"})
     ).json()
     body = {
+        "spec": OPEN_EVALUATOR_SPEC_JSON,
         "source": {
             "type": "package",
             "requirement": "kitaru-scorer==1.0.0",
             "entrypoint": "pkg:score",
-        }
+        },
     }
     first = await client.post(f"/api/v1/evaluators/{created['id']}/versions", json=body)
     second = await client.post(
@@ -333,7 +336,12 @@ async def test_create_evaluator_version_script_source(
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": str(blob.id), "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {
+                "type": "script",
+                "blob_id": str(blob.id),
+                "entrypoint": "score",
+            },
         },
     )
     assert response.status_code == 201
@@ -353,11 +361,12 @@ async def test_create_evaluator_version_missing_blob(client: httpx.AsyncClient) 
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "script",
                 "blob_id": str(missing_blob_id),
                 "entrypoint": "score",
-            }
+            },
         },
     )
     assert response.status_code == 404
@@ -384,11 +393,12 @@ async def test_create_evaluator_version_invalid_requirement(
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "package",
                 "requirement": requirement,
                 "entrypoint": "pkg:score",
-            }
+            },
         },
     )
     assert response.status_code == 422
@@ -404,11 +414,12 @@ async def test_create_evaluator_version_requirement_with_extras(
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "package",
                 "requirement": "kitaru-scorer[extra]==1.0.0",
                 "entrypoint": "pkg:score",
-            }
+            },
         },
     )
     assert response.status_code == 201
@@ -424,11 +435,12 @@ async def test_create_evaluator_version_invalid_package_entrypoint(
     response = await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "package",
                 "requirement": "kitaru-scorer==1.0.0",
                 "entrypoint": "not-a-module-attr",
-            }
+            },
         },
     )
     assert response.status_code == 422
@@ -440,11 +452,12 @@ async def test_list_evaluator_versions(client: httpx.AsyncClient) -> None:
         await client.post("/api/v1/evaluators", json={"name": "accuracy"})
     ).json()
     body = {
+        "spec": OPEN_EVALUATOR_SPEC_JSON,
         "source": {
             "type": "package",
             "requirement": "kitaru-scorer==1.0.0",
             "entrypoint": "pkg:score",
-        }
+        },
     }
     await client.post(f"/api/v1/evaluators/{created['id']}/versions", json=body)
     await client.post(f"/api/v1/evaluators/{created['id']}/versions", json=body)
@@ -465,11 +478,12 @@ async def test_get_evaluator_version(client: httpx.AsyncClient) -> None:
         await client.post(
             f"/api/v1/evaluators/{created['id']}/versions",
             json={
+                "spec": OPEN_EVALUATOR_SPEC_JSON,
                 "source": {
                     "type": "package",
                     "requirement": "kitaru-scorer==1.0.0",
                     "entrypoint": "pkg:score",
-                }
+                },
             },
         )
     ).json()
@@ -498,6 +512,7 @@ async def test_update_evaluator_version(client: httpx.AsyncClient) -> None:
         await client.post(
             f"/api/v1/evaluators/{created['id']}/versions",
             json={
+                "spec": OPEN_EVALUATOR_SPEC_JSON,
                 "source": {
                     "type": "package",
                     "requirement": "kitaru-scorer==1.0.0",
@@ -620,3 +635,84 @@ async def test_list_evaluators_filtered_by_agent(
     assert response.status_code == 200
     names = {item["name"] for item in response.json()["items"]}
     assert names == {"global", "scoped"}
+
+
+_PACKAGE_SOURCE = {
+    "type": "package",
+    "requirement": "kitaru-scorer==1.0.0",
+    "entrypoint": "pkg:score",
+}
+
+
+async def test_create_evaluator_version_requires_a_spec(
+    client: httpx.AsyncClient,
+) -> None:
+    """A version without a spec, or with an incomplete one, is rejected."""
+    created = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    url = f"/api/v1/evaluators/{created['id']}/versions"
+
+    missing = await client.post(url, json={"source": _PACKAGE_SOURCE})
+    assert missing.status_code == 422
+    empty = await client.post(
+        url, json={"source": _PACKAGE_SOURCE, "spec": {"results": []}}
+    )
+    assert empty.status_code == 422
+    assert "at least one result" in empty.text
+    undescribed = await client.post(
+        url,
+        json={
+            "source": _PACKAGE_SOURCE,
+            "spec": {
+                "results": [{"name": "a", "types": ["float"], "verdict": "never"}]
+            },
+        },
+    )
+    assert undescribed.status_code == 422
+    assert "must declare its method" in undescribed.text
+
+
+async def test_evaluator_version_returns_its_spec_and_derived_method(
+    client: httpx.AsyncClient,
+) -> None:
+    """The response carries the declared spec, its origin, and the method."""
+    created = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    spec = {
+        "results": [
+            {
+                "name": "rule",
+                "types": ["bool"],
+                "verdict": "always",
+                "method": "code",
+                "description": "Rule holds.",
+            },
+            {
+                "name": "tone",
+                "types": ["categorical"],
+                "labels": ["polite", "rude"],
+                "verdict": "never",
+                "method": "model",
+                "provider": "openai",
+                "description": "Tone of the reply.",
+            },
+        ]
+    }
+
+    response = await client.post(
+        f"/api/v1/evaluators/{created['id']}/versions",
+        json={"source": _PACKAGE_SOURCE, "spec": spec},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["spec_origin"] == "declared"
+    assert body["method"] == "hybrid"
+    assert [result["name"] for result in body["spec"]["results"]] == ["rule", "tone"]
+    assert body["spec"]["results"][1]["labels"] == ["polite", "rude"]
+    fetched = (
+        await client.get(f"/api/v1/evaluators/{created['id']}/versions/1")
+    ).json()
+    assert fetched["spec"] == body["spec"]

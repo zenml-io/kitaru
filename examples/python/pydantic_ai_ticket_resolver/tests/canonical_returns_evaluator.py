@@ -25,6 +25,19 @@ REVIEWED_OUTCOMES = {
     "ticket-010": ("refund", Decimal("98.00")),
 }
 
+SPEC = {
+    "results": [
+        {
+            "name": "policy_correct",
+            "types": ["bool"],
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "The accepted action matches the reviewed outcome.",
+        }
+    ]
+}
+
 ACTION_TO_TOOL = {
     "refund": "issue_refund",
     "replacement": "create_replacement",

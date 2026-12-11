@@ -42,6 +42,16 @@ PLUGIN_SOURCE_PARAMETERS = (
 )
 
 
+EVALUATOR_SPEC_PARAMETER = ParameterSpec(
+    "--spec",
+    "path",
+    "option",
+    False,
+    "YAML or JSON file declaring the results the version returns. For --script, "
+    "falls back to a top-level SPEC literal.",
+)
+
+
 def build_plugin_register_parameters(kind: str) -> tuple[ParameterSpec, ...]:
     """Build metadata for one plugin register command."""
     parent = [
@@ -81,6 +91,7 @@ def build_plugin_register_parameters(kind: str) -> tuple[ParameterSpec, ...]:
                 "--agent; supply only one.",
             )
         )
+        parent.append(EVALUATOR_SPEC_PARAMETER)
     return (*parent, *PLUGIN_SOURCE_PARAMETERS)
 
 
@@ -129,6 +140,7 @@ def build_plugin_version_register_parameters(kind: str) -> tuple[ParameterSpec, 
             kind.upper(), "reference", "argument", True, f"{kind.title()} UUID or name."
         ),
         *PLUGIN_SOURCE_PARAMETERS,
+        *((EVALUATOR_SPEC_PARAMETER,) if kind == "evaluator" else ()),
         ParameterSpec(
             "--description",
             "string",
@@ -236,12 +248,18 @@ async def register_plugin_command(
     agent: str | None,
     display_version: str | None,
     connection_schema: Path | None = None,
+    spec_file: Path | None = None,
 ) -> CommandResult:
     """Run one kind-specific parent-plus-version registration."""
     if agent is not None and not agent.strip():
         raise CLIError("invalid_arguments", "Agent reference cannot be blank.")
     source = registration.prepare_plugin_source(
         script=script, package=package, entrypoint=entrypoint
+    )
+    spec = (
+        registration.resolve_evaluator_spec(source, spec_file)
+        if kind == "evaluator"
+        else None
     )
     resolved_description = (
         description
@@ -286,6 +304,7 @@ async def register_plugin_command(
             parent_request=parent,
             source=source,
             display_version=display_version,
+            spec=spec,
         )
 
 
@@ -327,10 +346,16 @@ async def register_plugin_version_command(
     display_version: str | None,
     description: str | None = None,
     idempotency_key: str | None = None,
+    spec_file: Path | None = None,
 ) -> CommandResult:
     """Run one kind-specific version registration."""
     source = registration.prepare_plugin_source(
         script=script, package=package, entrypoint=entrypoint
+    )
+    spec = (
+        registration.resolve_evaluator_spec(source, spec_file)
+        if kind == "evaluator"
+        else None
     )
     async with invocation_context.open_asset_client() as client:
         return await registration.register_plugin_version(
@@ -341,6 +366,7 @@ async def register_plugin_version_command(
             display_version=display_version,
             description=description,
             idempotency_key=idempotency_key,
+            spec=spec,
         )
 
 

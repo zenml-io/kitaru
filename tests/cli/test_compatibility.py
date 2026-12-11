@@ -19,6 +19,13 @@ from kitaru.cli import command_registry, invocation_context
 from kitaru.cli.agents import load_agent_register_spec, load_agent_version_spec
 from kitaru.cli.schema import describe_schema
 
+# Evaluator versions must declare their results.
+_EVALUATOR_SCRIPT = (
+    "SPEC = {'results': [{'name': 'passed', 'types': ['bool'], "
+    "'verdict': 'always'}]}\n"
+    "def evaluate(session):\n    return {'passed': True}\n"
+)
+
 
 @pytest.mark.parametrize(
     ("fields", "expected"),
@@ -291,7 +298,7 @@ def test_evaluator_register_resolves_agent_reference_alias(
     agent = StubModel("support-bot")
     client.agents.items = [agent]
     script = tmp_path / "judge.py"
-    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+    script.write_text(_EVALUATOR_SCRIPT)
 
     @asynccontextmanager
     async def open_client():
@@ -337,7 +344,7 @@ def test_evaluator_register_rejects_invalid_agent_options_before_network(
 ) -> None:
     """Duplicate alias, blank agent, and invalid local options fail offline."""
     script = tmp_path / "judge.py"
-    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+    script.write_text(_EVALUATOR_SCRIPT)
 
     def fail_client():
         pytest.fail("invalid evaluator register arguments opened a remote client")
@@ -371,7 +378,7 @@ def test_evaluator_register_missing_agent_fails_before_creating_evaluator(
     client = StubClient()
     client.agents.items = []
     script = tmp_path / "judge.py"
-    script.write_text("def evaluate(session):\n    return {'passed': True}\n")
+    script.write_text(_EVALUATOR_SCRIPT)
 
     @asynccontextmanager
     async def open_client():

@@ -1,0 +1,1 @@
+- Creating an evaluator version now requires a spec; requests without one return HTTP 422. Existing evaluator versions receive a spec inferred from the results they stored, which the server checks without enforcing: results outside an inferred spec are logged as warnings.

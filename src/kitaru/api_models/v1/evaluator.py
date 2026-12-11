@@ -22,6 +22,11 @@ from kitaru.api_models.v1.base import (
     RequestModel,
     TimestampedResponseModel,
 )
+from kitaru.api_models.v1.evaluator_spec import (
+    EvaluatorMethod,
+    EvaluatorSpec,
+    EvaluatorSpecOrigin,
+)
 from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.plugin import PluginSource
 
@@ -100,6 +105,7 @@ class EvaluatorVersionCreateRequest(RequestModel):
     display_version: str | None = Field(
         default=None, description="Human-readable designator."
     )
+    spec: EvaluatorSpec = Field(description="Results the version returns.")
 
 
 class EvaluatorVersionUpdateRequest(RequestModel):
@@ -118,3 +124,8 @@ class EvaluatorVersionResponse(TimestampedResponseModel):
     version: int = Field(description="Server-assigned version number.")
     display_version: str | None = Field(description="Human-readable designator.")
     source: PluginSource = Field(description="Evaluator code to load.")
+    spec: EvaluatorSpec = Field(description="Results the version returns.")
+    spec_origin: EvaluatorSpecOrigin = Field(
+        description="declared, or inferred from stored results."
+    )
+    method: EvaluatorMethod = Field(description="Derived from result methods.")

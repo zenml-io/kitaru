@@ -49,6 +49,22 @@ from typing import Any
 
 from kitaru.task.evaluator import EvaluationResult, SessionView
 
+# Declare every result evaluate returns. Registration reads this literal as the
+# version's spec, and the server rejects results the spec does not allow.
+SPEC = {
+    "results": [
+        {
+            "name": "example",
+            "types": ["float"],
+            "min_score": 0.0,
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "Number of tool calls the session recorded.",
+        }
+    ]
+}
+
 
 def evaluate(
     session: SessionView, **params: Any

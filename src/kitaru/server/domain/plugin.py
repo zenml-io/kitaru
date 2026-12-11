@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal
 from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import AfterValidator, Field, model_validator
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.base import FrozenModel
 from kitaru.server.domain.base import (
     ConflictError,
@@ -28,6 +29,11 @@ from kitaru.server.domain.base import (
     ForbiddenError,
     NotFoundError,
     ValidationError,
+)
+from kitaru.server.domain.evaluator_spec import (
+    EvaluatorSpecNotAllowed,
+    EvaluatorSpecRequired,
+    check_declared_spec,
 )
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import (
@@ -323,6 +329,27 @@ class Plugin(DomainModel):
         if self.name.startswith(RESERVED_NAMESPACE + NAMESPACE_SEPARATOR):
             raise DefaultPluginReadOnly(self.name)
 
+    def check_version_spec(self, spec: EvaluatorSpec | None) -> None:
+        """Require a declared spec on an evaluator version and none on others.
+
+        Args:
+            spec: Spec the new version declares.
+
+        Raises:
+            EvaluatorSpecRequired: The plugin is an evaluator and the spec is
+                missing.
+            EvaluatorSpecNotAllowed: The plugin is not an evaluator and a spec
+                is set.
+            InvalidEvaluatorSpec: The declared spec is incomplete.
+        """
+        if self.kind is not PluginKind.EVALUATOR:
+            if spec is not None:
+                raise EvaluatorSpecNotAllowed(self.kind.value)
+            return
+        if spec is None:
+            raise EvaluatorSpecRequired
+        check_declared_spec(spec)
+
     @model_validator(mode="after")
     def _check_agent_id(self) -> "Plugin":
         """Reject an agent id on an importer or analyzer plugin.
@@ -393,8 +420,24 @@ class PluginVersion(DomainModel):
     version: int
     display_version: VersionName | None = None
     source: PluginSource
+    spec: EvaluatorSpec | None = None
+    spec_origin: EvaluatorSpecOrigin | None = None
     created: datetime | None = None
     updated: datetime | None = None
+
+    @model_validator(mode="after")
+    def _check_spec_origin(self) -> "PluginVersion":
+        """Require an origin exactly when a spec is set.
+
+        Raises:
+            ValueError: Only one of spec and spec_origin is set.
+
+        Returns:
+            The validated version.
+        """
+        if (self.spec is None) != (self.spec_origin is None):
+            raise ValueError("spec and spec_origin must be set together")
+        return self
 
     def update_display_version(self, display_version: VersionName | None) -> None:
         """Set a new display version.
@@ -403,6 +446,16 @@ class PluginVersion(DomainModel):
             display_version: New display version.
         """
         self.display_version = display_version
+
+    def update_spec(self, spec: EvaluatorSpec) -> None:
+        """Replace the spec with a declared one.
+
+        Args:
+            spec: New declared spec.
+        """
+        check_declared_spec(spec)
+        self.spec = spec
+        self.spec_origin = EvaluatorSpecOrigin.DECLARED
 
 
 class PluginConfig(FrozenModel):
