@@ -2421,10 +2421,10 @@ export interface paths {
         head?: never;
         /**
          * Update Insight
-         * @description Update an insight's title, summary, or status.
+         * @description Update an insight's report content or review status.
          *
          *     Clients observe HTTP 200 on success, 404 when no insight has this id,
-         *     and 422 when the update clears a required field.
+         *     and 422 when the update clears a required field or fails validation.
          *
          *     Args:
          *         insight_id: Id of the insight.
@@ -7912,11 +7912,44 @@ export interface components {
          * @description Insight update request.
          */
         InsightUpdateRequest: {
+            /** @description New session coverage accounting. */
+            coverage?: components["schemas"]["InsightCoverage"] | null;
+            /**
+             * Findings
+             * @description New ordered findings inside this report.
+             */
+            findings?: components["schemas"]["InsightFinding"][] | null;
+            /** @description New finding and artifact shown on the grid tile. */
+            highlight?: components["schemas"]["InsightHighlight"] | null;
+            /**
+             * Metadata
+             * @description New opaque producer metadata.
+             */
+            metadata?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Name
+             * @description New insight name.
+             */
+            name?: string | null;
+            /** @description New top-of-report recommended next step. */
+            next_step?: components["schemas"]["InsightAction"] | null;
+            /**
+             * Source Provider
+             * @description New trace source label.
+             */
+            source_provider?: string | null;
             /**
              * Status
              * @description New review status.
              */
             status?: ("new" | "reviewed" | "archived") | null;
+            /**
+             * Suggested Questions
+             * @description New report-level follow-up chat questions.
+             */
+            suggested_questions?: components["schemas"]["SuggestedQuestion"][] | null;
             /**
              * Summary
              * @description New insight summary.

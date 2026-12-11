@@ -204,20 +204,50 @@ async def update_insight(
     summary: str | None,
     clear_summary: bool,
     status: InsightStatus | None,
+    insight_file: Path | None = None,
 ) -> CommandResult:
-    """Update only explicitly selected insight fields."""
+    """Update selected insight fields or replace report content from a file."""
+    if insight_file is not None and (
+        title is not None or summary is not None or clear_summary
+    ):
+        raise CLIError(
+            "invalid_arguments",
+            "--insight-file cannot be combined with --title, --summary, or "
+            "--clear-summary.",
+        )
     if summary is not None and clear_summary:
         raise CLIError(
             "invalid_arguments",
             "--summary and --clear-summary cannot be used together.",
         )
     fields: dict[str, Any] = {}
-    if title is not None:
-        fields["title"] = title
-    if summary is not None:
-        fields["summary"] = summary
-    elif clear_summary:
-        fields["summary"] = None
+    if insight_file is not None:
+        items = _parse_insight_file(insight_file)
+        if len(items) != 1:
+            raise CLIError(
+                "invalid_arguments",
+                "--insight-file must contain exactly one insight object.",
+            )
+        parsed = items[0]
+        fields = {
+            "name": parsed.name,
+            "title": parsed.title,
+            "summary": parsed.summary,
+            "source_provider": parsed.source_provider,
+            "coverage": parsed.coverage,
+            "highlight": parsed.highlight,
+            "next_step": parsed.next_step,
+            "findings": parsed.findings,
+            "suggested_questions": parsed.suggested_questions,
+            "metadata": parsed.metadata,
+        }
+    else:
+        if title is not None:
+            fields["title"] = title
+        if summary is not None:
+            fields["summary"] = summary
+        elif clear_summary:
+            fields["summary"] = None
     if status is not None:
         fields["status"] = status
     if not fields:

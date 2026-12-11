@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """End-to-end insight tests against PostgreSQL."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
@@ -201,6 +202,98 @@ async def test_update_persists_across_requests(
     assert body["summary"] == "updated rationale"
     assert body["status"] == "reviewed"
     assert body["updated"] > created[0]["updated"]
+
+    replaced = await client.patch(
+        f"/api/v1/insights/{created[0]['id']}",
+        json={
+            "name": "first-v2",
+            "title": "First v2",
+            "summary": None,
+            "source_provider": "Langfuse",
+            "coverage": {"sessions_analyzed": 15, "caveats": ["first 15"]},
+            "highlight": {"finding_id": "f2", "artifact_index": 0},
+            "next_step": {"label": "Investigate", "prompt": "Look closer."},
+            "findings": [
+                {
+                    "id": "f2",
+                    "title": "Revised finding",
+                    "artifacts": [{"type": "text", "content": "Updated report body."}],
+                }
+            ],
+            "suggested_questions": [{"label": "Which sessions failed?"}],
+            "metadata": {"revision": 2},
+        },
+    )
+    assert replaced.status_code == 200
+
+    reloaded = await client.get(f"/api/v1/insights/{created[0]['id']}")
+    assert reloaded.status_code == 200
+    reloaded_body = reloaded.json()
+    assert reloaded_body["id"] == created[0]["id"]
+    assert reloaded_body["status"] == "reviewed"
+    assert reloaded_body["name"] == "first-v2"
+    assert reloaded_body["title"] == "First v2"
+    assert reloaded_body["summary"] is None
+    assert reloaded_body["source_provider"] == "Langfuse"
+    assert reloaded_body["coverage"]["sessions_analyzed"] == 15
+    assert reloaded_body["highlight"] == {"finding_id": "f2", "artifact_index": 0}
+    assert reloaded_body["next_step"]["label"] == "Investigate"
+    assert [f["id"] for f in reloaded_body["findings"]] == ["f2"]
+    assert reloaded_body["metadata"] == {"revision": 2}
+
+    # Verify JSONB type-only changes (1 -> True) persist to PostgreSQL.
+    set_int = await client.patch(
+        f"/api/v1/insights/{created[0]['id']}", json={"metadata": {"flag": 1}}
+    )
+    assert set_int.status_code == 200
+    set_bool = await client.patch(
+        f"/api/v1/insights/{created[0]['id']}", json={"metadata": {"flag": True}}
+    )
+    assert set_bool.status_code == 200
+    after_bool = (await client.get(f"/api/v1/insights/{created[0]['id']}")).json()
+    assert after_bool["metadata"]["flag"] is True
+
+
+async def test_concurrent_patch_waits_for_row_lock_and_preserves_replacement() -> None:
+    """Wait on the row lock so a racing status PATCH preserves a replacement."""
+    settings = db_settings()
+    async with lifespan_client(settings) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+        created = (await _create_insights(client, agent["id"]))[0]
+        insight_id = uuid.UUID(str(created["id"]))
+
+        async with _raw_session(settings) as session:
+            repo = SQLInsightRepository(session)
+            locked = await repo.get(insight_id, exclusive=True)
+            locked.update_title("Replaced title")
+            locked.update_findings_and_highlight(
+                [
+                    InsightFinding(
+                        id="f2",
+                        title="Replaced finding",
+                        artifacts=[TextArtifact(content="Replaced body.")],
+                    )
+                ],
+                None,
+            )
+            await repo.update(locked)
+
+            status_task = asyncio.create_task(
+                client.patch(
+                    f"/api/v1/insights/{insight_id}", json={"status": "reviewed"}
+                )
+            )
+            await asyncio.sleep(0.1)
+            assert not status_task.done()
+            await session.commit()
+
+            status_response = await status_task
+            assert status_response.status_code == 200
+
+        reloaded = (await client.get(f"/api/v1/insights/{insight_id}")).json()
+        assert reloaded["title"] == "Replaced title"
+        assert [finding["id"] for finding in reloaded["findings"]] == ["f2"]
+        assert reloaded["status"] == "reviewed"
 
 
 async def test_delete_persists_across_requests(
