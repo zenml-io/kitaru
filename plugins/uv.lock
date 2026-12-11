@@ -301,7 +301,7 @@ wheels = [
 
 [[package]]
 name = "braintrust"
-version = "0.54.0"
+version = "0.55.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -316,9 +316,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/51/ce76ccc5290d9a0e133eec533bc3186309cf62691c7206c8b3fad1b5d0e0/braintrust-0.54.0.tar.gz", hash = "sha256:7474c756cd0b69c444d3117388ab5a6f5bd1b5e7bbf199e8a61a5c595512e6f9", size = 724656, upload-time = "2026-11-30T16:48:50.405Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/3b/f19f2d5653191e75ed7ad3c130397f0c58df357f3e1d748e6eae20c43106/braintrust-0.55.0.tar.gz", hash = "sha256:e1b89f4f3bfdb42d16d355b3826af5d0e7ed4bf730dda8de3fcfdc318c6581f5", size = 732580, upload-time = "2026-12-04T10:41:16.446Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/c4/fa195ec1d687b400642e991809d5a8a0be34fbdc5f52ea0bb75be1585706/braintrust-0.54.0-py3-none-any.whl", hash = "sha256:f7f918192628ebea1fea38ed5d5ba8aae1f4982d37d36097efc63073b44c0096", size = 865789, upload-time = "2026-11-30T16:48:48.367Z" },
+    { url = "https://files.pythonhosted.org/packages/33/d5/c73405a57a391d1d78e2f27151e6dec50decf79c177a186c375d260832fa/braintrust-0.55.0-py3-none-any.whl", hash = "sha256:38bb0352ce4cf9013625a254ba4fb4289413795c04e7950ee81186de0762e206", size = 874074, upload-time = "2026-12-04T10:41:14.987Z" },
 ]
 
 [[package]]
@@ -1868,7 +1868,7 @@ wheels = [
 
 [[package]]
 name = "langfuse"
-version = "5.2.0"
+version = "5.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backoff" },
@@ -1881,9 +1881,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/b3/65dbc94d809676053b65e89fda729ef7d8a1d13bbb89f2ab407639f631f2/langfuse-5.2.0.tar.gz", hash = "sha256:8cde9e91b44b53444906af9b37efa9c29c647a9f45f9f8435a638026cb3d4693", size = 383092, upload-time = "2026-11-05T09:53:48.439Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/34/09a0cecfa40ccd932ec8047f23d1ffefdba38f774b9fd484b71c336a6729/langfuse-5.3.0.tar.gz", hash = "sha256:be20e84c01e4b1fd9a38116160ec5fe1c925f8e79d79006913575a84e08af669", size = 410152, upload-time = "2026-12-02T09:07:02.366Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/48/715e2b612d5d20989e4a338c27d78bef43de327f2192c9b20421f5648868/langfuse-5.2.0-py3-none-any.whl", hash = "sha256:4763cbad358960f1036078a4c6e9f86f04690ea566541709c2c40aa1998e2b0f", size = 660151, upload-time = "2026-11-05T09:53:49.817Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/6a/0c9bc8f9d07b1172203076036728b38e2d605e4e0985b419aec18d366368/langfuse-5.3.0-py3-none-any.whl", hash = "sha256:06a9c8971116227394d44f4d616b3c4c21508213b72d4802f0eaa8da96badbce", size = 713944, upload-time = "2026-12-02T09:07:04.268Z" },
 ]
 
 [[package]]
