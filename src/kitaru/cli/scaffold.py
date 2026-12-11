@@ -10,7 +10,6 @@ import json
 import os
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from kitaru.cli import files
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import parse_json_object, validate_script_source
 
@@ -104,31 +104,9 @@ def scaffold_asset(
             "invalid_arguments",
             f"Parent directory {str(target.parent)!r} does not exist.",
         )
-    try:
-        target_mode = target.lstat().st_mode
-    except FileNotFoundError:
-        existed = False
-        target_mode = None
-    except OSError as error:
-        raise CLIError(
-            "invalid_arguments",
-            f"Cannot inspect scaffold target {str(target)!r}: {error}",
-        ) from error
-    else:
-        existed = True
-    if target_mode is not None and not stat.S_ISREG(target_mode):
-        raise CLIError(
-            "invalid_arguments",
-            f"Scaffold target {str(target)!r} is not a regular file.",
-        )
-    if existed and not force:
-        raise CLIError(
-            "conflict",
-            f"Scaffold target {str(target)!r} already exists.",
-            hint="Pass --force to overwrite this exact file.",
-        )
+    existed = files.check_writable_target(target, force=force, label="Scaffold target")
     template = _IMPORTER_TEMPLATE if kind == "importer" else _EVALUATOR_TEMPLATE
-    _atomic_write(target, template)
+    files.write_atomically(target, template.encode("utf-8"))
     return CommandResult(
         item={
             "asset_type": kind,
@@ -164,7 +142,7 @@ def test_importer(
     ]
     if payload is not None:
         arguments.extend(["--payload", str(payload)])
-    result = _run_plugin_test(arguments, timeout=timeout)
+    result = run_plugin_process(arguments, timeout=timeout)
     item = {
         "asset_type": "importer",
         "path": str(path),
@@ -187,7 +165,7 @@ def test_evaluator(
 ) -> CommandResult:
     """Load an evaluator and validate its callable signature in a child process."""
     validate_script_source(path, entrypoint)
-    result = _run_plugin_test(["evaluator", str(path), entrypoint], timeout=timeout)
+    result = run_plugin_process(["evaluator", str(path), entrypoint], timeout=timeout)
     return CommandResult(
         item={
             "asset_type": "evaluator",
@@ -201,8 +179,26 @@ def test_evaluator(
     )
 
 
-def _run_plugin_test(arguments: list[str], *, timeout: float) -> dict[str, Any]:
-    """Run the internal plugin validator with bounded captured output."""
+def run_plugin_process(
+    arguments: list[str],
+    *,
+    timeout: float,
+    module: str = "kitaru.cli.plugin_test_runner",
+) -> dict[str, Any]:
+    """Run a plugin runner module in a child process with bounded output.
+
+    Args:
+        arguments: Runner arguments ahead of the result path.
+        timeout: Seconds before the child is killed.
+        module: Runner module executed with ``python -m``.
+
+    Raises:
+        CLIError: The timeout is not positive, the child times out or
+            fails, or it writes no valid result.
+
+    Returns:
+        Result the runner wrote, with captured stdout and stderr merged in.
+    """
     if timeout <= 0:
         raise CLIError("invalid_arguments", "--timeout must be positive.")
     with tempfile.TemporaryDirectory(prefix="kitaru-plugin-test-") as temporary:
@@ -210,7 +206,7 @@ def _run_plugin_test(arguments: list[str], *, timeout: float) -> dict[str, Any]:
         command = [
             sys.executable,
             "-m",
-            "kitaru.cli.plugin_test_runner",
+            module,
             *arguments,
             "--result",
             str(result_path),
@@ -327,18 +323,3 @@ def _merge_output(first: str, second: str) -> str:
     separator = "\n" if first and second else ""
     encoded = f"{first}{separator}{second}".encode("utf-8", errors="replace")
     return encoded[-_OUTPUT_LIMIT:].decode("utf-8", errors="replace")
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    """Replace one scaffold target atomically."""
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary_path, path)
-    except BaseException:
-        temporary_path.unlink(missing_ok=True)
-        raise

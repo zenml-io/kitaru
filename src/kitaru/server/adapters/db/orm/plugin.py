@@ -188,6 +188,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     plugin_id: Mapped[uuid.UUID]
     version: Mapped[int]
     display_version: Mapped[str | None] = mapped_column(String(255))
+    description: Mapped[str | None] = mapped_column(Text)
     # Discriminates the flattened source union: "script" populates blob_id,
     # "package" populates requirement, exactly one of the two is set.
     type: Mapped[str] = mapped_column(String(16))
@@ -207,6 +208,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         display_version: str | None,
         source: PluginSource,
         spec: EvaluatorSpec | None,
+        description: str | None = None,
     ) -> "PluginVersionORM":
         """Build a row from a plugin id, version number, code source, and spec.
 
@@ -216,6 +218,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             display_version: Human-readable designator.
             source: Plugin code source.
             spec: Declared evaluator spec, None for other plugin kinds.
+            description: What changed in this version.
 
         Returns:
             Row without timestamps set.
@@ -224,6 +227,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             plugin_id=plugin_id,
             version=version,
             display_version=display_version,
+            description=description,
             entrypoint=source.entrypoint,
         )
         if isinstance(source, ScriptPluginSource):
@@ -273,6 +277,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             plugin_id=self.plugin_id,
             version=self.version,
             display_version=self.display_version,
+            description=self.description,
             source=source,
             spec=EvaluatorSpec.model_validate(self.spec)
             if self.spec is not None

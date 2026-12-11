@@ -56,6 +56,7 @@ from kitaru_test_support.common import (
 )
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
+    FakeEvaluatorExpectationRepository,
     FakeExperimentRunRepository,
     create_evaluation,
     create_experiment_run,
@@ -136,6 +137,7 @@ __all__ = [
     "FakeDeviceRepository",
     "FakeEphemeralWorkers",
     "FakeEvaluationRepository",
+    "FakeEvaluatorExpectationRepository",
     "FakeExperimentRepository",
     "FakeExperimentRunRepository",
     "FakeIdempotencyKeyRepository",

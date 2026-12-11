@@ -12,17 +12,30 @@ from kitaru.api_models.v1.base import ListParams, Page, ResponseModel
 from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.cohort_version import CohortVersionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorExpectationListParams,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.experiment import ExperimentListParams
+from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.tag import TagListParams
 from kitaru.api_models.v1.worker import WorkerListParams
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.common import PageData, PageMetadata, RegistryItem
+from kitaru.mcp.models.common import (
+    CalibrationRead,
+    ExpectationPage,
+    PageData,
+    PageMetadata,
+    RegistryItem,
+)
 from kitaru.mcp.models.registry import (
+    RegistryGetCalibrationRequest,
     RegistryGetRequest,
     RegistryGetVersionRequest,
     RegistryGetWorkerRequest,
+    RegistryListExpectationsRequest,
     RegistryListRequest,
     RegistryListVersionsRequest,
     RegistryReadRequest,
@@ -41,6 +54,10 @@ async def handle_registry_read(
 ) -> object:
     """Execute one bounded registry operation."""
     client = state.client
+    if isinstance(request, RegistryGetCalibrationRequest):
+        return await _get_calibration(state, request)
+    if isinstance(request, RegistryListExpectationsRequest):
+        return await _list_expectations(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -134,6 +151,61 @@ async def _get_version(
     parent = await resolve_parent(state.client, parent_kind, request.parent_reference)
     return await resolve_plugin_version(
         state.client, PluginKind(request.kind), parent.id, request.version
+    )
+
+
+async def _get_calibration(
+    state: MCPServerState, request: RegistryGetCalibrationRequest
+) -> CalibrationRead:
+    """Read one set's calibration of an evaluator version."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    calibration = await state.client.evaluators.get_calibration(
+        evaluator.id,
+        request.version,
+        split=ExpectationSplit(request.split),
+        compare_to=request.compare_to,
+    )
+    return CalibrationRead(calibration=calibration.model_dump(mode="json"))
+
+
+async def _list_expectations(
+    state: MCPServerState, request: RegistryListExpectationsRequest
+) -> ExpectationPage:
+    """List one page of an evaluator's expected results in one set."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    conditions = [FilterCondition(field="split", op=FilterOp.EQ, value=request.split)]
+    if request.status is not None:
+        conditions.append(
+            FilterCondition(field="status", op=FilterOp.EQ, value=request.status)
+        )
+    if request.name is not None:
+        conditions.append(
+            FilterCondition(field="name", op=FilterOp.EQ, value=request.name)
+        )
+    page = await state.client.evaluators.list_expectations(
+        evaluator.id,
+        EvaluatorExpectationListParams(
+            size=request.size,
+            cursor=request.cursor,
+            sort=request.sort,
+            filter=(
+                conditions[0]
+                if len(conditions) == 1
+                else AndFilter.model_validate({"and": conditions})
+            ),
+        ),
+    )
+    return ExpectationPage(
+        expectations=[item.model_dump(mode="json") for item in page.items],
+        page=PageMetadata(
+            size=request.size,
+            next_cursor=page.next_cursor,
+            has_more=page.next_cursor is not None,
+        ),
     )
 
 

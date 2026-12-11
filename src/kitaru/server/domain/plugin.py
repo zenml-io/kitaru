@@ -419,6 +419,7 @@ class PluginVersion(DomainModel):
     plugin_id: uuid.UUID
     version: int
     display_version: VersionName | None = None
+    description: str | None = None
     source: PluginSource
     spec: EvaluatorSpec | None = None
     spec_origin: EvaluatorSpecOrigin | None = None
@@ -446,6 +447,14 @@ class PluginVersion(DomainModel):
             display_version: New display version.
         """
         self.display_version = display_version
+
+    def update_description(self, description: str | None) -> None:
+        """Set a new version description.
+
+        Args:
+            description: New description, None clears it.
+        """
+        self.description = description
 
     def update_spec(self, spec: EvaluatorSpec) -> None:
         """Replace the spec with a declared one.

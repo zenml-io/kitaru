@@ -946,6 +946,18 @@
         "additionalProperties": false,
         "description": "Analyzer version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -998,6 +1010,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -1064,6 +1088,18 @@
         "additionalProperties": false,
         "description": "Analyzer version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -1920,6 +1956,39 @@
         ],
         "title": "Body_upload_blob_api_v1_blobs_post",
         "type": "object"
+      },
+      "CalibrationGap": {
+        "description": "Reason confirmed expectations are not yet enough to calibrate on.",
+        "enum": [
+          "too_few",
+          "no_held_out",
+          "one_outcome"
+        ],
+        "title": "CalibrationGap",
+        "type": "string"
+      },
+      "CalibrationQuality": {
+        "description": "Band of an evaluator result's agreement on held-out expectations.",
+        "enum": [
+          "poor",
+          "weak",
+          "good"
+        ],
+        "title": "CalibrationQuality",
+        "type": "string"
+      },
+      "CalibrationState": {
+        "description": "How far an evaluator result's calibration has come.",
+        "enum": [
+          "not_applicable",
+          "not_calibrated",
+          "needs_labels",
+          "not_run",
+          "out_of_date",
+          "calibrated"
+        ],
+        "title": "CalibrationState",
+        "type": "string"
       },
       "CategoricalArtifact": {
         "additionalProperties": false,
@@ -3810,6 +3879,854 @@
         "title": "EvaluationValue",
         "type": "object"
       },
+      "EvaluatorCalibrationChanges": {
+        "description": "Evaluator calibration changes.",
+        "properties": {
+          "fixed": {
+            "description": "Mismatches of the compared version that match.",
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "newly_scored": {
+            "description": "Expectations only the calibrated version has an evaluation for.",
+            "title": "Newly Scored",
+            "type": "integer"
+          },
+          "regressed": {
+            "description": "Matches of the compared version that mismatch.",
+            "title": "Regressed",
+            "type": "integer"
+          },
+          "still_right": {
+            "description": "Matches of both versions.",
+            "title": "Still Right",
+            "type": "integer"
+          },
+          "still_wrong": {
+            "description": "Mismatches of both versions.",
+            "title": "Still Wrong",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fixed",
+          "regressed",
+          "still_wrong",
+          "still_right",
+          "newly_scored"
+        ],
+        "title": "EvaluatorCalibrationChanges",
+        "type": "object"
+      },
+      "EvaluatorCalibrationCreateRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator calibration create request.",
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Credential connection, an omitted value resolves to the provider's default.",
+            "title": "Connection Id"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Parameters passed to the evaluator.",
+            "title": "Params",
+            "type": "object"
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "default": "train",
+            "description": "Set to score."
+          }
+        },
+        "title": "EvaluatorCalibrationCreateRequest",
+        "type": "object"
+      },
+      "EvaluatorCalibrationLabelCount": {
+        "description": "Evaluator calibration label count.",
+        "properties": {
+          "count": {
+            "description": "Expectations with this pair of labels.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "expected": {
+            "description": "Expected label.",
+            "title": "Expected",
+            "type": "string"
+          },
+          "returned": {
+            "description": "Label the evaluation returned.",
+            "title": "Returned",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected",
+          "returned",
+          "count"
+        ],
+        "title": "EvaluatorCalibrationLabelCount",
+        "type": "object"
+      },
+      "EvaluatorCalibrationLabelMetric": {
+        "description": "Evaluator calibration label metric.",
+        "properties": {
+          "expected": {
+            "description": "Expectations expecting this label.",
+            "title": "Expected",
+            "type": "integer"
+          },
+          "f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of precision and recall.",
+            "title": "F1"
+          },
+          "label": {
+            "description": "Label.",
+            "title": "Label",
+            "type": "string"
+          },
+          "matches": {
+            "description": "Expectations and evaluations with this label.",
+            "title": "Matches",
+            "type": "integer"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned labels that were expected.",
+            "title": "Precision"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected labels that were returned.",
+            "title": "Recall"
+          },
+          "returned": {
+            "description": "Evaluations returning this label.",
+            "title": "Returned",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "expected",
+          "returned",
+          "matches"
+        ],
+        "title": "EvaluatorCalibrationLabelMetric",
+        "type": "object"
+      },
+      "EvaluatorCalibrationResponse": {
+        "description": "Evaluator calibration response.",
+        "properties": {
+          "compared_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version number compared against.",
+            "title": "Compared Version"
+          },
+          "names": {
+            "description": "Every evaluation name the evaluator has an expectation for.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "rows": {
+            "description": "Confirmed expectations, regressions and mismatches first.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set the rows are limited to."
+          },
+          "splits": {
+            "description": "Summary of each set in the order train, validation, test.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationSplitSummary"
+            },
+            "title": "Splits",
+            "type": "array"
+          },
+          "truncated": {
+            "description": "Whether rows were left out.",
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Calibrated version number.",
+            "title": "Version",
+            "type": "integer"
+          },
+          "versions": {
+            "description": "Summary of every version of the evaluator, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationVersionSummary"
+            },
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "names",
+          "splits",
+          "versions",
+          "rows",
+          "truncated"
+        ],
+        "title": "EvaluatorCalibrationResponse",
+        "type": "object"
+      },
+      "EvaluatorCalibrationRow": {
+        "description": "Evaluator calibration row.",
+        "properties": {
+          "agreement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationAgreement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agreement of the evaluation with the expectation."
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationChange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Change of the agreement since the compared version."
+          },
+          "compared_agreement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationAgreement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agreement of the compared evaluation with the expectation."
+          },
+          "compared_evaluation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest evaluation of the compared version for the session and name."
+          },
+          "evaluation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest evaluation of the version for the session and name."
+          },
+          "expectation": {
+            "$ref": "#/components/schemas/EvaluatorExpectationResponse",
+            "description": "Expectation."
+          }
+        },
+        "required": [
+          "expectation"
+        ],
+        "title": "EvaluatorCalibrationRow",
+        "type": "object"
+      },
+      "EvaluatorCalibrationSplitSummary": {
+        "description": "Evaluator calibration split summary.",
+        "properties": {
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agreement changes since the compared version."
+          },
+          "compared_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Summary of the compared version over the same expectations."
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
+            "description": "Summary over every confirmed expectation of the set."
+          }
+        },
+        "required": [
+          "split",
+          "summary"
+        ],
+        "title": "EvaluatorCalibrationSplitSummary",
+        "type": "object"
+      },
+      "EvaluatorCalibrationStatusResponse": {
+        "description": "Calibration status of an evaluator's latest version.",
+        "properties": {
+          "evaluator_id": {
+            "description": "Id of the evaluator.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationQuality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quality band of the least calibrated result."
+          },
+          "results": {
+            "description": "Status of each result the version declares or has expectations for, by name.",
+            "items": {
+              "$ref": "#/components/schemas/ResultCalibrationStatusResponse"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState",
+            "description": "State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest version number, null when the evaluator has none.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "evaluator_id",
+          "version",
+          "state",
+          "quality",
+          "results"
+        ],
+        "title": "EvaluatorCalibrationStatusResponse",
+        "type": "object"
+      },
+      "EvaluatorCalibrationSummary": {
+        "description": "Evaluator calibration summary.",
+        "properties": {
+          "agreement": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of compared expectations that match.",
+            "title": "Agreement"
+          },
+          "compared": {
+            "description": "Scored expectations sharing a channel with their evaluation.",
+            "title": "Compared",
+            "type": "integer"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of labeled expectations that were scored.",
+            "title": "Coverage"
+          },
+          "failure_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of failure precision and recall.",
+            "title": "Failure F1"
+          },
+          "failure_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned fails that were expected.",
+            "title": "Failure Precision"
+          },
+          "failure_recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected fails the evaluation failed.",
+            "title": "Failure Recall"
+          },
+          "false_fail": {
+            "description": "Expectations of a pass the evaluation failed.",
+            "title": "False Fail",
+            "type": "integer"
+          },
+          "false_pass": {
+            "description": "Expectations of a fail the evaluation passed.",
+            "title": "False Pass",
+            "type": "integer"
+          },
+          "incomparable": {
+            "description": "Scored expectations sharing no channel with their evaluation.",
+            "title": "Incomparable",
+            "type": "integer"
+          },
+          "label_counts": {
+            "description": "Expectations compared on a label, by expected and returned label.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationLabelCount"
+            },
+            "title": "Label Counts",
+            "type": "array"
+          },
+          "label_kappa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohen's kappa of expected and returned labels.",
+            "title": "Label Kappa"
+          },
+          "label_macro_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean F1 over labels.",
+            "title": "Label Macro F1"
+          },
+          "label_macro_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean precision over labels.",
+            "title": "Label Macro Precision"
+          },
+          "label_macro_recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean recall over labels.",
+            "title": "Label Macro Recall"
+          },
+          "label_metrics": {
+            "description": "Expected, returned, and matching counts per label.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationLabelMetric"
+            },
+            "title": "Label Metrics",
+            "type": "array"
+          },
+          "labeled": {
+            "description": "Confirmed expectations.",
+            "title": "Labeled",
+            "type": "integer"
+          },
+          "matches": {
+            "description": "Compared expectations the evaluation agrees with.",
+            "title": "Matches",
+            "type": "integer"
+          },
+          "pass_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Harmonic mean of pass precision and recall.",
+            "title": "Pass F1"
+          },
+          "pass_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of returned passes that were expected.",
+            "title": "Pass Precision"
+          },
+          "pass_recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected passes the evaluation passed.",
+            "title": "Pass Recall"
+          },
+          "proposed": {
+            "description": "Expectations awaiting confirmation.",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "score_compared": {
+            "description": "Expectations compared on a score.",
+            "title": "Score Compared",
+            "type": "integer"
+          },
+          "score_correlation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pearson correlation of expected and returned scores.",
+            "title": "Score Correlation"
+          },
+          "score_exact": {
+            "description": "Score comparisons returning the expected score.",
+            "title": "Score Exact",
+            "type": "integer"
+          },
+          "score_max_absolute_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Largest distance between expected and returned scores.",
+            "title": "Score Max Absolute Difference"
+          },
+          "score_mean_absolute_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean distance between expected and returned scores.",
+            "title": "Score Mean Absolute Difference"
+          },
+          "score_mean_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of returned minus expected scores.",
+            "title": "Score Mean Difference"
+          },
+          "score_median_absolute_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Median distance between expected and returned scores.",
+            "title": "Score Median Absolute Difference"
+          },
+          "score_r_squared": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of expected score variance the returned scores explain.",
+            "title": "Score R Squared"
+          },
+          "score_rank_correlation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Spearman correlation of expected and returned scores.",
+            "title": "Score Rank Correlation"
+          },
+          "score_root_mean_squared_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root of the mean squared distance between scores.",
+            "title": "Score Root Mean Squared Difference"
+          },
+          "score_within_tolerance": {
+            "description": "Score comparisons within the expected tolerance.",
+            "title": "Score Within Tolerance",
+            "type": "integer"
+          },
+          "scored": {
+            "description": "Confirmed expectations the version has an evaluation for.",
+            "title": "Scored",
+            "type": "integer"
+          },
+          "true_fail": {
+            "description": "Expectations of a fail the evaluation failed.",
+            "title": "True Fail",
+            "type": "integer"
+          },
+          "true_pass": {
+            "description": "Expectations of a pass the evaluation passed.",
+            "title": "True Pass",
+            "type": "integer"
+          },
+          "verdict_balanced_accuracy": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of pass and failure recall.",
+            "title": "Verdict Balanced Accuracy"
+          },
+          "verdict_kappa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cohen's kappa of expected and returned verdicts.",
+            "title": "Verdict Kappa"
+          },
+          "verdict_macro_f1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of pass and failure F1.",
+            "title": "Verdict Macro F1"
+          },
+          "verdict_mcc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Matthews correlation of expected and returned verdicts.",
+            "title": "Verdict Mcc"
+          }
+        },
+        "required": [
+          "labeled",
+          "proposed",
+          "scored",
+          "compared",
+          "incomparable",
+          "matches",
+          "true_pass",
+          "false_pass",
+          "true_fail",
+          "false_fail",
+          "score_compared",
+          "score_within_tolerance",
+          "score_exact",
+          "label_counts",
+          "label_metrics"
+        ],
+        "title": "EvaluatorCalibrationSummary",
+        "type": "object"
+      },
+      "EvaluatorCalibrationVersionSplitSummary": {
+        "description": "Evaluator calibration version split summary.",
+        "properties": {
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
+            "description": "Summary over every confirmed expectation of the set."
+          }
+        },
+        "required": [
+          "split",
+          "summary"
+        ],
+        "title": "EvaluatorCalibrationVersionSplitSummary",
+        "type": "object"
+      },
+      "EvaluatorCalibrationVersionSummary": {
+        "description": "Evaluator calibration version summary.",
+        "properties": {
+          "splits": {
+            "description": "Summary of each set in the order train, validation, test.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationVersionSplitSummary"
+            },
+            "title": "Splits",
+            "type": "array"
+          },
+          "version": {
+            "description": "Version number.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "splits"
+        ],
+        "title": "EvaluatorCalibrationVersionSummary",
+        "type": "object"
+      },
       "EvaluatorConfig": {
         "additionalProperties": false,
         "description": "Evaluator config.",
@@ -3939,6 +4856,355 @@
           "name"
         ],
         "title": "EvaluatorCreateRequest",
+        "type": "object"
+      },
+      "EvaluatorExpectationConfirmRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator expectation confirm request.",
+        "properties": {
+          "expectation_ids": {
+            "description": "Expectations to confirm.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Expectation Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "expectation_ids"
+        ],
+        "title": "EvaluatorExpectationConfirmRequest",
+        "type": "object"
+      },
+      "EvaluatorExpectationCreateRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator expectation create request.",
+        "properties": {
+          "name": {
+            "description": "Evaluation name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Free-form note.",
+            "title": "Note"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected verdict.",
+            "title": "Passed"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected score.",
+            "title": "Score"
+          },
+          "session_id": {
+            "description": "Session the expectation is for.",
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExpectationSource",
+            "default": "human",
+            "description": "Who wrote the expected result."
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set, an omitted value is assigned at random."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExpectationStatus",
+            "default": "confirmed",
+            "description": "Whether a person has confirmed the expected result."
+          },
+          "tolerance": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed distance from the expected score.",
+            "title": "Tolerance"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected label.",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "session_id",
+          "name"
+        ],
+        "title": "EvaluatorExpectationCreateRequest",
+        "type": "object"
+      },
+      "EvaluatorExpectationResponse": {
+        "description": "Evaluator expectation response.",
+        "properties": {
+          "created": {
+            "description": "Creation time.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "evaluator_id": {
+            "description": "Evaluator the expectation is for.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "id": {
+            "description": "Evaluator expectation id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Evaluation name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Free-form note.",
+            "title": "Note"
+          },
+          "owner_id": {
+            "description": "Id of the owning account.",
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected verdict.",
+            "title": "Passed"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected score.",
+            "title": "Score"
+          },
+          "session_id": {
+            "description": "Session the expectation is for.",
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExpectationSource",
+            "description": "Who wrote the expected result first."
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExpectationStatus",
+            "description": "Whether a person has confirmed the expected result."
+          },
+          "tolerance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed distance from the expected score.",
+            "title": "Tolerance"
+          },
+          "updated": {
+            "description": "Last modification time.",
+            "format": "date-time",
+            "title": "Updated",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected label.",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "owner_id",
+          "id",
+          "evaluator_id",
+          "session_id",
+          "name",
+          "status",
+          "source",
+          "split"
+        ],
+        "title": "EvaluatorExpectationResponse",
+        "type": "object"
+      },
+      "EvaluatorExpectationUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator expectation update request.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Free-form note.",
+            "title": "Note"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected verdict.",
+            "title": "Passed"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected score.",
+            "title": "Score"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether a person has confirmed the expected result, a changed expected result is confirmed unless this says otherwise."
+          },
+          "tolerance": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed distance from the expected score.",
+            "title": "Tolerance"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected label.",
+            "title": "Value"
+          }
+        },
+        "title": "EvaluatorExpectationUpdateRequest",
         "type": "object"
       },
       "EvaluatorMethod": {
@@ -4347,6 +5613,18 @@
         "additionalProperties": false,
         "description": "Evaluator version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -4398,6 +5676,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -4485,6 +5775,18 @@
         "additionalProperties": false,
         "description": "Evaluator version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -4663,6 +5965,56 @@
         ],
         "title": "EvidenceRow",
         "type": "object"
+      },
+      "ExpectationAgreement": {
+        "description": "Agreement between an expectation and an evaluation.",
+        "enum": [
+          "match",
+          "mismatch",
+          "incomparable"
+        ],
+        "title": "ExpectationAgreement",
+        "type": "string"
+      },
+      "ExpectationChange": {
+        "description": "How an expectation's agreement changed between two evaluator versions.",
+        "enum": [
+          "fixed",
+          "regressed",
+          "still_wrong",
+          "still_right",
+          "newly_scored"
+        ],
+        "title": "ExpectationChange",
+        "type": "string"
+      },
+      "ExpectationSource": {
+        "description": "Who wrote an expectation's expected result first.",
+        "enum": [
+          "human",
+          "agent"
+        ],
+        "title": "ExpectationSource",
+        "type": "string"
+      },
+      "ExpectationSplit": {
+        "description": "Set an expectation belongs to.",
+        "enum": [
+          "train",
+          "validation",
+          "test"
+        ],
+        "title": "ExpectationSplit",
+        "type": "string"
+      },
+      "ExpectationStatus": {
+        "description": "Whether a person has confirmed an expectation.",
+        "enum": [
+          "proposed",
+          "confirmed"
+        ],
+        "title": "ExpectationStatus",
+        "type": "string"
       },
       "ExperimentCreateRequest": {
         "additionalProperties": false,
@@ -6179,6 +7531,18 @@
         "additionalProperties": false,
         "description": "Importer version create request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -6225,6 +7589,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
           },
           "display_version": {
             "anyOf": [
@@ -6297,6 +7673,18 @@
         "additionalProperties": false,
         "description": "Importer version update request.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New version description, null clears it.",
+            "title": "Description"
+          },
           "display_version": {
             "anyOf": [
               {
@@ -8331,6 +9719,36 @@
         "title": "Page[EvaluationResponse]",
         "type": "object"
       },
+      "Page_EvaluatorExpectationResponse_": {
+        "properties": {
+          "items": {
+            "description": "Items on this page.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorExpectationResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page, null on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[EvaluatorExpectationResponse]",
+        "type": "object"
+      },
       "Page_EvaluatorResponse_": {
         "properties": {
           "items": {
@@ -9427,6 +10845,96 @@
         ],
         "title": "ReplayStatus",
         "type": "string"
+      },
+      "ResultCalibrationStatusResponse": {
+        "description": "Calibration status of one evaluator result.",
+        "properties": {
+          "agreement": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of held-out expectations matched, null before the result has enough expectations or any is compared.",
+            "title": "Agreement"
+          },
+          "gaps": {
+            "description": "Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationGap"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "held_out_compared": {
+            "description": "Number of held-out expectations the agreement covers.",
+            "title": "Held Out Compared",
+            "type": "integer"
+          },
+          "held_out_split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set the agreement is measured on, the test set when the version compared any of it, else the validation set."
+          },
+          "labeled": {
+            "description": "Number of confirmed expectations.",
+            "title": "Labeled",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Result name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed": {
+            "description": "Number of expectations awaiting review.",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationQuality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Band of the agreement: good from 0.9, weak from 0.75, poor below."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState",
+            "description": "How far calibration has come."
+          },
+          "unscored": {
+            "description": "Number of confirmed expectations the version has not scored.",
+            "title": "Unscored",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "gaps",
+          "labeled",
+          "proposed",
+          "unscored",
+          "held_out_split",
+          "held_out_compared",
+          "agreement",
+          "quality"
+        ],
+        "title": "ResultCalibrationStatusResponse",
+        "type": "object"
       },
       "ResultMethod": {
         "description": "How a result is computed.",
@@ -21671,6 +23179,593 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/expectations": {
+      "get": {
+        "description": "List the expectations of an evaluator.\n\nClients observe HTTP 200 on success, 404 when no evaluator has this id,\nand 422 on invalid pagination parameters.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    params: Evaluator expectation list params.\n\nReturns:\n    Page of evaluator expectations.",
+        "operationId": "list_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from the previous page.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page.",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort field and direction, as field:asc or field:desc.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "created:desc",
+              "description": "Sort field and direction, as field:asc or field:desc.",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter expression, JSON-encoded in the query string.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/AndFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/OrFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/NotFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter expression, JSON-encoded in the query string.",
+              "title": "Filter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_EvaluatorExpectationResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Evaluator Expectations",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "post": {
+        "description": "Create an expectation of an evaluator for a session.\n\nClients observe HTTP 201 on success, 404 when the evaluator or the\nsession does not exist, 409 when the session is in progress or the\nevaluator already has an expectation for the session and name, and 422\nwhen the evaluator is scoped to a different agent than the session's.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation create request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator expectation.",
+        "operationId": "create_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorExpectationCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorExpectationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Evaluator Expectation",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/expectations/confirm": {
+      "post": {
+        "description": "Confirm expectations of an evaluator.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\nexpectation with one of the ids, in which case none is confirmed.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation confirm request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Confirmed evaluator expectations in request order.",
+        "operationId": "confirm_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorExpectationConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EvaluatorExpectationResponse"
+                  },
+                  "title": "Response Confirm Evaluator Expectations Api V1 Evaluators  Evaluator Id  Expectations Confirm Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Confirm Evaluator Expectations",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/expectations/{expectation_id}": {
+      "delete": {
+        "description": "Delete an expectation of an evaluator.\n\nClients observe HTTP 204 on success and 404 when the evaluator has no\nexpectation with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    expectation_id: Id of the evaluator expectation.\n    service: Evaluator expectation service.\n    actor: Caller context.",
+        "operationId": "delete_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "expectation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Expectation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete Evaluator Expectation",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "patch": {
+        "description": "Update an expectation of an evaluator.\n\nClients observe HTTP 200 on success, 404 when the evaluator has no\nexpectation with this id, and 422 when the resulting expected result is\nincomplete.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    expectation_id: Id of the evaluator expectation.\n    body: Evaluator expectation update request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Updated evaluator expectation.",
+        "operationId": "update_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "expectation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Expectation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorExpectationUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorExpectationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Evaluator Expectation",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/versions": {
       "get": {
         "description": "List an evaluator's versions.\n\nClients observe HTTP 200 on success and 422 on invalid pagination\nparameters.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Evaluator service.\n    actor: Caller context.\n    params: List params.\n\nReturns:\n    Page of evaluator versions.",
@@ -22111,6 +24206,299 @@
           }
         },
         "summary": "Update Evaluator Version",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
+      "post": {
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set and no evaluation of the version are scored, as one job\nper agent. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when an agent's sessions exceed the pair cap.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set without params on the provider's default\n        connection.\n\nReturns:\n    Created jobs, one per agent.",
+        "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorCalibrationCreateRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobResponse"
+                  },
+                  "title": "Response Calibrate Evaluator Version Api V1 Evaluators  Evaluator Id  Versions  Version  Calibrate Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Calibrate Evaluator Version",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration": {
+      "get": {
+        "description": "Compare an evaluator version's evaluations with its expectations.\n\nEvery confirmed expectation of the evaluator is paired with the\nversion's newest evaluation of the same session and name. Rows cover the\nrequested set or every set, ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. Summaries cover every confirmed expectation of the requested set,\nor of each set when none is requested, for the version and for every\nversion of the evaluator. Clients observe\nHTTP 200 on success and 404 when the evaluator or one of the versions\ndoes not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n    split: Set to list rows of, None covers every set.\n    compare_to: Second version number to compare alongside, None\n        resolves to the newest earlier version that scored an\n        expectation in any set.\n\nReturns:\n    Evaluator calibration.",
+        "operationId": "get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Evaluation name, an omitted value covers every name.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Evaluation name, an omitted value covers every name.",
+              "title": "Name"
+            }
+          },
+          {
+            "description": "Set to cover, an omitted value covers every set.",
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set to cover, an omitted value covers every set.",
+              "title": "Split"
+            }
+          },
+          {
+            "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+            "in": "query",
+            "name": "compare_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+              "title": "Compare To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorCalibrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Evaluator Version Calibration",
         "tags": [
           "evaluators"
         ]
@@ -30429,6 +32817,254 @@
         "summary": "Get Task Spec",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/ui/evaluators/calibration-status": {
+      "get": {
+        "description": "Work out how far each evaluator's latest version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the latest version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
+        "parameters": [
+          {
+            "description": "Evaluator ids, repeated, at most 100.",
+            "in": "query",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "description": "Evaluator ids, repeated, at most 100.",
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "title": "Evaluator Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EvaluatorCalibrationStatusResponse"
+                  },
+                  "title": "Response List Evaluator Calibration Statuses Api V1 Ui Evaluators Calibration Status Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Evaluator Calibration Statuses",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/api/v1/ui/evaluators/{evaluator_id}/calibration": {
+      "get": {
+        "description": "Compare an evaluator version's evaluations with its expectations.\n\nEvery confirmed expectation of the evaluator is paired with the\nversion's newest evaluation of the same session and name. Rows cover the\nrequested set or every set and are ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. The summaries cover every confirmed expectation of each set,\nincluding rows beyond the cap, and are returned per set for the version\nand for every version of the evaluator. Clients observe HTTP\n200 on success and 404 when the evaluator or one of the versions does\nnot exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n    split: Set to list rows of, None covers every set.\n    compare_to: Second version number to compare alongside, None\n        resolves to the newest earlier version that scored an\n        expectation in any set.\n\nReturns:\n    Evaluator calibration.",
+        "operationId": "get_evaluator_calibration_api_v1_ui_evaluators__evaluator_id__calibration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Version number.",
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "Version number.",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Evaluation name, an omitted value covers every name.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Evaluation name, an omitted value covers every name.",
+              "title": "Name"
+            }
+          },
+          {
+            "description": "Set to list rows of, an omitted value covers every set.",
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set to list rows of, an omitted value covers every set.",
+              "title": "Split"
+            }
+          },
+          {
+            "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+            "in": "query",
+            "name": "compare_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Second version number to compare alongside, an omitted value resolves to the newest earlier version that scored an expectation.",
+              "title": "Compare To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorCalibrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Evaluator Calibration",
+        "tags": [
+          "ui"
         ]
       }
     },

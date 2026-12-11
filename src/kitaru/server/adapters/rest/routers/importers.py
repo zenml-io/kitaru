@@ -197,6 +197,7 @@ async def create_importer_version(
         body.display_version,
         ImporterVersionResponse,
         actor=actor,
+        description=body.description,
     )
 
 
