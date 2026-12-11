@@ -455,3 +455,97 @@ def test_legacy_skill_destinations_avoid_codex_copy(tmp_path):
     )
     assert result.stdout.splitlines() == [str(tmp_path / ".agents" / "skills")]
     assert not (tmp_path / ".codex" / "skills").exists()
+
+
+@pytest.mark.parametrize("ps_name", ["pwsh", "powershell.exe"])
+def test_windows_git_bash_uv_bootstrap_uses_powershell_installer(
+    installer, tmp_path, ps_name
+):
+    _script, env = installer
+    stub_dir = Path(env["PATH"].split(":")[0])
+    uv_stub = stub_dir / "uv"
+    working = tmp_path / "working-uv"
+    working.write_bytes(uv_stub.read_bytes())
+    working.chmod(0o755)
+    uv_stub.unlink()
+
+    # Build a PATH without any host-installed pwsh/powershell so the
+    # powershell.exe fallback case is not shadowed on runners with /usr/bin/pwsh.
+    clean_sys_bin = tmp_path / "sys-bin"
+    clean_sys_bin.mkdir()
+    excluded = {"pwsh", "powershell", "powershell.exe", "uv", "uv.exe"}
+    for sys_dir in ("/usr/bin", "/bin"):
+        sys_path = Path(sys_dir)
+        if not sys_path.is_dir():
+            continue
+        for entry in sys_path.iterdir():
+            if entry.name in excluded:
+                continue
+            target = clean_sys_bin / entry.name
+            if not os.path.lexists(target):
+                target.symlink_to(entry)
+    env["PATH"] = f"{stub_dir}:{clean_sys_bin}"
+
+    uname_stub = stub_dir / "uname"
+    uname_stub.write_text("#!/bin/bash\necho MINGW64_NT-10.0-20348\n")
+    uname_stub.chmod(0o755)
+
+    cygpath_stub = stub_dir / "cygpath"
+    cygpath_stub.write_text(
+        "#!/bin/bash\n"
+        'mode="$1"; value="$2"\n'
+        'if [ "$mode" = "-w" ]; then\n'
+        '  printf "WIN:%s\\n" "$value"\n'
+        "else\n"
+        '  printf "%s\\n" "${value#WIN:}"\n'
+        "fi\n"
+    )
+    cygpath_stub.chmod(0o755)
+
+    curl_stub = stub_dir / "curl"
+    curl_stub.write_text(
+        "#!/bin/bash\n"
+        'url="${@: -1}"\n'
+        'printf "%s\\n" "$url" > "$OBSERVED_URL"\n'
+        'echo "# fake install.ps1"\n'
+    )
+    curl_stub.chmod(0o755)
+
+    ps_stub = stub_dir / ps_name
+    ps_stub.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" > "$OBSERVED_PS_ARGS"\n'
+        'printf "%s\\n%s\\n%s\\n" "$PATH" "$UV_INSTALL_DIR" '
+        '"${UV_NO_MODIFY_PATH:-unset}" > "$OBSERVED_PS_ENV"\n'
+        'dest="${UV_INSTALL_DIR#WIN:}"\n'
+        'mkdir -p "$dest"\n'
+        'cp "$WORKING_UV" "$dest/uv.exe"\n'
+    )
+    ps_stub.chmod(0o755)
+
+    destination = tmp_path / "win-uv-bin"
+    env.update(
+        {
+            "UV_INSTALL_DIR": f"WIN:{destination}",
+            "WORKING_UV": str(working),
+            "OBSERVED_URL": str(tmp_path / "observed-url"),
+            "OBSERVED_PS_ARGS": str(tmp_path / "observed-ps-args"),
+            "OBSERVED_PS_ENV": str(tmp_path / "observed-ps-env"),
+        }
+    )
+
+    result = run_installer(installer, tmp_path, "--global")
+    assert result.returncode == 0, result.stderr
+    assert (
+        Path(env["OBSERVED_URL"]).read_text().strip()
+        == "https://astral.sh/uv/install.ps1"
+    )
+    ps_args = Path(env["OBSERVED_PS_ARGS"]).read_text().strip()
+    assert ps_args.startswith("-NoProfile -ExecutionPolicy Bypass -File WIN:")
+    assert ps_args.endswith("/install.ps1")
+    assert Path(env["OBSERVED_PS_ENV"]).read_text().splitlines() == [
+        env["PATH"],
+        f"WIN:{destination}",
+        "1",
+    ]
+    assert (destination / "uv.exe").is_file()
