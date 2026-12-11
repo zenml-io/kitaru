@@ -160,6 +160,33 @@ class InvalidPluginRequirement(ValidationError):
     """Raised when a package plugin requirement fails validation."""
 
 
+class IncompatiblePluginVersion(ValidationError):
+    """Raised when a built-in plugin version cannot run on this server."""
+
+    def __init__(
+        self,
+        plugin_name: str,
+        version: int,
+        distribution: str,
+        package_version: str,
+        latest_version: int,
+    ) -> None:
+        """Initialize the error.
+
+        Args:
+            plugin_name: Built-in plugin name.
+            version: Plugin version number that cannot run.
+            distribution: Pinned distribution name.
+            package_version: Pinned distribution version.
+            latest_version: Plugin's latest version number.
+        """
+        super().__init__(
+            f"{plugin_name}@{version} uses {distribution} {package_version}, which is "
+            "incompatible with this server. "
+            f"Use {plugin_name}@latest (currently @{latest_version})."
+        )
+
+
 class InvalidPluginEntrypoint(ValidationError):
     """Raised when a plugin entrypoint fails validation."""
 

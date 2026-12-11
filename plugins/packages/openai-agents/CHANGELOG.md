@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-10
+
+- Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.
+- Require Kitaru 0.30.0 or later for `HistoryConfig.ignore_args`, `ToolLookupRequest.ignored_args`, and `format_tool_policy_miss_message`.
+
 ## 0.5.1 - 2026-11-30
 
 - Support OpenAI Agents SDK 0.25 and 0.26.

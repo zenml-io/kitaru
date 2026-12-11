@@ -71,6 +71,7 @@ from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.experiment import Experiment
 from kitaru.server.domain.experiment_run import ExperimentRun
 from kitaru.server.domain.plugin import EvaluatorConfig
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.replay_config import (
     ReplayConfig,
     ReplayConfigInUse,
@@ -455,6 +456,8 @@ class ExperimentService:
             AgentVersionNotFound: No agent version has the given id.
             AgentVersionAgentMismatch: The agent version belongs to another
                 agent.
+            IncompatiblePluginVersion: A saved evaluator is a built-in
+                version this server cannot run.
 
         Returns:
             Created run and its replay counts by status.
@@ -477,6 +480,12 @@ class ExperimentService:
             command.agent_version_id, self._agent_versions, experiment.agent_id
         )
         config = await self._repository.get_replay_config(experiment.replay_config_id)
+        for evaluator in config.evaluators:
+            version = await self._plugin_repository.get_version_by_id(
+                evaluator.evaluator_version_id
+            )
+            plugin = await self._plugin_repository.get(version.plugin_id)
+            check_plugin_version_runnable(plugin, version)
         run_spec = agent_version.run_spec
         assert run_spec is not None
         config.check_capabilities(run_spec.runtime_capabilities)

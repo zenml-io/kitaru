@@ -8833,6 +8833,20 @@
               "title": "Created",
               "type": "string"
             },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run the insight belongs to.",
+              "title": "Experiment Run Id"
+            },
             "findings": {
               "description": "Ordered findings inside this report.",
               "items": {
@@ -17820,6 +17834,20 @@
               "title": "Agent Id",
               "type": "string"
             },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run to link; must belong to agent_id. Deleting the run deletes these insights.",
+              "title": "Experiment Run Id"
+            },
             "idempotency_key": {
               "anyOf": [
                 {
@@ -21571,6 +21599,20 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run the insight belongs to.",
+              "title": "Experiment Run Id"
             },
             "findings": {
               "description": "Ordered findings inside this report.",

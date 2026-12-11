@@ -13,8 +13,8 @@
 #  permissions and limitations under the License.
 """Add evaluator specs to plugin versions, inferring them for existing evaluators.
 
-Revision ID: 030_evaluator_spec
-Revises: 029_structured_insight_reports
+Revision ID: 031_evaluator_spec
+Revises: 030_insight_experiment_run
 Create Date: 2026-12-07
 
 """
@@ -27,8 +27,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision = "030_evaluator_spec"
-down_revision = "029_structured_insight_reports"
+revision = "031_evaluator_spec"
+down_revision = "030_insight_experiment_run"
 branch_labels = None
 depends_on = None
 

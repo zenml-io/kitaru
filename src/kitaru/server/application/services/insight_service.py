@@ -17,6 +17,12 @@ import uuid
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.server.application.interfaces.agent_repository import AgentRepository
+from kitaru.server.application.interfaces.experiment_repository import (
+    ExperimentRepository,
+)
+from kitaru.server.application.interfaces.experiment_run_repository import (
+    ExperimentRunRepository,
+)
 from kitaru.server.application.interfaces.insight_repository import InsightRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.insight import (
@@ -39,6 +45,8 @@ class InsightService:
         self,
         repository: InsightRepository,
         agent_repository: AgentRepository,
+        experiment_run_repository: ExperimentRunRepository,
+        experiment_repository: ExperimentRepository,
         analytics: ServerAnalytics | None = None,
     ) -> None:
         """Initialize the service.
@@ -47,10 +55,16 @@ class InsightService:
             repository: Insight repository.
             agent_repository: Agent repository, to validate the insights'
                 agent exists.
+            experiment_run_repository: Experiment run repository, to validate
+                an optional experiment run link.
+            experiment_repository: Experiment repository, to verify a linked
+                experiment run belongs to the insights' agent.
             analytics: Analytics tracker, None skips tracking.
         """
         self._repository = repository
         self._agents = agent_repository
+        self._experiment_runs = experiment_run_repository
+        self._experiments = experiment_repository
         self._analytics = analytics
 
     async def create_insights(
@@ -59,20 +73,34 @@ class InsightService:
         """Create a batch of structured insight reports for one agent.
 
         Args:
-            command: Agent and insights to create, in input order.
+            command: Agent, optional experiment run, and insights to create,
+                in input order.
             actor: Caller context.
 
         Raises:
             AgentNotFound: No agent has the command's agent id.
+            ExperimentRunNotFound: No experiment run has the command's
+                experiment run id.
+            ValidationError: The linked experiment run belongs to another
+                agent.
 
         Returns:
             Created insights in input order.
         """
         await self._agents.get(command.agent_id)
+        if command.experiment_run_id is not None:
+            run = await self._experiment_runs.get(command.experiment_run_id)
+            experiment = await self._experiments.get(run.experiment_id)
+            if experiment.agent_id != command.agent_id:
+                raise ValidationError(
+                    f"Experiment run {run.id} does not belong to agent "
+                    f"{command.agent_id}"
+                )
         insights = [
             Insight(
                 owner_id=actor.account.id,
                 agent_id=command.agent_id,
+                experiment_run_id=command.experiment_run_id,
                 source_provider=item.source_provider,
                 name=item.name,
                 title=item.title,
