@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.schema import CreateColumn
 
+from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.api_models.v1.session import SessionStatus
@@ -640,6 +641,16 @@ def isolated_client_environment(
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    def _disabled_cli_analytics_client(*args: Any, **kwargs: Any) -> AnalyticsClient:
+        kwargs["enabled"] = False
+        return AnalyticsClient(*args, **kwargs)
+
+    # Keep client-side CLI telemetry offline in tests unless a test injects its
+    # own recording client.
+    monkeypatch.setattr(
+        "kitaru.cli.analytics.AnalyticsClient", _disabled_cli_analytics_client
+    )
 
 
 class RequestRecordingTransport(httpx.AsyncBaseTransport):
