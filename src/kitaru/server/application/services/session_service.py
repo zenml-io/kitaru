@@ -192,7 +192,14 @@ class SessionService:
         import_ = None
         if isinstance(actor.principal, TaskPrincipal):
             task_id = actor.principal.task_id
-            task = await self._tasks.get(task_id, exclusive=True)
+            # An import task only needs a stale attempt fenced, so concurrent
+            # requests of one import share the lock and a requeue waits for
+            # them. Other tasks keep the exclusive lock that serializes the
+            # result link.
+            is_import = isinstance(await self._tasks.get(task_id), ImportTask)
+            task = await self._tasks.get(
+                task_id, exclusive=not is_import, shared=is_import
+            )
             task.check_running()
             # Check the attempt on the locked task so a requeue cannot race
             # the result link.
