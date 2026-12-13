@@ -24,6 +24,7 @@ from sqlalchemy import (
     exists,
     inspect,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -139,6 +140,8 @@ def _compile_has_evaluation_condition(
     )
     return evaluation_exists.exists() if expected else ~evaluation_exists.exists()
 
+
+STAGING_TABLE = "kitaru_session_stage"
 
 PAYLOAD_COLUMNS = (
     SessionORM.inputs,
@@ -383,6 +386,52 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         except IntegrityError as exc:
             self._raise_translated(exc, constraints)
         return set(result.scalars().all())
+
+    async def copy_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> set[uuid.UUID]:
+        """Persist new sessions from column values through a staging table.
+
+        Args:
+            columns: Column names, covering every column of the table.
+            rows: Column values per session, in column order, JSON columns as
+                serialized text.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        if not rows:
+            return set()
+        table = SessionORM.__tablename__
+        column_list = ", ".join(f'"{column}"' for column in columns)
+        await self._session.execute(
+            text(
+                f"CREATE TEMP TABLE {STAGING_TABLE} "
+                f'(LIKE "{table}" INCLUDING DEFAULTS) ON COMMIT DROP'
+            )
+        )
+        connection = await self._session.connection()
+        raw = await connection.get_raw_connection()
+        driver_connection = raw.driver_connection
+        assert driver_connection is not None
+        await driver_connection.copy_records_to_table(
+            STAGING_TABLE, records=rows, columns=list(columns)
+        )
+        # Staged rows enter in session number order, so the first of two
+        # duplicates in one batch wins.
+        result = await self._session.execute(
+            text(
+                f'INSERT INTO "{table}" ({column_list}) '
+                f"SELECT {column_list} FROM {STAGING_TABLE} ORDER BY number "
+                "ON CONFLICT ON CONSTRAINT "
+                f"{SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT} "
+                "DO NOTHING RETURNING id"
+            )
+        )
+        created = set(result.scalars().all())
+        await self._session.execute(text(f"DROP TABLE {STAGING_TABLE}"))
+        return created
 
     async def apply_rollups_many(
         self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]

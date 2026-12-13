@@ -18,7 +18,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact
 from typing import Any
 
 from pydantic_core import from_json
@@ -99,7 +99,9 @@ _MAX_LINK_KIND_LENGTH = 64
 _DATETIME = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z"
 )
-_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?\Z")
+_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?\Z")
+# Sums of costs must match SQL numeric sums, so any rounding rejects the line.
+_EXACT_SUM = Context(prec=1000, traps=[Inexact])
 
 NODE_COLUMNS = (
     "created",
@@ -141,6 +143,59 @@ NODE_COLUMNS = (
     "attributes_blob_id",
     "metadata",
 )
+SESSION_COLUMNS = (
+    "created",
+    "updated",
+    "id",
+    "owner_id",
+    "agent_id",
+    "number",
+    "agent_version_id",
+    "task_id",
+    "import_id",
+    "origin",
+    "status",
+    "name",
+    "input_text_selector",
+    "output_text_selector",
+    "inputs",
+    "inputs_blob_id",
+    "outputs",
+    "outputs_blob_id",
+    "error",
+    "started_at",
+    "ended_at",
+    "external_id",
+    "metadata",
+    "imported_from",
+    "framework",
+    "adapter_version",
+    "cost",
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "reasoning_tokens",
+    "llm_call_count",
+    "tool_call_count",
+)
+SESSION_ID_INDEX = SESSION_COLUMNS.index("id")
+SESSION_OWNER_ID_INDEX = SESSION_COLUMNS.index("owner_id")
+SESSION_NUMBER_INDEX = SESSION_COLUMNS.index("number")
+SESSION_ORIGIN_INDEX = SESSION_COLUMNS.index("origin")
+SESSION_STATUS_INDEX = SESSION_COLUMNS.index("status")
+SESSION_STARTED_AT_INDEX = SESSION_COLUMNS.index("started_at")
+SESSION_ENDED_AT_INDEX = SESSION_COLUMNS.index("ended_at")
+SESSION_FRAMEWORK_INDEX = SESSION_COLUMNS.index("framework")
+SESSION_ADAPTER_VERSION_INDEX = SESSION_COLUMNS.index("adapter_version")
+_SESSION_COST_INDEX = SESSION_COLUMNS.index("cost")
+_SESSION_TOKENS_INDEX = SESSION_COLUMNS.index("input_tokens")
+_SESSION_LLM_COUNT_INDEX = SESSION_COLUMNS.index("llm_call_count")
+_SESSION_TOOL_COUNT_INDEX = SESSION_COLUMNS.index("tool_call_count")
+_NODE_TYPE_INDEX = NODE_COLUMNS.index("node_type")
+_NODE_TOKENS_INDEX = NODE_COLUMNS.index("input_tokens")
+_NODE_COST_INDEX = NODE_COLUMNS.index("cost")
+_NODE_EXTERNAL_ID_INDEX = NODE_COLUMNS.index("external_id")
 _INPUTS_INDEX = NODE_COLUMNS.index("inputs")
 _OUTPUTS_INDEX = NODE_COLUMNS.index("outputs")
 _ATTRIBUTES_INDEX = NODE_COLUMNS.index("attributes")
@@ -167,8 +222,8 @@ class BulkParseContext:
 class ParsedSession:
     """Rows of one session line."""
 
-    session: dict[str, Any]
-    session_offloads: list[tuple[str, str]] = field(default_factory=list)
+    session: list[Any]
+    session_offloads: list[tuple[int, str]] = field(default_factory=list)
     nodes: list[list[Any]] = field(default_factory=list)
     node_offloads: list[tuple[list[Any], int, str]] = field(default_factory=list)
 
@@ -268,7 +323,7 @@ def _dump(value: Any) -> str | None:
 
 def _parse_session(
     session: Any, context: BulkParseContext, has_nodes: bool
-) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+) -> tuple[list[Any], list[tuple[int, str]]]:
     """Build the row of a session object.
 
     Args:
@@ -280,7 +335,7 @@ def _parse_session(
         _Rejected: The session is not handled by the direct path.
 
     Returns:
-        Row values by column and the payloads to offload.
+        Row values in table column order and the payloads to offload.
     """
     if type(session) is not dict or not session.keys() <= _SESSION_KEYS:
         raise _Rejected
@@ -311,49 +366,98 @@ def _parse_session(
     ):
         raise _Rejected
     metadata = _get_object(session, "metadata", {})
-    inputs = session["inputs"]
-    outputs = session["outputs"]
-    offloads: list[tuple[str, str]] = []
+    offloads: list[tuple[int, str]] = []
     threshold = context.payload_threshold_bytes
-    inputs_text = _dump(inputs)
-    if inputs_text is not None and (threshold == 0 or len(inputs_text) > threshold):
-        offloads.append(("inputs", inputs_text))
-        inputs = None
-    outputs_text = _dump(outputs)
-    if outputs_text is not None and (threshold == 0 or len(outputs_text) > threshold):
-        offloads.append(("outputs", outputs_text))
-        outputs = None
-    row = {
-        "id": uuid7(),
-        "created": context.now,
-        "updated": context.now,
-        "owner_id": context.owner_id,
-        "agent_id": context.agent_id,
-        "number": None,
-        "agent_version_id": context.agent_version_id,
-        "task_id": context.task_id,
-        "import_id": context.import_id,
-        "origin": origin,
-        "status": status,
-        "name": _get_optional_str(session, "name"),
-        "input_text_selector": _get_optional_str(session, "input_text_selector"),
-        "output_text_selector": _get_optional_str(session, "output_text_selector"),
-        "inputs": inputs,
-        "inputs_blob_id": None,
-        "outputs": outputs,
-        "outputs_blob_id": None,
-        "error": _get_optional_str(session, "error"),
-        "started_at": _get_datetime(session, "started_at"),
-        "ended_at": _get_datetime(session, "ended_at"),
-        "external_id": _get_optional_str(session, "external_id"),
-        "metadata_": metadata,
-        "imported_from": imported_from,
-        "framework": _get_optional_str(session, "framework"),
-        "adapter_version": _get_optional_str(session, "adapter_version"),
-        "llm_call_count": 0,
-        "tool_call_count": 0,
-    }
+    payload_texts: list[str | None] = []
+    for key in ("inputs", "outputs"):
+        text = _dump(session[key])
+        if text is not None and (threshold == 0 or len(text) > threshold):
+            offloads.append((SESSION_COLUMNS.index(key), text))
+            text = None
+        payload_texts.append(text)
+    row = [
+        context.now,
+        context.now,
+        uuid7(),
+        context.owner_id,
+        context.agent_id,
+        None,
+        context.agent_version_id,
+        context.task_id,
+        context.import_id,
+        origin,
+        status,
+        _get_optional_str(session, "name"),
+        _get_optional_str(session, "input_text_selector"),
+        _get_optional_str(session, "output_text_selector"),
+        payload_texts[0],
+        None,
+        payload_texts[1],
+        None,
+        _get_optional_str(session, "error"),
+        _get_datetime(session, "started_at"),
+        _get_datetime(session, "ended_at"),
+        _get_optional_str(session, "external_id"),
+        json.dumps(metadata, separators=(",", ":")),
+        imported_from,
+        _get_optional_str(session, "framework"),
+        _get_optional_str(session, "adapter_version"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+    ]
     return row, offloads
+
+
+def _apply_rollups(session: list[Any], nodes: list[list[Any]]) -> None:
+    """Set the usage and call counts of a session from its node rows.
+
+    Incomplete LLM measurements stay unknown, the way the aggregate over the
+    stored nodes treats them.
+
+    Args:
+        session: Session row.
+        nodes: Node rows of the session.
+    """
+    if not nodes:
+        return
+    llm_calls = 0
+    tool_calls = 0
+    # Cost first, then the token columns, each as total and unknown flag.
+    totals: list[Any] = [None] * 6
+    unknown = [False] * 6
+    for node in nodes:
+        node_type = node[_NODE_TYPE_INDEX]
+        is_llm = node_type == NodeType.LLM_CALL.value
+        if is_llm:
+            llm_calls += 1
+        elif node_type == NodeType.TOOL_CALL.value:
+            tool_calls += 1
+        values = (
+            node[_NODE_COST_INDEX],
+            *node[_NODE_TOKENS_INDEX : _NODE_TOKENS_INDEX + 5],
+        )
+        for position, value in enumerate(values):
+            if value is None:
+                if is_llm:
+                    unknown[position] = True
+            elif totals[position] is None:
+                totals[position] = value
+            elif position == 0:
+                totals[position] = _EXACT_SUM.add(totals[position], value)
+            else:
+                totals[position] += value
+    for position in range(6):
+        session[_SESSION_COST_INDEX + position] = (
+            None if unknown[position] else totals[position]
+        )
+    session[_SESSION_LLM_COUNT_INDEX] = llm_calls
+    session[_SESSION_TOOL_COUNT_INDEX] = tool_calls
 
 
 def _parse_node(
@@ -513,13 +617,14 @@ def parse_session_line(raw: bytes, context: BulkParseContext) -> ParsedSession |
         parsed = ParsedSession(session=session, session_offloads=session_offloads)
         seen: set[str] = set()
         for node in nodes:
-            row, offloads = _parse_node(node, session["id"], context)
-            external_id = row[NODE_COLUMNS.index("external_id")]
+            row, offloads = _parse_node(node, session[SESSION_ID_INDEX], context)
+            external_id = row[_NODE_EXTERNAL_ID_INDEX]
             if external_id in seen:
                 return None
             seen.add(external_id)
             parsed.nodes.append(row)
             parsed.node_offloads.extend((row, index, text) for index, text in offloads)
+        _apply_rollups(session, parsed.nodes)
     except (_Rejected, KeyError, ValueError, TypeError, ArithmeticError):
         return None
     return parsed

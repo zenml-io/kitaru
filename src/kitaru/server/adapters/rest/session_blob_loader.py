@@ -120,6 +120,7 @@ def _install_profile() -> None:
     _timed(PayloadStore, "offload", "payload_offload")
     _timed(PayloadStore, "offload_json_texts", "payload_offload")
     _timed(SQLSessionRepository, "create_rows", "session_insert")
+    _timed(SQLSessionRepository, "copy_rows", "session_insert")
     _timed(SQLSessionNodeRepository, "insert_many", "node_insert")
     _timed(SQLSessionNodeRepository, "insert_rows", "node_insert")
     _timed(SessionBulkIngestService, "load_context", "task_context")

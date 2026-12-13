@@ -15,10 +15,10 @@
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.session import SessionStatus
-from kitaru.api_models.v1.session_node import NodeType
 from kitaru.server.application.interfaces.agent_version_repository import (
     AgentVersionRepository,
 )
@@ -38,13 +38,20 @@ from kitaru.server.application.services.agent_version_resolution import resolve_
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.application.session_bulk_rows import (
     NODE_COLUMNS,
+    SESSION_ADAPTER_VERSION_INDEX,
+    SESSION_COLUMNS,
+    SESSION_ENDED_AT_INDEX,
+    SESSION_FRAMEWORK_INDEX,
+    SESSION_ID_INDEX,
+    SESSION_NUMBER_INDEX,
+    SESSION_ORIGIN_INDEX,
+    SESSION_OWNER_ID_INDEX,
+    SESSION_STARTED_AT_INDEX,
+    SESSION_STATUS_INDEX,
     BulkParseContext,
     ParsedSession,
 )
-from kitaru.server.domain.session import SessionRollups, SessionUsage
 from kitaru.server.domain.task import ImportTask
-
-_NODE_TYPE_INDEX = NODE_COLUMNS.index("node_type")
 
 
 class SessionBulkIngestService:
@@ -144,78 +151,51 @@ class SessionBulkIngestService:
         )
         first = last - len(parsed) + 1
         for index, item in enumerate(parsed):
-            item.session["number"] = first + index
+            item.session[SESSION_NUMBER_INDEX] = first + index
 
-        await self._offload_session_payloads(parsed, context.owner_id)
-        created_ids = await self._repository.create_rows(
-            [item.session for item in parsed]
+        session_offloads = [
+            (item.session, index, text)
+            for item in parsed
+            for index, text in item.session_offloads
+        ]
+        await self._offload(session_offloads, context.owner_id)
+        created_ids = await self._repository.copy_rows(
+            SESSION_COLUMNS, [item.session for item in parsed]
         )
-        created = [item for item in parsed if item.session["id"] in created_ids]
+        created = [
+            item for item in parsed if item.session[SESSION_ID_INDEX] in created_ids
+        ]
 
-        node_offloads = [offload for item in created for offload in item.node_offloads]
-        blob_ids = await self._payload_store.offload_json_texts(
-            [text for _, _, text in node_offloads], context.owner_id
+        await self._offload(
+            [offload for item in created for offload in item.node_offloads],
+            context.owner_id,
         )
-        for (row, index, _), blob_id in zip(node_offloads, blob_ids, strict=True):
-            row[index + 1] = blob_id
         await self._nodes.insert_rows(
             NODE_COLUMNS, [row for item in created for row in item.nodes]
         )
 
-        await self._apply_rollups(created)
         self._track_created(created)
         return [
-            SessionIngestResult(session_id=item.session["id"])
-            if item.session["id"] in created_ids
+            SessionIngestResult(session_id=item.session[SESSION_ID_INDEX])
+            if item.session[SESSION_ID_INDEX] in created_ids
             else SessionIngestResult(duplicate=True)
             for item in parsed
         ]
 
-    async def _offload_session_payloads(
-        self, parsed: list[ParsedSession], owner_id: uuid.UUID
+    async def _offload(
+        self, offloads: list[tuple[list[Any], int, str]], owner_id: uuid.UUID
     ) -> None:
-        """Offload the over-threshold inputs and outputs of the sessions.
+        """Offload payload texts and set the blob ref next to each of them.
 
         Args:
-            parsed: Rows of the sessions.
+            offloads: Row, text column index, and payload text per payload.
             owner_id: Owner stamped on newly created blob registry rows.
         """
-        offloads = [
-            (item.session, column, text)
-            for item in parsed
-            for column, text in item.session_offloads
-        ]
         blob_ids = await self._payload_store.offload_json_texts(
             [text for _, _, text in offloads], owner_id
         )
-        for (session, column, _), blob_id in zip(offloads, blob_ids, strict=True):
-            session[f"{column}_blob_id"] = blob_id
-
-    async def _apply_rollups(self, created: list[ParsedSession]) -> None:
-        """Set the usage and call counts of sessions that have nodes.
-
-        Args:
-            created: Rows of the created sessions.
-        """
-        with_nodes = [item for item in created if item.nodes]
-        usage_by_session = await self._nodes.get_usage_many(
-            [item.session["id"] for item in with_nodes]
-        )
-        entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]] = []
-        for item in with_nodes:
-            session_id = item.session["id"]
-            node_types = [row[_NODE_TYPE_INDEX] for row in item.nodes]
-            entries.append(
-                (
-                    session_id,
-                    SessionRollups(
-                        llm_call_count=node_types.count(NodeType.LLM_CALL.value),
-                        tool_call_count=node_types.count(NodeType.TOOL_CALL.value),
-                    ),
-                    usage_by_session[session_id],
-                )
-            )
-        await self._repository.apply_rollups_many(entries)
+        for (row, index, _), blob_id in zip(offloads, blob_ids, strict=True):
+            row[index + 1] = blob_id
 
     def _track_created(self, created: list[ParsedSession]) -> None:
         """Track the sessions created in a terminal status.
@@ -227,19 +207,21 @@ class SessionBulkIngestService:
             return
         for item in created:
             session = item.session
-            if session["status"] == SessionStatus.IN_PROGRESS.value:
+            if session[SESSION_STATUS_INDEX] == SessionStatus.IN_PROGRESS.value:
                 continue
+            # The event reports the counts the session had when it was
+            # created, before the node rollups.
             self._analytics.track(
-                session["owner_id"],
+                session[SESSION_OWNER_ID_INDEX],
                 AnalyticsEvent.SESSION_COMPLETED,
                 analytics_events.build_session_completed_fields(
-                    origin=session["origin"],
-                    status=session["status"],
+                    origin=session[SESSION_ORIGIN_INDEX],
+                    status=session[SESSION_STATUS_INDEX],
                     llm_call_count=0,
                     tool_call_count=0,
-                    started_at=session["started_at"],
-                    ended_at=session["ended_at"],
-                    framework=session["framework"],
-                    adapter_version=session["adapter_version"],
+                    started_at=session[SESSION_STARTED_AT_INDEX],
+                    ended_at=session[SESSION_ENDED_AT_INDEX],
+                    framework=session[SESSION_FRAMEWORK_INDEX],
+                    adapter_version=session[SESSION_ADAPTER_VERSION_INDEX],
                 ),
             )

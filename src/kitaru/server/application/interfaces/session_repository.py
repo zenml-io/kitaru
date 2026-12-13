@@ -282,6 +282,21 @@ class SessionRepository(Protocol):
         """
         ...
 
+    async def copy_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> set[uuid.UUID]:
+        """Persist new sessions from column values in bulk, skipping duplicates.
+
+        Args:
+            columns: Column names, covering every column of the table.
+            rows: Column values per session, in column order.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        ...
+
     async def apply_rollups_many(
         self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]
     ) -> None:
