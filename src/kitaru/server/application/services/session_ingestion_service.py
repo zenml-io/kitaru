@@ -79,8 +79,9 @@ class SessionIngestionService:
 
         The bulk path inserts every session and node of the batch with a few
         multi-row statements inside one savepoint. When any statement of it
-        fails, the savepoint rolls back and every session is ingested again
-        under a savepoint of its own, so one bad session only fails itself.
+        fails, the savepoint rolls back and the sessions are ingested again
+        in halves until the failing session is alone, so one bad session only fails
+        itself.
 
         Args:
             items: Sessions with their complete initial nodes.
@@ -93,8 +94,16 @@ class SessionIngestionService:
             async with self._transaction_scope.savepoint():
                 return await self._ingest_bulk(items, actor)
         except Exception:
-            logger.info("Bulk session ingest failed, retrying per session")
-        return [await self._ingest_isolated(item, actor) for item in items]
+            logger.warning(
+                "Bulk session ingest failed, retrying in halves", exc_info=True
+            )
+        if len(items) == 1:
+            return [await self._ingest_isolated(items[0], actor)]
+        middle = len(items) // 2
+        return [
+            *await self.ingest_sessions(items[:middle], actor),
+            *await self.ingest_sessions(items[middle:], actor),
+        ]
 
     async def _ingest_bulk(
         self, items: list[SessionIngest], actor: AuthContext

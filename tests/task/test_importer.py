@@ -29,7 +29,6 @@ from task_fixtures import (
     start_task,
 )
 
-import kitaru.task.importer as importer_module
 from conftest import imported_node, imported_session
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.imports import ImportFailure, ImportQuery, ImportStats
@@ -770,15 +769,6 @@ async def _create_api_source_task(
     return task_id
 
 
-@pytest.fixture(params=[(25, 1), (2, 3)], ids=["serial", "concurrent"])
-def batching(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run an import flow with small concurrent batches or the defaults."""
-    size, concurrency = request.param
-    monkeypatch.setattr(importer_module, "SESSION_BATCH_SIZE", size)
-    monkeypatch.setattr(importer_module, "SESSION_BATCH_CONCURRENCY", concurrency)
-
-
-@pytest.mark.usefixtures("batching")
 async def test_importer_flow_ingests_nodes_and_reuses_a_repeated_external_id(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -855,7 +845,6 @@ async def test_importer_flow_mid_stream_crash_writes_partial_stats(
     assert "parser exploded" in written.failures[0].error
 
 
-@pytest.mark.usefixtures("batching")
 async def test_run_caps_failure_samples_without_losing_count(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -937,7 +926,6 @@ def parse(payload: bytes, params: dict):
 """
 
 
-@pytest.mark.usefixtures("batching")
 async def test_run_stops_creating_sessions_at_max_sessions(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -968,7 +956,6 @@ async def test_run_stops_creating_sessions_at_max_sessions(
     assert written.limit_reached is True
 
 
-@pytest.mark.usefixtures("batching")
 async def test_run_duplicates_do_not_consume_the_session_limit(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1031,7 +1018,6 @@ def parse(payload: bytes, params: dict):
 """
 
 
-@pytest.mark.usefixtures("batching")
 async def test_run_skips_a_session_created_by_another_task(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

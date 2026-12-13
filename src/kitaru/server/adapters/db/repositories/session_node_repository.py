@@ -13,11 +13,15 @@
 #  permissions and limitations under the License.
 """SQL session node repository."""
 
+import json
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
+import asyncpg
 from sqlalchemy import ColumnElement, Select, case, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import defer
 
 from kitaru.api_models.v1.session import SessionOrigin, TokenUsage
@@ -165,14 +169,42 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
         """
         if not nodes:
             return
-        self._session.add_all([SessionNodeORM.from_domain(node) for node in nodes])
-        await self._flush(
-            {
-                SESSION_NODE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(
-                    nodes[0].session_id
+        table_columns = SessionNodeORM.__table__.columns
+        columns = [column.name for column in table_columns]
+        json_columns = {
+            column.name for column in table_columns if isinstance(column.type, JSONB)
+        }
+        now = datetime.now(UTC)
+        records = []
+        for node in nodes:
+            values = SessionNodeORM.get_column_values(node)
+            values.update(id=node.id, created=now, updated=now)
+            records.append(
+                tuple(
+                    json.dumps(values[name])
+                    if name in json_columns and values[name] is not None
+                    else values[name]
+                    for name in columns
                 )
-            }
-        )
+            )
+        connection = await self._session.connection()
+        raw_connection = await connection.get_raw_connection()
+        driver_connection = raw_connection.driver_connection
+        if not isinstance(driver_connection, asyncpg.Connection):
+            raise TypeError("Session node COPY requires an asyncpg connection")
+        try:
+            # Open a savepoint because a failed COPY aborts the enclosing
+            # transaction otherwise.
+            async with self._session.begin_nested():
+                await driver_connection.copy_records_to_table(
+                    SessionNodeORM.__tablename__, records=records, columns=columns
+                )
+        except asyncpg.exceptions.ForeignKeyViolationError as exc:
+            # The driver generates this attribute dynamically, invisible to ty.
+            name = exc.constraint_name  # ty: ignore[missing-attribute]
+            if name == SESSION_NODE_SESSION_ID_FOREIGN_KEY:
+                raise SessionNotFound(nodes[0].session_id) from exc
+            raise
 
     async def get_by_external_ids(
         self,

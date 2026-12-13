@@ -24,7 +24,6 @@ conftest.py.
 
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from typing import NamedTuple
 
 from conftest import asgi_api_client
@@ -59,6 +58,7 @@ from kitaru_test_support import (
     FakeReplayRepository,
     FakeSessionNodeRepository,
     JobAndTaskServices,
+    NullTransactionScope,
     build_job_and_task_services,
     build_payload_store,
     create_agent,
@@ -131,19 +131,6 @@ async def build_task_app() -> AsyncGenerator[TaskAppFixture, None]:
     agent = await create_agent(services.agents, ACCOUNT.id)
     async with asgi_api_client(app) as client:
         yield TaskAppFixture(client=client, services=services, agent=agent, auth=auth)
-
-
-class NullTransactionScope:
-    """Transaction scope of in-memory fakes, which have nothing to roll back."""
-
-    @asynccontextmanager
-    async def savepoint(self) -> AsyncGenerator[None]:
-        """Open no savepoint.
-
-        Yields:
-            Nothing.
-        """
-        yield
 
 
 async def start_task(fixture: TaskAppFixture, task_id: uuid.UUID) -> TaskPrincipal:

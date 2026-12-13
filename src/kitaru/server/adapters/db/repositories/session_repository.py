@@ -347,9 +347,10 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                     if key in state.mapper.column_attrs
                 }
             )
+        # Passing the rows as parameters lets SQLAlchemy page the multi-row
+        # insert below the driver's bind parameter limit.
         statement = (
             pg_insert(SessionORM)
-            .values(values)
             .on_conflict_do_nothing(
                 constraint=SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT
             )
@@ -360,7 +361,7 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         }
         try:
             async with self._session.begin_nested():
-                result = await self._session.execute(statement)
+                result = await self._session.execute(statement, values)
         except IntegrityError as exc:
             self._raise_translated(exc, constraints)
         return set(result.scalars().all())
