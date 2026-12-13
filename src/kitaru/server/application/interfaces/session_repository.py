@@ -15,7 +15,7 @@
 
 import uuid
 from collections.abc import Collection, Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
 from kitaru.server.application.models.session import SessionFilter
 from kitaru.server.domain.session import Session, SessionRollups, SessionUsage
@@ -253,6 +253,23 @@ class SessionRepository(Protocol):
 
         Args:
             sessions: Sessions to store.
+
+        Raises:
+            AgentNotFound: No agent has a session's agent id.
+            AgentVersionNotFound: No agent version has a session's agent
+                version id.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        ...
+
+    async def create_rows(self, rows: list[dict[str, Any]]) -> set[uuid.UUID]:
+        """Persist new sessions from column values in one statement.
+
+        Args:
+            rows: Column values per session, all with the same keys.
 
         Raises:
             AgentNotFound: No agent has a session's agent id.

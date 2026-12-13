@@ -15,7 +15,7 @@
 
 import uuid
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
 from kitaru.server.application.models.session_node import SessionNodeFilter
 from kitaru.server.domain.session import SessionUsage
@@ -59,6 +59,17 @@ class SessionNodeRepository(Protocol):
 
         Raises:
             SessionNotFound: No session has a node's session id.
+        """
+        ...
+
+    async def insert_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> None:
+        """Insert nodes of new sessions from column values in bulk.
+
+        Args:
+            columns: Column names, covering every column of the table.
+            rows: Column values per node, in column order.
         """
         ...
 

@@ -187,24 +187,49 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
                     for name in columns
                 )
             )
-        connection = await self._session.connection()
-        raw_connection = await connection.get_raw_connection()
-        driver_connection = raw_connection.driver_connection
-        if not isinstance(driver_connection, asyncpg.Connection):
-            raise TypeError("Session node COPY requires an asyncpg connection")
         try:
-            # Open a savepoint because a failed COPY aborts the enclosing
-            # transaction otherwise.
-            async with self._session.begin_nested():
-                await driver_connection.copy_records_to_table(
-                    SessionNodeORM.__tablename__, records=records, columns=columns
-                )
+            await self._copy_records(columns, records)
         except asyncpg.exceptions.ForeignKeyViolationError as exc:
             # The driver generates this attribute dynamically, invisible to ty.
             name = exc.constraint_name  # ty: ignore[missing-attribute]
             if name == SESSION_NODE_SESSION_ID_FOREIGN_KEY:
                 raise SessionNotFound(nodes[0].session_id) from exc
             raise
+
+    async def insert_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> None:
+        """Insert nodes of new sessions from column values in bulk.
+
+        Args:
+            columns: Column names, covering every column of the table.
+            rows: Column values per node, in column order, JSON columns as
+                serialized text.
+        """
+        if not rows:
+            return
+        await self._copy_records(columns, rows)
+
+    async def _copy_records(
+        self, columns: Sequence[str], records: Sequence[Sequence[Any]]
+    ) -> None:
+        """Copy records into the table over the driver connection.
+
+        Args:
+            columns: Column names the records carry values for.
+            records: Column values per record.
+        """
+        connection = await self._session.connection()
+        raw_connection = await connection.get_raw_connection()
+        driver_connection = raw_connection.driver_connection
+        if not isinstance(driver_connection, asyncpg.Connection):
+            raise TypeError("Session node COPY requires an asyncpg connection")
+        # Open a savepoint because a failed COPY aborts the enclosing
+        # transaction otherwise.
+        async with self._session.begin_nested():
+            await driver_connection.copy_records_to_table(
+                SessionNodeORM.__tablename__, records=records, columns=list(columns)
+            )
 
     async def get_by_external_ids(
         self,

@@ -16,6 +16,7 @@
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
@@ -334,8 +335,6 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             Ids of the stored sessions, a session whose imported_from and
             external id pair is already registered is left out.
         """
-        if not sessions:
-            return set()
         values = []
         for session in sessions:
             row = SessionORM.from_domain(session)
@@ -347,6 +346,25 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                     if key in state.mapper.column_attrs
                 }
             )
+        return await self.create_rows(values)
+
+    async def create_rows(self, rows: list[dict[str, Any]]) -> set[uuid.UUID]:
+        """Persist new sessions from column values in one statement.
+
+        Args:
+            rows: Column values per session, all with the same keys.
+
+        Raises:
+            AgentNotFound: No agent has a session's agent id.
+            AgentVersionNotFound: No agent version has a session's agent
+                version id.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        if not rows:
+            return set()
         # Passing the rows as parameters lets SQLAlchemy page the multi-row
         # insert below the driver's bind parameter limit.
         statement = (
@@ -357,11 +375,11 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             .returning(SessionORM.id)
         )
         constraints: dict[str, Callable[[], DomainError]] = {
-            SESSION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(sessions[0].agent_id),
+            SESSION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(rows[0]["agent_id"]),
         }
         try:
             async with self._session.begin_nested():
-                result = await self._session.execute(statement, values)
+                result = await self._session.execute(statement, rows)
         except IntegrityError as exc:
             self._raise_translated(exc, constraints)
         return set(result.scalars().all())

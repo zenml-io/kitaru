@@ -1,0 +1,525 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Direct row building for normalized session lines."""
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from pydantic_core import from_json
+
+from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
+from kitaru.api_models.v1.session_node import NodeStatus, NodeType
+from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.server.domain.ids import uuid7
+
+_ORIGINS = frozenset(origin.value for origin in SessionOrigin)
+_STATUSES = frozenset(status.value for status in SessionStatus)
+_NODE_TYPES = frozenset(node_type.value for node_type in NodeType)
+_NODE_STATUSES = frozenset(status.value for status in NodeStatus)
+
+_LINE_KEYS = frozenset({"line", "session", "nodes"})
+_SESSION_KEYS = frozenset(
+    {
+        "agent_id",
+        "agent_version_id",
+        "origin",
+        "status",
+        "name",
+        "input_text_selector",
+        "output_text_selector",
+        "inputs",
+        "outputs",
+        "error",
+        "started_at",
+        "ended_at",
+        "external_id",
+        "metadata",
+        "imported_from",
+        "framework",
+        "adapter_version",
+    }
+)
+_NODE_KEYS = frozenset(
+    {
+        "external_id",
+        "parent_external_id",
+        "links",
+        "trace_id",
+        "node_type",
+        "name",
+        "status",
+        "error",
+        "started_at",
+        "ended_at",
+        "input_text_selector",
+        "output_text_selector",
+        "system_prompt_selector",
+        "reasoning_selectors",
+        "inputs",
+        "outputs",
+        "requested_model",
+        "model",
+        "model_provider",
+        "tokens",
+        "cost",
+        "model_params",
+        "tool_name",
+        "subagent_id",
+        "attributes",
+        "metadata",
+    }
+)
+_NODE_REQUIRED = ("external_id", "node_type", "name", "status")
+_TOKEN_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "reasoning_tokens",
+)
+_LINK_KEYS = frozenset({"external_id", "kind"})
+_MAX_LINK_KIND_LENGTH = 64
+
+_DATETIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z"
+)
+_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?\Z")
+
+NODE_COLUMNS = (
+    "created",
+    "updated",
+    "id",
+    "session_id",
+    "external_id",
+    "parent_external_id",
+    "links",
+    "trace_id",
+    "node_type",
+    "name",
+    "status",
+    "error",
+    "started_at",
+    "ended_at",
+    "input_text_selector",
+    "output_text_selector",
+    "system_prompt_selector",
+    "reasoning_selectors",
+    "inputs",
+    "inputs_blob_id",
+    "outputs",
+    "outputs_blob_id",
+    "requested_model",
+    "model",
+    "model_provider",
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "reasoning_tokens",
+    "cost",
+    "model_params",
+    "tool_name",
+    "cache_key",
+    "subagent_id",
+    "attributes",
+    "attributes_blob_id",
+    "metadata",
+)
+_INPUTS_INDEX = NODE_COLUMNS.index("inputs")
+_OUTPUTS_INDEX = NODE_COLUMNS.index("outputs")
+_ATTRIBUTES_INDEX = NODE_COLUMNS.index("attributes")
+
+
+class _Rejected(Exception):
+    """Line the direct path does not handle."""
+
+
+@dataclass(frozen=True)
+class BulkParseContext:
+    """Values every line of a bulk load shares."""
+
+    owner_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_version_id: uuid.UUID | None
+    task_id: uuid.UUID
+    import_id: uuid.UUID
+    payload_threshold_bytes: int
+    now: datetime
+
+
+@dataclass
+class ParsedSession:
+    """Rows of one session line."""
+
+    session: dict[str, Any]
+    session_offloads: list[tuple[str, str]] = field(default_factory=list)
+    nodes: list[list[Any]] = field(default_factory=list)
+    node_offloads: list[tuple[list[Any], int, str]] = field(default_factory=list)
+
+
+def _get_optional_str(source: dict[str, Any], key: str) -> str | None:
+    """Read a string-or-null field.
+
+    Args:
+        source: Object holding the field.
+        key: Field name.
+
+    Raises:
+        _Rejected: The value is neither a string nor null.
+
+    Returns:
+        The value.
+    """
+    value = source.get(key)
+    if value is not None and type(value) is not str:
+        raise _Rejected
+    return value
+
+
+def _get_datetime(source: dict[str, Any], key: str) -> datetime | None:
+    """Read an aware timestamp field in canonical ISO form.
+
+    Args:
+        source: Object holding the field.
+        key: Field name.
+
+    Raises:
+        _Rejected: The value is not a canonical aware timestamp.
+
+    Returns:
+        The timestamp, None when absent or null.
+    """
+    value = source.get(key)
+    if value is None:
+        return None
+    if type(value) is not str or not _DATETIME.match(value):
+        raise _Rejected
+    return datetime.fromisoformat(value)
+
+
+def _get_object(source: dict[str, Any], key: str, default: Any) -> Any:
+    """Read an object field.
+
+    Args:
+        source: Object holding the field.
+        key: Field name.
+        default: Value of an absent field.
+
+    Raises:
+        _Rejected: The value is present and not an object.
+
+    Returns:
+        The object, the default when absent.
+    """
+    value = source.get(key, default)
+    if value is not default and type(value) is not dict:
+        raise _Rejected
+    return value
+
+
+def _get_list(source: dict[str, Any], key: str) -> list[Any]:
+    """Read a list field, an absent one reads as empty.
+
+    Args:
+        source: Object holding the field.
+        key: Field name.
+
+    Raises:
+        _Rejected: The value is present and not a list.
+
+    Returns:
+        The list.
+    """
+    value = source.get(key, [])
+    if type(value) is not list:
+        raise _Rejected
+    return value
+
+
+def _dump(value: Any) -> str | None:
+    """Serialize a payload value to its compact JSON text.
+
+    Args:
+        value: Payload value.
+
+    Returns:
+        JSON text, None for a null value.
+    """
+    if value is None:
+        return None
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _parse_session(
+    session: Any, context: BulkParseContext, has_nodes: bool
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """Build the row of a session object.
+
+    Args:
+        session: Decoded session object.
+        context: Shared load values.
+        has_nodes: Whether the line carries nodes.
+
+    Raises:
+        _Rejected: The session is not handled by the direct path.
+
+    Returns:
+        Row values by column and the payloads to offload.
+    """
+    if type(session) is not dict or not session.keys() <= _SESSION_KEYS:
+        raise _Rejected
+    origin = session["origin"]
+    if type(origin) is not str or origin not in _ORIGINS:
+        raise _Rejected
+    status = session.get("status")
+    if status is None:
+        status = SessionStatus.IN_PROGRESS.value
+    elif type(status) is not str or status not in _STATUSES:
+        raise _Rejected
+    agent_id = session.get("agent_id")
+    if agent_id is not None and agent_id != str(context.agent_id):
+        raise _Rejected
+    agent_version_id = session.get("agent_version_id")
+    if agent_version_id is not None and (
+        context.agent_version_id is None
+        or agent_version_id != str(context.agent_version_id)
+    ):
+        raise _Rejected
+    imported_from = _get_optional_str(session, "imported_from")
+    # The slow path rejects nodes of a finished, non-imported session.
+    if (
+        has_nodes
+        and status != SessionStatus.IN_PROGRESS.value
+        and origin != SessionOrigin.IMPORTED.value
+        and imported_from is None
+    ):
+        raise _Rejected
+    metadata = _get_object(session, "metadata", {})
+    inputs = session["inputs"]
+    outputs = session["outputs"]
+    offloads: list[tuple[str, str]] = []
+    threshold = context.payload_threshold_bytes
+    inputs_text = _dump(inputs)
+    if inputs_text is not None and (threshold == 0 or len(inputs_text) > threshold):
+        offloads.append(("inputs", inputs_text))
+        inputs = None
+    outputs_text = _dump(outputs)
+    if outputs_text is not None and (threshold == 0 or len(outputs_text) > threshold):
+        offloads.append(("outputs", outputs_text))
+        outputs = None
+    row = {
+        "id": uuid7(),
+        "created": context.now,
+        "updated": context.now,
+        "owner_id": context.owner_id,
+        "agent_id": context.agent_id,
+        "number": None,
+        "agent_version_id": context.agent_version_id,
+        "task_id": context.task_id,
+        "import_id": context.import_id,
+        "origin": origin,
+        "status": status,
+        "name": _get_optional_str(session, "name"),
+        "input_text_selector": _get_optional_str(session, "input_text_selector"),
+        "output_text_selector": _get_optional_str(session, "output_text_selector"),
+        "inputs": inputs,
+        "inputs_blob_id": None,
+        "outputs": outputs,
+        "outputs_blob_id": None,
+        "error": _get_optional_str(session, "error"),
+        "started_at": _get_datetime(session, "started_at"),
+        "ended_at": _get_datetime(session, "ended_at"),
+        "external_id": _get_optional_str(session, "external_id"),
+        "metadata_": metadata,
+        "imported_from": imported_from,
+        "framework": _get_optional_str(session, "framework"),
+        "adapter_version": _get_optional_str(session, "adapter_version"),
+        "llm_call_count": 0,
+        "tool_call_count": 0,
+    }
+    return row, offloads
+
+
+def _parse_node(
+    node: Any, session_id: uuid.UUID, context: BulkParseContext
+) -> tuple[list[Any], list[tuple[int, str]]]:
+    """Build the COPY row of a node object.
+
+    Args:
+        node: Decoded node object.
+        session_id: Id of the owning session.
+        context: Shared load values.
+
+    Raises:
+        _Rejected: The node is not handled by the direct path.
+
+    Returns:
+        Row values in table column order and the payloads to offload.
+    """
+    if type(node) is not dict or not node.keys() <= _NODE_KEYS:
+        raise _Rejected
+    for key in _NODE_REQUIRED:
+        if type(node.get(key)) is not str:
+            raise _Rejected
+    external_id = node["external_id"]
+    node_type = node["node_type"]
+    status = node["status"]
+    if not external_id or node_type not in _NODE_TYPES or status not in _NODE_STATUSES:
+        raise _Rejected
+    if "inputs" not in node or "outputs" not in node or "attributes" not in node:
+        raise _Rejected
+
+    parent_external_id = _get_optional_str(node, "parent_external_id")
+    links = _get_list(node, "links")
+    for link in links:
+        if type(link) is not dict or link.keys() != _LINK_KEYS:
+            raise _Rejected
+        link_external_id = link["external_id"]
+        kind = link["kind"]
+        if (
+            type(link_external_id) is not str
+            or not link_external_id
+            or type(kind) is not str
+            or not 1 <= len(kind) <= _MAX_LINK_KIND_LENGTH
+            or link_external_id == external_id
+        ):
+            raise _Rejected
+    if parent_external_id == external_id:
+        raise _Rejected
+
+    reasoning_selectors = _get_list(node, "reasoning_selectors")
+    if any(type(selector) is not str for selector in reasoning_selectors):
+        raise _Rejected
+
+    tokens = node.get("tokens")
+    token_values: list[int | None] = [None] * len(_TOKEN_KEYS)
+    if tokens is not None:
+        if type(tokens) is not dict or not tokens.keys() <= set(_TOKEN_KEYS):
+            raise _Rejected
+        for index, key in enumerate(_TOKEN_KEYS):
+            token = tokens.get(key)
+            if token is not None and type(token) is not int:
+                raise _Rejected
+            token_values[index] = token
+
+    cost = node.get("cost")
+    if cost is not None:
+        if type(cost) is not str or not _DECIMAL.match(cost):
+            raise _Rejected
+        cost = Decimal(cost)
+
+    model_params = _get_object(node, "model_params", None)
+    metadata = _get_object(node, "metadata", {})
+    tool_name = _get_optional_str(node, "tool_name")
+    inputs = node["inputs"]
+    cache_key = None
+    if node_type == NodeType.TOOL_CALL.value and tool_name is not None:
+        cache_key = compute_tool_cache_key(tool_name, inputs)
+
+    offloads: list[tuple[int, str]] = []
+    threshold = context.payload_threshold_bytes
+    payload_texts: list[str | None] = []
+    for index, value in (
+        (_INPUTS_INDEX, inputs),
+        (_OUTPUTS_INDEX, node["outputs"]),
+        (_ATTRIBUTES_INDEX, node["attributes"]),
+    ):
+        text = _dump(value)
+        if text is not None and (threshold == 0 or len(text) > threshold):
+            offloads.append((index, text))
+            text = None
+        payload_texts.append(text)
+
+    row = [
+        context.now,
+        context.now,
+        uuid7(),
+        session_id,
+        external_id,
+        parent_external_id,
+        json.dumps(links, separators=(",", ":")),
+        _get_optional_str(node, "trace_id"),
+        node_type,
+        node["name"],
+        status,
+        _get_optional_str(node, "error"),
+        _get_datetime(node, "started_at"),
+        _get_datetime(node, "ended_at"),
+        _get_optional_str(node, "input_text_selector"),
+        _get_optional_str(node, "output_text_selector"),
+        _get_optional_str(node, "system_prompt_selector"),
+        json.dumps(reasoning_selectors, separators=(",", ":")),
+        payload_texts[0],
+        None,
+        payload_texts[1],
+        None,
+        _get_optional_str(node, "requested_model"),
+        _get_optional_str(node, "model"),
+        _get_optional_str(node, "model_provider"),
+        *token_values,
+        cost,
+        _dump(model_params),
+        tool_name,
+        cache_key,
+        _get_optional_str(node, "subagent_id"),
+        payload_texts[2],
+        None,
+        json.dumps(metadata, separators=(",", ":")),
+    ]
+    return row, offloads
+
+
+def parse_session_line(raw: bytes, context: BulkParseContext) -> ParsedSession | None:
+    """Build the rows of a normalized session line without model validation.
+
+    Args:
+        raw: Line of a normalized blob.
+        context: Shared load values.
+
+    Returns:
+        Parsed rows, None when the line needs the validating path.
+    """
+    try:
+        document = from_json(raw, allow_inf_nan=False)
+        if (
+            type(document) is not dict
+            or not document.keys() <= _LINE_KEYS
+            or type(document.get("line")) is not int
+            or document["line"] < 1
+        ):
+            return None
+        nodes = document["nodes"]
+        if type(nodes) is not list:
+            return None
+        session, session_offloads = _parse_session(
+            document["session"], context, bool(nodes)
+        )
+        parsed = ParsedSession(session=session, session_offloads=session_offloads)
+        seen: set[str] = set()
+        for node in nodes:
+            row, offloads = _parse_node(node, session["id"], context)
+            external_id = row[NODE_COLUMNS.index("external_id")]
+            if external_id in seen:
+                return None
+            seen.add(external_id)
+            parsed.nodes.append(row)
+            parsed.node_offloads.extend((row, index, text) for index, text in offloads)
+    except (_Rejected, KeyError, ValueError, TypeError, ArithmeticError):
+        return None
+    return parsed

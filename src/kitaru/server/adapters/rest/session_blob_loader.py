@@ -39,6 +39,7 @@ from kitaru.server.adapters.db.blob_data_store import DatabaseBlobDataStore
 from kitaru.server.adapters.rest.dependencies.request import get_server_analytics
 from kitaru.server.adapters.rest.dependencies.services import (
     get_payload_store,
+    get_session_bulk_ingest_service,
     get_session_ingestion_service,
     get_session_node_service,
     get_session_service,
@@ -52,9 +53,21 @@ from kitaru.server.application.interfaces.blob_data_store import (
     BlobDataStore,
     BlobDataStores,
 )
+from kitaru.server.application.interfaces.transaction_scope import TransactionScope
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session_ingest import SessionIngest
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.session_bulk_ingest_service import (
+    SessionBulkIngestService,
+)
+from kitaru.server.application.services.session_ingestion_service import (
+    SessionIngestionService,
+)
+from kitaru.server.application.session_bulk_rows import (
+    BulkParseContext,
+    ParsedSession,
+    parse_session_line,
+)
 from kitaru.server.domain.blob import BlobStorageBackend
 
 logger = logging.getLogger(__name__)
@@ -105,8 +118,12 @@ def _install_profile() -> None:
     _timed(SessionService, "_load_task_context", "task_context")
     _timed(SQLSessionRepository, "allocate_session_numbers", "session_numbers")
     _timed(PayloadStore, "offload", "payload_offload")
-    _timed(SQLSessionRepository, "create_many", "session_insert")
+    _timed(PayloadStore, "offload_json_texts", "payload_offload")
+    _timed(SQLSessionRepository, "create_rows", "session_insert")
     _timed(SQLSessionNodeRepository, "insert_many", "node_insert")
+    _timed(SQLSessionNodeRepository, "insert_rows", "node_insert")
+    _timed(SessionBulkIngestService, "load_context", "task_context")
+    _timed(SessionBulkIngestService, "create_sessions", "fast_create")
     _timed(SQLSessionNodeRepository, "get_usage_many", "usage_aggregate")
     _timed(SQLSessionRepository, "apply_rollups_many", "rollup_update")
     _timed(SessionNodeService, "_insert_new_session_nodes", "node_build_insert")
@@ -216,50 +233,22 @@ def _decode(
     return decoded
 
 
-async def _ingest_chunk(
-    app: FastAPI, items: list[SessionIngest], actor: AuthContext
+async def _ingest_slow(
+    service: SessionIngestionService, lines: list[bytes], actor: AuthContext
 ) -> list[SessionIngestResultResponse]:
-    """Ingest one chunk of sessions in a transaction of its own."""
-    database = app.state.database
-    async for session in database.get_async_session():
-        try:
-            settings = app.state.settings
-            data_stores = _build_data_stores(app, session)
-            payload_store = get_payload_store(session, settings, data_stores)
-            analytics = get_server_analytics(session, app.state.analytics)
-            sessions = get_session_service(
-                session, database.engine, payload_store, analytics
-            )
-            nodes = get_session_node_service(session, database.engine, payload_store)
-            service = get_session_ingestion_service(
-                sessions, nodes, get_transaction_scope(session)
-            )
-            results = await service.ingest_sessions(items, actor=actor)
-            started = time.perf_counter()
-            await session.commit()
-            _timings["commit"] += time.perf_counter() - started
-        except Exception:
-            await session.rollback()
-            raise
-        return [session_ingest_result_to_response(result) for result in results]
-    raise RuntimeError("Database service yielded no session.")
-
-
-async def _load_decoded(
-    app: FastAPI,
-    decoded: list[SessionIngest | SessionIngestResultResponse],
-    actor: AuthContext,
-) -> list[SessionIngestResultResponse]:
-    """Ingest the decoded lines of a sub-chunk, one transaction per chunk.
+    """Validate and ingest lines through the commands of the ingestion service.
 
     Args:
-        app: Application the chunk transactions open sessions against.
-        decoded: Ingest commands or decode failures, one per line.
+        service: Ingestion service sharing the current transaction.
+        lines: Lines of the blob.
         actor: Caller context.
 
     Returns:
         Result per line, in line order.
     """
+    started = time.perf_counter()
+    decoded = _decode(lines)
+    _timings["decode_validate"] += time.perf_counter() - started
     results: list[SessionIngestResultResponse | None] = [None] * len(decoded)
     chunk: list[SessionIngest] = []
     chunk_positions: list[int] = []
@@ -269,9 +258,9 @@ async def _load_decoded(
         nonlocal chunk, chunk_positions, chunk_nodes
         if not chunk:
             return
-        chunk_results = await _ingest_chunk(app, chunk, actor)
+        chunk_results = await service.ingest_sessions(chunk, actor=actor)
         for position, result in zip(chunk_positions, chunk_results, strict=True):
-            results[position] = result
+            results[position] = session_ingest_result_to_response(result)
         chunk, chunk_positions, chunk_nodes = [], [], 0
 
     for position, entry in enumerate(decoded):
@@ -287,6 +276,129 @@ async def _load_decoded(
     final = [result for result in results if result is not None]
     assert len(final) == len(results)
     return final
+
+
+async def _ingest_fast(
+    bulk: SessionBulkIngestService,
+    scope: TransactionScope,
+    parsed: list[ParsedSession],
+    context: BulkParseContext,
+) -> list[SessionIngestResultResponse] | None:
+    """Create sessions from prebuilt rows under a savepoint.
+
+    Args:
+        bulk: Bulk ingest service sharing the current transaction.
+        scope: Transaction scope of the current transaction.
+        parsed: Rows of the sessions.
+        context: Values the sessions share.
+
+    Returns:
+        Result per session, None when the bulk load failed and rolled back.
+    """
+    try:
+        async with scope.savepoint():
+            results = await bulk.create_sessions(parsed, context)
+    except Exception:
+        logger.warning("Bulk row load failed, using the validating path", exc_info=True)
+        return None
+    _timings["fast_sessions"] += len(parsed)
+    return [session_ingest_result_to_response(result) for result in results]
+
+
+async def _ingest_lines(
+    bulk: SessionBulkIngestService,
+    ingestion: SessionIngestionService,
+    scope: TransactionScope,
+    lines: list[bytes],
+    actor: AuthContext,
+) -> list[SessionIngestResultResponse]:
+    """Ingest lines in order, the direct path where it applies.
+
+    Args:
+        bulk: Bulk ingest service sharing the current transaction.
+        ingestion: Ingestion service sharing the current transaction.
+        scope: Transaction scope of the current transaction.
+        lines: Lines of the blob.
+        actor: Caller context.
+
+    Returns:
+        Result per line, in line order.
+    """
+    context: BulkParseContext | None = None
+    try:
+        async with scope.savepoint():
+            context = await bulk.load_context(actor)
+    except Exception:
+        logger.debug("Bulk context unavailable, using the validating path")
+    started = time.perf_counter()
+    parsed: list[ParsedSession | None] = (
+        [parse_session_line(line, context) for line in lines]
+        if context is not None
+        else [None] * len(lines)
+    )
+    _timings["parse"] += time.perf_counter() - started
+    results: list[SessionIngestResultResponse] = []
+    start = 0
+    while start < len(lines):
+        # Consecutive lines of one kind load together, so session numbers
+        # follow the line order.
+        direct = parsed[start] is not None
+        end = start
+        while end < len(lines) and (parsed[end] is not None) == direct:
+            end += 1
+        run_results = None
+        if direct:
+            assert context is not None
+            run_results = await _ingest_fast(
+                bulk,
+                scope,
+                [item for item in parsed[start:end] if item is not None],
+                context,
+            )
+        if run_results is None:
+            _timings["slow_sessions"] += end - start
+            run_results = await _ingest_slow(ingestion, lines[start:end], actor)
+        results.extend(run_results)
+        start = end
+    return results
+
+
+async def _load_lines(
+    app: FastAPI, lines: list[bytes], actor: AuthContext
+) -> list[SessionIngestResultResponse]:
+    """Ingest lines in a transaction of their own.
+
+    Args:
+        app: Application the transaction opens its session against.
+        lines: Lines of the blob.
+        actor: Caller context.
+
+    Returns:
+        Result per line, in line order.
+    """
+    database = app.state.database
+    async for session in database.get_async_session():
+        try:
+            settings = app.state.settings
+            data_stores = _build_data_stores(app, session)
+            payload_store = get_payload_store(session, settings, data_stores)
+            analytics = get_server_analytics(session, app.state.analytics)
+            sessions = get_session_service(
+                session, database.engine, payload_store, analytics
+            )
+            nodes = get_session_node_service(session, database.engine, payload_store)
+            scope = get_transaction_scope(session)
+            ingestion = get_session_ingestion_service(sessions, nodes, scope)
+            bulk = get_session_bulk_ingest_service(session, payload_store, analytics)
+            results = await _ingest_lines(bulk, ingestion, scope, lines, actor)
+            started = time.perf_counter()
+            await session.commit()
+            _timings["commit"] += time.perf_counter() - started
+        except Exception:
+            await session.rollback()
+            raise
+        return results
+    raise RuntimeError("Database service yielded no session.")
 
 
 async def _load_session_blob(
@@ -328,11 +440,8 @@ async def _load_session_blob(
         nonlocal lines, lines_bytes
         if not lines:
             return
-        started = time.perf_counter()
-        decoded = _decode(lines)
-        lines, lines_bytes = [], 0
-        _timings["decode_validate"] += time.perf_counter() - started
-        results.extend(await _load_decoded(app, decoded, actor))
+        chunk, lines, lines_bytes = lines, [], 0
+        results.extend(await _load_lines(app, chunk, actor))
         if on_progress is not None:
             await on_progress(len(results), len(results))
 
