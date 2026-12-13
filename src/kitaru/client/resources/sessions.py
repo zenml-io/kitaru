@@ -30,6 +30,7 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
+    SessionIngestBlobRequest,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -124,6 +125,28 @@ class SessionsResource:
             "/api/v1/sessions/ingest/batch",
             json=request.model_dump(mode="json", exclude_unset=True),
             idempotency_key=idempotency_key,
+        )
+        return SessionIngestBatchResponse.model_validate(response.json())
+
+    async def ingest_blob(
+        self, request: SessionIngestBlobRequest
+    ) -> SessionIngestBatchResponse:
+        """Create the sessions of a normalized blob with their initial nodes.
+
+        Args:
+            request: Blob naming the sessions to create.
+
+        Raises:
+            APIError: The request failed.
+
+        Returns:
+            Per-session results in blob line order.
+        """
+        response = await self._client.request(
+            "POST",
+            "/api/v1/sessions/ingest/blob",
+            json=request.model_dump(mode="json"),
+            timeout=None,
         )
         return SessionIngestBatchResponse.model_validate(response.json())
 

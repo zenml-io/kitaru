@@ -16,7 +16,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationResponse
@@ -31,6 +31,7 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
+    SessionIngestBlobRequest,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -40,6 +41,7 @@ from kitaru.api_models.v1.session_node import (
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
+    get_blob_service,
     get_evaluation_service,
     get_session_ingestion_service,
     get_session_node_service,
@@ -66,7 +68,9 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 )
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
+from kitaru.server.adapters.rest.session_blob_loader import load_session_blob
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.blob_service import BlobService
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.session_ingestion_service import (
     SessionIngestionService,
@@ -172,6 +176,38 @@ async def ingest_sessions(
     return SessionIngestBatchResponse(
         results=[session_ingest_result_to_response(result) for result in results]
     )
+
+
+@router.post(
+    "/ingest/blob",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 404),
+)
+async def ingest_session_blob(
+    request: Request,
+    body: SessionIngestBlobRequest,
+    blob_service: Annotated[BlobService, Depends(get_blob_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+) -> SessionIngestBatchResponse:
+    """Create the sessions of a normalized blob with all their initial nodes.
+
+    Each session is created atomically with its nodes, and a failing session
+    does not affect the others. Clients observe HTTP 201 with a result per
+    blob line, in line order, and 404 when the blob does not exist.
+
+    Args:
+        request: Incoming request.
+        body: Blob naming the sessions to create.
+        blob_service: Blob service.
+        actor: Caller context.
+
+    Returns:
+        Result per session.
+    """
+    results = await load_session_blob(
+        request.app, blob_service, body.blob_id, actor=actor
+    )
+    return SessionIngestBatchResponse(results=results)
 
 
 @router.get("")

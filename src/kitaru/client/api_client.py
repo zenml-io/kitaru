@@ -298,6 +298,7 @@ class KitaruAPIClient:
         headers: dict[str, str] | None = None,
         idempotency_key: str | None = None,
         authenticate: bool = True,
+        timeout: float | httpx.UseClientDefault | None = httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         """Send a request and raise a typed error on failure.
 
@@ -315,6 +316,7 @@ class KitaruAPIClient:
                 random default.
             authenticate: Whether to send the request through this client's
                 auth flow. The login endpoints send their own credential.
+            timeout: Timeout overriding the client default, None disables it.
 
         Raises:
             APIError: The explicit idempotency key is invalid or the response
@@ -348,6 +350,7 @@ class KitaruAPIClient:
             content=content,
             headers=headers,
             auth=self._auth if authenticate else None,
+            timeout=timeout,
         )
         raise_for_response(response)
         # A UI catch-all or proxy answers an unknown path with an HTML page

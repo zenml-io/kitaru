@@ -194,6 +194,20 @@ class SessionIngestBatchRequest(RequestModel):
     )
 
 
+class SessionIngestBlobItem(SessionIngestRequest):
+    """Session ingest request line of a normalized import blob."""
+
+    line: int = Field(ge=1, description="Line of the source file of the session.")
+
+
+class SessionIngestBlobRequest(RequestModel):
+    """Session ingest blob request."""
+
+    blob_id: uuid.UUID = Field(
+        description="Blob of newline-delimited session ingest blob items."
+    )
+
+
 class SessionIngestOutcome(StrEnum):
     """Outcome of one session in an ingest batch."""
 
