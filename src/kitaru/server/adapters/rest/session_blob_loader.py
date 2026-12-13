@@ -14,14 +14,14 @@
 """Bulk loading of normalized session blobs."""
 
 import asyncio
-import gzip
 import logging
 import os
 import resource
 import time
 import uuid
+import zlib
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +62,11 @@ logger = logging.getLogger(__name__)
 GZIP_MEDIA_TYPE = "application/gzip"
 LOAD_CHUNK_MAX_SESSIONS = int(os.environ.get("KITARU_LOAD_CHUNK_SESSIONS", "1000"))
 LOAD_CHUNK_MAX_NODES = int(os.environ.get("KITARU_LOAD_CHUNK_NODES", "20000"))
+LOAD_CHUNK_MAX_BYTES = int(
+    os.environ.get("KITARU_LOAD_CHUNK_BYTES", str(2 * 1024 * 1024))
+)
+READ_PIECE_BYTES = 64 * 1024
+DECOMPRESS_PIECE_BYTES = 1024 * 1024
 PROFILE = bool(os.environ.get("KITARU_LOAD_PROFILE"))
 
 # Strong references to background loads, so the event loop does not drop them.
@@ -118,6 +123,16 @@ def _peak_rss_mb() -> float:
     return peak / 1e6 if os.uname().sysname == "Darwin" else peak / 1e3
 
 
+def _current_rss_mb() -> float:
+    """Return the current resident set size of this process in MB."""
+    import subprocess
+
+    out = subprocess.run(
+        ["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True
+    ).stdout
+    return int(out.strip()) / 1024
+
+
 def _build_data_stores(app: FastAPI, session: Any) -> BlobDataStores:
     """Build the blob content stores the way a request does."""
     stores: dict[BlobStorageBackend, BlobDataStore] = {
@@ -129,14 +144,66 @@ def _build_data_stores(app: FastAPI, session: Any) -> BlobDataStores:
     return BlobDataStores(stores, app.state.settings.BLOB_STORAGE.backend)
 
 
+def _iter_lines(data: bytes, gzipped: bool) -> Iterator[bytes]:
+    """Yield the non-empty lines of a blob, decompressing it incrementally.
+
+    Args:
+        data: Stored blob content.
+        gzipped: Whether the content is gzip compressed.
+
+    Yields:
+        Non-empty lines without their newline.
+    """
+    tail = b""
+    if not gzipped:
+        pieces: Iterator[bytes] = iter((data,))
+    else:
+        pieces = _iter_decompressed(data)
+    for piece in pieces:
+        parts = (tail + piece).split(b"\n")
+        tail = parts.pop()
+        for part in parts:
+            if part:
+                yield part
+    if tail:
+        yield tail
+
+
+def _iter_decompressed(data: bytes) -> Iterator[bytes]:
+    """Yield bounded pieces of the decompressed content of a gzip blob.
+
+    Args:
+        data: Gzip compressed content, possibly several members.
+
+    Yields:
+        Decompressed pieces.
+    """
+    view = memoryview(data)
+    decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
+    in_member = False
+    for offset in range(0, len(view), READ_PIECE_BYTES):
+        pending = bytes(view[offset : offset + READ_PIECE_BYTES])
+        while pending:
+            in_member = True
+            piece = decompressor.decompress(pending, DECOMPRESS_PIECE_BYTES)
+            if piece:
+                yield piece
+            if decompressor.eof:
+                pending = decompressor.unused_data
+                decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
+                in_member = False
+            else:
+                pending = decompressor.unconsumed_tail
+    if in_member:
+        raise EOFError("Compressed blob ended before the end-of-stream marker")
+
+
 def _decode(
-    data: bytes,
+    lines: list[bytes],
 ) -> list[SessionIngest | SessionIngestResultResponse]:
     """Decode newline-delimited ingest items, a bad line becomes a failure."""
     decoded: list[SessionIngest | SessionIngestResultResponse] = []
-    for raw in data.split(b"\n"):
-        if not raw:
-            continue
+    for raw in lines:
         try:
             item = SessionIngestBlobItem.model_validate_json(raw)
             decoded.append(session_ingest_to_command(item))
@@ -178,6 +245,50 @@ async def _ingest_chunk(
     raise RuntimeError("Database service yielded no session.")
 
 
+async def _load_decoded(
+    app: FastAPI,
+    decoded: list[SessionIngest | SessionIngestResultResponse],
+    actor: AuthContext,
+) -> list[SessionIngestResultResponse]:
+    """Ingest the decoded lines of a sub-chunk, one transaction per chunk.
+
+    Args:
+        app: Application the chunk transactions open sessions against.
+        decoded: Ingest commands or decode failures, one per line.
+        actor: Caller context.
+
+    Returns:
+        Result per line, in line order.
+    """
+    results: list[SessionIngestResultResponse | None] = [None] * len(decoded)
+    chunk: list[SessionIngest] = []
+    chunk_positions: list[int] = []
+    chunk_nodes = 0
+
+    async def _flush() -> None:
+        nonlocal chunk, chunk_positions, chunk_nodes
+        if not chunk:
+            return
+        chunk_results = await _ingest_chunk(app, chunk, actor)
+        for position, result in zip(chunk_positions, chunk_results, strict=True):
+            results[position] = result
+        chunk, chunk_positions, chunk_nodes = [], [], 0
+
+    for position, entry in enumerate(decoded):
+        if isinstance(entry, SessionIngestResultResponse):
+            results[position] = entry
+            continue
+        chunk.append(entry)
+        chunk_positions.append(position)
+        chunk_nodes += len(entry.nodes)
+        if len(chunk) >= LOAD_CHUNK_MAX_SESSIONS or chunk_nodes >= LOAD_CHUNK_MAX_NODES:
+            await _flush()
+    await _flush()
+    final = [result for result in results if result is not None]
+    assert len(final) == len(results)
+    return final
+
+
 async def _load_session_blob(
     app: FastAPI,
     blob_service: BlobService,
@@ -201,63 +312,62 @@ async def _load_session_blob(
     cpu = time.process_time()
     _timings.clear()
     maxrss_before = _peak_rss_mb() if PROFILE else 0.0
+    start_ts = time.time()
+    rss_start = _current_rss_mb() if PROFILE else 0.0
 
     started = time.perf_counter()
     blob, data = await blob_service.read_own_blob(blob_id, actor=actor)
     _timings["blob_read"] = time.perf_counter() - started
     raw_size = len(data)
 
-    started = time.perf_counter()
-    if blob.media_type == GZIP_MEDIA_TYPE:
-        data = await asyncio.to_thread(gzip.decompress, data)
-    _timings["decompress"] = time.perf_counter() - started
-
-    started = time.perf_counter()
-    decoded = _decode(data)
-    del data
-    _timings["decode_validate"] = time.perf_counter() - started
-
-    results: list[SessionIngestResultResponse | None] = [None] * len(decoded)
-    chunk: list[SessionIngest] = []
-    chunk_positions: list[int] = []
-    chunk_nodes = 0
+    results: list[SessionIngestResultResponse] = []
+    lines: list[bytes] = []
+    lines_bytes = 0
 
     async def _flush() -> None:
-        nonlocal chunk, chunk_positions, chunk_nodes
-        if not chunk:
+        nonlocal lines, lines_bytes
+        if not lines:
             return
-        chunk_results = await _ingest_chunk(app, chunk, actor)
-        for position, result in zip(chunk_positions, chunk_results, strict=True):
-            results[position] = result
-        chunk, chunk_positions, chunk_nodes = [], [], 0
+        started = time.perf_counter()
+        decoded = _decode(lines)
+        lines, lines_bytes = [], 0
+        _timings["decode_validate"] += time.perf_counter() - started
+        results.extend(await _load_decoded(app, decoded, actor))
         if on_progress is not None:
-            await on_progress(sum(r is not None for r in results), len(results))
+            await on_progress(len(results), len(results))
 
-    for position, entry in enumerate(decoded):
-        if isinstance(entry, SessionIngestResultResponse):
-            results[position] = entry
-            continue
-        chunk.append(entry)
-        chunk_positions.append(position)
-        chunk_nodes += len(entry.nodes)
-        if len(chunk) >= LOAD_CHUNK_MAX_SESSIONS or chunk_nodes >= LOAD_CHUNK_MAX_NODES:
+    iterator = _iter_lines(data, blob.media_type == GZIP_MEDIA_TYPE)
+    while True:
+        started = time.perf_counter()
+        line = next(iterator, None)
+        _timings["decompress"] += time.perf_counter() - started
+        if line is not None:
+            lines.append(line)
+            lines_bytes += len(line)
+        if line is None or (
+            len(lines) >= LOAD_CHUNK_MAX_SESSIONS or lines_bytes >= LOAD_CHUNK_MAX_BYTES
+        ):
             await _flush()
-    await _flush()
-    decoded.clear()
+        if line is None:
+            break
+    del data
 
-    final = [result for result in results if result is not None]
-    assert len(final) == len(results)
+    final = results
     if PROFILE:
         total = time.perf_counter() - wall
         logger.warning(
             "BLOBLOAD items=%d blob_bytes=%d wall_s=%.3f cpu_s=%.3f "
-            "maxrss_before_mb=%.0f maxrss_after_mb=%.0f timings=%s",
+            "maxrss_before_mb=%.0f maxrss_after_mb=%.0f start_ts=%.3f end_ts=%.3f "
+            "rss_start_mb=%.1f timings=%s",
             len(final),
             raw_size,
             total,
             time.process_time() - cpu,
             maxrss_before,
             _peak_rss_mb(),
+            start_ts,
+            time.time(),
+            rss_start,
             {key: round(value, 3) for key, value in sorted(_timings.items())},
         )
     return final
