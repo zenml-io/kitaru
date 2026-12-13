@@ -232,8 +232,8 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
     async def allocate_session_number(self, agent_id: uuid.UUID) -> int:
         """Bump the agent's session counter and return the new value.
 
-        The bump commits in its own transaction, so the agent row lock is
-        held for the bump alone and a rolled back create leaves a gap.
+        The bump runs in the request transaction, so the agent row lock is
+        held until the request commits and a rolled back create leaves no gap.
 
         Args:
             agent_id: Id of the agent to bump.
@@ -250,9 +250,10 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             .values(latest_session_number=AgentORM.latest_session_number + 1)
             .returning(AgentORM.latest_session_number)
         )
-        async with self._engine.begin() as connection:
-            result = await connection.execute(statement)
-            row = result.one_or_none()
+        result = await self._session.execute(
+            statement, execution_options={"synchronize_session": False}
+        )
+        row = result.one_or_none()
         if row is None:
             raise AgentNotFound(agent_id)
         return row[0]
@@ -294,8 +295,8 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
     async def allocate_session_numbers(self, agent_id: uuid.UUID, count: int) -> int:
         """Bump the agent's session counter by a count and return the new value.
 
-        The bump commits in its own transaction, so the agent row lock is
-        held for the bump alone and a rolled back create leaves a gap.
+        The bump runs in the request transaction, so the agent row lock is
+        held until the request commits and a rolled back create leaves no gap.
 
         Args:
             agent_id: Id of the agent to bump.
@@ -313,9 +314,10 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             .values(latest_session_number=AgentORM.latest_session_number + count)
             .returning(AgentORM.latest_session_number)
         )
-        async with self._engine.begin() as connection:
-            result = await connection.execute(statement)
-            row = result.one_or_none()
+        result = await self._session.execute(
+            statement, execution_options={"synchronize_session": False}
+        )
+        row = result.one_or_none()
         if row is None:
             raise AgentNotFound(agent_id)
         return row[0]
