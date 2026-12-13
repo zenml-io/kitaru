@@ -3232,6 +3232,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/ingest/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Sessions
+         * @description Create several sessions with all their initial nodes.
+         *
+         *     Each session is created atomically with its nodes, and a failing session
+         *     does not affect the others. Clients observe HTTP 201 with a result per
+         *     session, in request order, and 422 on invalid input.
+         *
+         *     Args:
+         *         body: Sessions and complete initial nodes.
+         *         service: Session ingestion service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Result per session.
+         */
+        post: operations["ingest_sessions_api_v1_sessions_ingest_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}": {
         parameters: {
             query?: never;
@@ -9868,6 +9900,34 @@ export interface components {
             evaluations: components["schemas"]["EvaluationResult"][];
         };
         /**
+         * SessionIngestBatchRequest
+         * @description Session ingest batch request.
+         */
+        SessionIngestBatchRequest: {
+            /**
+             * Sessions
+             * @description Sessions with their complete initial nodes.
+             */
+            sessions: components["schemas"]["SessionIngestRequest"][];
+        };
+        /**
+         * SessionIngestBatchResponse
+         * @description Session ingest batch response.
+         */
+        SessionIngestBatchResponse: {
+            /**
+             * Results
+             * @description Results in request order.
+             */
+            results: components["schemas"]["SessionIngestResult"][];
+        };
+        /**
+         * SessionIngestOutcome
+         * @description Outcome of one session in an ingest batch.
+         * @enum {string}
+         */
+        SessionIngestOutcome: "created" | "duplicate" | "failed";
+        /**
          * SessionIngestRequest
          * @description Session creation with all initial nodes in one transaction.
          */
@@ -9879,6 +9939,24 @@ export interface components {
             nodes: components["schemas"]["SessionNodeCreateRequest"][];
             /** @description Session to create. */
             session: components["schemas"]["SessionCreateRequest"];
+        };
+        /**
+         * SessionIngestResult
+         * @description Session ingest result.
+         */
+        SessionIngestResult: {
+            /**
+             * Error
+             * @description Error of a failed session.
+             */
+            error?: string | null;
+            /** @description Outcome of the session. */
+            outcome: components["schemas"]["SessionIngestOutcome"];
+            /**
+             * Session Id
+             * @description Id of the created session.
+             */
+            session_id?: string | null;
         };
         /**
          * SessionNodeBatchRequest
@@ -21427,6 +21505,86 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    ingest_sessions_api_v1_sessions_ingest_batch_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionIngestBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionIngestBatchResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

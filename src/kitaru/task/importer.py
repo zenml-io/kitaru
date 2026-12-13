@@ -66,7 +66,6 @@ from kitaru.task.task_io import get_required_env, write_task_result
 __all__ = [
     "MAX_IMPORT_FAILURES",
     "NODE_BATCH_SIZE",
-    "SESSION_BATCH_SIZE",
     "Fetcher",
     "FetchingImporter",
     "ImportFailure",
@@ -82,7 +81,6 @@ __all__ = [
     "flatten_nodes",
     "gather_bounded",
     "ingest_session",
-    "ingest_sessions",
     "retry_rate_limited",
     "run",
     "session_request",
@@ -571,7 +569,7 @@ async def _post_ingest(
         raise
 
 
-async def ingest_sessions(
+async def _ingest_session_batch(
     client: KitaruAPIClient, requests: list[SessionIngestRequest]
 ) -> list[SessionIngestResult] | None:
     """Create several sessions and all their initial nodes in one request.
@@ -759,7 +757,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         results: list[SessionIngestResult] | None = None
         if requests and batch_supported:
             try:
-                results = await ingest_sessions(client, requests)
+                results = await _ingest_session_batch(client, requests)
             except APIError:
                 # Retried one session at a time below, so a rejected batch
                 # still reports each session on its own.

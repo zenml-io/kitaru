@@ -214,6 +214,34 @@ class SessionNodeService:
             metadata=item.metadata,
         )
 
+    async def ingest_initial_nodes(
+        self, session: Session, nodes: list[SessionNodeUpsert]
+    ) -> Session:
+        """Insert the initial nodes of a newly created session.
+
+        The session is created in the current transaction, so no stored node
+        exists and no session lock is needed.
+
+        Args:
+            session: Newly created session.
+            nodes: Initial nodes, at least one.
+
+        Raises:
+            SessionNotFound: The session is gone.
+            SessionNotIngestable: The session is not in progress, its origin is
+                not imported, and it names no import source.
+
+        Returns:
+            Session with updated node rollups, without payloads.
+        """
+        (built,) = await self._insert_new_session_nodes([session], [nodes])
+        usage = await self._repository.get_usage(session.id)
+        return await self._sessions.apply_rollups(
+            session.id,
+            combine_rollups(node_rollup_contribution(node) for node in built),
+            usage,
+        )
+
     async def ingest_new_session_nodes(
         self, sessions: list[Session], nodes: list[list[SessionNodeUpsert]]
     ) -> None:
@@ -232,19 +260,7 @@ class SessionNodeService:
             SessionNotIngestable: A session is not in progress, its origin is
                 not imported, and it names no import source.
         """
-        for session in sessions:
-            session.check_node_ingest()
-        built = [
-            [self._build_node(session.id, item, uuid7()) for item in session_nodes]
-            for session, session_nodes in zip(sessions, nodes, strict=True)
-        ]
-        resolved = [node for session_built in built for node in session_built]
-        if not resolved:
-            return
-        await self._payload_store.offload(
-            _get_node_payloads(resolved), sessions[0].owner_id
-        )
-        await self._repository.insert_many(resolved)
+        built = await self._insert_new_session_nodes(sessions, nodes)
         usage_by_session = await self._repository.get_usage_many(
             [session.id for session in sessions]
         )
@@ -259,6 +275,37 @@ class SessionNodeService:
                 if session.id in usage_by_session
             ]
         )
+
+    async def _insert_new_session_nodes(
+        self, sessions: list[Session], nodes: list[list[SessionNodeUpsert]]
+    ) -> list[list[SessionNode]]:
+        """Build, offload, and insert the initial nodes of new sessions.
+
+        Args:
+            sessions: Newly created sessions.
+            nodes: Initial nodes per session, in session order.
+
+        Raises:
+            SessionNotFound: A session is gone.
+            SessionNotIngestable: A session is not in progress, its origin is
+                not imported, and it names no import source.
+
+        Returns:
+            Inserted nodes per session, in session order.
+        """
+        for session in sessions:
+            session.check_node_ingest()
+        built = [
+            [self._build_node(session.id, item, uuid7()) for item in session_nodes]
+            for session, session_nodes in zip(sessions, nodes, strict=True)
+        ]
+        resolved = [node for session_built in built for node in session_built]
+        if resolved:
+            await self._payload_store.offload(
+                _get_node_payloads(resolved), sessions[0].owner_id
+            )
+            await self._repository.insert_many(resolved)
+        return built
 
     async def list_nodes(
         self, session_node_filter: SessionNodeFilter, actor: AuthContext

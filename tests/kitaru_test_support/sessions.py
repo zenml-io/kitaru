@@ -920,7 +920,7 @@ class FakeSessionRepository:
 
     async def apply_rollups(
         self, session_id: uuid.UUID, deltas: SessionRollups, usage: SessionUsage
-    ) -> None:
+    ) -> Session:
         """Set measured session totals and apply call-count deltas.
 
         Args:
@@ -930,6 +930,9 @@ class FakeSessionRepository:
 
         Raises:
             SessionNotFound: No session has this id.
+
+        Returns:
+            Updated session without payloads.
         """
         stored = self._sessions.get(session_id)
         if stored is None:
@@ -950,6 +953,7 @@ class FakeSessionRepository:
             }
         )
         self._sessions[session_id] = updated
+        return await self.get(session_id, include_payloads=False)
 
 
 async def create_session(

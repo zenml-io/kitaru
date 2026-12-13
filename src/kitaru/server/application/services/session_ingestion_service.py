@@ -30,8 +30,6 @@ from kitaru.server.domain.session import DuplicateSessionExternalId, Session
 
 logger = logging.getLogger(__name__)
 
-_NODE_BATCH_SIZE = 200
-
 
 class SessionIngestionService:
     """Session ingestion use cases."""
@@ -70,15 +68,12 @@ class SessionIngestionService:
             Created session with updated node rollups.
         """
         session = await self._sessions.create_session(command, actor=actor)
-        # Bound SQL parameter counts while retaining one request transaction.
-        for start in range(0, len(nodes), _NODE_BATCH_SIZE):
-            await self._nodes.ingest_nodes(
-                session.id, nodes[start : start + _NODE_BATCH_SIZE], actor=actor
-            )
-        return await self._sessions.get_session(session.id, actor=actor)
+        if not nodes:
+            return session
+        return await self._nodes.ingest_initial_nodes(session, nodes)
 
     async def ingest_sessions(
-        self, items: list[SessionIngest], actor: AuthContext, bulk: bool = True
+        self, items: list[SessionIngest], actor: AuthContext
     ) -> list[SessionIngestResult]:
         """Create sessions and their initial nodes, isolating failures per session.
 
@@ -90,17 +85,15 @@ class SessionIngestionService:
         Args:
             items: Sessions with their complete initial nodes.
             actor: Caller context.
-            bulk: Whether to try the bulk path before the per-session path.
 
         Returns:
             Results in item order.
         """
-        if bulk:
-            try:
-                async with self._transaction_scope.savepoint():
-                    return await self._ingest_bulk(items, actor)
-            except Exception:
-                logger.info("Bulk session ingest failed, retrying per session")
+        try:
+            async with self._transaction_scope.savepoint():
+                return await self._ingest_bulk(items, actor)
+        except Exception:
+            logger.info("Bulk session ingest failed, retrying per session")
         return [await self._ingest_isolated(item, actor) for item in items]
 
     async def _ingest_bulk(

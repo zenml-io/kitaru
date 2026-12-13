@@ -14,7 +14,7 @@
 """Session routes."""
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
@@ -31,9 +31,7 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
-    SessionIngestOutcome,
     SessionIngestRequest,
-    SessionIngestResult,
     SessionNodeBatchRequest,
     SessionNodeListParams,
     SessionNodeResponse,
@@ -52,6 +50,8 @@ from kitaru.server.adapters.rest.mapping.evaluations import (
     session_evaluations_request_to_creates,
 )
 from kitaru.server.adapters.rest.mapping.session_nodes import (
+    session_ingest_result_to_response,
+    session_ingest_to_command,
     session_node_batch_to_upserts,
     session_node_create_to_upsert,
     session_node_list_params_to_filter,
@@ -67,7 +67,6 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.models.session_ingest import SessionIngest
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.session_ingestion_service import (
     SessionIngestionService,
@@ -152,7 +151,6 @@ async def ingest_sessions(
     body: SessionIngestBatchRequest,
     service: Annotated[SessionIngestionService, Depends(get_session_ingestion_service)],
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
-    strategy: Literal["bulk", "savepoint"] = "bulk",
 ) -> SessionIngestBatchResponse:
     """Create several sessions with all their initial nodes.
 
@@ -164,36 +162,15 @@ async def ingest_sessions(
         body: Sessions and complete initial nodes.
         service: Session ingestion service.
         actor: Caller context.
-        strategy: Whether to insert the batch in bulk or one session at a
-            time.
 
     Returns:
         Result per session.
     """
     results = await service.ingest_sessions(
-        [
-            SessionIngest(
-                session=session_create_to_command(item.session),
-                nodes=[session_node_create_to_upsert(node) for node in item.nodes],
-            )
-            for item in body.sessions
-        ],
-        actor=actor,
-        bulk=strategy == "bulk",
+        [session_ingest_to_command(item) for item in body.sessions], actor=actor
     )
     return SessionIngestBatchResponse(
-        results=[
-            SessionIngestResult(
-                outcome=SessionIngestOutcome.DUPLICATE
-                if result.duplicate
-                else SessionIngestOutcome.FAILED
-                if result.error is not None
-                else SessionIngestOutcome.CREATED,
-                session_id=result.session_id,
-                error=result.error,
-            )
-            for result in results
-        ]
+        results=[session_ingest_result_to_response(result) for result in results]
     )
 
 

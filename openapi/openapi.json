@@ -10606,6 +10606,55 @@
         "title": "SessionEvaluationsRequest",
         "type": "object"
       },
+      "SessionIngestBatchRequest": {
+        "additionalProperties": false,
+        "description": "Session ingest batch request.",
+        "properties": {
+          "sessions": {
+            "description": "Sessions with their complete initial nodes.",
+            "items": {
+              "$ref": "#/components/schemas/SessionIngestRequest"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionIngestBatchRequest",
+        "type": "object"
+      },
+      "SessionIngestBatchResponse": {
+        "description": "Session ingest batch response.",
+        "properties": {
+          "results": {
+            "description": "Results in request order.",
+            "items": {
+              "$ref": "#/components/schemas/SessionIngestResult"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "SessionIngestBatchResponse",
+        "type": "object"
+      },
+      "SessionIngestOutcome": {
+        "description": "Outcome of one session in an ingest batch.",
+        "enum": [
+          "created",
+          "duplicate",
+          "failed"
+        ],
+        "title": "SessionIngestOutcome",
+        "type": "string"
+      },
       "SessionIngestRequest": {
         "additionalProperties": false,
         "description": "Session creation with all initial nodes in one transaction.",
@@ -10628,6 +10677,45 @@
           "session"
         ],
         "title": "SessionIngestRequest",
+        "type": "object"
+      },
+      "SessionIngestResult": {
+        "description": "Session ingest result.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error of a failed session.",
+            "title": "Error"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SessionIngestOutcome",
+            "description": "Outcome of the session."
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Id of the created session.",
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "SessionIngestResult",
         "type": "object"
       },
       "SessionNodeBatchRequest": {
@@ -28199,6 +28287,116 @@
           }
         },
         "summary": "Ingest Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/sessions/ingest/batch": {
+      "post": {
+        "description": "Create several sessions with all their initial nodes.\n\nEach session is created atomically with its nodes, and a failing session\ndoes not affect the others. Clients observe HTTP 201 with a result per\nsession, in request order, and 422 on invalid input.\n\nArgs:\n    body: Sessions and complete initial nodes.\n    service: Session ingestion service.\n    actor: Caller context.\n\nReturns:\n    Result per session.",
+        "operationId": "ingest_sessions_api_v1_sessions_ingest_batch_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionIngestBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionIngestBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Ingest Sessions",
         "tags": [
           "sessions"
         ]

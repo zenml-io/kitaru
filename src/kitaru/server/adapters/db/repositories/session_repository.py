@@ -19,7 +19,6 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     ColumnElement,
-    CursorResult,
     bindparam,
     exists,
     inspect,
@@ -695,7 +694,7 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
     async def apply_rollups(
         self, session_id: uuid.UUID, deltas: SessionRollups, usage: SessionUsage
-    ) -> None:
+    ) -> Session:
         """Set measured session totals and apply call-count deltas.
 
         This is a Core-level bulk statement rather than an ORM attribute
@@ -709,6 +708,9 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
         Raises:
             SessionNotFound: No session has this id.
+
+        Returns:
+            Updated session without payloads.
         """
         statement = (
             update(SessionORM)
@@ -724,9 +726,11 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                 tool_call_count=SessionORM.tool_call_count + deltas.tool_call_count,
                 updated=datetime.now(UTC),
             )
+            .returning(SessionORM)
+            .options(*(defer(column) for column in PAYLOAD_COLUMNS))
+            .execution_options(populate_existing=True)
         )
-        result = await self._session.execute(statement)
-        rowcount = result.rowcount if isinstance(result, CursorResult) else 0
-        if rowcount == 0:
+        row = (await self._session.scalars(statement)).one_or_none()
+        if row is None:
             raise SessionNotFound(session_id)
-        await self._session.flush()
+        return row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})

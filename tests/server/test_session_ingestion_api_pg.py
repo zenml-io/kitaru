@@ -16,11 +16,10 @@ from kitaru.server.adapters.rest.dependencies import (
     get_session,
     get_session_node_service,
 )
-from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session_node import SessionNodeUpsert
 from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services.session_node_service import SessionNodeService
-from kitaru.server.domain.session_node import SessionNode
+from kitaru.server.domain.session import Session
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
 
 
@@ -101,9 +100,8 @@ async def test_ingest_retry_preserves_successful_duplicate(
 async def test_ingest_late_node_failure_rolls_back_before_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Roll back the header and an earlier node batch on a later failure."""
+    """Roll back the header and the inserted nodes on a later failure."""
     fail = True
-    calls = 0
 
     def configure(app: FastAPI) -> None:
         def node_service(
@@ -112,20 +110,17 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
             payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
         ) -> SessionNodeService:
             service = get_session_node_service(session, engine, payload_store)
-            original_ingest = service.ingest_nodes
+            original_ingest = service.ingest_initial_nodes
 
             async def ingest(
-                session_id: uuid.UUID,
-                batch: list[SessionNodeUpsert],
-                actor: AuthContext,
-            ) -> list[SessionNode]:
-                nonlocal calls
-                calls += 1
-                if fail and calls == 2:
+                created: Session, nodes: list[SessionNodeUpsert]
+            ) -> Session:
+                stored = await original_ingest(created, nodes)
+                if fail:
                     raise RuntimeError("injected late node failure")
-                return await original_ingest(session_id, batch, actor=actor)
+                return stored
 
-            monkeypatch.setattr(service, "ingest_nodes", ingest)
+            monkeypatch.setattr(service, "ingest_initial_nodes", ingest)
             return service
 
         app.dependency_overrides[get_session_node_service] = node_service
@@ -135,7 +130,6 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
         body = _body(agent["id"])
         with pytest.raises(RuntimeError, match="injected late node failure"):
             await client.post("/api/v1/sessions/ingest", json=body)
-        assert calls == 2
         assert (await client.get("/api/v1/sessions")).json()["items"] == []
         fail = False
         response = await client.post("/api/v1/sessions/ingest", json=body)
@@ -169,29 +163,33 @@ def _batch_body(agent_id: str, prefix: str, count: int = 4) -> dict[str, Any]:
     return {"sessions": sessions}
 
 
-@pytest.mark.parametrize("strategy", ["bulk", "savepoint"])
+@pytest.mark.parametrize("with_failure", [False, True])
 async def test_ingest_batch_isolates_duplicates_and_failures(
-    client: httpx.AsyncClient, strategy: str
+    client: httpx.AsyncClient, with_failure: bool
 ) -> None:
     """Report each session on its own and keep the others when one fails."""
-    agent = (await client.post("/api/v1/agents", json={"name": strategy})).json()
-    body = _batch_body(agent["id"], strategy)
-    body["sessions"][1]["session"]["agent_version_id"] = str(uuid.uuid4())
+    prefix = "failing" if with_failure else "clean"
+    agent = (await client.post("/api/v1/agents", json={"name": prefix})).json()
+    body = _batch_body(agent["id"], prefix)
+    # A session naming an unknown agent version fails the multi-row insert, so
+    # the batch is ingested again one session at a time.
+    if with_failure:
+        body["sessions"][1]["session"]["agent_version_id"] = str(uuid.uuid4())
     body["sessions"][3]["session"]["external_id"] = body["sessions"][0]["session"][
         "external_id"
     ]
-    response = await client.post(
-        "/api/v1/sessions/ingest/batch", json=body, params={"strategy": strategy}
-    )
+    response = await client.post("/api/v1/sessions/ingest/batch", json=body)
     assert response.status_code == 201, response.text
     results = response.json()["results"]
+    second = "failed" if with_failure else "created"
     assert [result["outcome"] for result in results] == [
         "created",
-        "failed",
+        second,
         "created",
         "duplicate",
     ]
-    assert "not found" in results[1]["error"]
+    if with_failure:
+        assert "not found" in results[1]["error"]
     created = {result["session_id"] for result in results if result["session_id"]}
     items = (await client.get("/api/v1/sessions")).json()["items"]
     assert {item["id"] for item in items} == created
@@ -201,12 +199,10 @@ async def test_ingest_batch_isolates_duplicates_and_failures(
         assert item["cost"] == "0.03"
         full = (await client.get(f"/api/v1/sessions/{item['id']}/full")).json()
         assert len(full["nodes"]) == 3
-    repeat = await client.post(
-        "/api/v1/sessions/ingest/batch", json=body, params={"strategy": strategy}
-    )
+    repeat = await client.post("/api/v1/sessions/ingest/batch", json=body)
     assert [result["outcome"] for result in repeat.json()["results"]] == [
         "duplicate",
-        "failed",
+        "failed" if with_failure else "duplicate",
         "duplicate",
         "duplicate",
     ]

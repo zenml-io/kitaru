@@ -211,7 +211,7 @@ class SessionRepository(Protocol):
 
     async def apply_rollups(
         self, session_id: uuid.UUID, deltas: SessionRollups, usage: SessionUsage
-    ) -> None:
+    ) -> Session:
         """Set measured session totals and apply call-count deltas.
 
         The update is one atomic statement. Usage contains absolute totals;
@@ -224,6 +224,9 @@ class SessionRepository(Protocol):
 
         Raises:
             SessionNotFound: No session has this id.
+
+        Returns:
+            Updated session without payloads.
         """
         ...
 

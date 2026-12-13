@@ -1,0 +1,2 @@
+- Trace imports now ingest up to 25 sessions per request through the new `POST /api/v1/sessions/ingest/batch` endpoint instead of one request per session. A worker talking to a server without this endpoint falls back to one request per session.
+- `POST /api/v1/sessions/ingest` no longer re-reads the created session and its payloads before responding.
