@@ -18,6 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+import asyncpg
 from sqlalchemy import (
     ColumnElement,
     bindparam,
@@ -349,9 +350,9 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                     if key in state.mapper.column_attrs
                 }
             )
-        return await self.create_rows(values)
+        return await self._create_rows(values)
 
-    async def create_rows(self, rows: list[dict[str, Any]]) -> set[uuid.UUID]:
+    async def _create_rows(self, rows: list[dict[str, Any]]) -> set[uuid.UUID]:
         """Persist new sessions from column values in one statement.
 
         Args:
@@ -414,7 +415,8 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         connection = await self._session.connection()
         raw = await connection.get_raw_connection()
         driver_connection = raw.driver_connection
-        assert driver_connection is not None
+        if not isinstance(driver_connection, asyncpg.Connection):
+            raise TypeError("Session COPY requires an asyncpg connection")
         await driver_connection.copy_records_to_table(
             STAGING_TABLE, records=rows, columns=list(columns)
         )

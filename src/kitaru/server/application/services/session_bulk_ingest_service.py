@@ -13,7 +13,10 @@
 #  permissions and limitations under the License.
 """Bulk creation of imported sessions from prebuilt rows."""
 
+import asyncio
+import logging
 import uuid
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,12 +33,20 @@ from kitaru.server.application.interfaces.session_repository import (
     SessionRepository,
 )
 from kitaru.server.application.interfaces.task_repository import TaskRepository
-from kitaru.server.application.models.auth import AuthContext, TaskPrincipal
-from kitaru.server.application.models.session_ingest import SessionIngestResult
+from kitaru.server.application.interfaces.transaction_scope import TransactionScope
+from kitaru.server.application.models.auth import TaskAuthContext
+from kitaru.server.application.models.session_ingest import (
+    SessionIngest,
+    SessionIngestResult,
+)
 from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.agent_version_resolution import resolve_agent_id
 from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.application.services.session_ingestion_service import (
+    SessionIngestionService,
+)
+from kitaru.server.application.session_blob_lines import MAX_LINE_BYTES
 from kitaru.server.application.session_bulk_rows import (
     NODE_COLUMNS,
     SESSION_ADAPTER_VERSION_INDEX,
@@ -50,8 +61,13 @@ from kitaru.server.application.session_bulk_rows import (
     SESSION_STATUS_INDEX,
     BulkParseContext,
     ParsedSession,
+    parse_session_line,
 )
-from kitaru.server.domain.task import ImportTask
+from kitaru.server.domain.task import ImportTask, TaskAccessDenied
+
+logger = logging.getLogger(__name__)
+
+SLOW_BATCH_MAX_NODES = 20_000
 
 
 class SessionBulkIngestService:
@@ -65,6 +81,8 @@ class SessionBulkIngestService:
         import_repository: ImportRepository,
         agent_version_repository: AgentVersionRepository,
         payload_store: PayloadStore,
+        ingestion: SessionIngestionService,
+        transaction_scope: TransactionScope,
         analytics: ServerAnalytics | None = None,
     ) -> None:
         """Initialize the service.
@@ -77,6 +95,9 @@ class SessionBulkIngestService:
             agent_version_repository: Agent version repository, for the agent
                 of the import's version.
             payload_store: Payload store, for payload offload.
+            ingestion: Ingestion service, for the lines the direct path does
+                not handle.
+            transaction_scope: Savepoints in the current transaction.
             analytics: Analytics tracker, None skips tracking.
         """
         self._repository = repository
@@ -85,9 +106,55 @@ class SessionBulkIngestService:
         self._imports = import_repository
         self._agent_versions = agent_version_repository
         self._payload_store = payload_store
+        self._ingestion = ingestion
+        self._transaction_scope = transaction_scope
         self._analytics = analytics
 
-    async def load_context(self, actor: AuthContext) -> BulkParseContext | None:
+    async def ingest_lines(
+        self,
+        lines: Sequence[bytes | None],
+        decode: Callable[[bytes], SessionIngest],
+        actor: TaskAuthContext,
+    ) -> list[SessionIngestResult]:
+        """Create the sessions of normalized lines in the current transaction.
+
+        Lines the direct path handles load from prebuilt rows. Every other
+        line, and a run of lines whose bulk load fails, goes through the
+        validating ingestion path, so one bad line only fails itself.
+
+        Args:
+            lines: Lines of a normalized blob, None for a line over the size cap.
+            decode: Validating decoder of one line.
+            actor: Caller context.
+
+        Returns:
+            Results in line order.
+        """
+        context = await self._load_context(actor)
+        parsed = await asyncio.to_thread(_parse_lines, lines, context)
+        results: list[SessionIngestResult] = []
+        start = 0
+        while start < len(lines):
+            # Consecutive lines of one kind load together, so session numbers
+            # follow the line order.
+            direct = parsed[start] is not None
+            end = start
+            while end < len(lines) and (parsed[end] is not None) == direct:
+                end += 1
+            run_results = None
+            if direct:
+                run_results = await self._ingest_direct(
+                    [item for item in parsed[start:end] if item is not None], context
+                )
+            if run_results is None:
+                run_results = await self._ingest_validated(
+                    lines[start:end], decode, actor
+                )
+            results.extend(run_results)
+            start = end
+        return results
+
+    async def _load_context(self, actor: TaskAuthContext) -> BulkParseContext:
         """Lock the caller's import task and resolve what its sessions share.
 
         An import task only needs a stale attempt fenced, so the lock is
@@ -98,6 +165,7 @@ class SessionBulkIngestService:
 
         Raises:
             TaskNotFound: No task has the principal's task id.
+            TaskAccessDenied: The principal's task is not an import task.
             TaskNotRunning: The principal's task is not running.
             TaskAttemptMismatch: The principal's token is fenced by an attempt
                 the task has moved past.
@@ -107,13 +175,11 @@ class SessionBulkIngestService:
                 agent.
 
         Returns:
-            Shared values, None when the caller is not an import task.
+            Shared values.
         """
         principal = actor.principal
-        if not isinstance(principal, TaskPrincipal):
-            return None
         if not isinstance(await self._tasks.get(principal.task_id), ImportTask):
-            return None
+            raise TaskAccessDenied(principal.task_id)
         task = await self._tasks.get(principal.task_id, shared=True)
         assert isinstance(task, ImportTask)
         task.check_running()
@@ -133,6 +199,83 @@ class SessionBulkIngestService:
             payload_threshold_bytes=self._payload_store.threshold_bytes,
             now=datetime.now(UTC),
         )
+
+    async def _ingest_direct(
+        self, parsed: list[ParsedSession], context: BulkParseContext
+    ) -> list[SessionIngestResult] | None:
+        """Create sessions from prebuilt rows under a savepoint.
+
+        Args:
+            parsed: Rows of the sessions.
+            context: Values the sessions share.
+
+        Returns:
+            Results in session order, None when the bulk load failed and
+            rolled back.
+        """
+        try:
+            async with self._transaction_scope.savepoint():
+                return await self.create_sessions(parsed, context)
+        except Exception:
+            logger.warning(
+                "Bulk row load failed, using the validating path", exc_info=True
+            )
+            return None
+
+    async def _ingest_validated(
+        self,
+        lines: Sequence[bytes | None],
+        decode: Callable[[bytes], SessionIngest],
+        actor: TaskAuthContext,
+    ) -> list[SessionIngestResult]:
+        """Create sessions through the validating ingestion service.
+
+        Args:
+            lines: Lines of a normalized blob.
+            decode: Validating decoder of one line.
+            actor: Caller context.
+
+        Returns:
+            Results in line order.
+        """
+        decoded = await asyncio.to_thread(_decode_lines, lines, decode)
+        results: list[SessionIngestResult | None] = [None] * len(decoded)
+        batch: list[SessionIngest] = []
+        batch_positions: list[int] = []
+        batch_nodes = 0
+        for position, entry in enumerate(decoded):
+            if isinstance(entry, SessionIngestResult):
+                results[position] = entry
+                continue
+            batch.append(entry)
+            batch_positions.append(position)
+            batch_nodes += len(entry.nodes)
+            if batch_nodes >= SLOW_BATCH_MAX_NODES:
+                await self._flush_batch(batch, batch_positions, results, actor)
+                batch, batch_positions, batch_nodes = [], [], 0
+        await self._flush_batch(batch, batch_positions, results, actor)
+        return [result for result in results if result is not None]
+
+    async def _flush_batch(
+        self,
+        batch: list[SessionIngest],
+        positions: list[int],
+        results: list[SessionIngestResult | None],
+        actor: TaskAuthContext,
+    ) -> None:
+        """Ingest a batch of sessions and place the results by position.
+
+        Args:
+            batch: Sessions with their complete initial nodes.
+            positions: Position of each session in the results.
+            results: Results per line, updated in place.
+            actor: Caller context.
+        """
+        if not batch:
+            return
+        batch_results = await self._ingestion.ingest_sessions(batch, actor=actor)
+        for position, result in zip(positions, batch_results, strict=True):
+            results[position] = result
 
     async def create_sessions(
         self, parsed: list[ParsedSession], context: BulkParseContext
@@ -225,3 +368,46 @@ class SessionBulkIngestService:
                     adapter_version=session[SESSION_ADAPTER_VERSION_INDEX],
                 ),
             )
+
+
+def _parse_lines(
+    lines: Sequence[bytes | None], context: BulkParseContext
+) -> list[ParsedSession | None]:
+    """Build the rows of lines, None for a line the direct path does not handle.
+
+    Args:
+        lines: Lines of a normalized blob.
+        context: Shared load values.
+
+    Returns:
+        Rows per line.
+    """
+    return [
+        None if line is None else parse_session_line(line, context) for line in lines
+    ]
+
+
+def _decode_lines(
+    lines: Sequence[bytes | None], decode: Callable[[bytes], SessionIngest]
+) -> list[SessionIngest | SessionIngestResult]:
+    """Decode lines, a line that fails to decode becomes a failed result.
+
+    Args:
+        lines: Lines of a normalized blob.
+        decode: Validating decoder of one line.
+
+    Returns:
+        Command or failed result per line.
+    """
+    decoded: list[SessionIngest | SessionIngestResult] = []
+    for line in lines:
+        if line is None:
+            decoded.append(
+                SessionIngestResult(error=f"Line exceeds {MAX_LINE_BYTES} bytes")
+            )
+            continue
+        try:
+            decoded.append(decode(line))
+        except ValueError as exc:
+            decoded.append(SessionIngestResult(error=str(exc)))
+    return decoded

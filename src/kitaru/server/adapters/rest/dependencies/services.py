@@ -475,32 +475,6 @@ def get_session_service(
     )
 
 
-def get_session_bulk_ingest_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
-    payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
-    analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
-) -> SessionBulkIngestService:
-    """Return a bulk session ingest service for the current request.
-
-    Args:
-        session: Request-scoped database session.
-        payload_store: Payload store for the current request.
-        analytics: Analytics tracker for the current request.
-
-    Returns:
-        Bulk session ingest service bound to the SQL repositories.
-    """
-    return SessionBulkIngestService(
-        repository=SQLSessionRepository(session),
-        node_repository=SQLSessionNodeRepository(session),
-        task_repository=SQLTaskRepository(session),
-        import_repository=SQLImportRepository(session),
-        agent_version_repository=SQLAgentVersionRepository(session),
-        payload_store=payload_store,
-        analytics=analytics,
-    )
-
-
 def get_task_policy(settings: APISettings) -> TaskPolicy:
     """Build the task execution policy from the process settings.
 
@@ -576,6 +550,40 @@ def get_session_ingestion_service(
         Ingestion service sharing the request transaction.
     """
     return SessionIngestionService(sessions, nodes, scope)
+
+
+def get_session_bulk_ingest_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
+    ingestion: Annotated[
+        SessionIngestionService, Depends(get_session_ingestion_service)
+    ],
+    scope: Annotated[TransactionScope, Depends(get_transaction_scope)],
+    analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
+) -> SessionBulkIngestService:
+    """Return a bulk session ingest service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+        payload_store: Payload store for the current request.
+        ingestion: Ingestion service for the current request.
+        scope: Transaction scope for the current request.
+        analytics: Analytics tracker for the current request.
+
+    Returns:
+        Bulk session ingest service bound to the SQL repositories.
+    """
+    return SessionBulkIngestService(
+        repository=SQLSessionRepository(session),
+        node_repository=SQLSessionNodeRepository(session),
+        task_repository=SQLTaskRepository(session),
+        import_repository=SQLImportRepository(session),
+        agent_version_repository=SQLAgentVersionRepository(session),
+        payload_store=payload_store,
+        ingestion=ingestion,
+        transaction_scope=scope,
+        analytics=analytics,
+    )
 
 
 def get_cohort_service(

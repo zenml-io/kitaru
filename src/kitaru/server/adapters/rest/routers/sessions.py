@@ -40,6 +40,7 @@ from kitaru.api_models.v1.session_node import (
 )
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    authorize_task_only,
     authorize_with_task,
     get_blob_service,
     get_evaluation_service,
@@ -69,7 +70,7 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.adapters.rest.session_blob_loader import load_session_blob
-from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.auth import AuthContext, TaskAuthContext
 from kitaru.server.application.services.blob_service import BlobService
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.session_ingestion_service import (
@@ -181,19 +182,23 @@ async def ingest_sessions(
 @router.post(
     "/ingest/blob",
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(400, 404),
+    responses=error_responses(400, 403, 404),
 )
+@idempotent
 async def ingest_session_blob(
     request: Request,
     body: SessionIngestBlobRequest,
     blob_service: Annotated[BlobService, Depends(get_blob_service)],
-    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+    actor: Annotated[TaskAuthContext, Depends(authorize_task_only)],
 ) -> SessionIngestBatchResponse:
     """Create the sessions of a normalized blob with all their initial nodes.
 
     Each session is created atomically with its nodes, and a failing session
-    does not affect the others. Clients observe HTTP 201 with a result per
-    blob line, in line order, and 404 when the blob does not exist.
+    does not affect the others. The blob is deleted once it is loaded. Clients
+    observe HTTP 201 with a result per blob line, in line order, 403 when the
+    caller is not an import task or the blob belongs to another account, 404
+    when the blob does not exist, and 422 when the blob content cannot be
+    decoded.
 
     Args:
         request: Incoming request.
@@ -204,9 +209,7 @@ async def ingest_session_blob(
     Returns:
         Result per session.
     """
-    results = await load_session_blob(
-        request.app, blob_service, body.blob_id, actor=actor
-    )
+    results = await load_session_blob(request, blob_service, body.blob_id, actor=actor)
     return SessionIngestBatchResponse(results=results)
 
 

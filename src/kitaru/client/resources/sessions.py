@@ -129,12 +129,14 @@ class SessionsResource:
         return SessionIngestBatchResponse.model_validate(response.json())
 
     async def ingest_blob(
-        self, request: SessionIngestBlobRequest
+        self, request: SessionIngestBlobRequest, idempotency_key: str | None = None
     ) -> SessionIngestBatchResponse:
         """Create the sessions of a normalized blob with their initial nodes.
 
         Args:
             request: Blob naming the sessions to create.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed.
@@ -145,8 +147,9 @@ class SessionsResource:
         response = await self._client.request(
             "POST",
             "/api/v1/sessions/ingest/blob",
-            json=request.model_dump(mode="json"),
-            timeout=None,
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+            disable_timeout=True,
         )
         return SessionIngestBatchResponse.model_validate(response.json())
 

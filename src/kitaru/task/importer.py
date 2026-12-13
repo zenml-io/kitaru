@@ -14,12 +14,8 @@
 """Importer plugin contract and the import flow."""
 
 import asyncio
-import gzip
-import json
-import os
-import time
 import uuid
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -50,8 +46,6 @@ from kitaru.api_models.v1.session_node import (
     NodeStatus,
     NodeType,
     SessionIngestBatchRequest,
-    SessionIngestBlobItem,
-    SessionIngestBlobRequest,
     SessionIngestOutcome,
     SessionIngestRequest,
     SessionIngestResult,
@@ -67,6 +61,11 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
+from kitaru.task.session_blob import (
+    BLOB_CHUNK_MAX_NODES,
+    BLOB_CHUNK_MAX_SESSIONS,
+    load_session_blob,
+)
 from kitaru.task.task_io import get_required_env, write_task_result
 
 __all__ = [
@@ -97,20 +96,6 @@ NODE_BATCH_SIZE = 200
 SESSION_BATCH_SIZE = 25
 SESSION_BATCH_MAX_NODES = 2000
 MAX_RATE_LIMIT_RETRIES = 10
-# How normalized sessions reach the server, "rest" posts small batches to the
-# batch endpoint and "blob" uploads them as one normalized blob per chunk.
-IMPORT_LOAD_MODE = os.environ.get("KITARU_IMPORT_LOAD_MODE", "rest")
-BLOB_CHUNK_SESSIONS = int(os.environ.get("KITARU_IMPORT_BLOB_CHUNK_SESSIONS", "2000"))
-BLOB_CHUNK_MAX_NODES = 40000
-BLOB_COMPRESS = os.environ.get("KITARU_IMPORT_BLOB_COMPRESS", "1") == "1"
-BLOB_NDJSON_MEDIA_TYPE = "application/x-ndjson"
-BLOB_GZIP_MEDIA_TYPE = "application/gzip"
-TIMING_FILE = os.environ.get("KITARU_IMPORT_TIMING_FILE")
-INJECT_BAD_LINES = {
-    int(value)
-    for value in os.environ.get("KITARU_IMPORT_INJECT_BAD_LINES", "").split(",")
-    if value
-}
 
 T = TypeVar("T")
 
@@ -290,28 +275,6 @@ async def retry_rate_limited(
                 raise
             retries += 1
             await asyncio.sleep(retry_after)
-
-
-def _append_timing(record: str) -> None:
-    """Append a timing record to the timing file."""
-    assert TIMING_FILE is not None
-    with open(TIMING_FILE, "a") as handle:
-        handle.write(record + "\n")
-
-
-async def _timed_iter(
-    iterator: AsyncIterator[T], timings: dict[str, float]
-) -> AsyncGenerator[T, None]:
-    """Yield the items of an iterator, adding the time spent advancing it."""
-    while True:
-        started = time.perf_counter()
-        try:
-            item = await anext(iterator)
-        except StopAsyncIteration:
-            timings["parse"] += time.perf_counter() - started
-            return
-        timings["parse"] += time.perf_counter() - started
-        yield item
 
 
 async def _advance(iterator: Iterator[T] | AsyncIterator[T]) -> T:
@@ -639,47 +602,28 @@ async def _ingest_session_batch(
     return response.results
 
 
-async def _load_session_blob(
-    client: KitaruAPIClient,
-    entries: list[tuple[int, SessionIngestRequest]],
-    timings: dict[str, float],
-) -> list[SessionIngestResult]:
-    """Upload sessions as one normalized blob and have the server load it.
+def _split_batches(
+    requests: list[SessionIngestRequest],
+) -> Iterator[list[SessionIngestRequest]]:
+    """Split sessions into groups bounded by session and node count.
 
     Args:
-        client: API client.
-        entries: Source line and ingest request per session.
-        timings: Seconds spent per phase, updated in place.
+        requests: Sessions with their complete initial nodes.
 
-    Returns:
-        Result per session in entry order.
+    Yields:
+        Requests that fit one batch endpoint call.
     """
-    started = time.perf_counter()
-    lines = [
-        SessionIngestBlobItem.model_construct(
-            line=line, session=request.session, nodes=request.nodes
-        ).model_dump_json(exclude_unset=True)
-        for line, request in entries
-    ]
-    data = ("\n".join(lines) + "\n").encode()
-    timings["serialize"] += time.perf_counter() - started
-    timings["raw_bytes"] += len(data)
-    media_type = BLOB_NDJSON_MEDIA_TYPE
-    if BLOB_COMPRESS:
-        started = time.perf_counter()
-        data = gzip.compress(data, compresslevel=1)
-        timings["compress"] += time.perf_counter() - started
-        media_type = BLOB_GZIP_MEDIA_TYPE
-    timings["uploaded_bytes"] += len(data)
-    started = time.perf_counter()
-    blob = await client.blobs.upload(data, media_type=media_type)
-    timings["upload"] += time.perf_counter() - started
-    started = time.perf_counter()
-    response = await client.sessions.ingest_blob(
-        SessionIngestBlobRequest(blob_id=blob.id)
-    )
-    timings["load_call"] += time.perf_counter() - started
-    return response.results
+    batch: list[SessionIngestRequest] = []
+    nodes = 0
+    for request in requests:
+        batch.append(request)
+        nodes += len(request.nodes)
+        if len(batch) >= SESSION_BATCH_SIZE or nodes >= SESSION_BATCH_MAX_NODES:
+            yield batch
+            batch = []
+            nodes = 0
+    if batch:
+        yield batch
 
 
 async def _ingest_sessions_individually(
@@ -815,12 +759,8 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     pending: list[tuple[int, ImportedItem, SessionIngestRequest | None]] = []
     pending_ids: set[str] = set()
     pending_nodes = 0
+    blob_supported = True
     batch_supported = True
-    use_blob = IMPORT_LOAD_MODE == "blob"
-    max_pending = BLOB_CHUNK_SESSIONS if use_blob else SESSION_BATCH_SIZE
-    max_pending_nodes = BLOB_CHUNK_MAX_NODES if use_blob else SESSION_BATCH_MAX_NODES
-    timings: dict[str, float] = defaultdict(float)
-    run_started = time.perf_counter()
 
     def _record_failure(failure: ImportFailure) -> None:
         nonlocal failed
@@ -837,38 +777,62 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             limit_reached=limit_reached,
         )
 
+    def _is_chunk_full() -> bool:
+        if blob_supported:
+            return (
+                len(pending) >= BLOB_CHUNK_MAX_SESSIONS
+                or pending_nodes >= BLOB_CHUNK_MAX_NODES
+            )
+        return (
+            len(pending) >= SESSION_BATCH_SIZE
+            or pending_nodes >= SESSION_BATCH_MAX_NODES
+        )
+
+    async def _ingest_in_batches(
+        requests: list[SessionIngestRequest],
+    ) -> list[SessionIngestResult]:
+        nonlocal batch_supported
+        results: list[SessionIngestResult] = []
+        for batch in _split_batches(requests):
+            batch_results: list[SessionIngestResult] | None = None
+            if batch_supported:
+                try:
+                    batch_results = await _ingest_session_batch(client, batch)
+                except APIError:
+                    # Retried one session at a time below, so a rejected batch
+                    # still reports each session on its own.
+                    batch_results = None
+                else:
+                    batch_supported = batch_results is not None
+            if batch_results is None:
+                batch_results = await _ingest_sessions_individually(client, batch)
+            results.extend(batch_results)
+        return results
+
     async def _flush() -> None:
-        nonlocal created, skipped, pending_nodes, batch_supported
+        nonlocal created, skipped, pending_nodes, blob_supported
         entries = list(pending)
         pending.clear()
         pending_ids.clear()
         pending_nodes = 0
         requests = [request for _, _, request in entries if request is not None]
         results: list[SessionIngestResult] | None = None
-        if requests and use_blob:
+        if requests and blob_supported:
             try:
-                results = await _load_session_blob(
+                results = await load_session_blob(
                     client,
                     [
                         (entry_line, request)
                         for entry_line, _, request in entries
                         if request is not None
                     ],
-                    timings,
                 )
             except APIError:
-                results = None
-        elif requests and batch_supported:
-            try:
-                results = await _ingest_session_batch(client, requests)
-            except APIError:
-                # Retried one session at a time below, so a rejected batch
-                # still reports each session on its own.
-                results = None
+                results = await _ingest_sessions_individually(client, requests)
             else:
-                batch_supported = results is not None
+                blob_supported = results is not None
         if results is None:
-            results = await _ingest_sessions_individually(client, requests)
+            results = await _ingest_in_batches(requests)
         result_iterator = iter(results)
         for entry_line, entry, request in entries:
             if request is None:
@@ -900,11 +864,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                 async with aclosing(
                     call_parser(parser, payload, details.params)
                 ) as items:
-                    async for item in _timed_iter(items, timings):
+                    async for item in items:
                         line += 1
                         if isinstance(item, ImportFailure):
                             pending.append((line, item, None))
-                            if len(pending) >= max_pending:
+                            if _is_chunk_full():
                                 await _flush()
                             continue
                         # Pending sessions may still turn out to be duplicates
@@ -938,29 +902,16 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                                 continue
                             skipped += 1
                             continue
-                        build_started = time.perf_counter()
                         request = SessionIngestRequest(
                             session=session_request(
                                 item, details.agent_id, details.provider
                             ),
                             nodes=flatten_nodes(item.nodes),
                         )
-                        if line in INJECT_BAD_LINES:
-                            request = request.model_copy(
-                                update={
-                                    "session": request.session.model_copy(
-                                        update={"agent_version_id": uuid.uuid4()}
-                                    )
-                                }
-                            )
-                        timings["build_request"] += time.perf_counter() - build_started
                         pending.append((line, item, request))
                         pending_ids.add(item.external_id)
                         pending_nodes += len(request.nodes)
-                        if (
-                            len(pending) >= max_pending
-                            or pending_nodes >= max_pending_nodes
-                        ):
+                        if _is_chunk_full():
                             await _flush()
                 if limit_reached:
                     break
@@ -971,10 +922,4 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         write_task_result(_stats())
         raise
 
-    timings["total"] = time.perf_counter() - run_started
-    if TIMING_FILE:
-        record = {"mode": IMPORT_LOAD_MODE, "compress_enabled": BLOB_COMPRESS} | {
-            key: round(value, 3) for key, value in timings.items()
-        }
-        await asyncio.to_thread(_append_timing, json.dumps(record))
     write_task_result(_stats())

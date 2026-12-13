@@ -265,23 +265,6 @@ class SessionRepository(Protocol):
         """
         ...
 
-    async def create_rows(self, rows: list[dict[str, Any]]) -> set[uuid.UUID]:
-        """Persist new sessions from column values in one statement.
-
-        Args:
-            rows: Column values per session, all with the same keys.
-
-        Raises:
-            AgentNotFound: No agent has a session's agent id.
-            AgentVersionNotFound: No agent version has a session's agent
-                version id.
-
-        Returns:
-            Ids of the stored sessions, a session whose imported_from and
-            external id pair is already registered is left out.
-        """
-        ...
-
     async def copy_rows(
         self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> set[uuid.UUID]:
@@ -289,7 +272,8 @@ class SessionRepository(Protocol):
 
         Args:
             columns: Column names, covering every column of the table.
-            rows: Column values per session, in column order.
+            rows: Column values per session, in column order, JSON columns as
+                serialized text.
 
         Returns:
             Ids of the stored sessions, a session whose imported_from and
