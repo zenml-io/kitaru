@@ -107,7 +107,7 @@ async def test_upgrade_repairs_costs_and_preserves_other_session_data() -> None:
             agent = await SQLAgentRepository(db_session).create(
                 Agent(owner_id=owner.id, name="assistant")
             )
-            sessions = SQLSessionRepository(db_session, engine)
+            sessions = SQLSessionRepository(db_session)
             nodes = SQLSessionNodeRepository(db_session)
             for number, (name, old_cost, node_costs, expected_cost) in enumerate(
                 cases, start=1
@@ -161,7 +161,7 @@ async def test_upgrade_repairs_costs_and_preserves_other_session_data() -> None:
             await action(revision)
             assert await alembic.current_revisions() == [revision]
             async with factory() as db_session:
-                sessions = SQLSessionRepository(db_session, engine)
+                sessions = SQLSessionRepository(db_session)
                 for original, expected_cost in originals:
                     actual = await sessions.get(original.id, include_payloads=True)
                     assert actual.cost == expected_cost, original.name

@@ -27,7 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from kitaru.api_models.v1.filter import FilterOp
@@ -196,16 +196,13 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
     orm_class = SessionORM
 
-    def __init__(self, session: AsyncSession, engine: AsyncEngine) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         """Initialize the repository.
 
         Args:
             session: Database session for all operations.
-            engine: Engine used for the session number allocations that
-                commit outside the request transaction.
         """
         super().__init__(session)
-        self._engine = engine
 
     def _not_found(self, entity_id: uuid.UUID) -> NotFoundError:
         """Build the not-found error for an id.

@@ -462,7 +462,7 @@ def get_session_service(
         Session service bound to the SQL repositories.
     """
     return SessionService(
-        repository=SQLSessionRepository(session, engine),
+        repository=SQLSessionRepository(session),
         task_repository=SQLTaskRepository(session),
         agent_version_repository=SQLAgentVersionRepository(session),
         replay_repository=SQLReplayRepository(session),
@@ -511,7 +511,7 @@ def get_session_node_service(
     """
     return SessionNodeService(
         repository=SQLSessionNodeRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         task_repository=SQLTaskRepository(session),
         payload_store=payload_store,
     )
@@ -587,7 +587,7 @@ def get_cohort_version_service(
     return CohortVersionService(
         repository=SQLCohortVersionRepository(session),
         cohort_repository=SQLCohortRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         analytics=analytics,
     )
 
@@ -607,7 +607,7 @@ def get_evaluation_service(
     """
     return EvaluationService(
         repository=SQLEvaluationRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
     )
 
 
@@ -669,7 +669,7 @@ def get_investigation_service(
     return InvestigationService(
         repository=SQLInvestigationRepository(session),
         agent_repository=SQLAgentRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         analytics=analytics,
     )
 
@@ -692,7 +692,7 @@ def get_annotation_service(
     return AnnotationService(
         repository=SQLAnnotationRepository(session),
         investigation_repository=SQLInvestigationRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         session_node_repository=SQLSessionNodeRepository(session),
         analytics=analytics,
     )

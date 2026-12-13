@@ -173,7 +173,7 @@ def get_job_service(
     return JobService(
         repository=SQLJobRepository(session),
         task_repository=SQLTaskRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         agent_version_repository=SQLAgentVersionRepository(session),
         cohort_version_repository=SQLCohortVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
@@ -202,7 +202,7 @@ def get_import_service(
         repository=SQLImportRepository(session),
         job_repository=SQLJobRepository(session),
         task_repository=SQLTaskRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         agent_repository=SQLAgentRepository(session),
         agent_version_repository=SQLAgentVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
@@ -231,7 +231,7 @@ def get_task_service(
     """
     policy = get_task_policy(settings)
     replay_repository = SQLReplayRepository(session)
-    session_repository = SQLSessionRepository(session, engine)
+    session_repository = SQLSessionRepository(session)
     spec_builder = TaskSpecBuilder(
         agent_version_repository=SQLAgentVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
@@ -282,7 +282,7 @@ def get_experiment_service(
         experiment_run_repository=SQLExperimentRunRepository(session),
         agent_repository=SQLAgentRepository(session),
         cohort_version_repository=SQLCohortVersionRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         agent_version_repository=SQLAgentVersionRepository(session),
         replay_repository=SQLReplayRepository(session),
         job_repository=SQLJobRepository(session),
@@ -318,7 +318,7 @@ def get_replay_service(
         job_repository=SQLJobRepository(session),
         task_repository=SQLTaskRepository(session),
         evaluation_repository=SQLEvaluationRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         session_node_repository=SQLSessionNodeRepository(session),
         agent_version_repository=SQLAgentVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),

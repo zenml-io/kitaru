@@ -411,12 +411,12 @@ async def _assert_postgres_case(case: Case) -> None:
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
 
-    async with pg_session_with_engine() as (db, engine):
+    async with pg_session_with_engine() as (db, _engine):
         owner = await SQLAccountRepository(db).create(Account(name="owner"))
         agent = await SQLAgentRepository(db).create(
             Agent(owner_id=owner.id, name="assistant")
         )
-        sessions = SQLSessionRepository(db, engine)
+        sessions = SQLSessionRepository(db)
         tags = SQLTagRepository(db)
         for number, row in enumerate(case.rows, start=1):
             await sessions.create(

@@ -110,8 +110,7 @@ class SessionService:
         replay owning the agent task's job stores the session as its result
         session. The task, or the import it runs, is the source of truth for
         the agent and the agent version. The session takes the next number of
-        its agent, allocated outside the request transaction, so a failed
-        create leaves a gap.
+        its agent, allocated in the request transaction.
 
         Args:
             command: Fields for the new session.

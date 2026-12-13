@@ -27,8 +27,8 @@ class SessionRepository(Protocol):
     async def allocate_session_number(self, agent_id: uuid.UUID) -> int:
         """Bump the agent's session counter and return the new value.
 
-        The bump commits in its own transaction, so the agent row lock is
-        held for the bump alone and a rolled back create leaves a gap.
+        The bump runs in the current transaction, so the agent row lock is
+        held until it commits and a rolled back create leaves no gap.
 
         Args:
             agent_id: Id of the agent to bump.
@@ -233,8 +233,8 @@ class SessionRepository(Protocol):
     async def allocate_session_numbers(self, agent_id: uuid.UUID, count: int) -> int:
         """Bump the agent's session counter by a count and return the new value.
 
-        The bump commits in its own transaction, so the agent row lock is
-        held for the bump alone and a rolled back create leaves a gap.
+        The bump runs in the current transaction, so the agent row lock is
+        held until it commits and a rolled back create leaves no gap.
 
         Args:
             agent_id: Id of the agent to bump.

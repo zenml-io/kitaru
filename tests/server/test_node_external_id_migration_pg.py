@@ -88,7 +88,7 @@ async def test_upgrade_backfills_identity_and_downgrade_rebuilds_indexes() -> No
             agent = await SQLAgentRepository(db_session).create(
                 Agent(owner_id=owner.id, name="assistant")
             )
-            session = await SQLSessionRepository(db_session, engine).create(
+            session = await SQLSessionRepository(db_session).create(
                 Session(
                     owner_id=owner.id,
                     agent_id=agent.id,
