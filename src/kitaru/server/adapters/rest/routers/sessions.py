@@ -14,7 +14,7 @@
 """Session routes."""
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 
@@ -29,7 +29,11 @@ from kitaru.api_models.v1.session import (
     SessionUpdateRequest,
 )
 from kitaru.api_models.v1.session_node import (
+    SessionIngestBatchRequest,
+    SessionIngestBatchResponse,
+    SessionIngestOutcome,
     SessionIngestRequest,
+    SessionIngestResult,
     SessionNodeBatchRequest,
     SessionNodeListParams,
     SessionNodeResponse,
@@ -63,6 +67,7 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.session_ingest import SessionIngest
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.session_ingestion_service import (
     SessionIngestionService,
@@ -135,6 +140,61 @@ async def ingest_session(
         actor=actor,
     )
     return session_to_response(session)
+
+
+@router.post(
+    "/ingest/batch",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 404),
+)
+@idempotent
+async def ingest_sessions(
+    body: SessionIngestBatchRequest,
+    service: Annotated[SessionIngestionService, Depends(get_session_ingestion_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+    strategy: Literal["bulk", "savepoint"] = "bulk",
+) -> SessionIngestBatchResponse:
+    """Create several sessions with all their initial nodes.
+
+    Each session is created atomically with its nodes, and a failing session
+    does not affect the others. Clients observe HTTP 201 with a result per
+    session, in request order, and 422 on invalid input.
+
+    Args:
+        body: Sessions and complete initial nodes.
+        service: Session ingestion service.
+        actor: Caller context.
+        strategy: Whether to insert the batch in bulk or one session at a
+            time.
+
+    Returns:
+        Result per session.
+    """
+    results = await service.ingest_sessions(
+        [
+            SessionIngest(
+                session=session_create_to_command(item.session),
+                nodes=[session_node_create_to_upsert(node) for node in item.nodes],
+            )
+            for item in body.sessions
+        ],
+        actor=actor,
+        bulk=strategy == "bulk",
+    )
+    return SessionIngestBatchResponse(
+        results=[
+            SessionIngestResult(
+                outcome=SessionIngestOutcome.DUPLICATE
+                if result.duplicate
+                else SessionIngestOutcome.FAILED
+                if result.error is not None
+                else SessionIngestOutcome.CREATED,
+                session_id=result.session_id,
+                error=result.error,
+            )
+            for result in results
+        ]
+    )
 
 
 @router.get("")

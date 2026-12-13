@@ -38,6 +38,30 @@ class SessionNodeRepository(Protocol):
         """
         ...
 
+    async def get_usage_many(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, SessionUsage]:
+        """Sum recorded usage of many sessions in one query.
+
+        Args:
+            session_ids: Ids of the owning sessions.
+
+        Returns:
+            Usage keyed by session id, a session without nodes is omitted.
+        """
+        ...
+
+    async def insert_many(self, nodes: list[SessionNode]) -> None:
+        """Insert nodes of new sessions in bulk.
+
+        Args:
+            nodes: Fully resolved nodes, none of them stored yet.
+
+        Raises:
+            SessionNotFound: No session has a node's session id.
+        """
+        ...
+
     async def get_by_external_ids(
         self,
         session_id: uuid.UUID,

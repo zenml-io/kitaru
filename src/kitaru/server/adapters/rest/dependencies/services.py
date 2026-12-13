@@ -92,6 +92,7 @@ from kitaru.server.adapters.db.repositories.task_repository import SQLTaskReposi
 from kitaru.server.adapters.db.repositories.worker_repository import (
     SQLWorkerRepository,
 )
+from kitaru.server.adapters.db.transaction_scope import SQLTransactionScope
 from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
 from kitaru.server.adapters.permissions.allow_all import AllowAllPermissionProvider
 from kitaru.server.adapters.rest.dependencies.request import (
@@ -109,6 +110,7 @@ from kitaru.server.application.interfaces.blob_data_store import (
 from kitaru.server.application.interfaces.idempotency_key_repository import (
     IdempotencyKeyRepository,
 )
+from kitaru.server.application.interfaces.transaction_scope import TransactionScope
 from kitaru.server.application.models.task import TaskPolicy
 from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services.account_service import AccountService
@@ -515,20 +517,36 @@ def get_session_node_service(
     )
 
 
+def get_transaction_scope(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> TransactionScope:
+    """Return the transaction scope of the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Transaction scope bound to the request session.
+    """
+    return SQLTransactionScope(session)
+
+
 def get_session_ingestion_service(
     sessions: Annotated[SessionService, Depends(get_session_service)],
     nodes: Annotated[SessionNodeService, Depends(get_session_node_service)],
+    scope: Annotated[TransactionScope, Depends(get_transaction_scope)],
 ) -> SessionIngestionService:
     """Return the atomic session ingestion service.
 
     Args:
         sessions: Session service for the current request.
         nodes: Node service for the current request.
+        scope: Transaction scope for the current request.
 
     Returns:
         Ingestion service sharing the request transaction.
     """
-    return SessionIngestionService(sessions, nodes)
+    return SessionIngestionService(sessions, nodes, scope)
 
 
 def get_cohort_service(

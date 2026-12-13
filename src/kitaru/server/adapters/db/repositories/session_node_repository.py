@@ -15,8 +15,9 @@
 
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import ColumnElement, Select, case, func, select
 from sqlalchemy.orm import defer
 
 from kitaru.api_models.v1.session import SessionOrigin, TokenUsage
@@ -59,20 +60,18 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
 
     orm_class = SessionNodeORM
 
-    async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
-        """Sum recorded usage, preserving incomplete LLM measurements.
-
-        Args:
-            session_id: Id of the owning session.
+    @staticmethod
+    def _usage_columns() -> list[ColumnElement[Any]]:
+        """Build the aggregate usage columns, incomplete measurements unknown.
 
         Returns:
-            Cost and per-field token totals, with incomplete measurements unknown.
+            Labeled cost and per-field token aggregates.
         """
         unpriced_llm_calls = func.count().filter(
             SessionNodeORM.node_type == NodeType.LLM_CALL.value,
             SessionNodeORM.cost.is_(None),
         )
-        statement = select(
+        return [
             case(
                 (unpriced_llm_calls > 0, None), else_=func.sum(SessionNodeORM.cost)
             ).label("cost"),
@@ -96,8 +95,18 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
                     SessionNodeORM.reasoning_tokens,
                 )
             ),
-        ).where(SessionNodeORM.session_id == session_id)
-        row = (await self._session.execute(statement)).one()
+        ]
+
+    @staticmethod
+    def _to_usage(row: Any) -> SessionUsage:
+        """Build session usage from an aggregate usage row.
+
+        Args:
+            row: Row carrying the aggregate usage columns.
+
+        Returns:
+            Session usage.
+        """
         return SessionUsage(
             cost=row.cost,
             tokens=TokenUsage(
@@ -107,6 +116,62 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
                 cache_write_input_tokens=row.cache_write_input_tokens,
                 reasoning_tokens=row.reasoning_tokens,
             ),
+        )
+
+    async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
+        """Sum recorded usage, preserving incomplete LLM measurements.
+
+        Args:
+            session_id: Id of the owning session.
+
+        Returns:
+            Cost and per-field token totals, with incomplete measurements unknown.
+        """
+        statement = select(*self._usage_columns()).where(
+            SessionNodeORM.session_id == session_id
+        )
+        row = (await self._session.execute(statement)).one()
+        return self._to_usage(row)
+
+    async def get_usage_many(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, SessionUsage]:
+        """Sum recorded usage of many sessions in one query.
+
+        Args:
+            session_ids: Ids of the owning sessions.
+
+        Returns:
+            Usage keyed by session id, a session without nodes is omitted.
+        """
+        if not session_ids:
+            return {}
+        statement = (
+            select(SessionNodeORM.session_id, *self._usage_columns())
+            .where(SessionNodeORM.session_id.in_(session_ids))
+            .group_by(SessionNodeORM.session_id)
+        )
+        rows = (await self._session.execute(statement)).all()
+        return {row.session_id: self._to_usage(row) for row in rows}
+
+    async def insert_many(self, nodes: list[SessionNode]) -> None:
+        """Insert nodes of new sessions in bulk.
+
+        Args:
+            nodes: Fully resolved nodes, none of them stored yet.
+
+        Raises:
+            SessionNotFound: No session has a node's session id.
+        """
+        if not nodes:
+            return
+        self._session.add_all([SessionNodeORM.from_domain(node) for node in nodes])
+        await self._flush(
+            {
+                SESSION_NODE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(
+                    nodes[0].session_id
+                )
+            }
         )
 
     async def get_by_external_ids(

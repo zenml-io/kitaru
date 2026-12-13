@@ -142,6 +142,51 @@ class SessionService:
         Returns:
             Created session.
         """
+        task_id, task, import_ = await self._load_task_context(actor)
+        agent_id, agent_version_id = await self._resolve_agent(command, task, import_)
+        number = await self._repository.allocate_session_number(agent_id)
+        session = self._build_session(
+            command, actor, agent_id, agent_version_id, number, task_id, import_
+        )
+        await self._payload_store.offload(
+            [p for p in (session.inputs, session.outputs) if p is not None],
+            session.owner_id,
+        )
+        stored = await self._repository.create(session)
+        if isinstance(task, AgentTask):
+            replay = await self._replays.get_by_job_id(task.job_id)
+            if replay is not None:
+                replay.link_result_session(stored.id)
+                await self._replays.update(replay)
+        if self._analytics is not None and stored.status != SessionStatus.IN_PROGRESS:
+            self._analytics.track(
+                stored.owner_id,
+                AnalyticsEvent.SESSION_COMPLETED,
+                analytics_events.build_session_completed_properties(stored),
+            )
+        return stored
+
+    async def _load_task_context(
+        self, actor: AuthContext
+    ) -> tuple[uuid.UUID | None, Task | None, Import | None]:
+        """Load and check the task a task principal's sessions are created under.
+
+        Args:
+            actor: Caller context.
+
+        Raises:
+            TaskNotFound: No task has the principal's task id.
+            TaskNotRunning: The principal's task is not running.
+            TaskAttemptMismatch: The principal's token is fenced by an attempt
+                the task has moved past.
+            TaskResultSessionAlreadyLinked: The principal's agent task already
+                links a session.
+            ImportNotFound: The principal's import task names an unknown
+                import.
+
+        Returns:
+            Task id, locked task, and import, each None when the caller has none.
+        """
         task_id = None
         task = None
         import_ = None
@@ -162,9 +207,33 @@ class SessionService:
                 raise TaskResultSessionAlreadyLinked(task.id)
             if isinstance(task, ImportTask):
                 import_ = await self._imports.get(task.import_id)
-        agent_id, agent_version_id = await self._resolve_agent(command, task, import_)
-        number = await self._repository.allocate_session_number(agent_id)
-        session = Session(
+        return task_id, task, import_
+
+    def _build_session(
+        self,
+        command: SessionCreate,
+        actor: AuthContext,
+        agent_id: uuid.UUID,
+        agent_version_id: uuid.UUID | None,
+        number: int,
+        task_id: uuid.UUID | None,
+        import_: Import | None,
+    ) -> Session:
+        """Build a new session from a create command.
+
+        Args:
+            command: Fields for the new session.
+            actor: Caller context.
+            agent_id: Resolved agent id.
+            agent_version_id: Resolved agent version id.
+            number: Session number allocated for the agent.
+            task_id: Id of the producing task.
+            import_: Import the producing task runs.
+
+        Returns:
+            New session.
+        """
+        return Session(
             owner_id=actor.account.id,
             agent_id=agent_id,
             number=number,
@@ -193,23 +262,76 @@ class SessionService:
             framework=command.framework,
             adapter_version=command.adapter_version,
         )
-        await self._payload_store.offload(
-            [p for p in (session.inputs, session.outputs) if p is not None],
-            session.owner_id,
-        )
-        stored = await self._repository.create(session)
+
+    async def create_sessions(
+        self, commands: list[SessionCreate], actor: AuthContext
+    ) -> list[Session | None]:
+        """Create several sessions owned by the caller in one bulk insert.
+
+        The task context and the agent are resolved once for the whole
+        batch, so every command resolves to the same agent. A caller whose
+        agent task links one session is not supported.
+
+        Args:
+            commands: Fields for the new sessions.
+            actor: Caller context.
+
+        Raises:
+            NotImplementedError: The caller is an agent task.
+            SessionAgentRequired: A command names no agent and no task to
+                infer one from.
+            SessionAgentMismatch: Commands resolve to different agents.
+
+        Returns:
+            Built sessions in command order, None for a session whose
+            imported_from and external id pair is already registered.
+        """
+        task_id, task, import_ = await self._load_task_context(actor)
         if isinstance(task, AgentTask):
-            replay = await self._replays.get_by_job_id(task.job_id)
-            if replay is not None:
-                replay.link_result_session(stored.id)
-                await self._replays.update(replay)
-        if self._analytics is not None and stored.status != SessionStatus.IN_PROGRESS:
-            self._analytics.track(
-                stored.owner_id,
-                AnalyticsEvent.SESSION_COMPLETED,
-                analytics_events.build_session_completed_properties(stored),
+            raise NotImplementedError
+        resolved = [
+            await self._resolve_agent(command, task, import_) for command in commands
+        ]
+        agent_ids = {agent_id for agent_id, _ in resolved}
+        if len(agent_ids) != 1:
+            raise NotImplementedError
+        agent_id = next(iter(agent_ids))
+        last = await self._repository.allocate_session_numbers(agent_id, len(commands))
+        first = last - len(commands) + 1
+        sessions = [
+            self._build_session(
+                command, actor, agent_id, version_id, first + index, task_id, import_
             )
-        return stored
+            for index, (command, (_, version_id)) in enumerate(
+                zip(commands, resolved, strict=True)
+            )
+        ]
+        await self._payload_store.offload(
+            [
+                p
+                for session in sessions
+                for p in (session.inputs, session.outputs)
+                if p is not None
+            ],
+            actor.account.id,
+        )
+        created_ids = await self._repository.create_many(sessions)
+        created: list[Session | None] = []
+        for session in sessions:
+            if session.id not in created_ids:
+                created.append(None)
+                continue
+            if (
+                self._analytics is not None
+                and session.status != SessionStatus.IN_PROGRESS
+            ):
+                self._analytics.track(
+                    session.owner_id,
+                    AnalyticsEvent.SESSION_COMPLETED,
+                    analytics_events.build_session_completed_properties(session),
+                )
+            created.append(session)
+        return created
 
     async def _resolve_agent(
         self, command: SessionCreate, task: Task | None, import_: Import | None

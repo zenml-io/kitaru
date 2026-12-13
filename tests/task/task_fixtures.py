@@ -24,6 +24,7 @@ conftest.py.
 
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import NamedTuple
 
 from conftest import asgi_api_client
@@ -35,6 +36,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_session_node_service,
     get_session_service,
     get_task_service,
+    get_transaction_scope,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -119,6 +121,7 @@ async def build_task_app() -> AsyncGenerator[TaskAppFixture, None]:
     app.dependency_overrides[get_task_service] = lambda: services.task_service
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_session_node_service] = lambda: node_service
+    app.dependency_overrides[get_transaction_scope] = lambda: NullTransactionScope()
     # Sessions the flow creates carry the task id only when the request is
     # authenticated as that task, so importer tests install its principal.
     auth = TaskAuthHolder()
@@ -128,6 +131,19 @@ async def build_task_app() -> AsyncGenerator[TaskAppFixture, None]:
     agent = await create_agent(services.agents, ACCOUNT.id)
     async with asgi_api_client(app) as client:
         yield TaskAppFixture(client=client, services=services, agent=agent, auth=auth)
+
+
+class NullTransactionScope:
+    """Transaction scope of in-memory fakes, which have nothing to roll back."""
+
+    @asynccontextmanager
+    async def savepoint(self) -> AsyncGenerator[None]:
+        """Open no savepoint.
+
+        Yields:
+            Nothing.
+        """
+        yield
 
 
 async def start_task(fixture: TaskAppFixture, task_id: uuid.UUID) -> TaskPrincipal:

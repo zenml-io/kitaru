@@ -156,3 +156,57 @@ async def test_ingest_rejects_duplicate_nodes_across_batches(
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
     assert (await client.get("/api/v1/sessions")).json()["items"] == []
+
+
+def _batch_body(agent_id: str, prefix: str, count: int = 4) -> dict[str, Any]:
+    sessions = []
+    for index in range(count):
+        item = _body(agent_id, 3)
+        item["session"]["external_id"] = f"{prefix}-{index}"
+        for node in item["nodes"]:
+            node["external_id"] = f"{prefix}-{index}-{node['external_id']}"
+        sessions.append(item)
+    return {"sessions": sessions}
+
+
+@pytest.mark.parametrize("strategy", ["bulk", "savepoint"])
+async def test_ingest_batch_isolates_duplicates_and_failures(
+    client: httpx.AsyncClient, strategy: str
+) -> None:
+    """Report each session on its own and keep the others when one fails."""
+    agent = (await client.post("/api/v1/agents", json={"name": strategy})).json()
+    body = _batch_body(agent["id"], strategy)
+    body["sessions"][1]["session"]["agent_version_id"] = str(uuid.uuid4())
+    body["sessions"][3]["session"]["external_id"] = body["sessions"][0]["session"][
+        "external_id"
+    ]
+    response = await client.post(
+        "/api/v1/sessions/ingest/batch", json=body, params={"strategy": strategy}
+    )
+    assert response.status_code == 201, response.text
+    results = response.json()["results"]
+    assert [result["outcome"] for result in results] == [
+        "created",
+        "failed",
+        "created",
+        "duplicate",
+    ]
+    assert "not found" in results[1]["error"]
+    created = {result["session_id"] for result in results if result["session_id"]}
+    items = (await client.get("/api/v1/sessions")).json()["items"]
+    assert {item["id"] for item in items} == created
+    for item in items:
+        assert item["llm_call_count"] == 3
+        assert item["tokens"]["input_tokens"] == 3
+        assert item["cost"] == "0.03"
+        full = (await client.get(f"/api/v1/sessions/{item['id']}/full")).json()
+        assert len(full["nodes"]) == 3
+    repeat = await client.post(
+        "/api/v1/sessions/ingest/batch", json=body, params={"strategy": strategy}
+    )
+    assert [result["outcome"] for result in repeat.json()["results"]] == [
+        "duplicate",
+        "failed",
+        "duplicate",
+        "duplicate",
+    ]

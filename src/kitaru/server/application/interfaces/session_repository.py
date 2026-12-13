@@ -226,3 +226,48 @@ class SessionRepository(Protocol):
             SessionNotFound: No session has this id.
         """
         ...
+
+    async def allocate_session_numbers(self, agent_id: uuid.UUID, count: int) -> int:
+        """Bump the agent's session counter by a count and return the new value.
+
+        The bump commits in its own transaction, so the agent row lock is
+        held for the bump alone and a rolled back create leaves a gap.
+
+        Args:
+            agent_id: Id of the agent to bump.
+            count: Number of session numbers to reserve.
+
+        Raises:
+            AgentNotFound: No agent has this id.
+
+        Returns:
+            Last reserved session number.
+        """
+        ...
+
+    async def create_many(self, sessions: list[Session]) -> set[uuid.UUID]:
+        """Persist new sessions in one statement, skipping duplicates.
+
+        Args:
+            sessions: Sessions to store.
+
+        Raises:
+            AgentNotFound: No agent has a session's agent id.
+            AgentVersionNotFound: No agent version has a session's agent
+                version id.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        ...
+
+    async def apply_rollups_many(
+        self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]
+    ) -> None:
+        """Set measured totals and apply call-count deltas for many sessions.
+
+        Args:
+            entries: Session id, rollup deltas, and measured totals per session.
+        """
+        ...

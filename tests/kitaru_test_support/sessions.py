@@ -506,6 +506,48 @@ class FakeSessionRepository:
         self._session_numbers[agent_id] = self._session_numbers.get(agent_id, 0) + 1
         return self._session_numbers[agent_id]
 
+    async def allocate_session_numbers(self, agent_id: uuid.UUID, count: int) -> int:
+        """Bump the agent's session counter by a count and return the new value.
+
+        Args:
+            agent_id: Id of the agent to bump.
+            count: Number of session numbers to reserve.
+
+        Returns:
+            Last reserved session number.
+        """
+        self._session_numbers[agent_id] = self._session_numbers.get(agent_id, 0) + count
+        return self._session_numbers[agent_id]
+
+    async def create_many(self, sessions: list[Session]) -> set[uuid.UUID]:
+        """Persist new sessions, skipping duplicates.
+
+        Args:
+            sessions: Sessions to store.
+
+        Returns:
+            Ids of the stored sessions.
+        """
+        created: set[uuid.UUID] = set()
+        for session in sessions:
+            try:
+                await self.create(session)
+            except DuplicateSessionExternalId:
+                continue
+            created.add(session.id)
+        return created
+
+    async def apply_rollups_many(
+        self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]
+    ) -> None:
+        """Set measured totals and apply call-count deltas for many sessions.
+
+        Args:
+            entries: Session id, rollup deltas, and measured totals per session.
+        """
+        for session_id, deltas, usage in entries:
+            await self.apply_rollups(session_id, deltas, usage)
+
     async def create(self, session: Session) -> Session:
         """Persist a new session.
 
