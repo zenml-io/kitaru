@@ -26,6 +26,7 @@ from kitaru.server.application.pagination import decode_cursor, encode_cursor
 from kitaru.server.base import ListFilter
 from kitaru.server.domain.session import SessionUsage
 from kitaru.server.domain.session_node import SessionNode
+from kitaru_test_support.bulk_rows import node_from_row
 from kitaru_test_support.common import (
     ListItemT,
     _evaluate_filter_expression,
@@ -239,6 +240,12 @@ class FakeSessionNodeRepository:
         """
         for node in nodes:
             await self.upsert_batch(node.session_id, [node])
+
+    async def insert_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> None:
+        """Insert nodes of new sessions from column values."""
+        await self.insert_many([node_from_row(columns, row) for row in rows])
 
     async def get_by_external_ids(
         self,
