@@ -10645,6 +10645,23 @@
         "title": "SessionIngestBatchResponse",
         "type": "object"
       },
+      "SessionIngestBlobRequest": {
+        "additionalProperties": false,
+        "description": "Session ingest blob request.",
+        "properties": {
+          "blob_id": {
+            "description": "Blob of newline-delimited session ingest blob items.",
+            "format": "uuid",
+            "title": "Blob Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "blob_id"
+        ],
+        "title": "SessionIngestBlobRequest",
+        "type": "object"
+      },
       "SessionIngestOutcome": {
         "description": "Outcome of one session in an ingest batch.",
         "enum": [
@@ -28397,6 +28414,116 @@
           }
         },
         "summary": "Ingest Sessions",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/sessions/ingest/blob": {
+      "post": {
+        "description": "Create the sessions of a normalized blob with all their initial nodes.\n\nEach session is created atomically with its nodes, and a failing session\ndoes not affect the others. The blob is deleted once it is loaded. Clients\nobserve HTTP 201 with a result per blob line, in line order, 403 when the\ncaller is not an import task or the blob belongs to another account, 404\nwhen the blob does not exist, and 422 when the blob content cannot be\ndecoded.\n\nArgs:\n    request: Incoming request.\n    body: Blob naming the sessions to create.\n    blob_service: Blob service.\n    actor: Caller context.\n\nReturns:\n    Result per session.",
+        "operationId": "ingest_session_blob_api_v1_sessions_ingest_blob_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionIngestBlobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionIngestBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Ingest Session Blob",
         "tags": [
           "sessions"
         ]

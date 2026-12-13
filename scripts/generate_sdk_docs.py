@@ -170,6 +170,8 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "SessionIngestOutcome",
                 "SessionIngestResult",
                 "SessionIngestBatchResponse",
+                "SessionIngestBlobItem",
+                "SessionIngestBlobRequest",
                 "SessionNodeListParams",
                 "SessionNodeResponse",
                 "SessionWithNodesResponse",
