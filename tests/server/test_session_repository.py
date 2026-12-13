@@ -1789,3 +1789,21 @@ async def test_allocate_session_number_pg() -> None:
         await session.commit()
         with pytest.raises(AgentNotFound):
             await repository.allocate_session_number(other_agent.id)
+
+
+async def test_allocate_session_numbers_roll_back_with_the_transaction_pg() -> None:
+    """Leave no gap when the transaction that bumped the counter rolls back."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session_with_engine() as (session, _engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        agent = await SQLAgentRepository(session).create(
+            Agent(owner_id=owner.id, name="assistant")
+        )
+        await session.commit()
+
+        repository = SQLSessionRepository(session)
+        assert await repository.allocate_session_numbers(agent.id, 3) == 3
+        await session.rollback()
+        assert await repository.allocate_session_numbers(agent.id, 2) == 2
+        assert await repository.allocate_session_number(agent.id) == 3
