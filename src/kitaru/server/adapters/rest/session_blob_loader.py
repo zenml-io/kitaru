@@ -234,6 +234,40 @@ def _decode(
     return decoded
 
 
+def _parse_lines(
+    lines: list[bytes], context: BulkParseContext
+) -> list[ParsedSession | None]:
+    """Build the rows of lines, None for a line the direct path does not handle.
+
+    Args:
+        lines: Lines of the blob.
+        context: Shared load values.
+
+    Returns:
+        Rows per line.
+    """
+    return [parse_session_line(line, context) for line in lines]
+
+
+def _pull_chunk(iterator: Iterator[bytes]) -> list[bytes]:
+    """Read the next sub-chunk of lines, bounded by count and size.
+
+    Args:
+        iterator: Lines of the blob.
+
+    Returns:
+        Lines of the sub-chunk, empty at the end of the blob.
+    """
+    lines: list[bytes] = []
+    size = 0
+    for line in iterator:
+        lines.append(line)
+        size += len(line)
+        if len(lines) >= LOAD_CHUNK_MAX_SESSIONS or size >= LOAD_CHUNK_MAX_BYTES:
+            break
+    return lines
+
+
 async def _ingest_slow(
     service: SessionIngestionService, lines: list[bytes], actor: AuthContext
 ) -> list[SessionIngestResultResponse]:
@@ -248,7 +282,7 @@ async def _ingest_slow(
         Result per line, in line order.
     """
     started = time.perf_counter()
-    decoded = _decode(lines)
+    decoded = await asyncio.to_thread(_decode, lines)
     _timings["decode_validate"] += time.perf_counter() - started
     results: list[SessionIngestResultResponse | None] = [None] * len(decoded)
     chunk: list[SessionIngest] = []
@@ -333,7 +367,7 @@ async def _ingest_lines(
         logger.debug("Bulk context unavailable, using the validating path")
     started = time.perf_counter()
     parsed: list[ParsedSession | None] = (
-        [parse_session_line(line, context) for line in lines]
+        await asyncio.to_thread(_parse_lines, lines, context)
         if context is not None
         else [None] * len(lines)
     )
@@ -434,32 +468,16 @@ async def _load_session_blob(
     raw_size = len(data)
 
     results: list[SessionIngestResultResponse] = []
-    lines: list[bytes] = []
-    lines_bytes = 0
-
-    async def _flush() -> None:
-        nonlocal lines, lines_bytes
-        if not lines:
-            return
-        chunk, lines, lines_bytes = lines, [], 0
-        results.extend(await _load_lines(app, chunk, actor))
-        if on_progress is not None:
-            await on_progress(len(results), len(results))
-
     iterator = _iter_lines(data, blob.media_type == GZIP_MEDIA_TYPE)
     while True:
         started = time.perf_counter()
-        line = next(iterator, None)
+        lines = await asyncio.to_thread(_pull_chunk, iterator)
         _timings["decompress"] += time.perf_counter() - started
-        if line is not None:
-            lines.append(line)
-            lines_bytes += len(line)
-        if line is None or (
-            len(lines) >= LOAD_CHUNK_MAX_SESSIONS or lines_bytes >= LOAD_CHUNK_MAX_BYTES
-        ):
-            await _flush()
-        if line is None:
+        if not lines:
             break
+        results.extend(await _load_lines(app, lines, actor))
+        if on_progress is not None:
+            await on_progress(len(results), len(results))
     del data
 
     final = results
