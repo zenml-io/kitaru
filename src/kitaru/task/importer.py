@@ -61,6 +61,11 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
+from kitaru.task.session_blob import (
+    BLOB_CHUNK_MAX_NODES,
+    BLOB_CHUNK_MAX_SESSIONS,
+    load_session_blob,
+)
 from kitaru.task.task_io import get_required_env, write_task_result
 
 __all__ = [
@@ -597,6 +602,30 @@ async def _ingest_session_batch(
     return response.results
 
 
+def _split_batches(
+    requests: list[SessionIngestRequest],
+) -> Iterator[list[SessionIngestRequest]]:
+    """Split sessions into groups bounded by session and node count.
+
+    Args:
+        requests: Sessions with their complete initial nodes.
+
+    Yields:
+        Requests that fit one batch endpoint call.
+    """
+    batch: list[SessionIngestRequest] = []
+    nodes = 0
+    for request in requests:
+        batch.append(request)
+        nodes += len(request.nodes)
+        if len(batch) >= SESSION_BATCH_SIZE or nodes >= SESSION_BATCH_MAX_NODES:
+            yield batch
+            batch = []
+            nodes = 0
+    if batch:
+        yield batch
+
+
 async def _ingest_sessions_individually(
     client: KitaruAPIClient, requests: list[SessionIngestRequest]
 ) -> list[SessionIngestResult]:
@@ -730,6 +759,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     pending: list[tuple[int, ImportedItem, SessionIngestRequest | None]] = []
     pending_ids: set[str] = set()
     pending_nodes = 0
+    blob_supported = True
     batch_supported = True
 
     def _record_failure(failure: ImportFailure) -> None:
@@ -747,25 +777,62 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             limit_reached=limit_reached,
         )
 
+    def _is_chunk_full() -> bool:
+        if blob_supported:
+            return (
+                len(pending) >= BLOB_CHUNK_MAX_SESSIONS
+                or pending_nodes >= BLOB_CHUNK_MAX_NODES
+            )
+        return (
+            len(pending) >= SESSION_BATCH_SIZE
+            or pending_nodes >= SESSION_BATCH_MAX_NODES
+        )
+
+    async def _ingest_in_batches(
+        requests: list[SessionIngestRequest],
+    ) -> list[SessionIngestResult]:
+        nonlocal batch_supported
+        results: list[SessionIngestResult] = []
+        for batch in _split_batches(requests):
+            batch_results: list[SessionIngestResult] | None = None
+            if batch_supported:
+                try:
+                    batch_results = await _ingest_session_batch(client, batch)
+                except APIError:
+                    # Retried one session at a time below, so a rejected batch
+                    # still reports each session on its own.
+                    batch_results = None
+                else:
+                    batch_supported = batch_results is not None
+            if batch_results is None:
+                batch_results = await _ingest_sessions_individually(client, batch)
+            results.extend(batch_results)
+        return results
+
     async def _flush() -> None:
-        nonlocal created, skipped, pending_nodes, batch_supported
+        nonlocal created, skipped, pending_nodes, blob_supported
         entries = list(pending)
         pending.clear()
         pending_ids.clear()
         pending_nodes = 0
         requests = [request for _, _, request in entries if request is not None]
         results: list[SessionIngestResult] | None = None
-        if requests and batch_supported:
+        if requests and blob_supported:
             try:
-                results = await _ingest_session_batch(client, requests)
+                results = await load_session_blob(
+                    client,
+                    [
+                        (entry_line, request)
+                        for entry_line, _, request in entries
+                        if request is not None
+                    ],
+                )
             except APIError:
-                # Retried one session at a time below, so a rejected batch
-                # still reports each session on its own.
-                results = None
+                results = await _ingest_sessions_individually(client, requests)
             else:
-                batch_supported = results is not None
+                blob_supported = results is not None
         if results is None:
-            results = await _ingest_sessions_individually(client, requests)
+            results = await _ingest_in_batches(requests)
         result_iterator = iter(results)
         for entry_line, entry, request in entries:
             if request is None:
@@ -801,7 +868,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                         line += 1
                         if isinstance(item, ImportFailure):
                             pending.append((line, item, None))
-                            if len(pending) >= SESSION_BATCH_SIZE:
+                            if _is_chunk_full():
                                 await _flush()
                             continue
                         # Pending sessions may still turn out to be duplicates
@@ -844,10 +911,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                         pending.append((line, item, request))
                         pending_ids.add(item.external_id)
                         pending_nodes += len(request.nodes)
-                        if (
-                            len(pending) >= SESSION_BATCH_SIZE
-                            or pending_nodes >= SESSION_BATCH_MAX_NODES
-                        ):
+                        if _is_chunk_full():
                             await _flush()
                 if limit_reached:
                     break

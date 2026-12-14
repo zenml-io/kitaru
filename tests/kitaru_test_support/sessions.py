@@ -43,6 +43,7 @@ from kitaru.server.domain.tag import (
     TagNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support.bulk_rows import session_from_row
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
     _paginate_fake,
@@ -536,6 +537,13 @@ class FakeSessionRepository:
                 continue
             created.add(session.id)
         return created
+
+    async def copy_rows(
+        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+    ) -> set[uuid.UUID]:
+        """Persist new sessions from column values, skipping duplicates."""
+        sessions = [session_from_row(columns, row) for row in rows]
+        return await self.create_many(sorted(sessions, key=lambda item: item.number))
 
     async def apply_rollups_many(
         self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]

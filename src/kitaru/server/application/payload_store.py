@@ -82,6 +82,15 @@ class PayloadStore:
         self._data_stores = data_stores
         self._threshold_bytes = threshold_bytes
 
+    @property
+    def threshold_bytes(self) -> int:
+        """Serialized size above which a payload is offloaded.
+
+        Returns:
+            Threshold in bytes, 0 offloads every payload.
+        """
+        return self._threshold_bytes
+
     async def offload(self, payloads: Sequence[Payload], owner_id: uuid.UUID) -> None:
         """Offload the over-threshold payloads of a batch in one round trip.
 
@@ -97,22 +106,70 @@ class PayloadStore:
             return
 
         serialized = [_serialize(payload) for payload in candidates]
-        sha256_by_index: dict[int, str] = {
-            index: hashlib.sha256(data).hexdigest()
+        indexes = [
+            index
             for index, data in enumerate(serialized)
             if self._threshold_bytes == 0 or len(data) > self._threshold_bytes
-        }
-        if not sha256_by_index:
+        ]
+        if not indexes:
             return
 
-        # Keyed by (sha256, media_type), since two payloads can hash to the
-        # same content while carrying different media types.
-        first_index_by_key: dict[tuple[str, str], int] = {}
-        for index, sha256 in sha256_by_index.items():
+        media_types: list[str] = []
+        for index in indexes:
             media_type = candidates[index].media_type
             # A payload with no blob id was built via from_json() or
             # from_text(), which always set the media type.
             assert media_type is not None
+            media_types.append(media_type)
+        blob_ids = await self._store_blobs(
+            [serialized[index] for index in indexes], media_types, owner_id
+        )
+        for index, blob_id in zip(indexes, blob_ids, strict=True):
+            candidates[index].blob_id = blob_id
+
+    async def offload_json_texts(
+        self, texts: Sequence[str], owner_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        """Offload serialized JSON payloads, each one over the threshold already.
+
+        Args:
+            texts: Compact JSON texts to store.
+            owner_id: Owner stamped on newly created blob registry rows.
+
+        Returns:
+            Blob ids in text order.
+        """
+        if not texts:
+            return []
+        return await self._store_blobs(
+            [text.encode("utf-8") for text in texts],
+            [PayloadMediaType.JSON.value] * len(texts),
+            owner_id,
+        )
+
+    async def _store_blobs(
+        self,
+        serialized: Sequence[bytes],
+        media_types: Sequence[str],
+        owner_id: uuid.UUID,
+    ) -> list[uuid.UUID]:
+        """Store serialized payloads in one round trip, deduping by content.
+
+        Args:
+            serialized: Serialized payloads to store.
+            media_types: Media type of each payload.
+            owner_id: Owner stamped on newly created blob registry rows.
+
+        Returns:
+            Blob ids in payload order.
+        """
+        sha256s = [hashlib.sha256(data).hexdigest() for data in serialized]
+        # Keyed by (sha256, media_type), since two payloads can hash to the
+        # same content while carrying different media types.
+        first_index_by_key: dict[tuple[str, str], int] = {}
+        for index, (sha256, media_type) in enumerate(
+            zip(sha256s, media_types, strict=True)
+        ):
             first_index_by_key.setdefault((sha256, media_type), index)
 
         registry = await self._repository.get_many_by_sha256s(
@@ -139,12 +196,10 @@ class PayloadStore:
                 ]
             )
         )
-
-        for index, sha256 in sha256_by_index.items():
-            payload = candidates[index]
-            media_type = payload.media_type
-            assert media_type is not None
-            payload.blob_id = registry[(sha256, media_type)].id
+        return [
+            registry[(sha256, media_type)].id
+            for sha256, media_type in zip(sha256s, media_types, strict=True)
+        ]
 
     async def get_blobs(self, blob_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Blob]:
         """Load blob registry rows by id.

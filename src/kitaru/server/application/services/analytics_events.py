@@ -159,19 +159,57 @@ def build_session_completed_properties(session: Session) -> dict[str, Any]:
     Returns:
         Event properties.
     """
-    properties: dict[str, Any] = {
-        "origin": session.origin.value,
-        "status": session.status.value,
-        "llm_call_count": session.llm_call_count,
-        "tool_call_count": session.tool_call_count,
-        **_duration_properties(session.started_at, session.ended_at),
-    }
-    if session.framework is not None:
-        properties["framework"] = session.framework
-    if session.adapter_version is not None:
-        properties["adapter_version"] = session.adapter_version
+    properties = build_session_completed_fields(
+        origin=session.origin.value,
+        status=session.status.value,
+        llm_call_count=session.llm_call_count,
+        tool_call_count=session.tool_call_count,
+        started_at=session.started_at,
+        ended_at=session.ended_at,
+        framework=session.framework,
+        adapter_version=session.adapter_version,
+    )
     if session.tokens is not None:
         properties.update(session.tokens.model_dump(exclude_none=True))
+    return properties
+
+
+def build_session_completed_fields(
+    origin: str,
+    status: str,
+    llm_call_count: int,
+    tool_call_count: int,
+    started_at: datetime | None,
+    ended_at: datetime | None,
+    framework: str | None,
+    adapter_version: str | None,
+) -> dict[str, Any]:
+    """Build the properties of a session transition from its field values.
+
+    Args:
+        origin: Session origin.
+        status: Terminal session status.
+        llm_call_count: LLM call count.
+        tool_call_count: Tool call count.
+        started_at: Start time.
+        ended_at: End time.
+        framework: Agent framework used.
+        adapter_version: Recording adapter version.
+
+    Returns:
+        Event properties without token usage.
+    """
+    properties: dict[str, Any] = {
+        "origin": origin,
+        "status": status,
+        "llm_call_count": llm_call_count,
+        "tool_call_count": tool_call_count,
+        **_duration_properties(started_at, ended_at),
+    }
+    if framework is not None:
+        properties["framework"] = framework
+    if adapter_version is not None:
+        properties["adapter_version"] = adapter_version
     return properties
 
 

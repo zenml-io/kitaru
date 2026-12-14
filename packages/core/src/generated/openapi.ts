@@ -3264,6 +3264,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/ingest/blob": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Session Blob
+         * @description Create the sessions of a normalized blob with all their initial nodes.
+         *
+         *     Each session is created atomically with its nodes, and a failing session
+         *     does not affect the others. The blob is deleted once it is loaded. Clients
+         *     observe HTTP 201 with a result per blob line, in line order, 403 when the
+         *     caller is not an import task or the blob belongs to another account, 404
+         *     when the blob does not exist, and 422 when the blob content cannot be
+         *     decoded.
+         *
+         *     Args:
+         *         request: Incoming request.
+         *         body: Blob naming the sessions to create.
+         *         blob_service: Blob service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Result per session.
+         */
+        post: operations["ingest_session_blob_api_v1_sessions_ingest_blob_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}": {
         parameters: {
             query?: never;
@@ -9920,6 +9956,18 @@ export interface components {
              * @description Results in request order.
              */
             results: components["schemas"]["SessionIngestResult"][];
+        };
+        /**
+         * SessionIngestBlobRequest
+         * @description Session ingest blob request.
+         */
+        SessionIngestBlobRequest: {
+            /**
+             * Blob Id
+             * Format: uuid
+             * @description Blob of newline-delimited session ingest blob items.
+             */
+            blob_id: string;
         };
         /**
          * SessionIngestOutcome
@@ -21544,6 +21592,86 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SessionIngestBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionIngestBatchResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    ingest_session_blob_api_v1_sessions_ingest_blob_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionIngestBlobRequest"];
             };
         };
         responses: {
