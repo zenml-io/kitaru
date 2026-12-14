@@ -173,7 +173,7 @@ print(f"baseline: {sum(filter(None, baseline_pass))}/{len(replays)}")
 print(f"fork:     {sum(filter(None, fork_pass))}/{len(replays)}")
 ```
 
-You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-5-nano passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ You can then [replay and inspect](replay-and-overrides.md) each failed session.
+You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-5-nano passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ To keep that write-up attached to the run's **Insights** tab in the dashboard, save it as a structured insight with `kitaru insight create --experiment-run <run-id>` or `client.insights.create(..., experiment_run_id=run.id)` — see [Experiments](../concepts/experiments.md). You can then [replay and inspect](replay-and-overrides.md) each failed session.
 
 ## 5. Gate on it
 
@@ -187,6 +187,6 @@ kitaru experiment run start cheaper-model \
   --baseline-evaluation-mode if_missing --wait --timeout 1800
 ```
 
-`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker with `kitaru worker start`.
+`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker pinned to the new version with `kitaru worker start --claim agent=<AGENT_VERSION_ID> --claim evaluator`.
 
 A practical setup uses a small cohort for pull requests and a larger traffic sample for scheduled runs. When you find a new failure, add its session to a new cohort version. Future runs will then include that case, although the evaluator still needs to detect the behavior for the CI gate to catch it.

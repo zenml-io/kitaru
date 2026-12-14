@@ -283,7 +283,7 @@ jobs:
           echo "### Managed image publication failed" >> "$GITHUB_STEP_SUMMARY"
           echo "The private ECR images are unavailable for this release. Public Docker Hub images and the Helm chart continue publishing." >> "$GITHUB_STEP_SUMMARY"
       - name: Configure AWS credentials for Helm
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           role-to-assume: arn:aws:iam::715803424590:role/gh-action-role-zenml-helm
           aws-region: us-east-1
@@ -466,7 +466,9 @@ jobs:
           set -euo pipefail
           branch="automation/kitaru-$VERSION-development"
           # shellcheck disable=SC2016  # Markdown backticks are intentional.
-          printf -v body '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n' "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA"
+          printf -v body \
+            '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n\n<details>\n<summary>Release context</summary>\n\nAutomated post-release development reset for `python/kitaru/v%s`. Leaves `main` at the clean `%s` release commit and resets `develop` to `%s+dev`.\n\n</details>\n\n<details>\n<summary>Reproduction</summary>\n\n```bash\nuv run --no-project --with packaging==26.2 python scripts/release_units.py validate\nuv lock --check\nuv lock --project plugins --check\n```\n\n</details>\n\n<details>\n<summary>Local checks run</summary>\n\n- `uv lock --check`, `uv lock --project plugins --check`, and `git diff --check` ran in the release workflow before pushing this branch.\n\n</details>\n' \
+            "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA" "$VERSION" "$VERSION" "$VERSION"
           gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base develop \

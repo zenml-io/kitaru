@@ -31,10 +31,14 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.insight_service import InsightService
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.experiment import Experiment
+from kitaru.server.domain.experiment_run import ExperimentRun
 from kitaru.server.domain.insight import Insight
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
 from kitaru_test_support import (
     FakeAgentRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
     FakeInsightRepository,
     FakePluginRepository,
     create_agent,
@@ -85,16 +89,34 @@ def plugin_repository() -> FakePluginRepository:
 
 
 @pytest.fixture
+def experiment_repository() -> FakeExperimentRepository:
+    """Provide the fake experiment repository backing the app."""
+    return FakeExperimentRepository()
+
+
+@pytest.fixture
+def experiment_run_repository() -> FakeExperimentRunRepository:
+    """Provide the fake experiment run repository backing the app."""
+    return FakeExperimentRunRepository()
+
+
+@pytest.fixture
 def insight_repository(
     plugin_repository: FakePluginRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
 ) -> FakeInsightRepository:
     """Provide the fake insight repository backing the app."""
-    return FakeInsightRepository(plugin_repository=plugin_repository)
+    return FakeInsightRepository(
+        plugin_repository=plugin_repository,
+        experiment_run_repository=experiment_run_repository,
+    )
 
 
 @pytest.fixture
 async def client(
     agent_repository: FakeAgentRepository,
+    experiment_repository: FakeExperimentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
     insight_repository: FakeInsightRepository,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with fake-backed insight services."""
@@ -108,6 +130,8 @@ async def client(
     insight_service = InsightService(
         repository=insight_repository,
         agent_repository=agent_repository,
+        experiment_run_repository=experiment_run_repository,
+        experiment_repository=experiment_repository,
     )
     app.dependency_overrides[get_insight_service] = lambda: insight_service
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
@@ -687,3 +711,136 @@ async def test_create_insights_is_idempotent(
 
     listing = await client.get("/api/v1/insights")
     assert len(listing.json()["items"]) == 1
+
+
+async def test_create_and_filter_insights_by_experiment_run(
+    client: httpx.AsyncClient,
+    agent_id: str,
+    experiment_repository: FakeExperimentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+) -> None:
+    """Create run-linked insights and filter by run, experiment, and nullability."""
+    experiment = await experiment_repository.create(
+        Experiment(
+            owner_id=ACCOUNT.id,
+            name="prompt-ab",
+            agent_id=uuid.UUID(agent_id),
+            replay_config_id=uuid.uuid4(),
+        )
+    )
+    run = await experiment_run_repository.create(
+        ExperimentRun(
+            owner_id=ACCOUNT.id,
+            experiment_id=experiment.id,
+            number=1,
+            cohort_version_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+        )
+    )
+
+    plain = await client.post(
+        "/api/v1/insights",
+        json={"agent_id": agent_id, "insights": [_text_insight("plain", "plain")]},
+    )
+    assert plain.status_code == 201
+    assert plain.json()[0]["experiment_run_id"] is None
+
+    linked = await client.post(
+        "/api/v1/insights",
+        json={
+            "agent_id": agent_id,
+            "experiment_run_id": str(run.id),
+            "insights": [_text_insight("run-report", "run-report")],
+        },
+    )
+    assert linked.status_code == 201
+    assert linked.json()[0]["experiment_run_id"] == str(run.id)
+
+    by_run = await client.get(
+        "/api/v1/insights",
+        params={
+            "filter": json.dumps(
+                {"field": "experiment_run_id", "op": "eq", "value": str(run.id)}
+            )
+        },
+    )
+    assert [item["id"] for item in by_run.json()["items"]] == [linked.json()[0]["id"]]
+
+    by_experiment = await client.get(
+        "/api/v1/insights",
+        params={
+            "filter": json.dumps(
+                {"field": "experiment_id", "op": "eq", "value": str(experiment.id)}
+            )
+        },
+    )
+    assert [item["id"] for item in by_experiment.json()["items"]] == [
+        linked.json()[0]["id"]
+    ]
+
+    non_experiment = await client.get(
+        "/api/v1/insights",
+        params={"filter": json.dumps({"field": "experiment_run_id", "op": "is_null"})},
+    )
+    assert [item["id"] for item in non_experiment.json()["items"]] == [
+        plain.json()[0]["id"]
+    ]
+
+    only_experiment = await client.get(
+        "/api/v1/insights",
+        params={
+            "filter": json.dumps(
+                {"not": {"field": "experiment_run_id", "op": "is_null"}}
+            )
+        },
+    )
+    assert [item["id"] for item in only_experiment.json()["items"]] == [
+        linked.json()[0]["id"]
+    ]
+
+
+async def test_create_insights_experiment_run_errors(
+    client: httpx.AsyncClient,
+    agent_id: str,
+    agent_repository: FakeAgentRepository,
+    experiment_repository: FakeExperimentRepository,
+    experiment_run_repository: FakeExperimentRunRepository,
+) -> None:
+    """Observe 404 for unknown experiment run and 422 for cross-agent mismatch."""
+    missing = await client.post(
+        "/api/v1/insights",
+        json={
+            "agent_id": agent_id,
+            "experiment_run_id": str(uuid.uuid4()),
+            "insights": [_text_insight()],
+        },
+    )
+    assert missing.status_code == 404
+
+    other_agent = await create_agent(agent_repository, ACCOUNT.id, name="other")
+    other_experiment = await experiment_repository.create(
+        Experiment(
+            owner_id=ACCOUNT.id,
+            name="other-exp",
+            agent_id=other_agent.id,
+            replay_config_id=uuid.uuid4(),
+        )
+    )
+    other_run = await experiment_run_repository.create(
+        ExperimentRun(
+            owner_id=ACCOUNT.id,
+            experiment_id=other_experiment.id,
+            number=1,
+            cohort_version_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+        )
+    )
+    mismatch = await client.post(
+        "/api/v1/insights",
+        json={
+            "agent_id": agent_id,
+            "experiment_run_id": str(other_run.id),
+            "insights": [_text_insight()],
+        },
+    )
+    assert mismatch.status_code == 422

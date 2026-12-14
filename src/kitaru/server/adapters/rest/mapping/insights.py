@@ -39,7 +39,11 @@ def insight_batch_create_to_command(
     Returns:
         Create command.
     """
-    return InsightCreate(agent_id=body.agent_id, insights=body.insights)
+    return InsightCreate(
+        agent_id=body.agent_id,
+        insights=body.insights,
+        experiment_run_id=body.experiment_run_id,
+    )
 
 
 def insight_to_response(insight: Insight) -> InsightResponse:
@@ -58,6 +62,7 @@ def insight_to_response(insight: Insight) -> InsightResponse:
         owner_id=insight.owner_id,
         agent_id=insight.agent_id,
         import_id=insight.import_id,
+        experiment_run_id=insight.experiment_run_id,
         task_id=insight.task_id,
         analyzer_version_id=insight.analyzer_version_id,
         analyzer_params=insight.analyzer_params,

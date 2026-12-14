@@ -3,6 +3,12 @@
 ## Unreleased
 
 - Allow genai-prices 0.2 and 0.3 so the adapter installs alongside PydanticAI 2.68 and later.
+- Require `langchain>=1.6.0,<2`, `langchain-core>=1.9.4,<2`, `langgraph>=1.3.2,<2`, and `deepagents>=0.7.49,<0.8` so installations replace vulnerable `orjson` with `meteorjson`.
+
+## 0.5.0 - 2026-12-10
+
+- Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.
+- Require Kitaru 0.30.0 or later for `HistoryConfig.ignore_args`, `ToolLookupRequest.ignored_args`, and `format_tool_policy_miss_message`.
 
 ## 0.4.0 - 2026-11-25
 

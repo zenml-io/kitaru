@@ -41,6 +41,28 @@ def test_wheel_metadata_accepts_complete_pypi_metadata(tmp_path: Path) -> None:
     _validate_wheel_metadata(wheel, "kitaru-example", "1.0.0")
 
 
+def test_release_wheel_rejects_the_local_core_pin(tmp_path: Path) -> None:
+    metadata = VALID_METADATA.replace(
+        "\n\n", "\nRequires-Dist: kitaru==0.28.0+dev\n\n", 1
+    )
+    wheel = _write_wheel(tmp_path, metadata)
+
+    _validate_wheel_metadata(wheel, "kitaru-example", "1.0.0")
+    with pytest.raises(SmokeFailure, match="replace the development core pin"):
+        _validate_wheel_metadata(wheel, "kitaru-example", "1.0.0", for_publication=True)
+
+
+def test_release_wheel_accepts_a_published_core_floor(tmp_path: Path) -> None:
+    metadata = VALID_METADATA.replace(
+        "\n\n",
+        '\nRequires-Dist: kitaru[worker]>=0.28.0,<0.30; python_version >= "3.11"\n\n',
+        1,
+    )
+    wheel = _write_wheel(tmp_path, metadata)
+
+    _validate_wheel_metadata(wheel, "kitaru-example", "1.0.0", for_publication=True)
+
+
 def test_wheel_metadata_rejects_an_empty_description(tmp_path: Path) -> None:
     headers = VALID_METADATA.split("\n\n", maxsplit=1)[0]
     wheel = _write_wheel(tmp_path, f"{headers}\n\n")

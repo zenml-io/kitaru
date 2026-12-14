@@ -801,7 +801,13 @@ async def _list_pending_insights(
             size=_PAGE_SIZE,
         )
     ):
-        if str(insight.id) in existing:
+        if insight.experiment_run_id is not None:
+            push.report.skip(
+                "insights",
+                str(insight.id),
+                "Experiment-scoped insights are not copied yet.",
+            )
+        elif str(insight.id) in existing:
             push.report.count("insights", "already_present")
         elif pair.failed:
             push.report.skip("insights", str(insight.id), "Its agent was not copied.")

@@ -163,6 +163,7 @@ async def handle_review_manage(
             request.agent_id,
             request.insights,
             idempotency_key=request.idempotency_key,
+            experiment_run_id=request.experiment_run_id,
         )
     if isinstance(request, InsightUpdate):
         values = request.model_dump(

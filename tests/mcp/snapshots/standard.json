@@ -1361,6 +1361,17 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."
@@ -3745,6 +3756,17 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."
@@ -8541,6 +8563,20 @@
               "title": "Created",
               "type": "string"
             },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run the insight belongs to.",
+              "title": "Experiment Run Id"
+            },
             "findings": {
               "description": "Ordered findings inside this report.",
               "items": {
@@ -11321,12 +11357,12 @@
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Draft a GitHub issue about a Kitaru bug or confusing tool; send nothing.\n\nUse this when a Kitaru tool fails, returns something surprising, or its\ndescription misled you. Nothing is sent: show the user `issue_url` so they\ncan review the prefilled issue and submit it themselves. Describe the tool,\narguments, and result; leave out session content the user has not agreed\nto share.",
+    "description": "Draft a GitHub issue about a Kitaru bug, tool, or stale skill; send nothing.\n\nUse this when a Kitaru tool fails, returns something surprising, its\ndescription misled you, or a Kitaru skill disagrees with the installed CLI\nor MCP schema. Pass `target=\"skills\"` for Kitaru agent skills\n(`zenml-io/kitaru-skills`); leave `\"kitaru\"` for Kitaru itself. Nothing is\nsent: show the user the drafted text and `issue_url` so they can review\nthe prefilled issue and submit it themselves. Describe the tool or skill,\narguments, and result; leave out session content the user has not agreed\nto share.",
     "inputSchema": {
       "$defs": {
         "FeedbackDraftRequest": {
           "additionalProperties": false,
-          "description": "Describe a problem with Kitaru or its MCP tools for a GitHub issue draft.",
+          "description": "Describe a problem with Kitaru, its tools, or its skills for an issue draft.",
           "properties": {
             "expected": {
               "anyOf": [
@@ -11342,7 +11378,7 @@
               "title": "Expected"
             },
             "problem": {
-              "description": "What went wrong: the tool, the arguments, and what it returned.",
+              "description": "What went wrong: the tool or skill, the arguments, and what happened.",
               "maxLength": 6000,
               "minLength": 20,
               "title": "Problem",
@@ -11359,8 +11395,18 @@
                 }
               ],
               "default": null,
-              "description": "The change to Kitaru that would fix it, if you have one.",
+              "description": "The change that would fix it, if you have one.",
               "title": "Proposed Fix"
+            },
+            "target": {
+              "default": "kitaru",
+              "description": "Repository for the draft: 'kitaru' for Kitaru bugs or tools; 'skills' for Kitaru agent skills.",
+              "enum": [
+                "kitaru",
+                "skills"
+              ],
+              "title": "Target",
+              "type": "string"
             },
             "title": {
               "maxLength": 120,
@@ -14332,6 +14378,17 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."
@@ -14800,6 +14857,17 @@
           "additionalProperties": false,
           "description": "History tool config.",
           "properties": {
+            "ignore_args": {
+              "description": "Top-level argument names left out of history matching, for arguments the model words freely that do not change the tool's result. Baseline scope only.",
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "title": "Ignore Args",
+              "type": "array"
+            },
             "on_miss": {
               "$ref": "#/$defs/ToolPolicyOnMiss",
               "description": "Behavior when no recorded call matches."
@@ -17495,6 +17563,20 @@
               "format": "uuid",
               "title": "Agent Id",
               "type": "string"
+            },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run to link; must belong to agent_id. Deleting the run deletes these insights.",
+              "title": "Experiment Run Id"
             },
             "idempotency_key": {
               "anyOf": [
@@ -21247,6 +21329,20 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment run the insight belongs to.",
+              "title": "Experiment Run Id"
             },
             "findings": {
               "description": "Ordered findings inside this report.",

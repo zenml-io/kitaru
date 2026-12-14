@@ -75,6 +75,7 @@ class Insight(DomainModel):
     analyzer_version_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
     import_id: uuid.UUID | None = None
+    experiment_run_id: uuid.UUID | None = None
     invocation_id: uuid.UUID | None = None
     source_provider: str | None = None
     name: Name

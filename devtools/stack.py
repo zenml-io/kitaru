@@ -17,6 +17,8 @@ import httpx
 
 from kitaru.api_models.v1.api_key import ApiKeyCreateRequest
 from kitaru.api_models.v1.info import AuthScheme
+from kitaru.api_models.v1.task import TaskKind
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.worker import Worker, WorkerConfig
 
@@ -309,6 +311,9 @@ async def run_workers(
         worker = Worker(
             WorkerConfig(
                 name=f"{name_prefix}-{index + 1}",
+                scope=WorkerScope(
+                    claims=[WorkerClaim(kind=kind) for kind in TaskKind],
+                ),
                 concurrency=concurrency,
                 poll_interval=0.2,
                 heartbeat_interval=0.5,

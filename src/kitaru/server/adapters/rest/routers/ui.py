@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kitaru.analytics.source import analytics_event_context
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
     SampleDataCreateRequest,
@@ -53,15 +52,12 @@ from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.models.evaluation import EvaluationFilter
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.experiment_run_evaluation_service import (
     ExperimentRunEvaluationService,
 )
 from kitaru.server.application.services.sample_data_seeding import SampleDataSeeder
 from kitaru.server.application.services.session_service import SessionService
-from kitaru.server.filtering import MAX_FILTER_IN_VALUES, FilterCondition
-from kitaru.server.utils import paginate_all
 
 router = APIRouter(route_class=KitaruAPIRoute)
 
@@ -84,20 +80,11 @@ async def _load_session_evaluations(
     grouped: dict[uuid.UUID, list[EvaluationWithEvaluator]] = {
         session_id: [] for session_id in session_ids
     }
-    for start in range(0, len(session_ids), MAX_FILTER_IN_VALUES):
-        membership = FilterCondition(
-            field="session_id",
-            op=FilterOp.IN,
-            value=session_ids[start : start + MAX_FILTER_IN_VALUES],
-        )
-        items = await paginate_all(
-            lambda cursor, expression=membership: service.list_evaluations(
-                EvaluationFilter(expression=expression, cursor=cursor, size=1000),
-                actor=actor,
-            )
-        )
-        for item in items:
-            grouped[item.evaluation.session_id].append(item)
+    if not session_ids:
+        return grouped
+    items = await service.list_session_evaluations(session_ids, actor=actor)
+    for item in items:
+        grouped[item.evaluation.session_id].append(item)
     return grouped
 
 

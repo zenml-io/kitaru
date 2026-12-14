@@ -20,7 +20,7 @@ from contextlib import contextmanager
 
 from langsmith import Client, trace, tracing_context
 from langsmith.run_trees import get_cached_client
-from langsmith.schemas import Run
+from langsmith.types.run import Run
 
 from kitaru.importer_adapter import ImporterBackedAdapter
 

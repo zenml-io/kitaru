@@ -153,9 +153,207 @@ async def test_aggregates_groups_by_name_and_data_type(
     string_group = aggregates[2]
     assert string_group["baseline"]["count"] == 1
     assert string_group["baseline"]["mean"] is None
-    assert string_group["baseline"]["value_counts"] is None
+    assert string_group["baseline"]["value_counts"] == {"needs review": 1}
     assert string_group["result"]["count"] == 0
+    assert string_group["result"]["value_counts"] == {}
     assert string_group["replays"][0]["baseline"]["value"] == "needs review"
+
+
+async def test_aggregates_str_label_value_counts(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Count bounded label-like string evaluations on both baseline and result."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    exact_limit_label = "x" * 100
+    pairs = [
+        ("legal_fail", False, "strict_pass", True),
+        ("legal_fail", False, "strict_pass", True),
+        ("[urgent]", False, "[NaN]", True),
+        (exact_limit_label, False, "soft_pass", True),
+    ]
+    for baseline_value, baseline_passed, result_value, result_passed in pairs:
+        baseline, result = uuid.uuid4(), uuid.uuid4()
+        replay_id = await add_replay_with_result_session(
+            services, run_id, baseline, result
+        )
+        await store_linked_evaluation(
+            services,
+            replay_id,
+            baseline,
+            "qa_disposition",
+            EvaluationDataType.STR,
+            version_id,
+            value=baseline_value,
+            passed=baseline_passed,
+        )
+        await store_linked_evaluation(
+            services,
+            replay_id,
+            result,
+            "qa_disposition",
+            EvaluationDataType.STR,
+            version_id,
+            value=result_value,
+            passed=result_passed,
+        )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    aggregate = response.json()[0]
+    assert aggregate["name"] == "qa_disposition"
+    assert aggregate["data_type"] == "str"
+    assert aggregate["baseline"]["count"] == 4
+    assert aggregate["baseline"]["mean"] is None
+    assert aggregate["baseline"]["pass_rate"] == 0.0
+    assert aggregate["baseline"]["value_counts"] == {
+        "legal_fail": 2,
+        "[urgent]": 1,
+        exact_limit_label: 1,
+    }
+    assert aggregate["result"]["count"] == 4
+    assert aggregate["result"]["mean"] is None
+    assert aggregate["result"]["pass_rate"] == 1.0
+    assert aggregate["result"]["value_counts"] == {
+        "strict_pass": 2,
+        "[NaN]": 1,
+        "soft_pass": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "non_label",
+    [
+        pytest.param("x" * 101, id="too-long"),
+        pytest.param("line one\nline two", id="newline"),
+        pytest.param("line one\rline two", id="carriage-return"),
+        pytest.param("trailing\n", id="trailing-newline"),
+        pytest.param("line one\u2028line two", id="unicode-line-separator"),
+        pytest.param("line one\u2029line two", id="unicode-paragraph-separator"),
+        pytest.param("line one\x85line two", id="next-line"),
+        pytest.param("col1\tcol2", id="tab"),
+        pytest.param('{"evidence":[],"total":0}', id="json-object"),
+        pytest.param('["a","b"]', id="json-array"),
+    ],
+)
+async def test_aggregates_str_skips_value_counts_for_non_label_values(
+    client: httpx.AsyncClient, services: ReplayServices, non_label: str
+) -> None:
+    """Omit value counts on both sides when any string value is not a label."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    baseline, result = uuid.uuid4(), uuid.uuid4()
+    replay_id = await add_replay_with_result_session(services, run_id, baseline, result)
+    await store_linked_evaluation(
+        services,
+        replay_id,
+        baseline,
+        "diagnostics",
+        EvaluationDataType.STR,
+        version_id,
+        value="short_label",
+    )
+    await store_linked_evaluation(
+        services,
+        replay_id,
+        result,
+        "diagnostics",
+        EvaluationDataType.STR,
+        version_id,
+        value=non_label,
+    )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    aggregate = response.json()[0]
+    assert aggregate["baseline"]["value_counts"] is None
+    assert aggregate["result"]["value_counts"] is None
+
+
+@pytest.mark.parametrize(
+    ("result_distinct", "expects_counts"),
+    [
+        pytest.param(20, True, id="at-50-distinct"),
+        pytest.param(21, False, id="over-50-distinct"),
+    ],
+)
+async def test_aggregates_str_value_counts_cardinality_boundary(
+    client: httpx.AsyncClient,
+    services: ReplayServices,
+    result_distinct: int,
+    expects_counts: bool,
+) -> None:
+    """Cap string value counts at 50 combined distinct values across both sides."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    baseline_distinct = 30
+    total_replays = max(baseline_distinct, result_distinct)
+    for index in range(total_replays):
+        baseline, result = uuid.uuid4(), uuid.uuid4()
+        replay_id = await add_replay_with_result_session(
+            services, run_id, baseline, result
+        )
+        if index < baseline_distinct:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                baseline,
+                "label_spread",
+                EvaluationDataType.STR,
+                version_id,
+                value=f"baseline-{index}",
+            )
+        if index < result_distinct:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                result,
+                "label_spread",
+                EvaluationDataType.STR,
+                version_id,
+                value=f"result-{index}",
+            )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    aggregate = response.json()[0]
+    if expects_counts:
+        assert len(aggregate["baseline"]["value_counts"]) == baseline_distinct
+        assert len(aggregate["result"]["value_counts"]) == result_distinct
+    else:
+        assert aggregate["baseline"]["value_counts"] is None
+        assert aggregate["result"]["value_counts"] is None
+
+
+async def test_aggregates_categorical_value_counts_ignore_str_guard(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Keep categorical value counts populated regardless of string heuristics."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    baseline, result = uuid.uuid4(), uuid.uuid4()
+    replay_id = await add_replay_with_result_session(services, run_id, baseline, result)
+    long_label = "c" * 120
+    await store_linked_evaluation(
+        services,
+        replay_id,
+        result,
+        "graded_label",
+        EvaluationDataType.CATEGORICAL,
+        version_id,
+        score=0.9,
+        value=long_label,
+    )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    aggregate = response.json()[0]
+    assert aggregate["baseline"]["value_counts"] == {}
+    assert aggregate["result"]["value_counts"] == {long_label: 1}
 
 
 async def test_aggregates_require_authentication(
