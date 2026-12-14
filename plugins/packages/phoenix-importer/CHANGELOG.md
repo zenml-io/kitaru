@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support `arize-phoenix-client` 4 and 5 in the `api` and `adapter` extras.
+
 ## 0.5.0 - 2026-11-25
 
 - Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.
