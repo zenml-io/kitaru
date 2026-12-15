@@ -5,9 +5,9 @@ import { expect, it, vi } from "vitest";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
-import { textStream } from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+} from "../../src/memory.js";
+import { textStream } from "../helpers/memory-agent.js";
+import { AGENT_ID, installTestApi, REPLAY_ID } from "../helpers.js";
 
 it("records a first turn with implicit thread-scoped OM and string models", async () => {
   const store = new InMemoryStore();

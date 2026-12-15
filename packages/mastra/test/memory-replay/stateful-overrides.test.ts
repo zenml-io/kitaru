@@ -10,7 +10,7 @@ import {
   createProcessLocalMemoryAccess,
   type MastraMemoryLease,
   MEMORY_REPLAY_KEY,
-} from "../src/memory.js";
+} from "../../src/memory.js";
 import {
   createMemoryRuntime,
   RESOURCE,
@@ -19,13 +19,13 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   installTestApi,
   ORIGINAL_SESSION_ID,
   REPLAY_ID,
-} from "./helpers.js";
+} from "../helpers.js";
 
 afterEach(async () => {
   vi.unstubAllEnvs();

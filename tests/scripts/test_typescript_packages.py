@@ -220,6 +220,10 @@ def test_typescript_release_workflow_contract() -> None:
     assert 'echo "Waiting for npm publish-time scanning' in verify_source
     assert "sleep 20" in verify_source
     assert verify_source.count("npm install --ignore-scripts") == 1
+    oldest_mastra = json.loads(
+        (REPO_ROOT / "packages/mastra-compat/oldest/package.json").read_text()
+    )["devDependencies"]["@mastra/core"]
+    assert f'"@mastra/core@{oldest_mastra}"' in verify_source
     assert 'gh release view "$PACKAGE_TAG"' in verify_source
     assert "gh release upload" in verify_source
     assert "--clobber" in verify_source
@@ -291,7 +295,6 @@ def test_typescript_ci_filters_pull_requests() -> None:
     ):
         assert expected_path in pr_header
     assert "node scripts/benchmark-typescript-ci.mjs" in typescript_job
-    assert "--mastra-compat" not in typescript_job
 
 
 def test_typescript_bridge_ci_covers_python_and_ticket_resolver() -> None:

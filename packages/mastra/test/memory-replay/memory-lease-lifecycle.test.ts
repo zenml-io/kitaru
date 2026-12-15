@@ -16,22 +16,22 @@ import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
   type MastraExclusiveMemoryAccess,
-} from "../src/memory.js";
-import { createFileMemoryAccess } from "./helpers/file-memory-access.js";
+} from "../../src/memory.js";
+import { createFileMemoryAccess } from "../helpers/file-memory-access.js";
 import {
   RESOURCE,
   seedMemory,
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   getSessionOutcomes,
   installTestApi,
   REPLAY_ID,
   type TestApi,
-} from "./helpers.js";
+} from "../helpers.js";
 
 const roots: string[] = [];
 const stores: InMemoryStore[] = [];

@@ -491,9 +491,7 @@ function applyPersistentStoreSemantics(
   const observe = domain.updateActiveObservations.bind(domain);
   const activate = domain.swapBufferedToActive.bind(domain);
   const reflect = domain.createReflectionGeneration.bind(domain);
-  const hasConflictAwareWrites =
-    "commitActiveObservations" in domain &&
-    typeof domain.commitActiveObservations === "function";
+  const commit = domain.commitActiveObservations.bind(domain);
   // The isolated store holds one thread, and InMemoryStore's history returns
   // the stored objects themselves, so assignments below change the store.
   const getStoredRecord = async (id: string) =>
@@ -523,20 +521,14 @@ function applyPersistentStoreSemantics(
     const stored = await getStoredRecord(input.id);
     if (stored) stored.observedMessageIds = undefined;
   };
-  if (
-    "commitActiveObservations" in domain &&
-    typeof domain.commitActiveObservations === "function"
-  ) {
-    const commit = domain.commitActiveObservations.bind(domain);
-    domain.commitActiveObservations = async (input) => {
-      const result = await commit(input);
-      if (result.applied && !input.observedMessageIds) {
-        const stored = await getStoredRecord(input.id);
-        if (stored) stored.observedMessageIds = undefined;
-      }
-      return result;
-    };
-  }
+  domain.commitActiveObservations = async (input) => {
+    const result = await commit(input);
+    if (result.applied && !input.observedMessageIds) {
+      const stored = await getStoredRecord(input.id);
+      if (stored) stored.observedMessageIds = undefined;
+    }
+    return result;
+  };
   domain.swapBufferedToActive = (input) =>
     // A database activates its persisted chunks, never the caller's copy.
     activate({ ...input, bufferedChunks: undefined });
@@ -548,11 +540,10 @@ function applyPersistentStoreSemantics(
     const stored = await getStoredRecord(created.id);
     // Conflict-aware rollover carries the persisted head's fields, including
     // changes made since the reflector read its snapshot.
-    const source = hasConflictAwareWrites ? previous : input.currentRecord;
-    if (!source) return copyStoredValue(created);
+    if (!previous) return copyStoredValue(created);
     const copied = {
-      lastObservedAt: source.lastObservedAt,
-      metadata: source.metadata,
+      lastObservedAt: previous.lastObservedAt,
+      metadata: previous.metadata,
     };
     if (stored) Object.assign(stored, copied);
     return copyStoredValue({ ...created, ...copied });

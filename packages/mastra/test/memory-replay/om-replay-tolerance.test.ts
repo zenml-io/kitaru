@@ -7,8 +7,7 @@ import { z } from "zod/v4";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
-import { getMastraVersion } from "../src/stream-recording.js";
+} from "../../src/memory.js";
 import {
   type MemoryRuntime,
   type ModelCall,
@@ -18,13 +17,13 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   type ApiCall,
   installTestApi,
   REPLAY_ID,
-} from "./helpers.js";
+} from "../helpers.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -333,11 +332,10 @@ async function replaySlowObserverBaseline(
 }
 
 // The evidence size at which the baseline's last step ends within about 20
-// tokens under `messageTokens`, by Mastra core minor version. Buffer rounds
-// the instant replay started early used to push it over.
-const JUST_UNDER_THRESHOLD: Record<string, number> = {
-  "1.79": 30,
-};
+// tokens under `messageTokens` on the tested Mastra release; recalibrate it
+// when that release changes. Buffer rounds the instant replay started early
+// used to push it over.
+const JUST_UNDER_THRESHOLD = 30;
 
 it("replays a baseline whose slow observer merged buffer rounds without live OM calls", async () => {
   await replaySlowObserverBaseline(34);
@@ -366,11 +364,8 @@ it("replays a slow-observer baseline whose replay stalls longer than the observe
 });
 
 it("keeps a baseline that ended just under the observation threshold unobserved in replay", async () => {
-  const minor = getMastraVersion().split(".").slice(0, 2).join(".");
-  const evidenceRepeats = JUST_UNDER_THRESHOLD[minor];
-  if (evidenceRepeats === undefined)
-    throw new Error(`Calibrate JUST_UNDER_THRESHOLD for Mastra ${minor}.`);
-  const baselineContext = await replaySlowObserverBaseline(evidenceRepeats);
+  const baselineContext =
+    await replaySlowObserverBaseline(JUST_UNDER_THRESHOLD);
   // The baseline's last step read every evidence unobserved but the first.
   expect(baselineContext.at(-1)).toBe("raw=2,3,4,5 observed=1");
 });

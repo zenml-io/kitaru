@@ -6,15 +6,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
+} from "../../src/memory.js";
 import {
   createMemoryRuntime,
   RESOURCE,
   seedMemory,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
-import { AGENT_ID, getSessionOutcomes, installTestApi } from "./helpers.js";
+} from "../helpers/memory-agent.js";
+import { AGENT_ID, getSessionOutcomes, installTestApi } from "../helpers.js";
 
 const stores: InMemoryStore[] = [];
 

@@ -6,20 +6,20 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
-import { decodeMemoryReplayEnvelope } from "../src/memory-snapshot.js";
+} from "../../src/memory.js";
+import { decodeMemoryReplayEnvelope } from "../../src/memory-snapshot.js";
 import {
   createTripOMModel,
   getNativeOMRecordConfig,
   TRIP_OM_OPTIONS,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   getLastSessionUpdate,
   installTestApi,
   REPLAY_ID,
-} from "./helpers.js";
+} from "../helpers.js";
 
 // A PostgreSQL connection URL, such as the repository's local test database
 // on localhost:5433. The test creates and drops its own schema.

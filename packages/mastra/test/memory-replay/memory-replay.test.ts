@@ -4,14 +4,14 @@ import { MastraLanguageModelV2Mock } from "@mastra/core/test-utils/llm-mock";
 import { createTool } from "@mastra/core/tools";
 import { expect, it } from "vitest";
 import { z } from "zod/v4";
-import type { MastraMemoryMutation } from "../src/memory-binding.js";
+import type { MastraMemoryMutation } from "../../src/memory-binding.js";
 import {
   createIsolatedMemoryReplay,
   isAsyncBufferingRunning,
   onBufferingWait,
   serializeMemoryConfiguration,
   trackBufferingWaits,
-} from "../src/memory-replay.js";
+} from "../../src/memory-replay.js";
 import {
   createMemoryRuntime,
   holdBuffering,
@@ -22,7 +22,7 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 
 async function baseline() {
   const source = createMemoryRuntime();

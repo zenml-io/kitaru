@@ -11,9 +11,9 @@ import {
   createProcessLocalMemoryAccess,
   isCredentialKeyName,
   MEMORY_REPLAY_KEY,
-} from "../src/memory.js";
-import type { MemoryReplayAgentOptions } from "../src/stateful-agent.js";
-import type { StreamRecordingErrorEvent } from "../src/types.js";
+} from "../../src/memory.js";
+import type { MemoryReplayAgentOptions } from "../../src/stateful-agent.js";
+import type { StreamRecordingErrorEvent } from "../../src/types.js";
 import {
   memoryModel,
   RESOURCE,
@@ -21,8 +21,8 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, type TestApi } from "./helpers.js";
+} from "../helpers/memory-agent.js";
+import { AGENT_ID, installTestApi, type TestApi } from "../helpers.js";
 
 const stores: InMemoryStore[] = [];
 

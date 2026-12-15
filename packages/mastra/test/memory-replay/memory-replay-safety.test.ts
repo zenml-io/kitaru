@@ -9,20 +9,20 @@ import {
 import { InMemoryStore } from "@mastra/core/storage";
 import { MastraLanguageModelV2Mock } from "@mastra/core/test-utils/llm-mock";
 import { afterEach, expect, it, vi } from "vitest";
-import { createProcessLocalMemoryAccess } from "../src/memory-binding.js";
+import { createProcessLocalMemoryAccess } from "../../src/memory-binding.js";
 import {
   createMemoryReplayEnvelope,
   decodeMemoryReplayEnvelope,
   finalizeMemoryReplayEnvelope,
   type MastraMemoryReplayInput,
-} from "../src/memory-snapshot.js";
+} from "../../src/memory-snapshot.js";
 import {
   createMemoryReplayAgent,
   type MemoryReplayAgentFactory,
   type MemoryReplayAgentOptions,
-} from "../src/stateful-agent.js";
-import { textStream } from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+} from "../../src/stateful-agent.js";
+import { textStream } from "../helpers/memory-agent.js";
+import { AGENT_ID, installTestApi, REPLAY_ID } from "../helpers.js";
 
 const stores: InMemoryStore[] = [];
 afterEach(async () => {

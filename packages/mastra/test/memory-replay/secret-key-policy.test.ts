@@ -8,21 +8,21 @@ import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
   isCredentialKeyName,
-} from "../src/memory.js";
-import type { MemoryReplayAgentOptions } from "../src/stateful-agent.js";
+} from "../../src/memory.js";
+import type { MemoryReplayAgentOptions } from "../../src/stateful-agent.js";
 import {
   RESOURCE,
   seedMemory,
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   installTestApi,
   REPLAY_ID,
   type TestApi,
-} from "./helpers.js";
+} from "../helpers.js";
 
 const stores: InMemoryStore[] = [];
 

@@ -6,8 +6,8 @@ import { z } from "zod/v4";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+} from "../../src/memory.js";
+import { AGENT_ID, installTestApi, REPLAY_ID } from "../helpers.js";
 
 const THREAD = "fidelity-thread";
 const RESOURCE = "fidelity-owner";

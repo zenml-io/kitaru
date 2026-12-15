@@ -3,14 +3,14 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { MastraLanguageModelV2Mock } from "@mastra/core/test-utils/llm-mock";
 import { Memory } from "@mastra/memory";
 import { afterEach, expect, it, vi } from "vitest";
-import { createProcessLocalMemoryAccess } from "../src/memory-binding.js";
+import { createProcessLocalMemoryAccess } from "../../src/memory-binding.js";
 import {
   createMemoryReplayAgent,
   type MemoryReplayAgentBindings,
   type MemoryReplayFileCall,
-} from "../src/stateful-agent.js";
-import { textStream } from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+} from "../../src/stateful-agent.js";
+import { textStream } from "../helpers/memory-agent.js";
+import { AGENT_ID, installTestApi, REPLAY_ID } from "../helpers.js";
 
 const DOWNLOAD_TOKEN = "3f2b8c1e-7d4a-4e5f-9a6b-0c1d2e3f4a5b";
 const ATTACHMENT_URL = `https://firebasestorage.googleapis.com/v0/b/app-bucket/o/uploads%2Fquote.pdf?alt=media&token=${DOWNLOAD_TOKEN}`;

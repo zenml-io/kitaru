@@ -6,7 +6,7 @@ import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
   MEMORY_REPLAY_KEY,
-} from "../src/memory.js";
+} from "../../src/memory.js";
 import {
   createMemoryRuntime,
   type MemoryRuntime,
@@ -15,7 +15,7 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
+} from "../helpers/memory-agent.js";
 import {
   AGENT_ID,
   installTestApi,
@@ -23,7 +23,7 @@ import {
   REPLAY_ID,
   type TestApi,
   type TestApiOptions,
-} from "./helpers.js";
+} from "../helpers.js";
 
 const runtimes: MemoryRuntime[] = [];
 

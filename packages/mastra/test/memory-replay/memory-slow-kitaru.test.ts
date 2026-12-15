@@ -9,8 +9,8 @@ import { z } from "zod/v4";
 import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
-} from "../src/memory.js";
-import type { ResolvedMemoryFile } from "../src/stateful-files.js";
+} from "../../src/memory.js";
+import type { ResolvedMemoryFile } from "../../src/stateful-files.js";
 import {
   createMemoryRuntime,
   holdBuffering,
@@ -19,8 +19,8 @@ import {
   streamParts,
   THREAD,
   textStream,
-} from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, type TestApi } from "./helpers.js";
+} from "../helpers/memory-agent.js";
+import { AGENT_ID, installTestApi, type TestApi } from "../helpers.js";
 
 const stores: InMemoryStore[] = [];
 const hung: Array<() => void> = [];

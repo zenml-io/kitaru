@@ -36,12 +36,6 @@ function readPins(packageDir: URL): MemoryReplayTestedVersions {
   };
 }
 
-function isTestedMemoryRelease(pins: MemoryReplayTestedVersions): boolean {
-  return MEMORY_REPLAY_TESTED_VERSIONS.some(
-    ({ core, memory }) => core === pins.core && memory === pins.memory,
-  );
-}
-
 describe("the Mastra versions under test", () => {
   it("are the release set this test package pins", async () => {
     const pinned = readPins(RUNNING_PACKAGE);
@@ -62,7 +56,7 @@ describe("the Mastra versions under test", () => {
     expect(memory.version).toBe(pinned.memory);
 
     expect(isSupportedMastraStreamVersion(pinned.core)).toBe(true);
-    if (isTestedMemoryRelease(pinned))
+    if (RUNNING_PACKAGE.href === ADAPTER_DIR.href)
       expect(() => assertMemoryReplayVersions()).not.toThrow();
     else
       expect(() => assertMemoryReplayVersions()).toThrow(

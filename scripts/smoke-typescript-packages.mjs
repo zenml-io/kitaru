@@ -14,14 +14,17 @@ import ts from "typescript";
 import { loadTypescriptPackageMetadata } from "./typescript-packages.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const lowerMastraVersion = "1.67.0";
-// The newest Mastra release the adapter's recording tests run against.
-const latestMastraVersion = JSON.parse(
-  readFileSync(
-    join(repositoryRoot, "packages/mastra-compat/latest/package.json"),
-    "utf8",
-  ),
-).devDependencies["@mastra/core"];
+// The oldest and newest Mastra releases the adapter's recording tests run
+// against, read from the test packages that pin them.
+const [lowerMastraVersion, latestMastraVersion] = ["oldest", "latest"].map(
+  (name) =>
+    JSON.parse(
+      readFileSync(
+        join(repositoryRoot, "packages/mastra-compat", name, "package.json"),
+        "utf8",
+      ),
+    ).devDependencies["@mastra/core"],
+);
 // The memory factory's tested release sets, read from the built adapter so
 // the consumers install exactly the pairs the factory accepts.
 const { MEMORY_REPLAY_TESTED_VERSIONS: memoryReplayVersions } = await import(
