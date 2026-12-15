@@ -336,18 +336,6 @@ async function replaySlowObserverBaseline(
 // tokens under `messageTokens`, by Mastra core minor version. Buffer rounds
 // the instant replay started early used to push it over.
 const JUST_UNDER_THRESHOLD: Record<string, number> = {
-  "1.67": 29,
-  "1.68": 30,
-  "1.69": 30,
-  "1.70": 30,
-  "1.71": 30,
-  "1.72": 30,
-  "1.73": 30,
-  "1.74": 30,
-  "1.75": 30,
-  "1.76": 30,
-  "1.77": 30,
-  "1.78": 30,
   "1.79": 30,
 };
 
@@ -378,7 +366,6 @@ it("replays a slow-observer baseline whose replay stalls longer than the observe
 });
 
 it("keeps a baseline that ended just under the observation threshold unobserved in replay", async () => {
-  // Compatibility packages answer this lookup with the Mastra they install.
   const minor = getMastraVersion().split(".").slice(0, 2).join(".");
   const evidenceRepeats = JUST_UNDER_THRESHOLD[minor];
   if (evidenceRepeats === undefined)

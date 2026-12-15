@@ -17,7 +17,6 @@ import {
   createProcessLocalMemoryAccess,
   type MastraExclusiveMemoryAccess,
 } from "../src/memory.js";
-import { getMastraVersion } from "../src/stream-recording.js";
 import { createFileMemoryAccess } from "./helpers/file-memory-access.js";
 import {
   RESOURCE,
@@ -645,9 +644,7 @@ it.each(LEASES)(
     );
     const [first] = api.sessionIds;
     expect(memoryMethods(api, String(first))).toContain(
-      Number(getMastraVersion().split(".")[1]) >= 77
-        ? "appendBufferedObservations"
-        : "updateBufferedObservations",
+      "appendBufferedObservations",
     );
     const inputs = finalInputs(api, String(first));
     expect(JSON.stringify(inputs)).toContain('"phase":"observer"');

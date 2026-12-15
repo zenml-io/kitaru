@@ -199,7 +199,7 @@ def test_typescript_release_workflow_contract() -> None:
     assert "needs: [build, publish]" in verify_source
     assert "node scripts/typescript-packages.mjs --tag" in workflow_source
     assert "run: pnpm run generate:check" in build_source
-    assert "KITARU_MASTRA_COMPAT_FULL: '1'" in build_source
+    assert "run: pnpm run test:built" in build_source
     assert "run: pnpm run pack:release:built" in build_source
     assert "uv sync --frozen --extra server --extra cli --extra worker" in build_source
     assert "run: uv run pytest -q tests/typescript" in build_source
@@ -265,7 +265,7 @@ def test_typescript_ci_owns_cross_language_tests() -> None:
     assert bridge_job.count("pnpm install --frozen-lockfile") == 1
 
 
-def test_typescript_ci_filters_pull_requests_and_trims_pr_mastra_compat() -> None:
+def test_typescript_ci_filters_pull_requests() -> None:
     workflow_source = TYPESCRIPT_CI_WORKFLOW_PATH.read_text()
     push_block, pr_block = workflow_source.split("\n  pull_request:\n", maxsplit=1)
     pr_header = pr_block.split("\nconcurrency:\n", maxsplit=1)[0]
@@ -290,8 +290,8 @@ def test_typescript_ci_filters_pull_requests_and_trims_pr_mastra_compat() -> Non
         "- pnpm-lock.yaml",
     ):
         assert expected_path in pr_header
-    assert '--mastra-compat="$MASTRA_COMPAT_SCOPE"' in typescript_job
-    assert "github.event_name == 'pull_request' && 'boundary'" in typescript_job
+    assert "node scripts/benchmark-typescript-ci.mjs" in typescript_job
+    assert "--mastra-compat" not in typescript_job
 
 
 def test_typescript_bridge_ci_covers_python_and_ticket_resolver() -> None:

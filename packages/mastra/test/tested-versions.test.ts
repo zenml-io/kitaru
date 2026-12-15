@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ interface PackageJson {
 }
 
 const PACKAGES_DIR = new URL("../../", import.meta.url);
+const ADAPTER_DIR = new URL("mastra/", PACKAGES_DIR);
 const COMPAT_DIR = new URL("mastra-compat/", PACKAGES_DIR);
 // Every `packages/mastra-compat` package runs this file too, against the
 // Mastra it installs; `packages/mastra` runs it without the variable.
@@ -35,18 +36,10 @@ function readPins(packageDir: URL): MemoryReplayTestedVersions {
   };
 }
 
-function listTestPackages(): URL[] {
-  const compat = readdirSync(COMPAT_DIR, { withFileTypes: true })
-    .map((entry) => new URL(`${entry.name}/`, COMPAT_DIR))
-    .filter((dir) => existsSync(new URL("package.json", dir)));
-  return [new URL("mastra/", PACKAGES_DIR), ...compat];
-}
-
-function byCore(
-  left: MemoryReplayTestedVersions,
-  right: MemoryReplayTestedVersions,
-): number {
-  return left.core.localeCompare(right.core, undefined, { numeric: true });
+function isTestedMemoryRelease(pins: MemoryReplayTestedVersions): boolean {
+  return MEMORY_REPLAY_TESTED_VERSIONS.some(
+    ({ core, memory }) => core === pins.core && memory === pins.memory,
+  );
 }
 
 describe("the Mastra versions under test", () => {
@@ -68,15 +61,19 @@ describe("the Mastra versions under test", () => {
     });
     expect(memory.version).toBe(pinned.memory);
 
-    expect(MEMORY_REPLAY_TESTED_VERSIONS).toContainEqual(pinned);
-    expect(() => assertMemoryReplayVersions()).not.toThrow();
     expect(isSupportedMastraStreamVersion(pinned.core)).toBe(true);
+    if (isTestedMemoryRelease(pinned))
+      expect(() => assertMemoryReplayVersions()).not.toThrow();
+    else
+      expect(() => assertMemoryReplayVersions()).toThrow(
+        expect.objectContaining({ reason: "version_mismatch" }),
+      );
   });
 
-  it("have exactly one test package per tested release set", () => {
-    expect(listTestPackages().map(readPins).sort(byCore)).toEqual(
-      [...MEMORY_REPLAY_TESTED_VERSIONS].sort(byCore),
-    );
+  // Only `packages/mastra` runs the memory replay suites, so the factory may
+  // accept nothing but the release set that package installs.
+  it("accept memory replay only on the adapter package's release set", () => {
+    expect(MEMORY_REPLAY_TESTED_VERSIONS).toEqual([readPins(ADAPTER_DIR)]);
   });
 
   it.each(["mastra/README.md", "../docs/book/adapters/mastra.md"])(
@@ -94,23 +91,21 @@ describe("the Mastra versions under test", () => {
   );
 
   it("match the adapter's @mastra/memory peer range", () => {
-    const peer = readPackageJson(new URL("mastra/", PACKAGES_DIR))
-      .peerDependencies?.["@mastra/memory"];
+    const peer =
+      readPackageJson(ADAPTER_DIR).peerDependencies?.["@mastra/memory"];
     expect(peer?.split(" || ")).toEqual([
       ...new Set(MEMORY_REPLAY_TESTED_VERSIONS.map(({ memory }) => memory)),
     ]);
   });
 
-  it("bound the core peer range and streaming support at the newest tested minor", () => {
-    const newest = [...MEMORY_REPLAY_TESTED_VERSIONS].sort(byCore).at(-1);
-    expect(newest).toBeDefined();
-    const minor = Number(newest?.core.split(".")[1]);
-    const peer = readPackageJson(new URL("mastra/", PACKAGES_DIR))
-      .peerDependencies?.["@mastra/core"];
-    expect(peer).toBe(`>=1.51.0 <1.${minor + 1}.0`);
-    expect(isSupportedMastraStreamVersion(`1.${minor}.99`)).toBe(true);
-    expect(isSupportedMastraStreamVersion(`1.${minor}.0-beta.1`)).toBe(false);
-    expect(isSupportedMastraStreamVersion(`1.${minor + 1}.0`)).toBe(false);
+  it("start the core peer range and streaming support at the oldest tested release", () => {
+    const oldest = readPins(new URL("oldest/", COMPAT_DIR)).core;
+    const peer =
+      readPackageJson(ADAPTER_DIR).peerDependencies?.["@mastra/core"];
+    expect(peer).toBe(`>=${oldest} <2.0.0`);
+    const minor = Number(oldest.split(".")[1]);
+    expect(isSupportedMastraStreamVersion(oldest)).toBe(true);
+    expect(isSupportedMastraStreamVersion(`1.${minor - 1}.99`)).toBe(false);
   });
 });
 
@@ -122,7 +117,7 @@ describe("assertMemoryReplayVersions", () => {
 
   it.each([
     ["an untested core", "1.80.0", "1.39.0"],
-    ["a tested core with another core's memory", "1.68.0", "1.30.0"],
+    ["a tested core with another core's memory", "1.79.0", "1.38.0"],
   ])("rejects %s, naming the tested pairs", (_case, core, memory) => {
     expect(() => assertMemoryReplayVersions(core, memory)).toThrow(
       expect.objectContaining({

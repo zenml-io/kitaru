@@ -527,16 +527,10 @@ function applyPersistentStoreSemantics(
     "commitActiveObservations" in domain &&
     typeof domain.commitActiveObservations === "function"
   ) {
-    const commit = domain.commitActiveObservations;
-    domain.commitActiveObservations = async (
-      input: Parameters<MemoryStorage["updateActiveObservations"]>[0],
-    ) => {
-      const result: unknown = await Reflect.apply(commit, domain, [input]);
-      if (
-        record(result) &&
-        result.applied === true &&
-        !input.observedMessageIds
-      ) {
+    const commit = domain.commitActiveObservations.bind(domain);
+    domain.commitActiveObservations = async (input) => {
+      const result = await commit(input);
+      if (result.applied && !input.observedMessageIds) {
         const stored = await getStoredRecord(input.id);
         if (stored) stored.observedMessageIds = undefined;
       }

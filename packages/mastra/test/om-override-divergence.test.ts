@@ -5,7 +5,6 @@ import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
 } from "../src/memory.js";
-import { getMastraVersion } from "../src/stream-recording.js";
 import {
   createMemoryRuntime,
   RESOURCE,
@@ -164,10 +163,9 @@ it("reports OM divergence when an override adds a new memory call", async () => 
   const output = await adapter.stream("ignored");
   expect(output).toBe(nativeResult);
   await output.consumeStream();
-  // From Mastra 1.72 the added memory call is a blocking reflection, which
-  // fails the replayed turn closed before the actor answers.
-  const blockingReflection = Number(getMastraVersion().split(".")[1]) >= 72;
-  expect(await output.text).toBe(blockingReflection ? "" : "evolved");
+  // The added memory call is a blocking reflection, which fails the replayed
+  // turn closed before the actor answers.
+  expect(await output.text).toBe("");
   expect(runtime.observer.calls).toHaveLength(observerCalls);
   expect(runtime.reflector.calls).toHaveLength(reflectorCalls);
   await vi.waitFor(() =>
