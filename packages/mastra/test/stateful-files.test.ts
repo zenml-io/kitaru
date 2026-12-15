@@ -11,6 +11,7 @@ import {
   createInlineContentReferencer,
   createInlineFileReader,
   type FileBlobClient,
+  FileCaptureTimeoutError,
   fileReference,
   loadRecordedFiles,
   referenceInlineFiles,
@@ -481,4 +482,40 @@ it("flags a message attachment URL only when Mastra would send it to the model",
       ]),
     ),
   ).toBe(true);
+});
+
+it("distinguishes file capture timeouts from resolver failures under a deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const signedUrl = "https://files.invalid/doc.pdf?token=PRIVATE_TOKEN";
+    const hung = createCapturedFiles(
+      [signedUrl],
+      () => new Promise(() => {}),
+      50,
+    );
+    const hungExpectation = expect(hung).rejects.toBeInstanceOf(
+      FileCaptureTimeoutError,
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await hungExpectation;
+
+    const failed = createCapturedFiles(
+      [signedUrl],
+      async () => {
+        throw new Error(`download failed for ${signedUrl}`);
+      },
+      50,
+    );
+    await expect(failed).rejects.toThrow("Controlled file capture failed.");
+    await expect(failed).rejects.not.toThrow("PRIVATE_TOKEN");
+
+    const resolverTimeout = createCapturedFiles([signedUrl], async () => {
+      throw new FileCaptureTimeoutError();
+    });
+    await expect(resolverTimeout).rejects.toBeInstanceOf(
+      FileCaptureTimeoutError,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
