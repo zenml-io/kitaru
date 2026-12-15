@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require `langchain>=1.6.0,<2`, `langchain-core>=1.9.4,<2`, `langgraph>=1.3.2,<2`, and `deepagents>=0.7.49,<0.8` so installations replace vulnerable `orjson` with `meteorjson`.
+
 ## 0.5.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

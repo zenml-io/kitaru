@@ -162,13 +162,13 @@ Cancellation is a separate explicit call. `jobs.cancel(id)` and `experimentRuns.
 
 ### Hand work to the existing CLI worker
 
-Persist a submitted job ID before starting a worker, then scope the worker to that exact job:
+Persist a submitted job ID before starting a worker, then scope the worker to that exact job (include `--claim agent` when the job runs an agent or replay, because default workers only claim `evaluator`, `importer`, and `analyzer` tasks):
 
 ```bash
-kitaru worker start --job-id "$JOB_ID" --concurrency 1 --timeout 1800
+kitaru worker start --claim agent --claim evaluator --job-id "$JOB_ID" --concurrency 1 --timeout 1800
 ```
 
-An exact-job worker will not claim unrelated work. This is claim filtering, not a global reservation: another already-running broad worker can still claim the job first. On a shared server, stop broad workers or give them an appropriate server-side scope before submitting a workflow that requires a particular runtime or working directory.
+An exact-job worker will not claim unrelated work. This is claim filtering, not a global reservation: default workers ignore `agent` tasks, but another already-running worker started with an unversioned `--claim agent` can still claim the job first. On a shared server, avoid unversioned `--claim agent` workers and pin local agent workers with `--claim agent=<AGENT_VERSION_ID>`.
 
 The canonical TypeScript and Mastra examples keep a local manifest, commit remote IDs before handing them to a worker, and distinguish `awaiting_worker`, failed, and ambiguous recovery states. Those manifests are example workflow code, not automatic behavior in the client.
 

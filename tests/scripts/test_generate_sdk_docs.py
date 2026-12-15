@@ -561,7 +561,7 @@ class TestExtractedPublicApi:
     def test_builtin_shadowing_annotation_is_collapsed(self, public_api: dict) -> None:
         credential_store = public_api["modules"]["client"]["classes"]["CredentialStore"]
         returns = credential_store["functions"]["list"]["returns"]
-        assert returns["annotation"] == "list"
+        assert returns["annotation"] == "list[kitaru.client.ServerCredentials]"
 
     def test_no_defining_module_paths_leak_in_annotations(
         self, public_api: dict

@@ -324,13 +324,12 @@ def _import_query_strategy(
             query["since"] = None
         if draw(st.booleans()):
             query["until"] = draw(st.none() | timestamp)
-        if (
-            query.get("since") is not None
-            and query.get("until") is not None
-            and datetime.fromisoformat(query["until"])
-            < datetime.fromisoformat(query["since"])
-        ):
-            query["since"], query["until"] = query["until"], query["since"]
+        if query.get("since") is not None and query.get("until") is not None:
+            since = datetime.fromisoformat(query["since"])
+            until = datetime.fromisoformat(query["until"])
+            assert since.tzinfo is not None and until.tzinfo is not None
+            if until < since:
+                query["since"], query["until"] = query["until"], query["since"]
         return query
 
     return queries()
