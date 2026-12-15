@@ -187,6 +187,6 @@ kitaru experiment run start cheaper-model \
   --baseline-evaluation-mode if_missing --wait --timeout 1800
 ```
 
-`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker with `kitaru worker start`.
+`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker pinned to the new version with `kitaru worker start --claim agent=<AGENT_VERSION_ID> --claim evaluator`.
 
 A practical setup uses a small cohort for pull requests and a larger traffic sample for scheduled runs. When you find a new failure, add its session to a new cohort version. Future runs will then include that case, although the evaluator still needs to detect the behavior for the CI gate to catch it.
