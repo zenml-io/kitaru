@@ -363,10 +363,10 @@ async def test_delete_import_nulls_session_import_id() -> None:
     """Null a session's import pointer when the import row is deleted."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         setup = await _seed_postgres(session)
         created = await _create_import(setup)
-        sessions = SQLSessionRepository(session, engine)
+        sessions = SQLSessionRepository(session)
         stored = await sessions.create(
             Session(
                 owner_id=setup.owner_id,

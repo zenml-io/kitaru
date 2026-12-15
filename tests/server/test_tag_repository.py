@@ -89,7 +89,7 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
@@ -97,7 +97,7 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         cohorts_repository = SQLCohortRepository(session)
         cohort_versions_repository = SQLCohortVersionRepository(session)
         agent_versions_repository = SQLAgentVersionRepository(session)
-        sessions_repository = SQLSessionRepository(session, engine)
+        sessions_repository = SQLSessionRepository(session)
         session_numbers = itertools.count(1)
         cohort_names = itertools.count(1)
 
@@ -456,12 +456,12 @@ async def test_delete_session_cascades_links() -> None:
     """
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
-        sessions_repository = SQLSessionRepository(session, engine)
+        sessions_repository = SQLSessionRepository(session)
         created_session = await sessions_repository.create(
             Session(
                 owner_id=owner.id,

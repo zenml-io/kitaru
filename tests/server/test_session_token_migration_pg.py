@@ -166,7 +166,7 @@ async def test_upgrade_repairs_tokens_and_preserves_other_session_data() -> None
             agent = await SQLAgentRepository(db_session).create(
                 Agent(owner_id=owner.id, name="assistant")
             )
-            sessions = SQLSessionRepository(db_session, engine)
+            sessions = SQLSessionRepository(db_session)
             nodes = SQLSessionNodeRepository(db_session)
             for number, (name, old_tokens, node_tokens, expected) in enumerate(
                 cases, start=1
@@ -216,7 +216,7 @@ async def test_upgrade_repairs_tokens_and_preserves_other_session_data() -> None
             await action(revision)
             assert await alembic.current_revisions() == [revision]
             async with factory() as db_session:
-                sessions = SQLSessionRepository(db_session, engine)
+                sessions = SQLSessionRepository(db_session)
                 for original, expected in originals:
                     actual = await sessions.get(original.id, include_payloads=True)
                     assert actual.tokens == expected, original.name

@@ -339,12 +339,15 @@ class FakeTaskRepository:
         """
         return [await self.create(task) for task in tasks]
 
-    async def get(self, task_id: uuid.UUID, exclusive: bool = False) -> Task:
+    async def get(
+        self, task_id: uuid.UUID, exclusive: bool = False, shared: bool = False
+    ) -> Task:
         """Load a task by id.
 
         Args:
             task_id: Id of the task.
             exclusive: Whether to lock the row, a no-op in memory.
+            shared: Whether to lock the row, a no-op in memory.
 
         Raises:
             TaskNotFound: No task has this id.

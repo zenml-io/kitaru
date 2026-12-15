@@ -59,13 +59,13 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             SQLTagRepository(session),
             owner.id,
             agent.id,
@@ -210,7 +210,7 @@ async def test_page_tags_use_one_batch_without_payload_reads() -> None:
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
-        repository = SQLSessionRepository(session, engine)
+        repository = SQLSessionRepository(session)
         tags = SQLTagRepository(session)
         tag = await tags.create(Tag(owner_id=owner.id, name="prod"))
         for number in range(1, 5):

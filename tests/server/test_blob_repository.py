@@ -339,14 +339,14 @@ async def test_delete_in_use_by_session() -> None:
     """Reject deleting a blob referenced by a session's offloaded payload."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
         blob_repository = SQLBlobRepository(session)
         blob, _ = await blob_repository.create(_blob(owner.id, b"inputs"))
-        session_repository = SQLSessionRepository(session, engine)
+        session_repository = SQLSessionRepository(session)
         await session_repository.create(
             Session(
                 owner_id=owner.id,
@@ -365,14 +365,14 @@ async def test_delete_in_use_by_session_node() -> None:
     """Reject deleting a blob referenced by a session node's offloaded payload."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
         blob_repository = SQLBlobRepository(session)
         blob, _ = await blob_repository.create(_blob(owner.id, b"outputs"))
-        session_repository = SQLSessionRepository(session, engine)
+        session_repository = SQLSessionRepository(session)
         stored_session = await session_repository.create(
             Session(
                 owner_id=owner.id,

@@ -29,6 +29,8 @@ from kitaru.api_models.v1.session import (
     SessionUpdateRequest,
 )
 from kitaru.api_models.v1.session_node import (
+    SessionIngestBatchRequest,
+    SessionIngestBatchResponse,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -48,6 +50,8 @@ from kitaru.server.adapters.rest.mapping.evaluations import (
     session_evaluations_request_to_creates,
 )
 from kitaru.server.adapters.rest.mapping.session_nodes import (
+    session_ingest_result_to_response,
+    session_ingest_to_command,
     session_node_batch_to_upserts,
     session_node_create_to_upsert,
     session_node_list_params_to_filter,
@@ -135,6 +139,39 @@ async def ingest_session(
         actor=actor,
     )
     return session_to_response(session)
+
+
+@router.post(
+    "/ingest/batch",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 404),
+)
+@idempotent
+async def ingest_sessions(
+    body: SessionIngestBatchRequest,
+    service: Annotated[SessionIngestionService, Depends(get_session_ingestion_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+) -> SessionIngestBatchResponse:
+    """Create several sessions with all their initial nodes.
+
+    Each session is created atomically with its nodes, and a failing session
+    does not affect the others. Clients observe HTTP 201 with a result per
+    session, in request order, and 422 on invalid input.
+
+    Args:
+        body: Sessions and complete initial nodes.
+        service: Session ingestion service.
+        actor: Caller context.
+
+    Returns:
+        Result per session.
+    """
+    results = await service.ingest_sessions(
+        [session_ingest_to_command(item) for item in body.sessions], actor=actor
+    )
+    return SessionIngestBatchResponse(
+        results=[session_ingest_result_to_response(result) for result in results]
+    )
 
 
 @router.get("")

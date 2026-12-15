@@ -132,7 +132,7 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         ScriptPluginSource(blob_id=code_blob.id, entrypoint="score"),
         display_version=None,
     )
-    stored_session = await SQLSessionRepository(session, engine).create(
+    stored_session = await SQLSessionRepository(session).create(
         Session(owner_id=owner.id, agent_id=agent.id, number=1, origin="recorded")
     )
     job = await SQLJobRepository(session).create(

@@ -75,7 +75,7 @@ async def test_delete_waits_until_creation_has_copied_baseline(
         cohort = await SQLCohortRepository(seed).create(
             Cohort(owner_id=owner.id, agent_id=agent.id, name="cohort")
         )
-        sessions = SQLSessionRepository(seed, engine)
+        sessions = SQLSessionRepository(seed)
         members = [
             (
                 await sessions.create(
@@ -113,7 +113,7 @@ async def test_delete_waits_until_creation_has_copied_baseline(
                 service = CohortVersionService(
                     PausedMembershipRepository(db),
                     SQLCohortRepository(db),
-                    SQLSessionRepository(db, engine),
+                    SQLSessionRepository(db),
                 )
                 version = await service.create_version(
                     cohort.id,
@@ -131,7 +131,7 @@ async def test_delete_waits_until_creation_has_copied_baseline(
             deletion_service = CohortVersionService(
                 SQLCohortVersionRepository(deleting),
                 SQLCohortRepository(deleting),
-                SQLSessionRepository(deleting, engine),
+                SQLSessionRepository(deleting),
             )
             creating = asyncio.create_task(create_copy())
             await asyncio.wait_for(reading.wait(), timeout=5)
@@ -176,7 +176,7 @@ async def test_creation_waits_for_deletion_then_copies_surviving_version() -> No
         cohort = await SQLCohortRepository(seed).create(
             Cohort(owner_id=owner.id, agent_id=agent.id, name="cohort")
         )
-        sessions = SQLSessionRepository(seed, engine)
+        sessions = SQLSessionRepository(seed)
         members = [
             (
                 await sessions.create(
@@ -216,7 +216,7 @@ async def test_creation_waits_for_deletion_then_copies_surviving_version() -> No
                 service = CohortVersionService(
                     PausedDeleteRepository(db),
                     SQLCohortRepository(db),
-                    SQLSessionRepository(db, engine),
+                    SQLSessionRepository(db),
                 )
                 await service.delete_version(latest.id, actor=actor)
                 await db.commit()
@@ -229,7 +229,7 @@ async def test_creation_waits_for_deletion_then_copies_surviving_version() -> No
             service = CohortVersionService(
                 SQLCohortVersionRepository(creating_session),
                 SQLCohortRepository(creating_session),
-                SQLSessionRepository(creating_session, engine),
+                SQLSessionRepository(creating_session),
             )
             deletion = asyncio.create_task(delete_latest())
             await asyncio.wait_for(deleting.wait(), timeout=5)

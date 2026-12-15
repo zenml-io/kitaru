@@ -117,7 +117,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
         version = await SQLAgentVersionRepository(session).create(
             AgentVersion(owner_id=owner.id, agent_id=agent.id, version=0)
         )
-        stored = await SQLSessionRepository(session, engine).create(
+        stored = await SQLSessionRepository(session).create(
             Session(
                 owner_id=owner.id,
                 agent_id=agent.id,
@@ -165,7 +165,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
 async def test_session_missing_agent(setup: Setup) -> None:
     """Translate the agent foreign key on session create."""
     with pytest.raises(AgentNotFound):
-        await SQLSessionRepository(setup.session, setup.engine).create(
+        await SQLSessionRepository(setup.session).create(
             Session(
                 owner_id=setup.owner_id,
                 agent_id=uuid.uuid4(),
@@ -178,7 +178,7 @@ async def test_session_missing_agent(setup: Setup) -> None:
 async def test_session_missing_agent_version(setup: Setup) -> None:
     """Translate the agent version foreign key on session create."""
     with pytest.raises(AgentVersionNotFound):
-        await SQLSessionRepository(setup.session, setup.engine).create(
+        await SQLSessionRepository(setup.session).create(
             Session(
                 owner_id=setup.owner_id,
                 agent_id=setup.agent_id,

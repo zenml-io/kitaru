@@ -39,6 +39,7 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize_with_task,
     get_session_node_service,
     get_session_service,
+    get_transaction_scope,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -56,6 +57,7 @@ from kitaru_test_support import (
     FakeSessionNodeRepository,
     FakeSessionRepository,
     FakeTaskRepository,
+    NullTransactionScope,
     build_payload_store,
     override_idempotency,
 )
@@ -92,6 +94,7 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     )
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_session_node_service] = lambda: node_service
+    app.dependency_overrides[get_transaction_scope] = lambda: NullTransactionScope()
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)

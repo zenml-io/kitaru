@@ -60,6 +60,7 @@ class SQLAgentRepository(BaseSQLRepository[AgentORM]):
         entity_id: uuid.UUID,
         exclusive: bool = False,
         deferred_columns: Sequence[InstrumentedAttribute[Any]] = (),
+        shared: bool = False,
     ) -> AgentORM:
         """Load a row by id, skipping rows marked deleted.
 
@@ -68,6 +69,9 @@ class SQLAgentRepository(BaseSQLRepository[AgentORM]):
             exclusive: Whether to lock the row for the duration of the
                 transaction.
             deferred_columns: Columns to leave out of the select.
+            shared: Whether to lock the row against concurrent writes for the
+                duration of the transaction while other shared locks stay
+                allowed.
 
         Raises:
             AgentNotFound: No agent has this id.
@@ -84,6 +88,8 @@ class SQLAgentRepository(BaseSQLRepository[AgentORM]):
             )
         if exclusive:
             statement = statement.with_for_update()
+        elif shared:
+            statement = statement.with_for_update(read=True)
         row = await self._session.scalar(statement)
         if row is None:
             raise self._not_found(entity_id)

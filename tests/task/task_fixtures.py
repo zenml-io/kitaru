@@ -35,6 +35,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_session_node_service,
     get_session_service,
     get_task_service,
+    get_transaction_scope,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -57,6 +58,7 @@ from kitaru_test_support import (
     FakeReplayRepository,
     FakeSessionNodeRepository,
     JobAndTaskServices,
+    NullTransactionScope,
     build_job_and_task_services,
     build_payload_store,
     create_agent,
@@ -119,6 +121,7 @@ async def build_task_app() -> AsyncGenerator[TaskAppFixture, None]:
     app.dependency_overrides[get_task_service] = lambda: services.task_service
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_session_node_service] = lambda: node_service
+    app.dependency_overrides[get_transaction_scope] = lambda: NullTransactionScope()
     # Sessions the flow creates carry the task id only when the request is
     # authenticated as that task, so importer tests install its principal.
     auth = TaskAuthHolder()
