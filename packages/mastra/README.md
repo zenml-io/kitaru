@@ -67,7 +67,7 @@ const recorded = new KitaruAgent(agent, {
 
 Failed sessions store a bounded failure category rather than the raw callback message, which can contain request bodies or credentials. Provider errors that carry an HTTP status also keep the status and its category, such as `HTTP 429: rate limited` or `HTTP 401: authentication failed`, so a rate limit, an outage, and a bad key read differently. The provider's own message is never stored, because providers echo request content and credentials in it. The native Mastra error and caller callbacks remain unchanged.
 
-Mastra 1.67 continues model execution in the background when the application stops reading or cancels its reader. Kitaru records the eventual finish callback and completed result in that case. Kitaru does not drain the returned reader itself. After queued steps settle, the finish callback chooses the terminal status once. An error or abort observed before that decision records failure; a later abort cannot reverse completion because the API does not reopen terminal sessions.
+Mastra continues model execution in the background when the application stops reading or cancels its reader. Kitaru records the eventual finish callback and completed result in that case. Kitaru does not drain the returned reader itself. After queued steps settle, the finish callback chooses the terminal status once. An error or abort observed before that decision records failure; a later abort cannot reverse completion because the API does not reopen terminal sessions.
 
 ## Recording with `KitaruAgent`
 
