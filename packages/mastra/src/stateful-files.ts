@@ -959,16 +959,19 @@ export async function createCapturedFiles(
       mediaType: resolved.mediaType,
     };
   }
+  let timedOut = false;
   const collectDownloads = async () => {
     for (const [normalized, pending] of downloads) {
       let resolved: ResolvedMemoryFile;
       try {
         resolved = await pending;
       } catch (error) {
+        if (timedOut) return;
         if (error instanceof FileCaptureTimeoutError) throw error;
         // Resolver errors can contain a signed URL. Keep them out of diagnostics.
         throw new Error("Controlled file capture failed.");
       }
+      if (timedOut) return;
       const file = checkedFile(resolved, totalBytes);
       totalBytes += file.bytes.byteLength;
       declaredToReference.set(normalized, file.url);
@@ -979,7 +982,12 @@ export async function createCapturedFiles(
     await collectDownloads();
   } else {
     const outcome = await withDeadline(collectDownloads(), waitMs);
-    if (outcome.timedOut) throw new FileCaptureTimeoutError();
+    if (outcome.timedOut) {
+      timedOut = true;
+      declaredToReference.clear();
+      filesByReference.clear();
+      throw new FileCaptureTimeoutError();
+    }
   }
   const lookup = createFileUrlLookup(declaredToReference);
   function referenceFor(url: string): string {
