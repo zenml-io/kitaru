@@ -1703,6 +1703,7 @@ def test_resolve_time_option_relative_duration_resolves_near_now() -> None:
 
     assert resolved is not None
     parsed = datetime.fromisoformat(resolved)
+    assert parsed.tzinfo is not None
     assert before <= parsed <= after
 
 
