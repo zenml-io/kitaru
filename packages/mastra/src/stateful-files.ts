@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { redactUrlCredentials } from "@zenml-io/kitaru/adapter";
+import { redactUrlCredentials, withDeadline } from "@zenml-io/kitaru/adapter";
 import type {
   MastraRecordedFile,
   MastraRecordedFileSource,
@@ -935,17 +935,6 @@ export async function createCapturedFiles(
     pending.catch(() => undefined);
     return [normalized, pending] as const;
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline =
-    waitMs === undefined || downloads.length === 0
-      ? undefined
-      : new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new FileCaptureTimeoutError()),
-            waitMs,
-          );
-        });
-  deadline?.catch(() => undefined);
   const conversationUrls = new Set<string>();
   let totalBytes = 0;
   /**
@@ -970,25 +959,35 @@ export async function createCapturedFiles(
       mediaType: resolved.mediaType,
     };
   }
-  try {
+  let timedOut = false;
+  const collectDownloads = async () => {
     for (const [normalized, pending] of downloads) {
       let resolved: ResolvedMemoryFile;
       try {
-        resolved = await (deadline
-          ? Promise.race([pending, deadline])
-          : pending);
+        resolved = await pending;
       } catch (error) {
+        if (timedOut) return;
         if (error instanceof FileCaptureTimeoutError) throw error;
         // Resolver errors can contain a signed URL. Keep them out of diagnostics.
         throw new Error("Controlled file capture failed.");
       }
+      if (timedOut) return;
       const file = checkedFile(resolved, totalBytes);
       totalBytes += file.bytes.byteLength;
       declaredToReference.set(normalized, file.url);
       filesByReference.set(file.url, file);
     }
-  } finally {
-    clearTimeout(timer);
+  };
+  if (waitMs === undefined || downloads.length === 0) {
+    await collectDownloads();
+  } else {
+    const outcome = await withDeadline(collectDownloads(), waitMs);
+    if (outcome.timedOut) {
+      timedOut = true;
+      declaredToReference.clear();
+      filesByReference.clear();
+      throw new FileCaptureTimeoutError();
+    }
   }
   const lookup = createFileUrlLookup(declaredToReference);
   function referenceFor(url: string): string {

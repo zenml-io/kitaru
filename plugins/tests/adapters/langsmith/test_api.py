@@ -479,6 +479,7 @@ async def test_fetch_until_defaults_to_now(fake_langsmith_api: FakeLangSmith) ->
     match = re.fullmatch(r'lt\(end_time, "(?P<until>[^"]+)"\)', call["filter"])
     assert match is not None
     until = datetime.fromisoformat(match["until"])
+    assert until.tzinfo is not None
     assert before <= until <= after
 
 
