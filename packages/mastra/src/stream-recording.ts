@@ -306,20 +306,28 @@ function getSafeStreamError(error: unknown): Error {
   );
 }
 
+type StreamPhase =
+  | { readonly kind: "active" }
+  | {
+      readonly kind: "awaiting_error_step";
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  | { readonly kind: "finalizing"; readonly done: Promise<void> }
+  | { readonly kind: "completing"; readonly done: Promise<void> };
+
+interface StreamRecordingFailure {
+  readonly error: unknown;
+  readonly reasonCode: MastraReplayReason;
+  readonly stage: StreamRecordingErrorStage;
+}
+
 class StreamLifecycle {
   #cleanupPromise?: Promise<void>;
-  #completionStarted = false;
-  #deferredFailure?: ReturnType<typeof setTimeout>;
-  #failureReason: unknown;
-  #failureRequested = false;
-  #finalizerPromise?: Promise<void>;
-  #notified = false;
-  #recordingError?: {
-    error: unknown;
-    stage: StreamRecordingErrorStage;
-    reasonCode: MastraReplayReason;
-  };
   #nativeState: "pending" | "completed" | "failed" = "pending";
+  #notified = false;
+  #phase: StreamPhase = { kind: "active" };
+  #recordingError?: StreamRecordingFailure;
+  #runFailure?: { readonly reason: unknown };
   // Steps are converted and queued in order here; the uploads themselves run
   // in the run state's queue, and the last one settles after every earlier one.
   #stepTail: Promise<void> = Promise.resolve();
@@ -385,8 +393,8 @@ class StreamLifecycle {
 
   async fail(error: unknown): Promise<void> {
     this.cancelDeferredFailure();
-    if (this.#completionStarted) {
-      await this.settle(this.#finalizerPromise ?? Promise.resolve());
+    if (this.#phase.kind === "completing") {
+      await this.settle(this.#phase.done);
       return;
     }
     this.requestFailure(error);
@@ -423,20 +431,23 @@ class StreamLifecycle {
   }
 
   deferFailure(error: unknown): void {
-    if (this.#completionStarted || this.#deferredFailure !== undefined) return;
+    if (this.#phase.kind !== "active") return;
     // Mastra normally follows onError with a failed step. Error-only paths,
     // including total timeouts, close without that callback. Give the failed
     // step a bounded chance to arrive before closing the session without it.
-    this.#deferredFailure = setTimeout(() => {
-      this.#deferredFailure = undefined;
+    const timer = setTimeout(() => {
+      if (this.#phase.kind === "awaiting_error_step") {
+        this.#phase = { kind: "active" };
+      }
       void this.fail(error).catch(() => undefined);
     }, ERROR_STEP_GRACE_MS);
+    this.#phase = { kind: "awaiting_error_step", timer };
   }
 
   cancelDeferredFailure(): void {
-    if (this.#deferredFailure === undefined) return;
-    clearTimeout(this.#deferredFailure);
-    this.#deferredFailure = undefined;
+    if (this.#phase.kind !== "awaiting_error_step") return;
+    clearTimeout(this.#phase.timer);
+    this.#phase = { kind: "active" };
   }
 
   private requestRecordingFailure(
@@ -455,14 +466,25 @@ class StreamLifecycle {
   }
 
   private requestFailure(error: unknown): void {
-    if (!this.#failureRequested) {
-      this.#failureRequested = true;
-      this.#failureReason = error;
+    if (this.#phase.kind === "completing") return;
+    this.#runFailure ??= { reason: error };
+  }
+
+  private markCompleting(): void {
+    if (this.#phase.kind === "finalizing") {
+      this.#phase = { done: this.#phase.done, kind: "completing" };
     }
   }
 
   private async finalize(complete: boolean, result?: unknown): Promise<void> {
-    this.#finalizerPromise ??= (async () => {
+    if (
+      this.#phase.kind === "finalizing" ||
+      this.#phase.kind === "completing"
+    ) {
+      await this.#phase.done;
+      return;
+    }
+    const done = (async () => {
       let flushDeadline: ReturnType<typeof setTimeout> | undefined;
       try {
         // Start before the first await so a caller that joins background work
@@ -499,8 +521,8 @@ class StreamLifecycle {
         }
         await this.#uploadTail;
         clearTimeout(flushDeadline);
-        if (this.#failureRequested) {
-          await this.cleanup(this.#failureReason, "run");
+        if (this.#runFailure !== undefined) {
+          await this.cleanup(this.#runFailure.reason, "run");
           return;
         }
         if (this.#recordingError !== undefined) {
@@ -513,8 +535,8 @@ class StreamLifecycle {
           else await this.cleanup(this.#recordingError.error, "recording");
           return;
         }
-        if (!this.#failureRequested && complete) {
-          this.#completionStarted = true;
+        if (complete) {
+          this.markCompleting();
           const replayMetadata = this.recorder.state.spec
             ? this.stateful?.getReplayMetadata?.()
             : undefined;
@@ -554,8 +576,6 @@ class StreamLifecycle {
             await this.cleanup(error, "recording");
           }
         }
-        if (this.#failureRequested)
-          await this.cleanup(this.#failureReason, "run");
       } finally {
         clearTimeout(flushDeadline);
         await this.stateful
@@ -563,7 +583,8 @@ class StreamLifecycle {
           .catch((error: unknown) => this.notify("complete", error));
       }
     })();
-    await this.#finalizerPromise;
+    this.#phase = { done, kind: "finalizing" };
+    await done;
   }
 
   /** Complete a baseline whose native answer succeeded but whose recording is unusable. */
@@ -571,7 +592,7 @@ class StreamLifecycle {
     result: unknown,
     reasonCode: MastraReplayReason,
   ): Promise<void> {
-    this.#completionStarted = true;
+    this.markCompleting();
     try {
       await this.recorder.completeIncompleteRecording(
         result,
