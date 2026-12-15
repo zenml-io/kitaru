@@ -126,6 +126,8 @@ Tools are gated by a **capability mode**, either `read-only` (the default), `sta
 | `kitaru_failure_matrix_cell` | read-only | List the sessions behind one matrix cell; the matrix view calls it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_session_view` | read-only | Open a session, or an investigation's sessions, in an interactive [trace viewer](#trace-viewers): the built-in one or one you wrote |
 | `kitaru_viewer_read` | read-only | Read a session, a viewer page, and further nodes for an open viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
+| `kitaru_experiment_view` | read-only | Show an experiment run's evaluation results, alone or compared with another run, as an interactive [experiment view](#experiment-view) |
+| `kitaru_experiment_data` | read-only | Read experiments, a run, or one replay's sessions and evaluations for an open experiment view; the view calls it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_cohorts_manage` | standard | Create or update cohorts and cohort versions |
 | `kitaru_experiments_manage` | standard | Create or update experiments |
 | `kitaru_session_import` | standard | Import sessions from an already-uploaded blob |
@@ -158,6 +160,16 @@ Tag operations follow the same split. In `read-only`, `kitaru_registry_read` can
 Worker inspection is read-only by design. Use `kitaru_registry_read` with `kind: "worker"` to list workers, or `operation: "get_worker"` with an exact worker UUID. The returned `live` and `last_seen_at` fields report recent heartbeat observations; they do not guarantee that a worker will claim a particular task. Worker registration, task assignment, credentials, and lifecycle control remain outside MCP.
 
 `kitaru_review_manage` accepts `pending`, `in_progress`, or `completed` when updating an investigation. This does not bypass server transition rules: for example, the server can still reject moving a completed investigation back to pending. A linked session's verdict remains a separate field and does not accept `pending`.
+
+### Experiment view
+
+Ask your assistant something like "how did the latest run of my refund experiment score?" and it calls `kitaru_experiment_view`. For each evaluation the run pinned, the result puts the recorded baseline sessions next to the result sessions the replays produced: the mean or pass rate on each side, and whether the result improved, regressed, or only changed. These are the same figures as `kitaru experiment run get RUN --aggregate`.
+
+In hosts that support MCP Apps the result appears as an interactive view: the run's replay progress, one row per evaluation with a small chart of how it spread across sessions, and the run's replays. Click an evaluation to read its per-replay values, or a replay to read both of its sessions and each evaluator's explanation side by side. Other hosts get the same figures as a text table.
+
+- **Choosing the run.** Pass `experiment_id` (an id or the exact name) for an experiment's newest run, `experiment_run_id` for one run, or nothing for the newest run of any experiment. The view's own menus switch experiment and run afterwards.
+- **Comparing two runs.** Pass `compare_run_id`, another run of the same experiment, to measure the opened run against it. The two runs line up on the recordings both replayed. The comparison reads each run over only those shared recordings, or over everything it replayed, which a difference in coverage skews.
+- **Limits.** The server returns per-replay values for a run's 50 most recent replays, so the replay list, the charts, and the shared-recording figures cover those. The baseline and result figures of a single run cover every replay.
 
 ### Trace viewers
 

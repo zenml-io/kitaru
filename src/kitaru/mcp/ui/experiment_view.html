@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Experiment View</title>
+<style>
+/* Kitaru's own palette in every host, so the view reads like the Kitaru
+   dashboard's experiment pages. Only the theme and the fonts follow the host. */
+:root {
+  --ground: #F6F3EE; --card: #FFFFFF; --subtle: #FBFAF7; --muted: #F1EEE8; --accent: #EFEBE4; --selected: #F7F8F3;
+  --ink: #413D37; --ink-2: #6E6055; --ink-2b: #7C7368; --ink-3: #8A7E72; --faint: #B5ACA0; --border: #E9E4DC; --input: #DCD7CF;
+  --focus: #E28C46; --focus-text: #995000;
+  --success: #308639; --success-text: #157123; --destructive: #A33A3C; --destructive-text: #A33A3C;
+  --warning: #B07A1F; --warning-text: #8A5E14; --sand: #C49A45;
+  --cat-1: #C0703F; --cat-2: #3C4C38; --cat-3: #8A7E72; --cat-4: #5F8A86;
+  --sans: "Rethink Sans", var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  --mono: "JetBrains Mono", var(--font-mono, ui-monospace, monospace);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #1C1A17; --card: #24211D; --subtle: #201E1A; --muted: #2E2A25; --accent: #2E2A25; --selected: #2E2A25;
+    --ink: #F6F3EE; --ink-2: #B5ACA0; --ink-2b: #B5ACA0; --ink-3: #8A7E72; --faint: #5F574E; --border: #35302A; --input: #423C35;
+    --focus-text: #F3934F; --success-text: #9DAE89; --destructive-text: #E97875; --warning-text: #D9B577; --cat-2: #5E7358;
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #1C1A17; --card: #24211D; --subtle: #201E1A; --muted: #2E2A25; --accent: #2E2A25; --selected: #2E2A25;
+  --ink: #F6F3EE; --ink-2: #B5ACA0; --ink-2b: #B5ACA0; --ink-3: #8A7E72; --faint: #5F574E; --border: #35302A; --input: #423C35;
+  --focus-text: #F3934F; --success-text: #9DAE89; --destructive-text: #E97875; --warning-text: #D9B577; --cat-2: #5E7358;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: transparent; }
+body { color: var(--ink); font-family: var(--sans); font-size: 14px; font-weight: 400; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+button, select { font: inherit; color: inherit; }
+.mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.app { background: var(--ground); border-radius: 12px; padding: 16px; max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.logo { height: 14px; display: block; margin-right: 4px; }
+:root[data-theme="dark"] .logo { filter: invert(1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .logo { filter: invert(1); } }
+.pick { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
+.pick select { background: var(--card); border: 1px solid var(--input); border-radius: 8px; padding: 5px 8px; font-size: 13px; max-width: 240px; color: var(--ink); }
+.pick select.mono { font-size: 12px; }
+.grow { flex: 1 1 0; }
+.busy { font-size: 12px; color: var(--ink-3); }
+.icon-btn { border: 1px solid var(--input); background: var(--card); border-radius: 8px; padding: 4px 9px; cursor: pointer; color: var(--ink-2); font-size: 13px; line-height: 1.3; }
+.icon-btn:hover { background: var(--muted); color: var(--ink); }
+
+.status { padding: 32px 8px; text-align: center; color: var(--ink-2); font-size: 13px; }
+.status.error, .banner.error { color: var(--destructive-text); }
+pre.fallback { white-space: pre-wrap; text-align: left; font-family: var(--mono); font-size: 12px; color: var(--ink); margin: 0; }
+.banner { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 13px; }
+#content { display: flex; flex-direction: column; gap: 16px; }
+#content.loading { opacity: .55; }
+
+.head h1 { font-size: 18px; font-weight: 500; margin: 0; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.head p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.head .chips { margin-top: 8px; }
+.chip { display: inline-flex; gap: 6px; align-items: baseline; background: var(--accent); border-radius: 4px; padding: 2px 8px; font-family: var(--mono); font-size: 11.5px; color: var(--ink); max-width: 100%; overflow-wrap: anywhere; }
+.chip .k { color: var(--ink-3); font-family: var(--sans); flex: none; white-space: nowrap; }
+.kicker { font-size: 11px; color: var(--ink-3); }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.cards { display: flex; flex-wrap: wrap; gap: 12px; }
+.run-card { flex: 1 1 0; min-width: 260px; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.run-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.run-name { font-family: var(--mono); font-size: 16px; font-weight: 500; white-space: nowrap; }
+.role { border: 1px solid var(--input); border-radius: 9999px; padding: 0 8px; font-size: 11px; line-height: 18px; color: var(--ink-2); }
+.badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--subtle); border-radius: 9999px; padding: 0 8px; font-size: 11.5px; line-height: 20px; color: var(--ink-2); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 9999px; display: inline-block; flex: none; }
+.t-completed { background: var(--success); } .t-failed { background: var(--destructive); }
+.t-canceled, .t-canceling { background: var(--ink-3); opacity: .55; }
+.t-evaluating, .t-running, .t-in_progress { background: var(--warning); } .t-pending { background: var(--faint); }
+.run-error { font-size: 12px; color: var(--destructive-text); overflow-wrap: anywhere; }
+.progress { display: flex; height: 8px; width: 100%; overflow: hidden; border-radius: 9999px; background: var(--muted); }
+.progress i { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.legend .num { color: var(--ink); }
+.legend .total { margin-left: auto; }
+
+section > .sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.sec-head h2 { font-size: 14px; font-weight: 500; margin: 0; }
+.sec-head p { margin: 0; flex: 1 1 200px; min-width: 0; font-size: 12px; color: var(--ink-2); }
+.seg { display: inline-flex; border: 1px solid var(--input); border-radius: 8px; overflow: hidden; background: var(--card); }
+.seg button { border: 0; background: transparent; padding: 3px 12px; cursor: pointer; font-size: 12.5px; color: var(--ink-2); }
+.seg button + button { border-left: 1px solid var(--input); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--ink); font-weight: 500; }
+
+.overlap { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.overlap-row { display: flex; align-items: center; gap: 12px; }
+.overlap-row .who { width: 96px; flex: none; font-family: var(--mono); font-size: 12px; font-weight: 500; }
+.overlap-bars { display: flex; flex: 1 1 0; min-width: 0; gap: 4px; align-items: center; }
+.ov { height: 32px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 8px; font-family: var(--mono); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; padding: 0 4px; font-variant-numeric: tabular-nums; }
+.ov.shared { background: var(--accent); border: 1px solid var(--border); color: var(--ink); }
+.ov.only { border: 1px dashed var(--input); color: var(--ink-2); min-width: 84px; }
+.overlap .note { margin: 0; font-size: 12px; color: var(--ink-2); }
+
+.tbl-wrap { overflow-x: auto; }
+table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { background: var(--muted); text-align: left; font-size: 11px; font-weight: 500; color: var(--ink-2); padding: 8px 12px; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.tbl th.id { font-family: var(--mono); }
+.tbl td { padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tbl tbody tr:last-child > td { border-bottom: 0; }
+.tbl tr.row > td:first-child { min-width: 150px; }
+.tbl tr.row { cursor: pointer; }
+.tbl tr.row:hover > td { background: var(--subtle); }
+.tbl tr.row.open > td { background: var(--selected); }
+.tbl tr.detail > td { background: var(--subtle); padding: 14px 16px; }
+.ev-name { font-family: var(--mono); font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.ev-sub { font-size: 11px; color: var(--ink-3); margin-top: 1px; }
+.cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.val { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.tag { background: var(--accent); border-radius: 4px; padding: 1px 6px; font-size: 11px; color: var(--ink-2); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.tag.mono { font-size: 11px; }
+.n { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.none { color: var(--faint); }
+.delta { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta.improved, .pass { color: var(--success-text); } .delta.regressed, .fail { color: var(--destructive-text); }
+.delta.changed { color: var(--ink-2); } .delta.unchanged { color: var(--faint); }
+.chev { color: var(--ink-3); font-size: 12px; width: 16px; text-align: center; }
+
+.bars { display: flex; align-items: flex-end; gap: 3px; width: 100%; height: 28px; min-width: 150px; }
+.bars.tall { height: 80px; gap: 5px; }
+.bars .pair { display: flex; align-items: flex-end; gap: 1px; height: 100%; flex: 1 1 0; min-width: 0; }
+.bars b { display: block; width: 100%; min-height: 3px; border-radius: 1px; background: var(--sand); }
+.bars b.p { background: var(--success); } .bars b.f { background: var(--destructive); } .bars b.was { opacity: .4; }
+.tally { display: flex; gap: 3px; width: 100%; height: 8px; min-width: 150px; }
+.tally i, .tally svg { flex: 1 1 0; min-width: 0; border-radius: 2px; display: block; }
+.tally i.p { background: var(--success); } .tally i.f { background: var(--destructive); } .tally i.na { background: var(--muted); }
+.tally svg { height: 8px; width: 100%; } .tally svg .p { fill: var(--success); } .tally svg .f { fill: var(--destructive); } .tally svg .na { fill: var(--muted); }
+.labels { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 150px; }
+.label-bar { display: flex; gap: 3px; height: 10px; width: 100%; }
+.label-bar i { display: block; border-radius: 2px; min-width: 2px; }
+.c0 { background: var(--cat-1); } .c1 { background: var(--cat-2); } .c2 { background: var(--cat-3); } .c3 { background: var(--cat-4); } .c4 { background: var(--faint); }
+.label-key { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--mono); font-size: 11px; color: var(--ink-2); }
+.label-key span { display: inline-flex; align-items: center; gap: 6px; }
+.label-key i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+.detail-grid { display: flex; flex-wrap: wrap; gap: 16px 24px; }
+.detail-grid > div { flex: 1 1 300px; min-width: 0; }
+.detail h3 { font-size: 11px; font-weight: 500; color: var(--ink-3); margin: 0 0 6px; }
+.side { margin-bottom: 12px; }
+.facts { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.facts .num { color: var(--ink); }
+.scroll { max-height: 230px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.mini { width: 100%; border-collapse: collapse; font-size: 12px; }
+.mini th { position: sticky; top: 0; background: var(--muted); text-align: left; font-weight: 500; font-size: 11px; color: var(--ink-2); padding: 5px 10px; }
+.mini td { padding: 4px 10px; border-top: 1px solid var(--border); }
+
+.rp-ids { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.rp-ids .arrow { color: var(--ink-3); padding: 0 6px; }
+.sc { display: inline-flex; gap: 5px; align-items: baseline; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; font-size: 11px; line-height: 19px; white-space: nowrap; background: var(--card); }
+.sc .k { color: var(--ink-3); max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.sc .v { font-family: var(--mono); font-variant-numeric: tabular-nums; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.moves { display: inline-flex; gap: 8px; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.drawer-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.drawer-head h3 { font-family: var(--mono); font-size: 14px; font-weight: 500; color: var(--ink); margin: 0; }
+.sessions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.sess { flex: 1 1 260px; min-width: 0; padding: 10px 12px; }
+.sess-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.sess-top .who { font-size: 11px; color: var(--ink-3); }
+.sess-top .id { font-family: var(--mono); font-size: 13px; font-weight: 500; }
+.ev-pair { border-top: 1px solid var(--border); padding: 10px 0; }
+.ev-pair-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.ev-cols { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.ev-cols > div { flex: 1 1 240px; min-width: 0; }
+.why { font-size: 12px; color: var(--ink-2); margin-top: 3px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.btn { border: 1px solid var(--input); background: var(--card); color: var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 500; cursor: pointer; }
+.btn:hover { background: var(--muted); }
+.btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.btn.primary:hover { opacity: .9; background: var(--ink); }
+.empty { padding: 20px 16px; color: var(--ink-2); font-size: 13px; }
+.foot { font-size: 12px; color: var(--ink-3); margin: 6px 2px 0; }
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="bar">
+    <img class="logo" src="{{KITARU_LOGO}}" alt="Kitaru">
+    <label class="pick"><span>Experiment</span><select id="pick-experiment" aria-label="Experiment"></select></label>
+    <label class="pick"><span>Run</span><select id="pick-run" class="mono" aria-label="Run"></select></label>
+    <label class="pick"><span>Compare</span><select id="pick-compare" class="mono" aria-label="Compare with another run"></select></label>
+    <span class="grow"></span>
+    <span class="busy" id="busy" aria-live="polite"></span>
+    <button class="icon-btn" id="theme" hidden>◐ Light / dark</button>
+    <button class="icon-btn" id="refresh" title="Refresh" aria-label="Refresh">↻</button>
+    <button class="icon-btn" id="fullscreen" title="Fullscreen" aria-label="Toggle fullscreen" hidden>⤢</button>
+  </header>
+  <div id="status" class="status" aria-live="polite">Reading the experiment…</div>
+  <div id="content" hidden></div>
+</main>
+
+<script>
+"use strict";
+const VIEW_TOOL = "kitaru_experiment_view";
+const DATA_TOOL = "kitaru_experiment_data";
+// Past this many sessions a tile each is too thin to read, so the tally merges
+// neighbouring sessions with the same verdict into one drawn stretch.
+const TALLY_TILES = 60;
+const CHIPS_PER_REPLAY = 4;
+const LABEL_TYPES = ["str", "categorical"];
+const PROGRESS = [["completed", "Completed"], ["failed", "Failed"], ["canceled", "Canceled"], ["evaluating", "Evaluating"], ["pending", "Pending"]];
+const S = {
+  args: {}, hostArgs: {}, data: null, toolName: VIEW_TOOL, hostContext: {}, demo: false,
+  reading: "shared", openEval: null, openCompare: null, openReplay: null, replay: null, replayError: null,
+  experiments: null, banner: null,
+};
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null) continue;
+    if (k === "class") n.className = v; else if (k === "text") n.textContent = v; else if (k === "style") n.style.cssText = v;
+    else if (k.startsWith("data-") || k.startsWith("aria-")) n.setAttribute(k, v); else n[k] = v;
+  }
+  n.append(...kids.flat(Infinity).filter((c) => c != null && c !== false));
+  return n;
+};
+
+// ---------- JSON-RPC over postMessage (MCP Apps 2026-01-26) ----------
+let nextId = 1;
+const pending = new Map();
+function request(method, params, timeoutMs = 120000) {
+  const id = nextId++;
+  window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    setTimeout(() => { if (pending.delete(id)) reject(new Error(`${method} timed out`)); }, timeoutMs);
+  });
+}
+function notify(method, params) { window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*"); }
+// Reported after every render as well as on resize: hosts that keep the frame
+// off-screen do not paint it, so a ResizeObserver alone never fires there.
+let reportedHeight = 0;
+function reportSize() {
+  if (S.demo) return;
+  const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+  if (height !== reportedHeight) { reportedHeight = height; notify("ui/notifications/size-changed", { height }); }
+}
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;
+  const m = event.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.id != null && !m.method) {
+    const p = pending.get(m.id);
+    if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message || "Request failed")) : p.resolve(m.result); }
+    return;
+  }
+  if (m.id != null) {
+    const known = m.method === "ui/resource-teardown" || m.method === "ping";
+    window.parent.postMessage(known ? { jsonrpc: "2.0", id: m.id, result: {} } : { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } }, "*");
+    return;
+  }
+  const params = m.params || {};
+  if (m.method === "ui/notifications/tool-input") S.args = params.arguments || {};
+  else if (m.method === "ui/notifications/tool-result") onToolResult(params);
+  else if (m.method === "ui/notifications/tool-cancelled") showStatus("The experiment request was cancelled.");
+  else if (m.method === "ui/notifications/host-context-changed") applyHostContext(params);
+});
+
+function applyHostContext(ctx) {
+  S.hostContext = { ...S.hostContext, ...ctx };
+  const root = document.documentElement;
+  if (ctx.theme) root.setAttribute("data-theme", ctx.theme);
+  for (const [name, value] of Object.entries(ctx.styles?.variables || {})) if (value) root.style.setProperty(name, value);
+  const fonts = ctx.styles?.css?.fonts;
+  if (fonts && !$("host-fonts")) document.head.append(el("style", { id: "host-fonts", text: fonts }));
+  const name = ctx.toolInfo?.tool?.name;
+  if (name) S.toolName = name;
+  $("fullscreen").hidden = !(S.hostContext.availableDisplayModes || []).includes("fullscreen");
+}
+
+async function start() {
+  try {
+    const result = await request("ui/initialize", {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "kitaru-experiment-view", version: "1.0.0" },
+      appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+    }, 15000);
+    applyHostContext(result?.hostContext || {});
+  } catch (error) {
+    showStatus("This view needs a host that supports MCP Apps.");
+  }
+  notify("ui/notifications/initialized", {});
+  new ResizeObserver(reportSize).observe(document.body);
+  reportSize();
+}
+
+function envelopeOf(result) {
+  if (result?.structuredContent) return result.structuredContent;
+  try { return JSON.parse(result?.content?.[0]?.text ?? ""); } catch { return null; }
+}
+// Every tool input argument but `request` comes from the host (a workspace,
+// for one), and goes back with each call this view makes.
+function hostArguments(input) { const { request: _request, ...host } = input || {}; return host; }
+// A host may prefix tool names; the drill-down tool carries the same prefix.
+function dataToolName() {
+  const i = S.toolName.lastIndexOf(VIEW_TOOL);
+  return `${i > 0 ? S.toolName.slice(0, i) : ""}${DATA_TOOL}`;
+}
+async function callTool(name, payload) {
+  const envelope = envelopeOf(await request("tools/call", { name, arguments: { ...S.hostArgs, request: payload } }));
+  if (!envelope) throw new Error("No data arrived.");
+  if (!envelope.ok) throw new Error(envelope.error?.message || "The request failed.");
+  return envelope.data;
+}
+const callData = (payload) => (S.demo ? demoBackend(payload) : callTool(dataToolName(), payload));
+
+async function onToolResult(result) {
+  S.hostArgs = hostArguments(S.args);
+  let envelope = envelopeOf(result);
+  // Some hosts forward only the text content to the view; the tool is read-only,
+  // so asking the server again for the full result is safe.
+  if (!envelope && !result?.isError) {
+    try { envelope = envelopeOf(await request("tools/call", { name: S.toolName, arguments: S.args })); } catch { envelope = null; }
+  }
+  if (!envelope) {
+    const text = result?.content?.find((c) => c.type === "text")?.text;
+    showStatus(text ? "" : "No experiment data arrived.");
+    if (text) $("status").replaceChildren(el("pre", { class: "fallback", text }));
+    return;
+  }
+  if (!envelope.ok) { showStatus(envelope.error?.message || "The experiment could not be read.", true); return; }
+  adopt(envelope.data);
+}
+
+function showStatus(text, isError = false) {
+  const status = $("status");
+  status.hidden = false;
+  status.className = `status${isError ? " error" : ""}`;
+  status.textContent = text;
+  $("content").hidden = true;
+  reportSize();
+}
+
+// ---------- State ----------
+// Each load and each replay read gets a ticket; an answer renders only while
+// its ticket is current, so a slow one never overwrites a later choice.
+let loadTicket = 0, replayTicket = 0;
+function adopt(data) {
+  S.data = data;
+  S.openEval = S.openCompare = S.openReplay = S.replay = S.replayError = S.banner = null;
+  replayTicket++;
+  // Only shared recordings answer the same question in both runs; with none,
+  // each run over everything it replayed is the only reading there is.
+  S.reading = data.comparison && !data.comparison.overlap.shared ? "all" : "shared";
+  $("status").hidden = true;
+  $("content").hidden = false;
+  render();
+}
+function setBusy(text) {
+  $("busy").textContent = text;
+  $("content").className = text ? "loading" : "";
+}
+async function load(label, read) {
+  const ticket = ++loadTicket;
+  setBusy(label);
+  try {
+    const data = await read();
+    if (ticket !== loadTicket) return;
+    adopt(data);
+    tellModel(describeScreen());
+  } catch (error) {
+    if (ticket !== loadTicket) return;
+    S.banner = error.message;
+    if (S.data) render(); else showStatus(error.message, true);
+  } finally {
+    if (ticket === loadTicket) setBusy("");
+  }
+}
+const loadRun = (runId, compareId) => load("Loading run…", () => callData({
+  operation: "run_detail", experiment_run_id: runId, ...(compareId ? { compare_run_id: compareId } : {}),
+}));
+function refresh() {
+  const d = S.data;
+  if (d?.run) return loadRun(d.run.run.id, d.compare_run?.run.id);
+  if (d && !S.demo) return load("Refreshing…", () => callTool(S.toolName, { experiment_id: d.experiment.id }));
+}
+async function loadExperiments() {
+  if (S.experiments) return;
+  S.experiments = [];
+  try { S.experiments = (await callData({ operation: "list_experiments" })).experiments; } catch { S.experiments = null; return; }
+  if (S.data) renderPickers(S.data);
+}
+function pickExperiment(id) {
+  const item = (S.experiments || []).find((x) => x.id === id);
+  if (!item || id === S.data?.experiment.id) return;
+  if (item.latest_run) return loadRun(item.latest_run.id);
+  loadTicket++;
+  adopt({ experiment: { id: item.id, name: item.name, description: item.description, overrides: [], evaluators: [] }, runs: [], runs_truncated: false });
+}
+function tellModel(text) {
+  if (S.demo || !text) return;
+  request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
+}
+function sendMessage(text) {
+  if (S.demo) { S.banner = `Would send to chat: ${text}`; render(); return; }
+  request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
+}
+function describeScreen() {
+  const d = S.data;
+  if (!d?.run) return "";
+  const run = d.run.run, other = d.compare_run?.run;
+  return `The user is looking at Run #${run.number} (${run.id}) of experiment "${d.experiment.name}" in the experiment view`
+    + (other ? `, compared against Run #${other.number} (${other.id}) as the baseline run.` : ".");
+}
+
+// ---------- Formatting ----------
+const shortId = (id) => String(id ?? "").slice(0, 8);
+const signed = (x, text) => `${x < 0 ? "−" : "+"}${text}`;
+function fmtNumber(x, digits) {
+  if (Number.isInteger(x)) return String(x);
+  // Two or three decimals would print a small score as zero, which is a wrong
+  // number rather than a rounded one.
+  if (Math.abs(x) < 0.01) return String(Number(x.toPrecision(3)));
+  return x.toFixed(digits);
+}
+const fmtMean = (x) => fmtNumber(x, 3);
+const fmtScore = (x) => fmtNumber(x, 2);
+const fmtPct = (x) => `${Number.isInteger(x * 100) ? x * 100 : (x * 100).toFixed(1)}%`;
+const isLabelType = (type) => LABEL_TYPES.includes(type);
+function fmtDelta(type, d) {
+  if (!d || d.verdict === "unchanged") return "—";
+  if (d.delta == null) return "changed";
+  if (type === "bool") return signed(d.delta, `${(Math.abs(d.delta) * 100).toFixed(1)} pp`);
+  const size = signed(d.delta, fmtMean(Math.abs(d.delta)));
+  return d.ratio == null ? size : `${size} · ${signed(d.ratio, fmtPct(Math.abs(d.ratio)))}`;
+}
+const deltaEl = (type, d) => el("span", { class: `delta ${d?.verdict || "unchanged"}`, title: d?.verdict, text: fmtDelta(type, d) });
+// Scores read higher-better. A value that appears or disappears is a change,
+// not an improvement: there is nothing to measure it against.
+function compareMetric(left, right) {
+  if (left == null && right == null) return { verdict: "unchanged" };
+  if (left == null || right == null) return { verdict: "changed" };
+  if (left === right) return { verdict: "unchanged" };
+  const delta = right - left;
+  return { verdict: delta > 0 ? "improved" : "regressed", delta, ...(left === 0 ? {} : { ratio: delta / Math.abs(left) }) };
+}
+const scoreNumber = (v) => (v?.score != null ? Number(v.score) : v?.passed != null ? Number(v.passed) : null);
+function compareValues(type, left, right) {
+  if (isLabelType(type)) return { verdict: (left?.value ?? null) === (right?.value ?? null) ? "unchanged" : "changed" };
+  return compareMetric(scoreNumber(left), scoreNumber(right));
+}
+function valueText(type, v) {
+  if (!v) return "—";
+  if (isLabelType(type) && v.value != null) return v.value;
+  if (typeof v.score === "boolean") return v.score ? "true" : "false";
+  if (v.score != null) return fmtScore(v.score);
+  if (v.value != null) return v.value;
+  return v.passed == null ? "—" : v.passed ? "pass" : "fail";
+}
+// The evaluator's own verdict; a bool evaluation's score is its verdict.
+const verdictOf = (v) => (v?.passed != null ? v.passed : typeof v?.score === "boolean" ? v.score : null);
+const toneOf = (v) => { const p = verdictOf(v); return p == null ? "" : p ? "pass" : "fail"; };
+const valueEl = (type, v) => el("span", { class: `val ${toneOf(v)}${v ? "" : " none"}`, text: valueText(type, v) });
+const sortedLabels = (counts) => Object.entries(counts || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+function duration(a, b) {
+  if (!a || !b) return null;
+  const s = Math.max(0, (new Date(b) - new Date(a)) / 1000);
+  return s < 90 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+// A table row that opens its detail on click, Enter, or Space.
+const rowProps = (open, toggle) => ({
+  class: `row${open ? " open" : ""}`, tabIndex: 0, "aria-expanded": String(open), onclick: toggle,
+  onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } },
+});
+const statusBadge = (status) => el("span", { class: "badge" }, el("i", { class: `dot t-${status}` }), String(status).replace("_", " "));
+
+// ---------- Rendering ----------
+function render() {
+  const d = S.data;
+  if (!d) return;
+  renderPickers(d);
+  $("content").replaceChildren(...[
+    S.banner ? el("div", { class: "banner error", role: "alert", text: S.banner }) : null,
+    experimentHead(d),
+    ...(d.run ? runSections(d) : [el("div", { class: "card empty", text: "This experiment has no runs yet. Ask your assistant to start one." })]),
+  ].filter(Boolean));
+  reportSize();
+}
+
+function fill(select, options, value) {
+  select.replaceChildren(...options.map(([v, text]) => el("option", { value: v, text })));
+  select.value = value;
+}
+function renderPickers(d) {
+  const listed = S.experiments?.length ? S.experiments : [d.experiment];
+  const experiments = listed.some((x) => x.id === d.experiment.id) ? listed : [d.experiment, ...listed];
+  fill($("pick-experiment"), experiments.map((x) => [x.id, x.name]), d.experiment.id);
+  const run = d.run?.run, other = d.compare_run?.run;
+  const runs = run && !d.runs.some((r) => r.id === run.id) ? [run, ...d.runs] : d.runs;
+  const label = (r) => `Run #${r.number} · ${r.status}`;
+  fill($("pick-run"), runs.length ? runs.map((r) => [r.id, label(r)]) : [["", "No runs"]], run?.id ?? "");
+  $("pick-run").disabled = !runs.length;
+  const others = runs.filter((r) => r.id !== run?.id);
+  fill($("pick-compare"), [["", other ? "No comparison" : "Compare with…"], ...others.map((r) => [r.id, label(r)])], other?.id ?? "");
+  $("pick-compare").disabled = !others.length;
+}
+
+function experimentHead(d) {
+  const x = d.experiment;
+  const chips = [
+    ...(x.overrides || []).map((c) => el("span", { class: "chip" }, el("span", { class: "k", text: c.label }), c.value)),
+    ...(x.evaluators || []).map((name) => el("span", { class: "chip" }, el("span", { class: "k", text: "evaluator" }), name)),
+  ];
+  return el("div", { class: "head" },
+    el("h1", { text: x.name }),
+    x.description ? el("p", { text: x.description }) : null,
+    chips.length ? el("div", { class: "chips" }, chips) : null);
+}
+
+function runSections(d) {
+  const comparing = Boolean(d.compare_run && d.comparison);
+  const run = d.run.run;
+  return [
+    el("div", { class: "cards" }, runCard(run, comparing ? "Candidate" : null), comparing ? runCard(d.compare_run.run, "Baseline") : null),
+    comparing ? overlapSection(d) : null,
+    comparing ? comparisonSection(d) : null,
+    evaluationsSection(d.run, comparing),
+    replaysSection(d.run),
+  ];
+}
+
+function runCard(run, role) {
+  const p = run.progress;
+  const present = PROGRESS.filter(([key]) => p[key] > 0);
+  const progress = p.total === 0 ? el("p", { class: "kicker", text: "This run has no replays." }) : el("div", {},
+    el("div", { class: "progress", role: "img", "aria-label": present.map(([key, name]) => `${name} ${p[key]}`).join(", ") },
+      present.map(([key, name]) => el("i", { class: `t-${key}`, style: `width:${(p[key] / p.total) * 100}%`, title: `${name}: ${p[key]}` }))),
+    el("ul", { class: "legend" },
+      present.map(([key, name]) => el("li", {}, el("i", { class: `dot t-${key}` }), name, el("span", { class: "num", text: String(p[key]) }))),
+      el("li", { class: "total num", text: `${p.total} total` })));
+  return el("div", { class: "card run-card" },
+    el("div", { class: "run-top" },
+      el("span", { class: "run-name", text: `Run #${run.number}` }),
+      role ? el("span", { class: "role", text: role }) : null,
+      el("span", { class: "grow" }),
+      statusBadge(run.status)),
+    el("div", { class: "chips" },
+      el("span", { class: "chip", title: run.agent_version_id }, el("span", { class: "k", text: "agent" }), run.agent_version_label),
+      el("span", { class: "chip", title: run.cohort_version_id }, el("span", { class: "k", text: "cohort" }),
+        run.cohort_version_label + (run.cohort_session_count != null ? ` · ${run.cohort_session_count} sessions` : ""))),
+    run.error ? el("div", { class: "run-error", text: run.error }) : null,
+    progress);
+}
+
+function overlapSection(d) {
+  const o = d.comparison.overlap;
+  const candidate = `Run #${d.run.run.number}`, baseline = `Run #${d.compare_run.run.number}`;
+  const widest = o.shared + Math.max(o.only_candidate, o.only_baseline);
+  const row = (who, only) => el("div", { class: "overlap-row" },
+    el("span", { class: "who", text: who }),
+    el("span", { class: "overlap-bars" },
+      o.shared ? el("span", { class: "ov shared", style: `width:${(o.shared / widest) * 100}%`, text: `${o.shared} shared` }) : null,
+      only ? el("span", { class: "ov only", style: `width:calc(${(only / widest) * 100}% - 4px)`, text: `${only} only here` }) : null));
+  const body = widest === 0
+    ? el("p", { class: "note", text: "Neither run has replayed a cohort session yet, so there is nothing to line up." })
+    : [row(candidate, o.only_candidate), row(baseline, o.only_baseline),
+      el("p", { class: "note", text: `${o.shared} shared ${o.shared === 1 ? "session" : "sessions"} · ${o.only_candidate} only in ${candidate} · ${o.only_baseline} only in ${baseline}${o.partial ? " · counted over each run's newest replays" : ""}` })];
+  return el("section", {},
+    el("div", { class: "sec-head" }, el("h2", { text: "Cohort overlap" }),
+      el("p", { text: "Two runs line up on the recordings they replayed. Only the shared ones are comparable." })),
+    el("div", { class: "card overlap" }, body));
+}
+
+function nameCell(row) {
+  const evaluator = row.evaluator_name ? `${row.evaluator_name}${row.evaluator_version != null ? ` v${row.evaluator_version}` : ""}` : null;
+  return el("td", {}, el("div", { class: "ev-name", text: row.name }),
+    el("div", { class: "ev-sub", text: [row.data_type, evaluator].filter(Boolean).join(" · ") }));
+}
+const tableOf = (heads, rows) => el("div", { class: "card tbl-wrap" }, el("table", { class: "tbl" },
+  el("thead", {}, el("tr", {}, heads.map((h) => (typeof h === "string" ? el("th", { text: h }) : h)))), el("tbody", {}, rows)));
+// A figure with its label, verdict share, and how many sessions it covers.
+function figureCell(type, f) {
+  if (!f || !f.count) return el("span", { class: "none", text: "—" });
+  const [label, labelCount] = f.label != null ? [f.label, f.labelCount] : sortedLabels(f.labels)[0] || [];
+  return el("span", { class: "cell" },
+    f.mean != null ? el("span", { class: "val", text: type === "bool" ? fmtPct(f.mean) : fmtMean(f.mean) }) : null,
+    label != null ? el("span", { class: "tag mono", title: `${label}: ${labelCount}`, text: label }) : null,
+    f.passRate != null && type !== "bool" ? el("span", { class: "tag", text: `${fmtPct(f.passRate)} passed` }) : null,
+    el("span", { class: "n", text: `n=${f.count}` }));
+}
+const statsFigure = (s) => ({ count: s.count, mean: s.mean, passRate: s.pass_rate, labels: s.value_counts });
+const sideFigure = (s) => (s ? { count: s.scored, mean: s.mean, passRate: s.pass_rate, label: s.label, labelCount: s.label_count } : null);
+
+function comparisonSection(d) {
+  const c = d.comparison, o = c.overlap;
+  const candidate = `Run #${d.run.run.number}`, baseline = `Run #${d.compare_run.run.number}`;
+  const rows = c[S.reading] || [];
+  const seg = el("span", { class: "seg", role: "group", "aria-label": "Aggregate reading" },
+    ["shared", "all"].map((reading) => el("button", { "aria-pressed": String(S.reading === reading), "data-reading": reading, text: reading === "shared" ? "Shared" : "All",
+      onclick: () => { S.reading = reading; S.openCompare = null; render(); } })));
+  const caption = S.reading === "shared"
+    ? `Each run over the ${o.shared} ${o.shared === 1 ? "recording" : "recordings"} both replayed${c.shared_partial ? ", from each run's 50 most recent replays" : ""}.`
+    : "Each run over everything it replayed, which a difference in coverage will skew.";
+  const body = rows.flatMap((row) => {
+    const key = `${row.name}|${row.data_type}|${row.evaluator_name ?? ""}`;
+    const open = S.openCompare === key;
+    return [
+      el("tr", { ...rowProps(open, () => { S.openCompare = open ? null : key; render(); }), "data-compare": row.name },
+        nameCell(row),
+        el("td", {}, figureCell(row.data_type, sideFigure(row.baseline))),
+        el("td", {}, figureCell(row.data_type, sideFigure(row.candidate))),
+        el("td", {}, deltaEl(row.data_type, row.delta)),
+        el("td", { class: "chev", text: open ? "▾" : "▸" })),
+      open ? el("tr", { class: "detail" }, el("td", { colSpan: 5 }, pairedDetail(d, row))) : null,
+    ];
+  });
+  return el("section", {},
+    el("div", { class: "sec-head" }, el("h2", { text: "Run comparison" }), el("p", { text: caption }), seg),
+    rows.length
+      ? tableOf(["Evaluation", el("th", { class: "id", text: `${baseline} (Baseline)` }), el("th", { class: "id", text: `${candidate} (Candidate)` }), "Δ", ""], body)
+      : el("div", { class: "card empty", text: "Neither run produced an evaluation to compare." }));
+}
+
+// One recording both runs replayed, with the result each run got on it.
+function pairedDetail(d, row) {
+  const matches = (r) => r.name === row.name && r.data_type === row.data_type && (r.evaluator_name ?? "") === (row.evaluator_name ?? "");
+  const resultsByRecording = (detail) => {
+    const evaluation = detail.evaluations.find(matches);
+    const recordings = new Map(detail.replays.map((r) => [r.id, r.baseline_session_id]));
+    return new Map((evaluation?.replays || []).filter((v) => v.result && recordings.has(v.replay_id)).map((v) => [recordings.get(v.replay_id), v.result]));
+  };
+  const candidate = resultsByRecording(d.run), baseline = resultsByRecording(d.compare_run);
+  const shared = [...candidate.keys()].filter((id) => baseline.has(id));
+  if (!shared.length) return el("div", { class: "kicker", text: "No recording has a result from both runs among their newest replays." });
+  return el("div", { class: "detail" },
+    el("h3", { text: `Recordings both runs scored (${shared.length})` }),
+    el("div", { class: "scroll" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ["Recording", `Run #${d.compare_run.run.number}`, `Run #${d.run.run.number}`, "Δ"].map((h) => el("th", { text: h })))),
+      el("tbody", {}, shared.map((id) => el("tr", {},
+        el("td", { class: "mono", title: id, text: shortId(id) }),
+        el("td", {}, valueEl(row.data_type, baseline.get(id))),
+        el("td", {}, valueEl(row.data_type, candidate.get(id))),
+        el("td", {}, deltaEl(row.data_type, compareValues(row.data_type, baseline.get(id), candidate.get(id))))))))));
+}
+
+function evaluationsSection(detail, comparing) {
+  const rows = detail.evaluations;
+  const body = rows.flatMap((row) => {
+    const open = S.openEval === row.key;
+    return [
+      el("tr", { ...rowProps(open, () => { S.openEval = open ? null : row.key; render(); }), "data-evaluation": row.name },
+        nameCell(row),
+        el("td", {}, figureCell(row.data_type, statsFigure(row.baseline))),
+        el("td", {}, figureCell(row.data_type, statsFigure(row.result))),
+        el("td", {}, deltaEl(row.data_type, row.delta)),
+        el("td", {}, acrossSessions(row, false)),
+        el("td", { class: "chev", text: open ? "▾" : "▸" })),
+      open ? el("tr", { class: "detail" }, el("td", { colSpan: 6 }, evaluationDetail(row))) : null,
+    ];
+  });
+  return el("section", {},
+    el("div", { class: "sec-head" },
+      el("h2", { text: comparing ? `Run #${detail.run.number} evaluations` : "Evaluations" }),
+      el("p", { text: "The recorded baseline sessions against the result sessions this run's replays produced." })),
+    rows.length ? tableOf(["Evaluation", "Baseline", "Result", "Δ", "Across sessions", ""], body)
+      : el("div", { class: "card empty", text: "No evaluation has scored this run's sessions yet." }));
+}
+
+// ---------- Across-sessions charts ----------
+function acrossSessions(row, tall) {
+  if (isLabelType(row.data_type)) return labelBar(row.result.value_counts, tall);
+  if (!row.replays.length) return el("span", { class: "none", text: "—" });
+  if (row.data_type === "bool") return verdictTally(row.replays.map((v) => verdictOf(v.result)));
+  return sessionBars(row, tall);
+}
+// One slot per replay: the recorded score faded, the replay's score beside it,
+// both against the furthest either side reached from zero.
+function sessionBars(row, tall) {
+  const scores = row.replays.flatMap((v) => [v.baseline?.score, v.result?.score]).filter((x) => typeof x === "number");
+  const largest = Math.max(0, ...scores.map(Math.abs), ...[row.baseline, row.result].flatMap((s) => [s.min, s.max]).filter((x) => x != null).map(Math.abs));
+  const bar = (v, faded) => (typeof v?.score !== "number" ? null : el("b", {
+    class: `${v.passed == null ? "" : v.passed ? "p" : "f"}${faded ? " was" : ""}`,
+    style: `height:${largest ? (Math.abs(v.score) / largest) * 100 : 0}%`,
+  }));
+  return el("div", { class: `bars${tall ? " tall" : ""}`, role: "img", "aria-label": `${row.name} across ${row.replays.length} replays` },
+    row.replays.map((v) => el("div", { class: "pair", title: `replay ${shortId(v.replay_id)} · result ${valueText("float", v.result)} · baseline ${valueText("float", v.baseline)}` },
+      bar(v.baseline, true), bar(v.result, false))));
+}
+function verdictTally(verdicts) {
+  const tone = (v) => (v == null ? "na" : v ? "p" : "f");
+  const label = `${verdicts.filter((v) => v === true).length} of ${verdicts.filter((v) => v != null).length} passed`;
+  if (verdicts.length <= TALLY_TILES) return el("div", { class: "tally", role: "img", "aria-label": label }, verdicts.map((v) => el("i", { class: tone(v) })));
+  // Neighbours with the same verdict draw as one stretch. The markup is built
+  // from counts and three fixed class names only.
+  let markup = "", start = 0;
+  for (let i = 1; i <= verdicts.length; i++) {
+    if (i < verdicts.length && tone(verdicts[i]) === tone(verdicts[start])) continue;
+    markup += `<rect class="${tone(verdicts[start])}" x="${start}" y="0" width="${i - start}" height="1"/>`;
+    start = i;
+  }
+  const holder = el("div", { class: "tally", role: "img", "aria-label": label });
+  holder.innerHTML = `<svg viewBox="0 0 ${verdicts.length} 1" preserveAspectRatio="none">${markup}</svg>`;
+  return holder;
+}
+function labelBar(counts, legend) {
+  const labels = sortedLabels(counts);
+  const total = labels.reduce((sum, [, count]) => sum + count, 0);
+  if (!total) return el("span", { class: "none", text: "—" });
+  return el("div", { class: "labels" },
+    el("div", { class: "label-bar", role: "img", "aria-label": labels.map(([label, count]) => `${label} ${count}`).join(", ") },
+      labels.map(([label, count], i) => el("i", { class: `c${Math.min(i, 4)}`, style: `width:${(count / total) * 100}%`, title: `${label}: ${count}` }))),
+    legend ? el("div", { class: "label-key" }, labels.map(([label, count], i) => el("span", {}, el("i", { class: `c${Math.min(i, 4)}` }), `${label} ${count}`))) : null);
+}
+
+function evaluationDetail(row) {
+  const type = row.data_type;
+  const facts = (s) => el("div", { class: "facts" }, [
+    ["scored", String(s.count)],
+    s.mean != null ? [type === "bool" ? "true" : "mean", type === "bool" ? fmtPct(s.mean) : fmtMean(s.mean)] : null,
+    s.min != null && s.max != null && type === "float" ? ["min / max", `${fmtScore(s.min)} / ${fmtScore(s.max)}`] : null,
+    s.pass_rate != null ? ["passed", fmtPct(s.pass_rate)] : null,
+    s.target_score != null ? ["target", fmtScore(s.target_score)] : null,
+  ].filter(Boolean).map(([k, v]) => el("span", {}, `${k} `, el("span", { class: "num", text: v }))));
+  const chart = (side) => {
+    if (isLabelType(type)) return labelBar(row[side].value_counts, true);
+    if (type === "bool") return verdictTally(row.replays.map((v) => verdictOf(v[side])));
+    return null;
+  };
+  const side = (key, title) => el("div", { class: "side" }, el("h3", { text: title }), chart(key), facts(row[key]));
+  return el("div", { class: "detail detail-grid" },
+    el("div", {},
+      type === "float" && row.replays.length ? el("div", { class: "side" },
+        el("h3", { text: "Each replay: recorded score (faded) beside the replay's score" }), sessionBars(row, true)) : null,
+      side("baseline", "Baseline · recorded sessions"), side("result", "Result · replayed sessions")),
+    el("div", {},
+      el("h3", { text: `Per replay (${row.replays.length})` }),
+      row.replays.length ? el("div", { class: "scroll" }, el("table", { class: "mini" },
+        el("thead", {}, el("tr", {}, ["Replay", "Baseline", "Result", "Δ"].map((h) => el("th", { text: h })))),
+        el("tbody", {}, row.replays.map((v) => el("tr", {},
+          el("td", { class: "mono", title: v.replay_id, text: shortId(v.replay_id) }),
+          el("td", {}, valueEl(type, v.baseline)), el("td", {}, valueEl(type, v.result)),
+          el("td", {}, deltaEl(type, compareValues(type, v.baseline, v.result))))))))
+        : el("div", { class: "kicker", text: "No replay of this run has a value yet." })));
+}
+
+// ---------- Replays ----------
+function replaysSection(detail) {
+  const values = detail.evaluations.map((row) => [row, new Map(row.replays.map((v) => [v.replay_id, v]))]);
+  const body = detail.replays.flatMap((replay) => {
+    const open = S.openReplay === replay.id;
+    const scored = values.map(([row, byReplay]) => [row, byReplay.get(replay.id)]).filter(([, v]) => v?.result || v?.baseline);
+    const moves = scored.map(([row, v]) => compareValues(row.data_type, v.baseline, v.result).verdict);
+    const up = moves.filter((m) => m === "improved").length, down = moves.filter((m) => m === "regressed").length;
+    const changed = moves.filter((m) => m === "changed").length;
+    return [
+      el("tr", { ...rowProps(open, () => (open ? closeReplay() : openReplay(replay.id))), "data-replay": replay.id },
+        el("td", { class: "mono", title: replay.id, text: shortId(replay.id) }),
+        el("td", { class: "rp-ids" }, el("span", { title: replay.baseline_session_id, text: shortId(replay.baseline_session_id) }), el("span", { class: "arrow", text: "→" }),
+          replay.result_session_id ? el("span", { title: replay.result_session_id, text: shortId(replay.result_session_id) }) : el("span", { class: "none", text: "no session" })),
+        el("td", {}, statusBadge(replay.status)),
+        el("td", {}, el("span", { class: "cell" },
+          scored.slice(0, CHIPS_PER_REPLAY).map(([row, v]) => el("span", { class: "sc", title: `${row.name}: ${valueText(row.data_type, v.result)} (baseline ${valueText(row.data_type, v.baseline)})` },
+            el("span", { class: "k", text: row.name }), el("span", { class: `v ${toneOf(v.result)}`, text: valueText(row.data_type, v.result) }))),
+          scored.length > CHIPS_PER_REPLAY ? el("span", { class: "n", text: `+${scored.length - CHIPS_PER_REPLAY}` }) : null,
+          scored.length ? null : el("span", { class: "none", text: "—" }))),
+        el("td", {}, up || down || changed ? el("span", { class: "moves" },
+          up ? el("span", { class: "pass", title: `${up} improved`, text: `▲ ${up}` }) : null,
+          down ? el("span", { class: "fail", title: `${down} regressed`, text: `▼ ${down}` }) : null,
+          changed ? el("span", { class: "delta changed", title: `${changed} changed`, text: `◆ ${changed}` }) : null) : el("span", { class: "none", text: "—" })),
+        el("td", { class: "chev", text: open ? "▾" : "▸" })),
+      open ? el("tr", { class: "detail" }, el("td", { colSpan: 6 }, replayDrawer(replay))) : null,
+    ];
+  });
+  const total = detail.run.progress.total;
+  return el("section", {},
+    el("div", { class: "sec-head" }, el("h2", { text: "Paired replays" }),
+      el("p", { text: "Each replay runs one recorded baseline session again and produces a result session. Click one to read both." })),
+    detail.replays.length ? tableOf(["Replay", "Baseline → result", "Status", "Scores", "Δ", ""], body)
+      : el("div", { class: "card empty", text: "This run has no replays yet." }),
+    detail.replays_truncated ? el("p", { class: "foot", text: `Showing the ${detail.replays.length} most recent of ${total} replays.` }) : null);
+}
+
+function closeReplay() { replayTicket++; S.openReplay = S.replay = S.replayError = null; render(); }
+async function openReplay(replayId) {
+  const ticket = ++replayTicket;
+  S.openReplay = replayId; S.replay = S.replayError = null;
+  render();
+  try {
+    const data = await callData({ operation: "replay_detail", replay_id: replayId });
+    if (ticket !== replayTicket) return;
+    S.replay = data;
+    tellModel(`${describeScreen()} They opened replay ${replayId}: baseline session ${data.replay.baseline_session_id}, result session ${data.replay.result_session_id ?? "none yet"}.`);
+  } catch (error) {
+    if (ticket !== replayTicket) return;
+    S.replayError = error.message;
+  }
+  render();
+}
+
+function sessionCard(who, session, fallbackId) {
+  if (!session) return el("div", { class: "card sess" }, el("div", { class: "sess-top" }, el("span", { class: "who", text: who })),
+    el("div", { class: "kicker", text: fallbackId ? `Session ${shortId(fallbackId)} could not be read.` : "The replay has not produced a session yet." }));
+  const took = duration(session.started_at, session.ended_at);
+  const facts = [
+    session.cost != null ? ["cost", `$${session.cost}`] : null,
+    session.input_tokens != null ? ["tokens in", session.input_tokens.toLocaleString("en-US")] : null,
+    session.output_tokens != null ? ["tokens out", session.output_tokens.toLocaleString("en-US")] : null,
+    ["LLM calls", String(session.llm_call_count)], ["tool calls", String(session.tool_call_count)],
+    took ? ["took", took] : null,
+  ].filter(Boolean);
+  return el("div", { class: "card sess" },
+    el("div", { class: "sess-top" }, el("span", { class: "who", text: who }), el("span", { class: "id", title: session.id, text: `#${session.number}` }),
+      session.name ? el("span", { class: "kicker", text: session.name }) : null, el("span", { class: "grow" }), statusBadge(session.status)),
+    el("div", { class: "facts" }, facts.map(([k, v]) => el("span", {}, `${k} `, el("span", { class: "num", text: v })))),
+    session.error ? el("div", { class: "run-error", text: session.error }) : null);
+}
+
+function replayDrawer(replay) {
+  const close = el("button", { class: "icon-btn", text: "✕", title: "Close", "aria-label": "Close", onclick: closeReplay });
+  const head = el("div", { class: "drawer-head" }, el("h3", { text: `Replay ${shortId(replay.id)}` }), statusBadge(replay.status), el("span", { class: "grow" }), close);
+  const drawer = (...kids) => el("div", { class: "detail" }, head, kids);
+  if (S.replayError) return drawer(el("div", { class: "banner error", text: `Could not read the replay: ${S.replayError}` }));
+  const d = S.replay;
+  if (!d) return drawer(el("div", { class: "kicker", text: "Reading both sessions…" }));
+  const side = (who, v) => el("div", {},
+    el("span", { class: "cell" }, el("span", { class: "kicker", text: who }), v ? null : el("span", { class: "none", text: "not scored" }),
+      v ? el("span", { class: `val ${toneOf(v)}`, text: valueText(v.value != null && v.score == null ? "str" : "float", v) }) : null,
+      v?.value != null && v.score != null ? el("span", { class: "tag mono", text: v.value }) : null,
+      v?.passed != null && typeof v.score !== "boolean" ? el("span", { class: `tag ${v.passed ? "pass" : "fail"}`, text: v.passed ? "passed" : "failed" }) : null),
+    v?.explanation ? el("div", { class: "why", text: v.explanation }) : null);
+  const ask = el("button", { class: "btn primary", text: "Discuss replay in chat", onclick: () => sendMessage(discussText(replay)) });
+  return drawer(
+    replay.error ? el("div", { class: "run-error", text: replay.error }) : null,
+    el("div", { class: "sessions" }, sessionCard("Baseline · recorded", d.baseline_session, replay.baseline_session_id), sessionCard("Result · replayed", d.result_session, replay.result_session_id)),
+    el("h3", { text: `Evaluations (${d.evaluations.length})` }),
+    d.evaluations.length ? d.evaluations.map((e) => el("div", { class: "ev-pair" },
+      el("div", { class: "ev-pair-top" }, el("span", { class: "ev-name", text: e.name }),
+        el("span", { class: "ev-sub", text: [e.data_type, e.evaluator_name ? `${e.evaluator_name}${e.evaluator_version != null ? ` v${e.evaluator_version}` : ""}` : null].filter(Boolean).join(" · ") }),
+        el("span", { class: "grow" }), deltaEl(e.data_type, e.delta)),
+      el("div", { class: "ev-cols" }, side("Baseline", e.baseline), side("Result", e.result))))
+      : el("div", { class: "kicker", text: "No evaluation is pinned to this replay yet." }),
+    d.evaluations_truncated ? el("p", { class: "foot", text: "This replay has more evaluations than are shown." }) : null,
+    el("div", { class: "actions" }, ask));
+}
+function discussText(replay) {
+  const run = S.data.run.run;
+  const runLabel = Number.isInteger(run.number) ? `Run #${run.number} (${run.id})` : `run ${run.id}`;
+  return `Look at replay ${replay.id} of ${runLabel} in experiment ${S.data.experiment.id}. It replayed baseline session ${replay.baseline_session_id}`
+    + (replay.result_session_id ? ` and produced result session ${replay.result_session_id}.` : " and has no result session yet.")
+    + " Read both sessions and the replay's evaluations, then explain what the replay did differently and why the scores moved.";
+}
+
+// ---------- Interaction ----------
+$("pick-run").onchange = (event) => { const id = event.target.value; if (id) loadRun(id, S.data?.compare_run?.run.id === id ? null : S.data?.compare_run?.run.id); };
+$("pick-compare").onchange = (event) => { const run = S.data?.run?.run; if (run) loadRun(run.id, event.target.value || null); };
+$("pick-experiment").onchange = (event) => pickExperiment(event.target.value);
+$("pick-experiment").onfocus = $("pick-experiment").onpointerenter = () => loadExperiments();
+$("refresh").onclick = () => refresh();
+$("fullscreen").onclick = async () => {
+  const next = S.hostContext.displayMode === "fullscreen" ? "inline" : "fullscreen";
+  try { const r = await request("ui/request-display-mode", { mode: next }); S.hostContext.displayMode = r?.mode ?? next; } catch {}
+};
+
+// ---------- Standalone preview (only with ?demo=1) ----------
+// A made-up experiment answered by the page itself, so the view can be opened
+// in a browser without an MCP host. Nothing here runs unless the address asks.
+function buildDemo() {
+  let seed = 20261215;
+  const random = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const hex = (n) => Array.from({ length: n }, () => Math.floor(random() * 16).toString(16)).join("");
+  const id = () => `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
+  const round = (x) => Math.round(x * 1000) / 1000;
+  // `count` scores whose mean is exactly `mean`, so the printed figures are stable.
+  const around = (mean, spread, count) => {
+    const noise = Array.from({ length: count }, () => (random() - 0.5) * spread);
+    const shift = noise.reduce((a, b) => a + b, 0) / count;
+    const scores = noise.map((x) => round(mean + x - shift));
+    scores[count - 1] = round(mean * count - scores.slice(0, -1).reduce((a, b) => a + b, 0));
+    return scores;
+  };
+  const tones = (counts) => Object.entries(counts).flatMap(([label, count]) => Array(count).fill(label)).sort(() => random() - 0.5);
+  const recordings = Array.from({ length: 26 }, (_, i) => ({ id: id(), number: 1042 + i }));
+  const EVALUATORS = [
+    { name: "policy_accuracy", data_type: "float", evaluator_name: "refund_policy_judge", evaluator_version: 3, target: 0.75 },
+    { name: "groundedness", data_type: "bool", evaluator_name: "groundedness_check", evaluator_version: 2 },
+    { name: "latency_score", data_type: "float", evaluator_name: "latency_budget", evaluator_version: 1 },
+    { name: "resolution_tone", data_type: "categorical", evaluator_name: "tone_classifier", evaluator_version: 4 },
+  ];
+  const WHY = {
+    policy_accuracy: ["Quoted the 30-day window but skipped the restocking fee exception.", "Applied the refund window and the fee exception as the policy states."],
+    groundedness: ["Cited a clause that is not in the retrieved policy text.", "Every claim traces to the retrieved policy text."],
+    latency_score: ["Answered inside the latency budget.", "Two extra tool calls pushed the answer past the latency budget."],
+    resolution_tone: ["Short and procedural; did not acknowledge the customer's frustration.", "Acknowledged the delay, then gave the next step."],
+  };
+  const recorded = {
+    policy_accuracy: [...around(0.781, 0.24, 24), 0.79, 0.74], groundedness: Array.from({ length: 26 }, (_, i) => ![2, 7, 11, 16, 21].includes(i)),
+    latency_score: [...around(0.833, 0.2, 24), 0.85, 0.8], resolution_tone: [...tones({ neutral: 11, empathetic: 7, curt: 4, formal: 2 }), "neutral", "curt"],
+  };
+  const value = (e, raw) => (raw == null ? null : e.data_type === "categorical" ? { value: raw }
+    : e.data_type === "bool" ? { score: raw, passed: raw } : { score: raw, ...(e.target ? { passed: raw >= e.target } : {}) });
+  const runSpecs = [
+    { number: 14, status: "completed", agent: "v7 · claude-sonnet-4-5", from: 0, to: 24, started: "2026-12-14T09:12:00Z", ended: "2026-12-14T09:31:40Z",
+      results: { policy_accuracy: around(0.87, 0.2, 24), groundedness: Array.from({ length: 24 }, (_, i) => ![7, 16].includes(i)),
+        latency_score: around(0.798, 0.22, 24), resolution_tone: tones({ empathetic: 13, neutral: 7, formal: 3, curt: 1 }) } },
+    { number: 13, status: "running", agent: "v7 · claude-sonnet-4-5", from: 0, to: 24, started: "2026-12-11T15:02:00Z", states: { 9: "evaluating", 10: "evaluating", 11: "evaluating", from: 12, rest: "pending" },
+      results: { policy_accuracy: around(0.84, 0.2, 24), groundedness: Array.from({ length: 24 }, (_, i) => i !== 7), latency_score: around(0.81, 0.2, 24), resolution_tone: tones({ empathetic: 12, neutral: 9, formal: 3 }) } },
+    { number: 12, status: "completed", agent: "v6 · gpt-4o", from: 4, to: 26, started: "2026-12-08T11:40:00Z", ended: "2026-12-08T11:55:10Z", states: { 9: "failed", 17: "canceled" },
+      results: { policy_accuracy: around(0.775, 0.22, 22), groundedness: Array.from({ length: 22 }, (_, i) => ![3, 7, 12, 17].includes(i)), latency_score: around(0.84, 0.18, 22), resolution_tone: tones({ neutral: 10, empathetic: 6, curt: 4, formal: 2 }) } },
+  ];
+  const stats = (e, values) => {
+    const present = values.filter(Boolean);
+    const scores = present.map((v) => v.score).filter((x) => x != null).map(Number);
+    const verdicts = present.map((v) => v.passed).filter((x) => x != null);
+    const counts = {};
+    for (const v of present) if (v.value != null) counts[v.value] = (counts[v.value] || 0) + 1;
+    return { count: present.length,
+      ...(scores.length ? { mean: scores.reduce((a, b) => a + b, 0) / scores.length, min: Math.min(...scores), max: Math.max(...scores) } : {}),
+      ...(verdicts.length ? { pass_rate: verdicts.filter(Boolean).length / verdicts.length } : {}),
+      ...(Object.keys(counts).length ? { value_counts: counts } : {}), ...(e.target ? { min_score: 0, max_score: 1, target_score: e.target } : {}) };
+  };
+  const figure = (s) => (s.count ? s.mean ?? s.pass_rate ?? null : null);
+  const shares = (counts) => { const total = Object.values(counts || {}).reduce((a, b) => a + b, 0); return JSON.stringify(Object.entries(counts || {}).map(([k, v]) => [k, v / total]).sort()); };
+  const delta = (e, left, right, leftCounts, rightCounts) => (e.data_type === "categorical"
+    ? { verdict: shares(leftCounts) === shares(rightCounts) ? "unchanged" : "changed" } : compareMetric(left, right));
+  const runs = runSpecs.map((spec) => {
+    const runId = id();
+    const replays = recordings.slice(spec.from, spec.to).map((recording, i) => {
+      const state = spec.states?.[i] ?? (spec.states?.from != null && i >= spec.states.from ? spec.states.rest : "completed");
+      const done = state === "completed";
+      return { id: id(), status: state, recording, index: spec.from + i, local: i, done,
+        result_session: done || state === "evaluating" ? { id: id(), number: 2100 + spec.number * 30 + i } : null,
+        ...(state === "failed" ? { error: "ReplayError: tool `lookup_order` had no recorded call to replay (on miss: fail)" } : {}) };
+    });
+    const count = (state) => replays.filter((r) => r.status === state).length;
+    const evaluations = EVALUATORS.map((e) => {
+      const pairs = replays.map((r) => ({ replay_id: r.id, baseline: value(e, recorded[e.name][r.index]), result: r.done ? value(e, spec.results[e.name][r.local]) : null }));
+      const baseline = stats(e, pairs.map((p) => p.baseline)), result = stats(e, pairs.map((p) => p.result));
+      return { key: `${e.name}|${e.data_type}|${e.evaluator_name}`, name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
+        baseline, result, delta: delta(e, figure(baseline), figure(result), baseline.value_counts, result.value_counts),
+        replays: pairs.map((p) => ({ replay_id: p.replay_id, ...(p.baseline ? { baseline: p.baseline } : {}), ...(p.result ? { result: p.result } : {}) })) };
+    });
+    const summary = { id: runId, experiment_id: "demo", number: spec.number, status: spec.status, started_at: spec.started, ...(spec.ended ? { ended_at: spec.ended } : {}),
+      progress: { pending: count("pending"), evaluating: count("evaluating"), completed: count("completed"), failed: count("failed"), canceled: count("canceled"), total: replays.length } };
+    return { spec, replays, summary, detail: {
+      run: { ...summary, agent_version_id: id(), agent_version_label: spec.agent, cohort_version_id: id(), cohort_version_label: "refund-disputes v3",
+        cohort_session_count: 26, baseline_evaluation_mode: "if_missing" },
+      evaluations, replays_truncated: false,
+      replays: replays.map((r) => ({ id: r.id, status: r.status, baseline_session_id: r.recording.id, ...(r.result_session ? { result_session_id: r.result_session.id } : {}), ...(r.error ? { error: r.error } : {}) })),
+    } };
+  });
+  const experiment = { id: "demo", name: "refund-policy-v3-model-swap", agent_id: id(),
+    description: "Does the v3 refund policy prompt hold up when the support agent moves from gpt-4o to claude-sonnet-4-5?",
+    overrides: [{ label: "model", value: "gpt-4o → claude-sonnet-4-5" }, { label: "system prompt", value: "replaced" }, { label: "tools", value: "history (baseline, on miss fail)" }],
+    evaluators: EVALUATORS.map((e) => `${e.evaluator_name} v${e.evaluator_version}`) };
+  const side = (e, values) => {
+    const s = stats(e, values);
+    if (!s.count) return [null, null];
+    const top = sortedLabels(s.value_counts)[0];
+    return [{ scored: s.count, ...(s.mean != null ? { mean: s.mean } : {}), ...(s.pass_rate != null ? { pass_rate: s.pass_rate } : {}), ...(top ? { label: top[0], label_count: top[1] } : {}) }, s.value_counts];
+  };
+  const compare = (candidate, baseline) => {
+    const ids = (run) => new Set(run.replays.map((r) => r.recording.id));
+    const mine = ids(candidate), theirs = ids(baseline);
+    const shared = new Set([...mine].filter((x) => theirs.has(x)));
+    const rows = (onlyShared) => EVALUATORS.map((e) => {
+      const read = (run) => side(e, run.replays.filter((r) => r.done && (!onlyShared || shared.has(r.recording.id))).map((r) => value(e, run.spec.results[e.name][r.local])));
+      const [left, leftCounts] = read(baseline), [right, rightCounts] = read(candidate);
+      const number = (s) => (s ? s.mean ?? s.pass_rate ?? null : null);
+      return { name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
+        ...(left ? { baseline: left } : {}), ...(right ? { candidate: right } : {}), delta: delta(e, number(left), number(right), leftCounts, rightCounts) };
+    });
+    return { overlap: { shared: shared.size, only_candidate: mine.size - shared.size, only_baseline: theirs.size - shared.size, partial: false }, shared: rows(true), all: rows(false), shared_partial: false };
+  };
+  const view = (runId, compareId) => {
+    const run = runs.find((r) => r.summary.id === runId) || runs[0];
+    const other = runs.find((r) => r.summary.id === compareId && r !== run);
+    return { experiment, runs: runs.map((r) => r.summary), runs_truncated: false, run: run.detail,
+      ...(other ? { compare_run: other.detail, comparison: compare(run, other) } : {}) };
+  };
+  const session = (s, replayed, failed) => ({ id: s.id, number: s.number, name: "Refund dispute · order " + (48000 + s.number), status: failed ? "failed" : "completed",
+    cost: (0.012 + random() * 0.02).toFixed(4), input_tokens: 5200 + Math.floor(random() * 4000), output_tokens: 380 + Math.floor(random() * 500),
+    llm_call_count: replayed ? 5 : 4, tool_call_count: replayed ? 4 : 3, started_at: "2026-12-14T09:14:02Z", ended_at: `2026-12-14T09:14:${String(9 + Math.floor(random() * 40)).padStart(2, "0")}Z` });
+  const replayDetail = (replayId) => {
+    const run = runs.find((r) => r.replays.some((x) => x.id === replayId));
+    const replay = run.replays.find((x) => x.id === replayId);
+    const row = run.detail.replays.find((x) => x.id === replayId);
+    return { replay: row, experiment_run_id: run.summary.id, baseline_session: session(replay.recording, false, false),
+      ...(replay.result_session ? { result_session: session(replay.result_session, true, false) } : {}), evaluations_truncated: false,
+      evaluations: EVALUATORS.map((e) => {
+        const pair = run.detail.evaluations.find((x) => x.name === e.name).replays.find((x) => x.replay_id === replayId);
+        const explain = (v, i) => (v ? { ...v, explanation: WHY[e.name][verdictOf(v) === false || i === 0 ? 0 : 1] } : undefined);
+        const baseline = explain(pair.baseline, 0), result = explain(pair.result, 1);
+        return { name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
+          ...(baseline ? { baseline } : {}), ...(result ? { result } : {}), delta: compareValues(e.data_type, pair.baseline, pair.result) };
+      }) };
+  };
+  return { view, replayDetail, runs,
+    experiments: [{ id: "demo", name: experiment.name, description: experiment.description, latest_run: runs[0].summary },
+      { id: "demo-empty", name: "escalation-routing-baseline", description: "Not run yet." }] };
+}
+let demo = null;
+async function demoBackend(payload) {
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  if (payload.operation === "list_experiments") return { experiments: demo.experiments, truncated: false };
+  if (payload.operation === "replay_detail") return demo.replayDetail(payload.replay_id);
+  return demo.view(payload.experiment_run_id, payload.compare_run_id);
+}
+function startDemo() {
+  S.demo = true;
+  demo = buildDemo();
+  const root = document.documentElement;
+  $("theme").hidden = false;
+  $("theme").onclick = () => {
+    const dark = root.getAttribute("data-theme") ? root.getAttribute("data-theme") === "dark" : Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+  };
+  const by = (number) => demo.runs.find((r) => r.summary.number === number).summary.id;
+  adopt(demo.view(by(14), by(12)));
+}
+
+const isStandaloneDemo = (() => {
+  try {
+    return window.parent === window && new URLSearchParams(window.location.search).get("demo") === "1";
+  } catch { return false; }
+})();
+if (isStandaloneDemo) startDemo(); else start();
+</script>
+</body>
+</html>
