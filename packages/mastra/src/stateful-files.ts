@@ -1,10 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  type AbortDeadline,
-  awaitWithSignal,
-  redactUrlCredentials,
-  withAbortDeadline,
-} from "@zenml-io/kitaru/adapter";
+import { redactUrlCredentials, withDeadline } from "@zenml-io/kitaru/adapter";
 import type {
   MastraRecordedFile,
   MastraRecordedFileSource,
@@ -964,15 +959,13 @@ export async function createCapturedFiles(
       mediaType: resolved.mediaType,
     };
   }
-  const collectDownloads = async (deadline?: AbortDeadline) => {
+  const collectDownloads = async () => {
     for (const [normalized, pending] of downloads) {
       let resolved: ResolvedMemoryFile;
       try {
-        resolved = deadline
-          ? await awaitWithSignal(pending, deadline.signal)
-          : await pending;
-      } catch {
-        if (deadline?.isTimedOut()) throw new FileCaptureTimeoutError();
+        resolved = await pending;
+      } catch (error) {
+        if (error instanceof FileCaptureTimeoutError) throw error;
         // Resolver errors can contain a signed URL. Keep them out of diagnostics.
         throw new Error("Controlled file capture failed.");
       }
@@ -985,7 +978,8 @@ export async function createCapturedFiles(
   if (waitMs === undefined || downloads.length === 0) {
     await collectDownloads();
   } else {
-    await withAbortDeadline({ timeoutMs: waitMs }, collectDownloads);
+    const outcome = await withDeadline(collectDownloads(), waitMs);
+    if (outcome.timedOut) throw new FileCaptureTimeoutError();
   }
   const lookup = createFileUrlLookup(declaredToReference);
   function referenceFor(url: string): string {

@@ -306,14 +306,12 @@ function getSafeStreamError(error: unknown): Error {
   );
 }
 
-type StreamPhase =
-  | { readonly kind: "active" }
+type FinalizationPhase =
+  | { readonly kind: "idle" }
   | {
-      readonly kind: "awaiting_error_step";
-      readonly timer: ReturnType<typeof setTimeout>;
-    }
-  | { readonly kind: "finalizing"; readonly done: Promise<void> }
-  | { readonly kind: "completing"; readonly done: Promise<void> };
+      readonly kind: "finalizing" | "completing";
+      readonly done: Promise<void>;
+    };
 
 interface StreamRecordingFailure {
   readonly error: unknown;
@@ -323,9 +321,10 @@ interface StreamRecordingFailure {
 
 class StreamLifecycle {
   #cleanupPromise?: Promise<void>;
+  #deferredFailure?: ReturnType<typeof setTimeout>;
   #nativeState: "pending" | "completed" | "failed" = "pending";
   #notified = false;
-  #phase: StreamPhase = { kind: "active" };
+  #phase: FinalizationPhase = { kind: "idle" };
   #recordingError?: StreamRecordingFailure;
   #runFailure?: { readonly reason: unknown };
   // Steps are converted and queued in order here; the uploads themselves run
@@ -431,23 +430,24 @@ class StreamLifecycle {
   }
 
   deferFailure(error: unknown): void {
-    if (this.#phase.kind !== "active") return;
+    if (
+      this.#phase.kind === "completing" ||
+      this.#deferredFailure !== undefined
+    )
+      return;
     // Mastra normally follows onError with a failed step. Error-only paths,
     // including total timeouts, close without that callback. Give the failed
     // step a bounded chance to arrive before closing the session without it.
-    const timer = setTimeout(() => {
-      if (this.#phase.kind === "awaiting_error_step") {
-        this.#phase = { kind: "active" };
-      }
+    this.#deferredFailure = setTimeout(() => {
+      this.#deferredFailure = undefined;
       void this.fail(error).catch(() => undefined);
     }, ERROR_STEP_GRACE_MS);
-    this.#phase = { kind: "awaiting_error_step", timer };
   }
 
   cancelDeferredFailure(): void {
-    if (this.#phase.kind !== "awaiting_error_step") return;
-    clearTimeout(this.#phase.timer);
-    this.#phase = { kind: "active" };
+    if (this.#deferredFailure === undefined) return;
+    clearTimeout(this.#deferredFailure);
+    this.#deferredFailure = undefined;
   }
 
   private requestRecordingFailure(

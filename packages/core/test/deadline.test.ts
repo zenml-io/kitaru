@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { withAbortDeadline, withDeadline } from "../src/deadline.js";
+import { withDeadline } from "../src/deadline.js";
 
 describe("withDeadline", () => {
   it("returns the value and clears its timer when the operation finishes in time", async () => {
@@ -43,97 +43,20 @@ describe("withDeadline", () => {
       vi.useRealTimers();
     }
   });
-});
 
-describe("withAbortDeadline", () => {
-  it("aborts as timed out when timeoutMs elapses and cleans up", async () => {
+  it("returns timedOut and ignores late fulfillments after the deadline", async () => {
     vi.useFakeTimers();
     try {
-      const caller = new AbortController();
-      let seenTimedOut = false;
-      let seenCanceled = false;
+      let resolveLate!: (value: string) => void;
+      const pending = new Promise<string>((resolve) => {
+        resolveLate = resolve;
+      });
+      const outcomePromise = withDeadline(pending, 50);
+      await vi.advanceTimersByTimeAsync(50);
 
-      const run = withAbortDeadline(
-        { signal: caller.signal, timeoutMs: 100 },
-        (deadline) =>
-          new Promise<void>((resolve) => {
-            deadline.signal.addEventListener(
-              "abort",
-              () => {
-                seenTimedOut = deadline.isTimedOut();
-                seenCanceled = deadline.isCanceledByCaller();
-                resolve();
-              },
-              { once: true },
-            );
-          }),
-      );
-
-      await vi.advanceTimersByTimeAsync(100);
-      await run;
-
-      expect(seenTimedOut).toBe(true);
-      expect(seenCanceled).toBe(false);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("aborts as canceled when the caller signal aborts first", async () => {
-    vi.useFakeTimers();
-    try {
-      const caller = new AbortController();
-      const reason = new Error("stop");
-      let seenTimedOut = false;
-      let seenCanceled = false;
-      let seenReason: unknown;
-
-      const run = withAbortDeadline(
-        { signal: caller.signal, timeoutMs: 1_000 },
-        (deadline) =>
-          new Promise<void>((resolve) => {
-            deadline.signal.addEventListener(
-              "abort",
-              () => {
-                seenTimedOut = deadline.isTimedOut();
-                seenCanceled = deadline.isCanceledByCaller();
-                seenReason = deadline.signal.reason;
-                resolve();
-              },
-              { once: true },
-            );
-          }),
-      );
-
-      caller.abort(reason);
-      await run;
-
-      expect(seenCanceled).toBe(true);
-      expect(seenTimedOut).toBe(false);
-      expect(seenReason).toBe(reason);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("handles an already-aborted caller signal without scheduling a timer", async () => {
-    vi.useFakeTimers();
-    try {
-      const caller = new AbortController();
-      caller.abort("already stopped");
-
-      await withAbortDeadline(
-        { signal: caller.signal, timeoutMs: 1_000 },
-        async (deadline) => {
-          expect(deadline.signal.aborted).toBe(true);
-          expect(deadline.isCanceledByCaller()).toBe(true);
-          expect(deadline.isTimedOut()).toBe(false);
-          expect(deadline.signal.reason).toBe("already stopped");
-          expect(vi.getTimerCount()).toBe(0);
-        },
-      );
+      expect(await outcomePromise).toEqual({ timedOut: true });
+      resolveLate("late value");
+      await Promise.resolve();
     } finally {
       vi.useRealTimers();
     }
