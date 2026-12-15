@@ -332,6 +332,7 @@ async def test_until_defaults_to_now(fake_braintrust: FakeBraintrust) -> None:
 
     after = datetime.now(UTC)
     until = datetime.fromisoformat(fake_braintrust.list_queries[0]["until"])
+    assert until.tzinfo is not None
     assert before <= until <= after
 
 
