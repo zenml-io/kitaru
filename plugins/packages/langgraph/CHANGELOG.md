@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-15
+
 - Require `langchain>=1.6.0,<2`, `langchain-core>=1.9.4,<2`, `langgraph>=1.3.2,<2`, and `deepagents>=0.7.49,<0.8` so installations replace vulnerable `orjson` with `meteorjson`.
 
 ## 0.5.0 - 2026-12-10
