@@ -301,7 +301,7 @@ wheels = [
 
 [[package]]
 name = "braintrust"
-version = "0.54.0"
+version = "0.55.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -316,9 +316,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/51/ce76ccc5290d9a0e133eec533bc3186309cf62691c7206c8b3fad1b5d0e0/braintrust-0.54.0.tar.gz", hash = "sha256:7474c756cd0b69c444d3117388ab5a6f5bd1b5e7bbf199e8a61a5c595512e6f9", size = 724656, upload-time = "2026-11-30T16:48:50.405Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/99/0d2cb35a81a283fe86201b01464e39eb47ae31b34bbee2c0035c018e55ba/braintrust-0.55.1.tar.gz", hash = "sha256:023447cf89cc29cea46b53b1b5be6a40fa3aae0e5996b796ead3e3e1714ff340", size = 736379, upload-time = "2026-12-07T23:57:00.685Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/c4/fa195ec1d687b400642e991809d5a8a0be34fbdc5f52ea0bb75be1585706/braintrust-0.54.0-py3-none-any.whl", hash = "sha256:f7f918192628ebea1fea38ed5d5ba8aae1f4982d37d36097efc63073b44c0096", size = 865789, upload-time = "2026-11-30T16:48:48.367Z" },
+    { url = "https://files.pythonhosted.org/packages/62/4c/0e2ef3f76d947cd37a76f190658478f8816618429b8784866054c940c8a6/braintrust-0.55.1-py3-none-any.whl", hash = "sha256:5fb12bd52eb04185a2f91cac203dcea08e8dac40f82b92a7e3c35bdb9f5b4003", size = 877915, upload-time = "2026-12-07T23:56:58.836Z" },
 ]
 
 [[package]]
@@ -1868,7 +1868,7 @@ wheels = [
 
 [[package]]
 name = "langfuse"
-version = "5.2.0"
+version = "5.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backoff" },
@@ -1881,9 +1881,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/b3/65dbc94d809676053b65e89fda729ef7d8a1d13bbb89f2ab407639f631f2/langfuse-5.2.0.tar.gz", hash = "sha256:8cde9e91b44b53444906af9b37efa9c29c647a9f45f9f8435a638026cb3d4693", size = 383092, upload-time = "2026-11-05T09:53:48.439Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/34/09a0cecfa40ccd932ec8047f23d1ffefdba38f774b9fd484b71c336a6729/langfuse-5.3.0.tar.gz", hash = "sha256:be20e84c01e4b1fd9a38116160ec5fe1c925f8e79d79006913575a84e08af669", size = 410152, upload-time = "2026-12-02T09:07:02.366Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/48/715e2b612d5d20989e4a338c27d78bef43de327f2192c9b20421f5648868/langfuse-5.2.0-py3-none-any.whl", hash = "sha256:4763cbad358960f1036078a4c6e9f86f04690ea566541709c2c40aa1998e2b0f", size = 660151, upload-time = "2026-11-05T09:53:49.817Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/6a/0c9bc8f9d07b1172203076036728b38e2d605e4e0985b419aec18d366368/langfuse-5.3.0-py3-none-any.whl", hash = "sha256:06a9c8971116227394d44f4d616b3c4c21508213b72d4802f0eaa8da96badbce", size = 713944, upload-time = "2026-12-02T09:07:04.268Z" },
 ]
 
 [[package]]
@@ -1972,15 +1972,15 @@ wheels = [
 
 [[package]]
 name = "logfire"
-version = "6.1.0"
+version = "6.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "logfire-cli" },
-    { name = "logfire-sdk" },
+    { name = "logfire-sdk", extra = ["rich"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/f4/2faad8981da401afc82a06c965525d79f4940ef8987814896582a083c70a/logfire-6.1.0.tar.gz", hash = "sha256:cab7a33445ed4cd702249acf97df16c61e3b27fa22ec75de4dee3b901fd2b771", size = 3283, upload-time = "2026-11-30T12:21:07.358Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/25/4573eacf6389bd62b2dbd20a030d408d6a987f8c5fde0516a54968f8eb76/logfire-6.2.0.tar.gz", hash = "sha256:ac8a8cbd218e9d9d4e8d63aa4478c4c1bd5e2c578e1ab13be8c5c427a2e5fa27", size = 3334, upload-time = "2026-12-05T18:35:28.344Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/40/d9/dff399cb811682a88397cd6914606e7d1c3a7974851cdfab0d33aa08593d/logfire-6.1.0-py3-none-any.whl", hash = "sha256:883165b13160a5fe7c32c57074439bed87d66b8f7bfcf44c15c467d9ba363011", size = 3102, upload-time = "2026-11-30T12:21:03.007Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/66/8197c53f5a9598ac25013eebdc9f5ccced9fdd780ae35721467570b127e0/logfire-6.2.0-py3-none-any.whl", hash = "sha256:4578fd4c90962f24834844c2ced793619348668becf839696c7b6c659bf1f9fe", size = 3138, upload-time = "2026-12-05T18:35:23.684Z" },
 ]
 
 [[package]]
@@ -2018,7 +2018,7 @@ wheels = [
 
 [[package]]
 name = "logfire-sdk"
-version = "6.1.0"
+version = "6.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -2030,12 +2030,16 @@ dependencies = [
     { name = "opentelemetry-semantic-conventions" },
     { name = "protobuf" },
     { name = "requests" },
-    { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f0/09/46d90aae349f3412b8027f3be1092d07de752d45dc0b9ea63f8e05c21842/logfire_sdk-6.1.0.tar.gz", hash = "sha256:11dd5c3e562e4d490976a5fe0b42b46c00bac2a791cbb061ccbd69b39b7ada3b", size = 1464084, upload-time = "2026-11-30T12:21:09.219Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/b9/4d9beb0b348e27526ec25d65d55fbd30b5a869f7b0f5dcc281ea1fcdb1c8/logfire_sdk-6.2.0.tar.gz", hash = "sha256:b05676e5a81ba7196d5cb919f19b53531642887669b4928ded61e4e4e0504ee4", size = 1495919, upload-time = "2026-12-05T18:35:30.572Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/e8/39f0795388ecfb7e1a56d5d3bc320fe0b67cbc4ee121952fb605c2a733bb/logfire_sdk-6.1.0-py3-none-any.whl", hash = "sha256:2ee9e4627a57ccb270139823e427d0376f60017ec9f14c94b95148c8a7baa2ca", size = 967418, upload-time = "2026-11-30T12:21:05.73Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/47/7871eec32ea17e2474b462786dd795c348e921e7b2325128a077f5cf8bd3/logfire_sdk-6.2.0-py3-none-any.whl", hash = "sha256:9095f37c5ab7be2f4f819ef54077584287c0f47a2bfec5386be197135383147f", size = 994287, upload-time = "2026-12-05T18:35:26.815Z" },
+]
+
+[package.optional-dependencies]
+rich = [
+    { name = "rich" },
 ]
 
 [[package]]
