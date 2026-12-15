@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { redactUrlCredentials } from "@zenml-io/kitaru/adapter";
+import {
+  type AbortDeadline,
+  awaitWithSignal,
+  redactUrlCredentials,
+  withAbortDeadline,
+} from "@zenml-io/kitaru/adapter";
 import type {
   MastraRecordedFile,
   MastraRecordedFileSource,
@@ -935,17 +940,6 @@ export async function createCapturedFiles(
     pending.catch(() => undefined);
     return [normalized, pending] as const;
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline =
-    waitMs === undefined || downloads.length === 0
-      ? undefined
-      : new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new FileCaptureTimeoutError()),
-            waitMs,
-          );
-        });
-  deadline?.catch(() => undefined);
   const conversationUrls = new Set<string>();
   let totalBytes = 0;
   /**
@@ -970,15 +964,15 @@ export async function createCapturedFiles(
       mediaType: resolved.mediaType,
     };
   }
-  try {
+  const collectDownloads = async (deadline?: AbortDeadline) => {
     for (const [normalized, pending] of downloads) {
       let resolved: ResolvedMemoryFile;
       try {
-        resolved = await (deadline
-          ? Promise.race([pending, deadline])
-          : pending);
-      } catch (error) {
-        if (error instanceof FileCaptureTimeoutError) throw error;
+        resolved = deadline
+          ? await awaitWithSignal(pending, deadline.signal)
+          : await pending;
+      } catch {
+        if (deadline?.isTimedOut()) throw new FileCaptureTimeoutError();
         // Resolver errors can contain a signed URL. Keep them out of diagnostics.
         throw new Error("Controlled file capture failed.");
       }
@@ -987,8 +981,11 @@ export async function createCapturedFiles(
       declaredToReference.set(normalized, file.url);
       filesByReference.set(file.url, file);
     }
-  } finally {
-    clearTimeout(timer);
+  };
+  if (waitMs === undefined || downloads.length === 0) {
+    await collectDownloads();
+  } else {
+    await withAbortDeadline({ timeoutMs: waitMs }, collectDownloads);
   }
   const lookup = createFileUrlLookup(declaredToReference);
   function referenceFor(url: string): string {

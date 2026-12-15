@@ -5,6 +5,7 @@ import {
   KitaruCredentialError,
   type ResolvedCredential,
 } from "./auth/index.js";
+import { type AbortDeadline, withAbortDeadline } from "./deadline.js";
 import { KitaruApiError, type KitaruApiErrorKind } from "./errors.js";
 import { encodeQuery, type QueryParameters } from "./query.js";
 import { isRecord } from "./validation.js";
@@ -256,38 +257,10 @@ async function discardResponse(response: Response): Promise<void> {
   }
 }
 
-interface RequestDeadline {
-  canceledByCaller: () => boolean;
-  cleanup: () => void;
-  signal: AbortSignal;
-}
-
-function createRequestDeadline(
-  callerSignal: AbortSignal | undefined,
-  timeoutMs: number,
-): RequestDeadline {
-  const controller = new AbortController();
-  let canceledByCaller = callerSignal?.aborted ?? false;
-  const cancel = () => {
-    canceledByCaller = true;
-    controller.abort(callerSignal?.reason);
-  };
-  callerSignal?.addEventListener("abort", cancel, { once: true });
-  if (canceledByCaller) {
-    controller.abort(callerSignal?.reason);
-  }
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-  return {
-    canceledByCaller: () => canceledByCaller,
-    cleanup: () => {
-      clearTimeout(timeout);
-      callerSignal?.removeEventListener("abort", cancel);
-    },
-    signal: controller.signal,
-  };
-}
+type AttemptOutcome<T> =
+  | { readonly kind: "auth_retry"; readonly credential: ResolvedCredential }
+  | { readonly kind: "done"; readonly value: T }
+  | { readonly kind: "retry" };
 
 export class KitaruTransport {
   readonly #apiUrl: string;
@@ -324,14 +297,11 @@ export class KitaruTransport {
     if (!Number.isInteger(attempts) || attempts < 1) {
       throw new Error("Retry attempts must be a positive integer");
     }
-    const failForAbort = (
-      deadline: RequestDeadline,
-      cause?: unknown,
-    ): never => {
-      const kind: KitaruApiErrorKind = deadline.canceledByCaller()
+    const failForAbort = (deadline: AbortDeadline, cause?: unknown): never => {
+      const kind: KitaruApiErrorKind = deadline.isCanceledByCaller()
         ? "canceled"
         : "timeout";
-      const detail = deadline.canceledByCaller()
+      const detail = deadline.isCanceledByCaller()
         ? "Request canceled by caller"
         : `Request timed out after ${this.#timeoutMs}ms`;
       throw new KitaruApiError(request.method, request.path, null, detail, {
@@ -343,33 +313,30 @@ export class KitaruTransport {
     let credential: ResolvedCredential | undefined;
     const provider = this.#credentialProvider;
     if (provider !== undefined && request.authenticate !== false) {
-      const credentialDeadline = createRequestDeadline(
-        request.signal,
-        this.#timeoutMs,
-      );
-      try {
-        if (credentialDeadline.signal.aborted) {
-          failForAbort(credentialDeadline);
-        }
-        try {
-          credential = await provider.getCredential(credentialDeadline.signal);
-        } catch (error) {
+      credential = await withAbortDeadline(
+        { signal: request.signal, timeoutMs: this.#timeoutMs },
+        async (credentialDeadline) => {
           if (credentialDeadline.signal.aborted) {
-            failForAbort(credentialDeadline, error);
+            failForAbort(credentialDeadline);
           }
-          throw new KitaruApiError(
-            request.method,
-            request.path,
-            null,
-            error instanceof KitaruCredentialError
-              ? error.message
-              : "Credential lookup failed",
-            { cause: error, kind: "transport" },
-          );
-        }
-      } finally {
-        credentialDeadline.cleanup();
-      }
+          try {
+            return await provider.getCredential(credentialDeadline.signal);
+          } catch (error) {
+            if (credentialDeadline.signal.aborted) {
+              failForAbort(credentialDeadline, error);
+            }
+            throw new KitaruApiError(
+              request.method,
+              request.path,
+              null,
+              error instanceof KitaruCredentialError
+                ? error.message
+                : "Credential lookup failed",
+              { cause: error, kind: "transport" },
+            );
+          }
+        },
+      );
     }
 
     // One key per logical request, reused on every attempt so the server
@@ -381,135 +348,48 @@ export class KitaruTransport {
     let attempt = 0;
     let authenticationRetried = false;
     while (attempt < attempts) {
-      const attemptDeadline = createRequestDeadline(
-        request.signal,
-        this.#timeoutMs,
-      );
-      try {
-        if (attemptDeadline.signal.aborted) {
-          failForAbort(attemptDeadline);
-        }
-        const createdBody = request.body?.create();
-        let response: Response;
-        try {
-          response = await this.#fetch(
-            `${this.#apiUrl}${request.path}${encodeQuery(request.query)}`,
-            {
-              method,
-              redirect: "manual",
-              headers: {
-                Accept: "application/json",
-                [KITARU_CLIENT_HEADER]: KITARU_CLIENT_IDENTIFICATION,
-                ...(this.#skill === undefined
-                  ? {}
-                  : { [KITARU_SKILL_HEADER]: this.#skill }),
-                ...(createdBody?.contentType === undefined
-                  ? {}
-                  : { "Content-Type": createdBody.contentType }),
-                ...(credential === undefined
-                  ? {}
-                  : { Authorization: `Bearer ${credential.token}` }),
-                ...(idempotencyKey === undefined
-                  ? {}
-                  : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey }),
-                ...request.headers,
-              },
-              body: createdBody?.body,
-              signal: attemptDeadline.signal,
-            },
-          );
-        } catch (error) {
+      const outcome = await withAbortDeadline<AttemptOutcome<T>>(
+        { signal: request.signal, timeoutMs: this.#timeoutMs },
+        async (attemptDeadline) => {
           if (attemptDeadline.signal.aborted) {
-            failForAbort(attemptDeadline, error);
+            failForAbort(attemptDeadline);
           }
-          if (request.retry?.retryTransportErrors && attempt + 1 < attempts) {
-            attempt += 1;
-            continue;
-          }
-          throw new KitaruApiError(
-            request.method,
-            request.path,
-            null,
-            "Request failed",
-            { cause: error, kind: "transport" },
-          );
-        }
-
-        if (response.status >= 300 && response.status < 400) {
-          await discardResponse(response);
-          throw new KitaruApiError(
-            request.method,
-            request.path,
-            response.status,
-            "Authenticated redirects are not allowed",
-            { kind: "redirect" },
-          );
-        }
-
-        if (
-          response.status === 401 &&
-          !authenticationRetried &&
-          credential !== undefined &&
-          this.#credentialProvider !== undefined &&
-          isRenewableCredentialProvider(this.#credentialProvider)
-        ) {
-          await discardResponse(response);
+          const createdBody = request.body?.create();
+          let response: Response;
           try {
-            credential = await this.#credentialProvider.renewCredential(
-              credential,
-              attemptDeadline.signal,
+            response = await this.#fetch(
+              `${this.#apiUrl}${request.path}${encodeQuery(request.query)}`,
+              {
+                method,
+                redirect: "manual",
+                headers: {
+                  Accept: "application/json",
+                  [KITARU_CLIENT_HEADER]: KITARU_CLIENT_IDENTIFICATION,
+                  ...(this.#skill === undefined
+                    ? {}
+                    : { [KITARU_SKILL_HEADER]: this.#skill }),
+                  ...(createdBody?.contentType === undefined
+                    ? {}
+                    : { "Content-Type": createdBody.contentType }),
+                  ...(credential === undefined
+                    ? {}
+                    : { Authorization: `Bearer ${credential.token}` }),
+                  ...(idempotencyKey === undefined
+                    ? {}
+                    : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey }),
+                  ...request.headers,
+                },
+                body: createdBody?.body,
+                signal: attemptDeadline.signal,
+              },
             );
           } catch (error) {
             if (attemptDeadline.signal.aborted) {
               failForAbort(attemptDeadline, error);
             }
-            throw new KitaruApiError(
-              request.method,
-              request.path,
-              401,
-              error instanceof KitaruCredentialError
-                ? error.message
-                : "Credential renewal failed",
-              { cause: error },
-            );
-          }
-          authenticationRetried = true;
-          continue;
-        }
-        if (
-          !response.ok &&
-          attempt + 1 < attempts &&
-          request.retry?.statuses?.has(response.status)
-        ) {
-          await discardResponse(response);
-          attempt += 1;
-          continue;
-        }
-
-        let value: unknown;
-        try {
-          if (!response.ok || request.responseType !== "bytes") {
-            value =
-              request.responseType === "empty" && response.ok
-                ? undefined
-                : await decodeJson(response);
-          } else {
-            value = new Uint8Array(await response.arrayBuffer());
-          }
-        } catch (error) {
-          if (attemptDeadline.signal.aborted) {
-            failForAbort(attemptDeadline, error);
-          }
-          if (error instanceof SyntaxError) {
-            value = undefined;
-          } else if (
-            request.retry?.retryTransportErrors &&
-            attempt + 1 < attempts
-          ) {
-            await discardResponse(response);
-            attempt += 1;
-            continue;
-          } else {
+            if (request.retry?.retryTransportErrors && attempt + 1 < attempts) {
+              return { kind: "retry" };
+            }
             throw new KitaruApiError(
               request.method,
               request.path,
@@ -518,30 +398,119 @@ export class KitaruTransport {
               { cause: error, kind: "transport" },
             );
           }
-        }
 
-        if (!response.ok) {
-          throw new KitaruApiError(
+          if (response.status >= 300 && response.status < 400) {
+            await discardResponse(response);
+            throw new KitaruApiError(
+              request.method,
+              request.path,
+              response.status,
+              "Authenticated redirects are not allowed",
+              { kind: "redirect" },
+            );
+          }
+
+          if (
+            response.status === 401 &&
+            !authenticationRetried &&
+            credential !== undefined &&
+            this.#credentialProvider !== undefined &&
+            isRenewableCredentialProvider(this.#credentialProvider)
+          ) {
+            await discardResponse(response);
+            try {
+              const renewed = await this.#credentialProvider.renewCredential(
+                credential,
+                attemptDeadline.signal,
+              );
+              return { credential: renewed, kind: "auth_retry" };
+            } catch (error) {
+              if (attemptDeadline.signal.aborted) {
+                failForAbort(attemptDeadline, error);
+              }
+              throw new KitaruApiError(
+                request.method,
+                request.path,
+                401,
+                error instanceof KitaruCredentialError
+                  ? error.message
+                  : "Credential renewal failed",
+                { cause: error },
+              );
+            }
+          }
+          if (
+            !response.ok &&
+            attempt + 1 < attempts &&
+            request.retry?.statuses?.has(response.status)
+          ) {
+            await discardResponse(response);
+            return { kind: "retry" };
+          }
+
+          let value: unknown;
+          try {
+            if (!response.ok || request.responseType !== "bytes") {
+              value =
+                request.responseType === "empty" && response.ok
+                  ? undefined
+                  : await decodeJson(response);
+            } else {
+              value = new Uint8Array(await response.arrayBuffer());
+            }
+          } catch (error) {
+            if (attemptDeadline.signal.aborted) {
+              failForAbort(attemptDeadline, error);
+            }
+            if (error instanceof SyntaxError) {
+              value = undefined;
+            } else if (
+              request.retry?.retryTransportErrors &&
+              attempt + 1 < attempts
+            ) {
+              await discardResponse(response);
+              return { kind: "retry" };
+            } else {
+              throw new KitaruApiError(
+                request.method,
+                request.path,
+                null,
+                "Request failed",
+                { cause: error, kind: "transport" },
+              );
+            }
+          }
+
+          if (!response.ok) {
+            throw new KitaruApiError(
+              request.method,
+              request.path,
+              response.status,
+              safeErrorDetail(
+                value,
+                response.statusText || "Request failed",
+                credential === undefined ? [] : [credential.token],
+              ),
+            );
+          }
+          request.validate?.(
+            value,
             request.method,
             request.path,
             response.status,
-            safeErrorDetail(
-              value,
-              response.statusText || "Request failed",
-              credential === undefined ? [] : [credential.token],
-            ),
           );
-        }
-        request.validate?.(
-          value,
-          request.method,
-          request.path,
-          response.status,
-        );
-        return value as T;
-      } finally {
-        attemptDeadline.cleanup();
+          return { kind: "done", value: value as T };
+        },
+      );
+      if (outcome.kind === "done") {
+        return outcome.value;
       }
+      if (outcome.kind === "auth_retry") {
+        credential = outcome.credential;
+        authenticationRetried = true;
+        continue;
+      }
+      attempt += 1;
     }
     throw new Error("Unreachable request state");
   }

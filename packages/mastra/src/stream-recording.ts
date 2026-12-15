@@ -15,6 +15,7 @@ import {
   type SecretKeyClassifier,
   serializedSettings,
   stripSystemMessages,
+  withDeadline,
 } from "@zenml-io/kitaru/adapter";
 
 import {
@@ -887,26 +888,15 @@ async function recordedStreamWithRecording({
         throw error;
       });
       if (setupWaitMs === undefined || replay.spec) return setup;
-      void setup.catch(() => undefined);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          setup,
-          new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-              setupAbandoned = true;
-              reject(
-                new MastraReplayReasonError(
-                  SETUP_TIMEOUT,
-                  "recording_setup_timeout",
-                ),
-              );
-            }, setupWaitMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
+      const outcome = await withDeadline(setup, setupWaitMs);
+      if (outcome.timedOut) {
+        setupAbandoned = true;
+        throw new MastraReplayReasonError(
+          SETUP_TIMEOUT,
+          "recording_setup_timeout",
+        );
       }
+      return outcome.value;
     })();
     return initializePromise;
   };
