@@ -84,19 +84,17 @@ describe("the Mastra versions under test", () => {
     },
   );
 
-  it("match the adapter's @mastra/memory peer range", () => {
-    const peer =
-      readPackageJson(ADAPTER_DIR).peerDependencies?.["@mastra/memory"];
-    expect(peer?.split(" || ")).toEqual([
-      ...new Set(MEMORY_REPLAY_TESTED_VERSIONS.map(({ memory }) => memory)),
-    ]);
-  });
-
   it("start the core peer range and streaming support at the oldest tested release", () => {
     const oldest = readPins(new URL("oldest/", COMPAT_DIR)).core;
     const peer =
       readPackageJson(ADAPTER_DIR).peerDependencies?.["@mastra/core"];
     expect(peer).toBe(`>=${oldest} <2.0.0`);
+    // An application on any supported core may have that core's memory
+    // release installed without using memory replay, so the optional memory
+    // peer spans the same releases; the factory's own check stays exact.
+    expect(
+      readPackageJson(ADAPTER_DIR).peerDependencies?.["@mastra/memory"],
+    ).toBe(`>=${readPins(new URL("oldest/", COMPAT_DIR)).memory} <2.0.0`);
     const minor = Number(oldest.split(".")[1]);
     expect(isSupportedMastraStreamVersion(oldest)).toBe(true);
     expect(isSupportedMastraStreamVersion(`1.${minor - 1}.99`)).toBe(false);

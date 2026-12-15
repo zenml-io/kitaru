@@ -1,2 +1,2 @@
 - `@zenml-io/kitaru-mastra` no longer supports `@mastra/core` 1.51 through 1.66. Upgrade to 1.67.0 or later.
-- The Mastra memory replay factory (`createMemoryReplayAgent()`) now accepts only `@mastra/core` 1.79.0 with `@mastra/memory` 1.39.0. The older pairs from core 1.67.0 through 1.78.0 are refused with `version_mismatch`; move to the 1.79.0 release set to keep using it.
+- The Mastra memory replay factory (`createMemoryReplayAgent()`) now accepts only `@mastra/core` 1.79.0 with `@mastra/memory` 1.39.0. On the older pairs from core 1.67.0 through 1.78.0, a turn still answers natively but is no longer recorded and reports `version_mismatch`, and a replay fails. Move to the 1.79.0 release set to keep recording and replaying memory turns.

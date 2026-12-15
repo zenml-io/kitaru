@@ -46,7 +46,7 @@
   },
   "peerDependencies": {
     "@mastra/core": ">=1.67.0 <2.0.0",
-    "@mastra/memory": "1.39.0"
+    "@mastra/memory": ">=1.30.0 <2.0.0"
   },
   "peerDependenciesMeta": {
     "@mastra/memory": {

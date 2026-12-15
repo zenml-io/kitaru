@@ -16,15 +16,17 @@ import { loadTypescriptPackageMetadata } from "./typescript-packages.mjs";
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 // The oldest and newest Mastra releases the adapter's recording tests run
 // against, read from the test packages that pin them.
-const [lowerMastraVersion, latestMastraVersion] = ["oldest", "latest"].map(
+const [oldestMastraPins, latestMastraPins] = ["oldest", "latest"].map(
   (name) =>
     JSON.parse(
       readFileSync(
         join(repositoryRoot, "packages/mastra-compat", name, "package.json"),
         "utf8",
       ),
-    ).devDependencies["@mastra/core"],
+    ).devDependencies,
 );
+const lowerMastraVersion = oldestMastraPins["@mastra/core"];
+const latestMastraVersion = latestMastraPins["@mastra/core"];
 // The memory factory's tested release sets, read from the built adapter so
 // the consumers install exactly the pairs the factory accepts.
 const { MEMORY_REPLAY_TESTED_VERSIONS: memoryReplayVersions } = await import(
@@ -493,6 +495,13 @@ function smokeConsumer({ artifactRoot, mastraVersion, npmCache }) {
   const memoryVersion = memoryReplayVersions.find(
     ({ core }) => core === mastraVersion,
   )?.memory;
+  // A recent core with its own memory release installed must still resolve
+  // the adapter's peers and record, although memory replay refuses that pair.
+  const installedMemoryVersion =
+    memoryVersion ??
+    (mastraVersion === latestMastraVersion
+      ? latestMastraPins["@mastra/memory"]
+      : undefined);
   const consumerRoot = join(
     smokeRoot,
     `consumer-mastra-${mastraVersion.replaceAll(".", "-")}`,
@@ -511,7 +520,9 @@ function smokeConsumer({ artifactRoot, mastraVersion, npmCache }) {
       npmCache,
       ...tarballs,
       `@mastra/core@${mastraVersion}`,
-      ...(memoryVersion ? [`@mastra/memory@${memoryVersion}`] : []),
+      ...(installedMemoryVersion
+        ? [`@mastra/memory@${installedMemoryVersion}`]
+        : []),
       "ai@7.0.65",
       "zod@3.25.76",
     ],
