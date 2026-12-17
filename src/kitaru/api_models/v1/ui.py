@@ -19,6 +19,12 @@ from pydantic import Field
 
 from kitaru.api_models.v1.base import RequestModel, ResponseModel
 from kitaru.api_models.v1.evaluation import EvaluationResponse
+from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationGap,
+    CalibrationQuality,
+    CalibrationState,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateResponse as EvaluationAggregateResponse,
 )
@@ -49,6 +55,57 @@ class SessionDetailWithEvaluationsResponse(ResponseModel):
     session: SessionDetailResponse = Field(description="Session.")
     evaluations: list[EvaluationResponse] = Field(
         description="Every evaluation of the session, newest first."
+    )
+
+
+class ResultCalibrationStatusResponse(ResponseModel):
+    """Calibration status of one evaluator result."""
+
+    name: str = Field(description="Result name.")
+    state: CalibrationState = Field(description="How far calibration has come.")
+    gaps: list[CalibrationGap] = Field(
+        description="Why the confirmed expectations are not yet enough, empty "
+        "unless the state is needs_labels."
+    )
+    labeled: int = Field(description="Number of confirmed expectations.")
+    proposed: int = Field(description="Number of expectations awaiting review.")
+    unscored: int = Field(
+        description="Number of confirmed expectations the version has not scored."
+    )
+    held_out_split: ExpectationSplit | None = Field(
+        description="Set the agreement is measured on, the test set when the "
+        "version compared any of it, else the validation set."
+    )
+    held_out_compared: int = Field(
+        description="Number of held-out expectations the agreement covers."
+    )
+    agreement: float | None = Field(
+        description="Share of held-out expectations matched, null before the "
+        "result has enough expectations or any is compared."
+    )
+    quality: CalibrationQuality | None = Field(
+        description="Band of the agreement: good from 0.9, weak from 0.75, poor below."
+    )
+
+
+class EvaluatorCalibrationStatusResponse(ResponseModel):
+    """Calibration status of an evaluator's latest version."""
+
+    evaluator_id: uuid.UUID = Field(description="Id of the evaluator.")
+    version: int | None = Field(
+        description="Latest version number, null when the evaluator has none."
+    )
+    state: CalibrationState = Field(
+        description="State of the least calibrated result it applies to, "
+        "not_applicable when it applies to none, not_calibrated when no "
+        "result is known."
+    )
+    quality: CalibrationQuality | None = Field(
+        description="Quality band of the least calibrated result."
+    )
+    results: list[ResultCalibrationStatusResponse] = Field(
+        description="Status of each result the version declares or has "
+        "expectations for, by name."
     )
 
 

@@ -67,11 +67,50 @@ class RegistryGetVersionRequest(MCPModel):
     version: int | None = Field(default=None, ge=1)
 
 
+class RegistryGetCalibrationRequest(MCPModel):
+    """One set's calibration."""
+
+    operation: Literal["get_calibration"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    split: Literal["train", "validation", "test"] = Field(
+        description=(
+            "Set to read. The test set returns summaries only; its rows, which "
+            "carry the held-out expected results, are withheld."
+        )
+    )
+    compare_to: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Second version to compare alongside; omitted means the newest "
+            "earlier version that scored an expected result."
+        ),
+    )
+
+
+class RegistryListExpectationsRequest(PageOptions):
+    """One page of an evaluator's expected results in one set."""
+
+    operation: Literal["list_expectations"]
+    evaluator_reference: str = Field(min_length=1)
+    split: Literal["train", "validation"] = Field(
+        description=(
+            "Set to list. The test set is held out, so its expected results are "
+            "not readable here."
+        )
+    )
+    status: Literal["proposed", "confirmed"] | None = None
+    name: str | None = Field(default=None, min_length=1)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
     | RegistryListVersionsRequest
     | RegistryGetWorkerRequest
-    | RegistryGetVersionRequest,
+    | RegistryGetVersionRequest
+    | RegistryGetCalibrationRequest
+    | RegistryListExpectationsRequest,
     Field(discriminator="operation"),
 ]

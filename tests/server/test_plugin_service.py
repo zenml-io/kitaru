@@ -34,7 +34,9 @@ from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ForbiddenError
 from kitaru.server.domain.blob import BlobNotFound
 from kitaru.server.domain.plugin import (
+    CalibratedFromNotAllowed,
     DuplicatePluginName,
+    InvalidCalibratedFrom,
     InvalidPluginAgentScope,
     PackagePluginSource,
     Plugin,
@@ -795,4 +797,105 @@ async def test_create_plugin_analyzer_rejects_agent_id(
     with pytest.raises(InvalidPluginAgentScope):
         await analyzer_service.create_plugin(
             PluginCreate(name="trends", agent_id=agent.id), actor=ACTOR
+        )
+
+
+async def _create_evaluator_with_versions(
+    service: PluginService, name: str, count: int
+) -> Plugin:
+    plugin = await service.create_plugin(
+        PluginCreate(name=name, description=None, provider=None, metadata={}),
+        actor=ACTOR,
+    )
+    for number in range(1, count + 1):
+        await service.create_version(
+            plugin.id,
+            PackagePluginSource(
+                requirement=f"kitaru-scorer=={number}.0.0", entrypoint="pkg:score"
+            ),
+            display_version=None,
+            actor=ACTOR,
+            spec=OPEN_EVALUATOR_SPEC,
+        )
+    return plugin
+
+
+async def test_create_version_records_calibrated_from(
+    evaluator_service: PluginService,
+) -> None:
+    """Store the version a calibrated evaluator version was made from."""
+    plugin = await _create_evaluator_with_versions(evaluator_service, "accuracy", 2)
+    created = await evaluator_service.create_version(
+        plugin.id,
+        PackagePluginSource(requirement="kitaru-scorer==3.0.0", entrypoint="pkg:score"),
+        display_version=None,
+        actor=ACTOR,
+        spec=OPEN_EVALUATOR_SPEC,
+        calibrated_from=2,
+    )
+    assert created.version == 3
+    assert created.calibrated_from == 2
+    loaded = await evaluator_service.get_version(plugin.id, 3, actor=ACTOR)
+    assert loaded.calibrated_from == 2
+    first = await evaluator_service.get_version(plugin.id, 1, actor=ACTOR)
+    assert first.calibrated_from is None
+
+
+@pytest.mark.parametrize("calibrated_from", [0, 3, 99])
+async def test_create_version_rejects_unknown_calibrated_from(
+    evaluator_service: PluginService, calibrated_from: int
+) -> None:
+    """Reject a calibration source that is not an existing version number."""
+    plugin = await _create_evaluator_with_versions(evaluator_service, "accuracy", 2)
+    with pytest.raises(InvalidCalibratedFrom, match="is not an existing version"):
+        await evaluator_service.create_version(
+            plugin.id,
+            PackagePluginSource(
+                requirement="kitaru-scorer==3.0.0", entrypoint="pkg:score"
+            ),
+            display_version=None,
+            actor=ACTOR,
+            spec=OPEN_EVALUATOR_SPEC,
+            calibrated_from=calibrated_from,
+        )
+    reloaded = await evaluator_service.get_plugin(plugin.id, actor=ACTOR)
+    assert reloaded.latest_version == 2
+
+
+async def test_create_version_rejects_other_evaluators_version(
+    evaluator_service: PluginService,
+) -> None:
+    """Reject a version number that exists only on a different evaluator."""
+    await _create_evaluator_with_versions(evaluator_service, "tone", 3)
+    plugin = await _create_evaluator_with_versions(evaluator_service, "accuracy", 1)
+    with pytest.raises(InvalidCalibratedFrom):
+        await evaluator_service.create_version(
+            plugin.id,
+            PackagePluginSource(
+                requirement="kitaru-scorer==2.0.0", entrypoint="pkg:score"
+            ),
+            display_version=None,
+            actor=ACTOR,
+            spec=OPEN_EVALUATOR_SPEC,
+            calibrated_from=3,
+        )
+
+
+async def test_create_version_rejects_calibrated_from_on_importer(
+    importer_service: PluginService,
+) -> None:
+    """Reject a calibration source on a plugin kind that is not an evaluator."""
+    plugin = await importer_service.create_plugin(
+        PluginCreate(name="langfuse", description=None, provider=None, metadata={}),
+        actor=ACTOR,
+    )
+    source = PackagePluginSource(
+        requirement="kitaru-importer==1.0.0", entrypoint="pkg:load"
+    )
+    await importer_service.create_version(
+        plugin.id, source, display_version=None, actor=ACTOR
+    )
+    with pytest.raises(CalibratedFromNotAllowed):
+        await importer_service.create_version(
+            plugin.id, source, display_version=None, actor=ACTOR, calibrated_from=1
         )

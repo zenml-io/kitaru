@@ -106,7 +106,15 @@ class EvaluatorVersionCreateRequest(RequestModel):
     display_version: str | None = Field(
         default=None, description="Human-readable designator."
     )
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
     spec: DeclaredEvaluatorSpec = Field(description="Results the version returns.")
+    calibrated_from: int | None = Field(
+        default=None,
+        ge=1,
+        description="Version it was calibrated from.",
+    )
 
 
 class EvaluatorVersionUpdateRequest(RequestModel):
@@ -114,6 +122,9 @@ class EvaluatorVersionUpdateRequest(RequestModel):
 
     display_version: str | None = Field(
         default=None, description="New human-readable designator."
+    )
+    description: str | None = Field(
+        default=None, description="New version description, null clears it."
     )
 
 
@@ -124,9 +135,16 @@ class EvaluatorVersionResponse(TimestampedResponseModel):
     evaluator_id: uuid.UUID = Field(description="Evaluator this version belongs to.")
     version: int = Field(description="Server-assigned version number.")
     display_version: str | None = Field(description="Human-readable designator.")
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
     source: PluginSource = Field(description="Evaluator code to load.")
     spec: EvaluatorSpec = Field(description="Results the version returns.")
     spec_origin: EvaluatorSpecOrigin = Field(
         description="declared, or inferred from stored results."
     )
     method: EvaluatorMethod = Field(description="Derived from result methods.")
+    calibrated_from: int | None = Field(
+        default=None,
+        description="Version it was calibrated from.",
+    )

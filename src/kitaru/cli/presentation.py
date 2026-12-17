@@ -162,6 +162,23 @@ _VERSION_SECTIONS = (
         ),
     ),
 )
+_CALIBRATED_FROM = HumanField("calibrated_from", "Calibrated from")
+_EVALUATOR_VERSION_FIELDS = (
+    *_VERSION_FIELDS[:2],
+    _CALIBRATED_FROM,
+    *_VERSION_FIELDS[2:],
+)
+_EVALUATOR_VERSION_SECTIONS = (
+    HumanSection(
+        _VERSION_SECTIONS[0].title,
+        (
+            *_VERSION_SECTIONS[0].fields[:2],
+            _CALIBRATED_FROM,
+            *_VERSION_SECTIONS[0].fields[2:],
+        ),
+    ),
+    *_VERSION_SECTIONS[1:],
+)
 _JOB_SECTIONS = (
     HumanSection(
         "Summary",
@@ -226,6 +243,7 @@ _REGISTRATION_SECTIONS = (
             ),
             HumanField("version.version", "Version"),
             HumanField("version.display_version", "Display version"),
+            HumanField("version.calibrated_from", "Calibrated from"),
             HumanField("version.id", "Version ID", no_wrap=True),
         ),
     ),
@@ -419,10 +437,10 @@ _VIEWS: dict[str, HumanView] = {
     "evaluator.register": _build_view("Evaluator", (), _REGISTRATION_SECTIONS),
     "evaluator.update": _build_view("Evaluator", _ASSET_FIELDS, _ASSET_SECTIONS),
     "evaluator.version.list": _build_view(
-        "Evaluator versions", _VERSION_FIELDS, _VERSION_SECTIONS
+        "Evaluator versions", _EVALUATOR_VERSION_FIELDS, _EVALUATOR_VERSION_SECTIONS
     ),
     "evaluator.version.get": _build_view(
-        "Evaluator version", _VERSION_FIELDS, _VERSION_SECTIONS
+        "Evaluator version", _EVALUATOR_VERSION_FIELDS, _EVALUATOR_VERSION_SECTIONS
     ),
     "evaluator.version.register": _build_view(
         "Evaluator version", (), _REGISTRATION_SECTIONS

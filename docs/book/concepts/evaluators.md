@@ -50,7 +50,7 @@ kitaru evaluator register refund-check \
 
 `kitaru evaluator test` only verifies that the script imports cleanly and matches the callable signature (`invoked: false`); it does not call `evaluate`. After registering, run `kitaru session evaluate <session-id> --evaluator refund-check@1 --wait` on a real session to test your evaluation logic end to end.
 
-Evaluators are versioned like agents: registering again with `kitaru evaluator version register` creates version 2, and every stored evaluation remembers exactly which evaluator version wrote it. An LLM judge follows the same contract by calling a model inside `evaluate`. The walkthrough is in [Write an evaluator](../guides/write-an-evaluator.md).
+Evaluators are versioned like agents: registering again with `kitaru evaluator version register` creates version 2, and every stored evaluation remembers exactly which evaluator version wrote it. A version made by calibrating an earlier one against human verdicts can say so: `--calibrated-from 2` on `version register` records that the new version came from version 2. An LLM judge follows the same contract by calling a model inside `evaluate`. The walkthrough is in [Write an evaluator](../guides/write-an-evaluator.md).
 
 A suite of evaluators comes **built in**, registered at server startup under the `kitaru/` namespace: three cheap signals (`kitaru/cost`, `kitaru/latency`, `kitaru/tool-call-patterns`) plus ten deterministic checks over the recording itself, from `kitaru/output-contract` and `kitaru/tool-health` to `kitaru/timing-profile` and `kitaru/workflow-conformance`. None of them make model calls, and their specs declare every result as computed by code; they are the triage layer, available as `kitaru/cost@latest` before you have written anything.
 

@@ -179,6 +179,8 @@ class PluginService:
         display_version: str | None,
         actor: AuthContext,
         spec: EvaluatorSpec | None = None,
+        description: str | None = None,
+        calibrated_from: int | None = None,
     ) -> PluginVersion:
         """Create a plugin version with a server-assigned version number.
 
@@ -189,6 +191,9 @@ class PluginService:
             actor: Caller context.
             spec: Declared spec, required for evaluator versions and
                 rejected for every other plugin kind.
+            description: What changed in this version.
+            calibrated_from: Version number of the same evaluator this
+                version was calibrated from.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -196,6 +201,10 @@ class PluginService:
             EvaluatorSpecRequired: An evaluator version carries no spec.
             EvaluatorSpecNotAllowed: A version of another kind carries one.
             InvalidEvaluatorSpec: The spec is incomplete.
+            CalibratedFromNotAllowed: A version of another kind names a
+                calibration source.
+            InvalidCalibratedFrom: The calibration source is not an existing
+                version of this plugin.
 
         Returns:
             Created plugin version.
@@ -203,10 +212,11 @@ class PluginService:
         plugin = await self._repository.get(plugin_id)
         plugin.check_modify()
         plugin.check_version_spec(spec)
+        plugin.check_calibrated_from(calibrated_from)
         if isinstance(source, ScriptPluginSource):
             await self._blob_repository.get(source.blob_id)
         version = await self._repository.create_version(
-            plugin_id, source, display_version, spec
+            plugin_id, source, display_version, spec, description, calibrated_from
         )
         if self._analytics is not None:
             self._analytics.track(
@@ -281,4 +291,6 @@ class PluginService:
         plugin_version = await self._repository.get_version(plugin_id, version)
         if "display_version" in command.model_fields_set:
             plugin_version.update_display_version(command.display_version)
+        if "description" in command.model_fields_set:
+            plugin_version.update_description(command.description)
         return await self._repository.update_version(plugin_version)

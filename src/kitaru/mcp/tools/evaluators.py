@@ -3,28 +3,68 @@
 #  Licensed under the Apache License, Version 2.0 (the "License");
 """Evaluator parent and version management handler."""
 
+from pydantic import ValidationError
+
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorExpectationCreateRequest,
+    ExpectationSource,
+    ExpectationStatus,
+)
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import ScriptPluginSource
-from kitaru.mcp.errors import MCPToolError
+from kitaru.mcp.errors import MCPToolError, map_exception
 from kitaru.mcp.lifecycle import MCPServerState
+from kitaru.mcp.models.common import ExpectationWrite
 from kitaru.mcp.models.evaluators import (
     EvaluatorCreate,
     EvaluatorsManageRequest,
     EvaluatorUpdate,
     EvaluatorVersionCreate,
+    ExpectationCreate,
 )
 
 
 async def handle_evaluators_manage(
     state: MCPServerState, request: EvaluatorsManageRequest
 ) -> object:
-    """Perform one evaluator parent or version mutation."""
+    """Perform one evaluator parent, version, or expectation mutation."""
+    if isinstance(request, ExpectationCreate):
+        # An agent may only propose; confirming is a person's judgment. The
+        # server puts the proposal in the session's set, or a random one for
+        # a session without expectations, so an agent cannot choose where its
+        # own proposals land.
+        fields = request.model_dump(
+            include={
+                "session_id",
+                "name",
+                "passed",
+                "value",
+                "score",
+                "tolerance",
+                "note",
+            },
+            exclude_none=True,
+        )
+        try:
+            create_request = EvaluatorExpectationCreateRequest(
+                **fields,
+                status=ExpectationStatus.PROPOSED,
+                source=ExpectationSource.AGENT,
+            )
+        except ValidationError as error:
+            # A proposal without a verdict, label, or score is a client-side
+            # fault, not a failure of the Kitaru response against the MCP schema.
+            raise map_exception(error) from error
+        created = await state.client.evaluators.create_expectation(
+            request.evaluator_id, create_request
+        )
+        return ExpectationWrite(expectation=created.model_dump(mode="json"))
     if isinstance(request, EvaluatorCreate):
         return await state.client.evaluators.create(
             EvaluatorCreateRequest(
@@ -62,6 +102,7 @@ async def handle_evaluators_manage(
                 source=source,
                 display_version=request.display_version,
                 spec=DeclaredEvaluatorSpec.model_validate(request.spec),
+                calibrated_from=request.calibrated_from,
             ),
             idempotency_key=request.idempotency_key,
         )
