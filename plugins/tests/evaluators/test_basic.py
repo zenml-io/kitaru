@@ -20,7 +20,8 @@ from typing import Any
 
 import pytest
 
-from kitaru.api_models.v1.session import SessionDetailResponse
+from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.session import SessionDetailResponse, TokenUsage
 from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
 from kitaru_evaluator.basic import cost, latency, tool_call_patterns
@@ -679,6 +680,171 @@ def test_cost_reports_zero_for_tool_only_session_with_zero_rollup() -> None:
         result = cost(view)
         assert result.score == 0.0
         assert result.value is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["empty_session", "span_and_tool", "explicit_zero_tokens"],
+)
+def test_cost_reports_zero_for_zero_llm_call_session_with_null_rollup(
+    case: str,
+) -> None:
+    """Report numeric zero when no LLM calls or billable costs were recorded."""
+    if case == "empty_session":
+        view = _view(cost=None)
+    elif case == "span_and_tool":
+        root_id = uuid.uuid4()
+        view = _view(cost=None)
+        view.nodes = [
+            SessionNodeResponse.model_construct(
+                id=root_id,
+                node_type=NodeType.SPAN,
+                parent_external_id=None,
+                name="acl_check",
+                cost=None,
+            ),
+            SessionNodeResponse.model_construct(
+                node_type=NodeType.TOOL_CALL,
+                parent_external_id=str(root_id),
+                name="check_acl",
+                cost=None,
+            ),
+        ]
+    else:
+        view = _view(
+            cost=None,
+            tokens=TokenUsage(input_tokens=0, output_tokens=0),
+        )
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.FLOAT
+    assert result.score == 0.0
+    assert result.value is None
+    assert result.min_score == 0.0
+    assert result.explanation is not None
+    assert "no LLM calls" in result.explanation
+
+
+def test_cost_reports_unavailable_when_llm_call_has_null_costs() -> None:
+    """Keep cost unavailable when an LLM call and session rollup are both null."""
+    view = _view(cost=None)
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.LLM_CALL,
+            name="unpriced_model_request",
+            cost=None,
+        )
+    ]
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.STR
+    assert result.score is None
+    assert result.value == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        pytest.param(TokenUsage(input_tokens=120, output_tokens=40), id="io"),
+        pytest.param(TokenUsage(cached_input_tokens=64), id="cache_read"),
+        pytest.param(TokenUsage(cache_write_input_tokens=32), id="cache_write"),
+        pytest.param(TokenUsage(reasoning_tokens=50), id="reasoning"),
+    ],
+)
+def test_cost_reports_unavailable_when_tokens_exist_without_cost(
+    tokens: TokenUsage,
+) -> None:
+    """Keep cost unavailable when token usage shows unpriced model work."""
+    session_tokens_only = _view(cost=None, tokens=tokens)
+    node_tokens_only = _view(cost=None)
+    node_tokens_only.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="imported_trace",
+            cost=None,
+            tokens=tokens,
+        )
+    ]
+
+    for view in (session_tokens_only, node_tokens_only):
+        result = cost(view)
+        assert result.data_type is EvaluationDataType.STR
+        assert result.score is None
+        assert result.value == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("model", "requested_model", "model_provider"),
+    [
+        pytest.param("gpt-4.1-mini", None, None, id="model"),
+        pytest.param(None, "gpt-4.1-mini", None, id="requested_model"),
+        pytest.param(None, None, "openai", id="model_provider"),
+    ],
+)
+def test_cost_reports_unavailable_when_span_carries_model_metadata(
+    model: str | None,
+    requested_model: str | None,
+    model_provider: str | None,
+) -> None:
+    """Keep cost unavailable when an imported span records model metadata."""
+    view = _view(cost=None)
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="imported_model_span",
+            cost=None,
+            model=model,
+            requested_model=requested_model,
+            model_provider=model_provider,
+        )
+    ]
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.STR
+    assert result.score is None
+    assert result.value == "unavailable"
+
+
+def test_cost_handles_legacy_token_usage_without_cache_write_field() -> None:
+    """Avoid AttributeError when running against kitaru 0.27.0-0.27.6 TokenUsage."""
+
+    class LegacyTokenUsage:
+        def model_dump(self) -> dict[str, int | None]:
+            return {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": None,
+                "reasoning_tokens": None,
+            }
+
+    view = _view(cost=None, tokens=LegacyTokenUsage())
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.FLOAT
+    assert result.score == 0.0
+
+
+@pytest.mark.parametrize(
+    "bad_session_cost",
+    [
+        Decimal("-0.01"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+    ],
+)
+def test_cost_reports_unavailable_for_invalid_session_cost_without_nodes(
+    bad_session_cost: Decimal,
+) -> None:
+    """Do not coerce invalid session-level cost totals to zero."""
+    result = cost(_view(cost=bad_session_cost))
+
+    assert result.data_type is EvaluationDataType.STR
+    assert result.score is None
+    assert result.value == "unavailable"
 
 
 def test_tool_call_patterns_counts_repeated_tools() -> None:
