@@ -44,6 +44,11 @@ _CATCH_ALL_PATTERN = "{name}"
 # The PlainStr rule labels must pass, copied so later model changes cannot
 # alter what this migration wrote.
 _CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+_EMPTY_SPEC: dict[str, Any] = {
+    "spec_version": 1,
+    "params_schema": None,
+    "results": [],
+}
 _EVALUATOR_VERSIONS = (
     "SELECT plugin_version.id FROM plugin_version "
     "JOIN plugin ON plugin.id = plugin_version.plugin_id "
@@ -175,7 +180,12 @@ def _build_inferred_specs(connection: sa.Connection) -> dict[Any, dict[str, Any]
         )
     ).mappings()
     for row in rows:
-        entry = results[row["evaluator_version_id"]].setdefault(
+        # A version registered after the version scan has no entry and is
+        # left to the backfill that runs under the table lock.
+        by_name = results.get(row["evaluator_version_id"])
+        if by_name is None:
+            continue
+        entry = by_name.setdefault(
             row["name"], {"types": set(), "any_set": False, "any_unset": False}
         )
         entry["types"].add(row["data_type"])
@@ -238,6 +248,16 @@ def upgrade() -> None:
             ),
             {"spec": json.dumps(spec), "id": version_id},
         )
+    # Versions registered by running servers during the scan still lack a spec,
+    # and the lock taken by the column change keeps new ones out until commit.
+    connection.execute(
+        sa.text(
+            "UPDATE plugin_version SET spec = CAST(:spec AS jsonb), "
+            "spec_origin = 'inferred' "
+            f"WHERE spec IS NULL AND id IN ({_EVALUATOR_VERSIONS})"
+        ),
+        {"spec": json.dumps(_EMPTY_SPEC)},
+    )
     with op.batch_alter_table("plugin_version", schema=None) as batch_op:
         batch_op.create_check_constraint(
             _SPEC_CHECK, "(spec IS NULL) = (spec_origin IS NULL)"
