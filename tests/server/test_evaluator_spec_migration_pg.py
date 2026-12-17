@@ -376,10 +376,17 @@ async def test_upgrade_backfills_a_version_registered_during_the_result_scan() -
             )
         assert inserted
 
-        async with factory() as session:
-            version = await SQLPluginRepository(session).get_version_by_id(late)
-        assert version.spec == EvaluatorSpec(results=[])
-        assert version.spec_origin is EvaluatorSpecOrigin.INFERRED
+        # Read with SQL rather than the ORM, which maps columns that later
+        # migrations add and this revision doesn't have yet.
+        async with engine.connect() as connection:
+            row = (
+                await connection.execute(
+                    text("SELECT spec, spec_origin FROM plugin_version WHERE id = :id"),
+                    {"id": late},
+                )
+            ).one()
+        assert EvaluatorSpec.model_validate(row.spec) == EvaluatorSpec(results=[])
+        assert row.spec_origin == EvaluatorSpecOrigin.INFERRED.value
     finally:
         await engine.dispose()
         await drop_test_database(settings)
