@@ -137,7 +137,7 @@ wheels = [
 
 [[package]]
 name = "arize-phoenix-client"
-version = "3.8.0"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -149,9 +149,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/0f/0dfd5d484cfbc24e7c0bef19fe08b275c42504d3c39d404438bd61ad3db9/arize_phoenix_client-3.8.0.tar.gz", hash = "sha256:fa1f6848581f0fdd890e0375d737fcedfcc150d7e3a80d1cbe409cda90c72546", size = 320505, upload-time = "2026-11-23T20:18:21.944Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dc/14/582f1aaf66e93294309020f7f85b8ba95e3b29992bb273c9205d0f76790e/arize_phoenix_client-4.0.0.tar.gz", hash = "sha256:6dc21d8fb3e723b1f61de032d579f5eb1b7b3d3c261359ff7824dd4f2ccd7dc1", size = 324443, upload-time = "2026-12-10T00:12:33.705Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/49/13112059c000209bbe0822d75d8b695fa0bfc0b483591115b35ca8da7df9/arize_phoenix_client-3.8.0-py3-none-any.whl", hash = "sha256:379f9bb937f0ee4d42d4447e659e2a024d17f2ba469c877e37f70f909ecb52b8", size = 275261, upload-time = "2026-11-23T20:18:20.714Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/ae/e095480395a74525170e9e856faed1e255b19ca490f48414f16479244e90/arize_phoenix_client-4.0.0-py3-none-any.whl", hash = "sha256:5b8d83f264d74e8958bcf5ef7196f447a5ea34478d06bed106d9b7fc89f52071", size = 277019, upload-time = "2026-12-10T00:12:32.078Z" },
 ]
 
 [[package]]
@@ -1719,7 +1719,7 @@ api = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arize-phoenix-client", marker = "extra == 'api'", specifier = ">=2.0,<4" },
+    { name = "arize-phoenix-client", marker = "extra == 'api'", specifier = ">=2.0,<6" },
     { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27,<1" },
     { name = "kitaru", editable = "../" },
     { name = "kitaru", marker = "extra == 'api'", editable = "../" },
