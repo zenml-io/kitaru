@@ -132,8 +132,28 @@ class EvaluatorExpectationRepository(Protocol):
         Returns:
             (session_id, agent_id) of every session holding a confirmed
             expectation of the evaluator in the set, no evaluation of the
-            version, and no pending or running evaluation task of the
-            version, in session id order.
+            version run without params, and no pending or running evaluation
+            task of the version without params, in session id order.
+        """
+        ...
+
+    async def list_scoring_job_ids(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
+    ) -> list[uuid.UUID]:
+        """List the jobs still scoring expected sessions with an evaluator version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+
+        Returns:
+            Ids of the jobs holding a pending or running evaluation task of
+            the version without params on a session holding a confirmed
+            expectation of the evaluator in the set, in id order.
         """
         ...
 
@@ -152,6 +172,6 @@ class EvaluatorExpectationRepository(Protocol):
         Returns:
             Every expectation of the evaluator in every set in id order, each
             paired with the version's newest evaluation of the same session
-            and name.
+            and name run without params.
         """
         ...

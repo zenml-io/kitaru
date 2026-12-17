@@ -1,6 +1,5 @@
 """Tests for evaluator expectation, download, and calibration commands."""
 
-import builtins
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -13,6 +12,7 @@ import pytest
 
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationResponse,
+    EvaluatorCalibrationRunResponse,
     EvaluatorCalibrationSummary,
     EvaluatorExpectationResponse,
     ExpectationSplit,
@@ -162,10 +162,12 @@ class StubEvaluators:
         version: int,
         request: Any,
         idempotency_key: str | None = None,
-    ) -> builtins.list[Any]:
-        """Record a calibration request and return one job."""
+    ) -> EvaluatorCalibrationRunResponse:
+        """Record a calibration request and return one created job."""
         self.calibrate_calls.append((version, request))
-        return [SimpleNamespace(id=uuid.uuid4(), model_dump=lambda mode: {"id": "j"})]
+        return EvaluatorCalibrationRunResponse(
+            jobs=[_job(JobStatus.PENDING)], in_flight_jobs=[]
+        )
 
     async def get_calibration(
         self,
@@ -384,7 +386,9 @@ def test_calibration_run_starts_jobs_for_one_set(
     assert version == 2
     assert request.split == ExpectationSplit.TRAIN
     assert request.params == {}
-    assert payload["item"]["jobs"] == [{"id": "j"}]
+    assert [job["status"] for job in payload["item"]["jobs"]] == ["pending"]
+    assert payload["item"]["in_flight_jobs"] == []
+    assert payload["warnings"] == []
 
 
 def test_calibration_run_takes_no_params(
@@ -459,8 +463,10 @@ def test_calibration_run_wait_reports_settled_jobs(
     settled = pending.model_copy(update={"status": status})
     failed_task = _task(settled, TaskStatus.FAILED, "spec violation")
 
-    async def calibrate_version(*args: Any, **kwargs: Any) -> list[JobResponse]:
-        return [pending]
+    async def calibrate_version(
+        *args: Any, **kwargs: Any
+    ) -> EvaluatorCalibrationRunResponse:
+        return EvaluatorCalibrationRunResponse(jobs=[pending], in_flight_jobs=[])
 
     async def wait_for_terminal_tasks(
         api_client: Any, job_id: uuid.UUID, **kwargs: Any
@@ -511,8 +517,10 @@ def test_calibration_run_wait_shares_one_deadline(
     now = [100.0]
     timeouts: list[float] = []
 
-    async def calibrate_version(*args: Any, **kwargs: Any) -> list[JobResponse]:
-        return jobs
+    async def calibrate_version(
+        *args: Any, **kwargs: Any
+    ) -> EvaluatorCalibrationRunResponse:
+        return EvaluatorCalibrationRunResponse(jobs=jobs[:1], in_flight_jobs=jobs[1:])
 
     async def wait_for_terminal_tasks(
         api_client: Any, job_id: uuid.UUID, *, timeout: float, **kwargs: Any
@@ -546,6 +554,86 @@ def test_calibration_run_wait_shares_one_deadline(
     if kind is not None:
         assert payload["error"]["kind"] == kind
         assert payload["error"]["details"]["job_id"] == str(jobs[1].id)
+
+
+def test_calibration_run_wait_covers_jobs_already_in_flight(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Wait on an earlier job, without failing on it, and warn of what is unscored."""
+    in_flight = _job(JobStatus.RUNNING)
+    waited: list[uuid.UUID] = []
+
+    async def calibrate_version(
+        *args: Any, **kwargs: Any
+    ) -> EvaluatorCalibrationRunResponse:
+        return EvaluatorCalibrationRunResponse(jobs=[], in_flight_jobs=[in_flight])
+
+    async def wait_for_terminal_tasks(
+        api_client: Any, job_id: uuid.UUID, **kwargs: Any
+    ) -> tuple[JobResponse, list[TaskResponse]]:
+        waited.append(job_id)
+        return in_flight.model_copy(update={"status": JobStatus.FAILED}), []
+
+    monkeypatch.setattr(client.evaluators, "calibrate_version", calibrate_version)
+    monkeypatch.setattr(receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks)
+
+    code, payload = _run(
+        [
+            "evaluator",
+            "calibration",
+            "run",
+            "returns-policy@2",
+            "--split",
+            "train",
+            "--wait",
+        ],
+        capsys,
+    )
+
+    assert code == 0, payload
+    assert waited == [in_flight.id]
+    item = payload["item"]
+    assert item["terminal"] is True
+    assert item["jobs"] == []
+    assert [job["status"] for job in item["in_flight_jobs"]] == ["failed"]
+    [warning] = payload["warnings"]
+    assert "1 confirmed expectation(s) in the train set" in warning
+
+
+@pytest.mark.parametrize(("scored", "warned"), [(0, True), (1, False)])
+def test_calibration_run_warns_when_nothing_scores_unscored_labels(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scored: int,
+    warned: bool,
+) -> None:
+    """Warn when no job starts or runs while confirmed labels stay unscored."""
+
+    async def calibrate_version(
+        *args: Any, **kwargs: Any
+    ) -> EvaluatorCalibrationRunResponse:
+        return EvaluatorCalibrationRunResponse(jobs=[], in_flight_jobs=[])
+
+    calibration = _calibration(ExpectationSplit.TRAIN)
+    calibration.splits[0].summary.scored = scored
+
+    async def get_calibration(*args: Any, **kwargs: Any) -> Any:
+        return calibration
+
+    monkeypatch.setattr(client.evaluators, "calibrate_version", calibrate_version)
+    monkeypatch.setattr(client.evaluators, "get_calibration", get_calibration)
+
+    code, payload = _run(
+        ["evaluator", "calibration", "run", "returns-policy@2", "--split", "train"],
+        capsys,
+    )
+
+    assert code == 0, payload
+    assert payload["item"] == {"jobs": [], "in_flight_jobs": []}
+    assert bool(payload["warnings"]) is warned
 
 
 def test_calibration_local_scores_a_script_on_one_set(

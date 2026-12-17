@@ -309,6 +309,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "EvaluatorCalibrationLabelMetric",
                 "EvaluatorCalibrationResponse",
                 "EvaluatorCalibrationRow",
+                "EvaluatorCalibrationRunResponse",
                 "EvaluatorCalibrationSplitSummary",
                 "EvaluatorCalibrationSummary",
                 "EvaluatorCalibrationVersionSplitSummary",

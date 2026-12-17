@@ -24760,11 +24760,7 @@
               "type": "string"
             },
             "result": {
-              "items": {
-                "$ref": "#/$defs/JobResponse"
-              },
-              "title": "Result",
-              "type": "array"
+              "$ref": "#/$defs/EvaluatorCalibrationRunResponse"
             }
           },
           "required": [
@@ -24836,6 +24832,33 @@
             "result"
           ],
           "title": "EvaluationStartReceipt",
+          "type": "object"
+        },
+        "EvaluatorCalibrationRunResponse": {
+          "description": "Evaluator calibration run response.",
+          "properties": {
+            "in_flight_jobs": {
+              "description": "Earlier jobs still scoring expected sessions of the set with the version, whose sessions this run skipped.",
+              "items": {
+                "$ref": "#/$defs/JobResponse"
+              },
+              "title": "In Flight Jobs",
+              "type": "array"
+            },
+            "jobs": {
+              "description": "Jobs created to score the set's unscored expected sessions.",
+              "items": {
+                "$ref": "#/$defs/JobResponse"
+              },
+              "title": "Jobs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "jobs",
+            "in_flight_jobs"
+          ],
+          "title": "EvaluatorCalibrationRunResponse",
           "type": "object"
         },
         "ExperimentRunProgress": {

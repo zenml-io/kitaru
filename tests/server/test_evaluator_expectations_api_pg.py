@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Postgres-backed integration tests for the evaluator expectation routes."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
@@ -43,6 +44,11 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
 @pytest.fixture
 async def evaluator_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an evaluator with one version."""
+    return await _create_evaluator(client)
+
+
+async def _create_evaluator(client: httpx.AsyncClient) -> str:
+    """Store an evaluator with one version and return its id."""
     created = (
         await client.post("/api/v1/evaluators", json={"name": "accuracy"})
     ).json()
@@ -202,6 +208,55 @@ async def test_expectations_of_a_session_share_one_set(
     assert "test set" in response.json()["detail"]
 
 
+async def test_concurrent_first_expectations_share_one_set() -> None:
+    """Serialize the first expectations of new sessions on one set."""
+    # Each racer holds its own request connection, so the pool fits them all.
+    async with lifespan_client(
+        db_settings(DB_POOL_SIZE=16, DB_MAX_OVERFLOW=0)
+    ) as racing_client:
+        evaluator_id = await _create_evaluator(racing_client)
+        base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+        session_ids = [
+            await _create_session(racing_client, f"racer-{number}")
+            for number in range(8)
+        ]
+        responses = await asyncio.gather(
+            *(
+                racing_client.post(
+                    base,
+                    json={"session_id": session_id, "name": name, "passed": True},
+                )
+                for session_id in session_ids
+                for name in ("accuracy", "tone")
+            )
+        )
+        assert [response.status_code for response in responses] == [201] * 16
+        for session_id in session_ids:
+            splits = {
+                response.json()["split"]
+                for response in responses
+                if response.json()["session_id"] == session_id
+            }
+            assert len(splits) == 1, splits
+
+        conflicting = await _create_session(racing_client, "conflicting")
+        responses = await asyncio.gather(
+            *(
+                racing_client.post(
+                    base,
+                    json={
+                        "session_id": conflicting,
+                        "name": name,
+                        "passed": True,
+                        "split": split,
+                    },
+                )
+                for name, split in (("accuracy", "train"), ("tone", "test"))
+            )
+        )
+        assert sorted(response.status_code for response in responses) == [201, 422]
+
+
 async def test_expectations_follow_their_evaluator_and_session(
     client: httpx.AsyncClient, evaluator_id: str
 ) -> None:
@@ -225,7 +280,7 @@ async def test_calibrate_creates_one_job_per_agent(
     path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
     response = await client.post(path)
     assert response.status_code == 201
-    assert response.json() == []
+    assert response.json() == {"jobs": [], "in_flight_jobs": []}
 
     for agent_name in ("assistant", "support"):
         session_id = await _create_session(client, agent_name)
@@ -242,15 +297,19 @@ async def test_calibrate_creates_one_job_per_agent(
 
     response = await client.post(path, json={"params": {}})
     assert response.status_code == 201
-    assert response.json() == []
+    assert response.json() == {"jobs": [], "in_flight_jobs": []}
     response = await client.post(path, json={"split": "test"})
     assert response.status_code == 201
-    jobs = response.json()
+    jobs = response.json()["jobs"]
     assert len(jobs) == 2
     assert {job["kind"] for job in jobs} == {"evaluation"}
+    assert response.json()["in_flight_jobs"] == []
     response = await client.post(path, json={"split": "test"})
     assert response.status_code == 201
-    assert response.json() == []
+    assert response.json()["jobs"] == []
+    assert sorted(job["id"] for job in response.json()["in_flight_jobs"]) == sorted(
+        job["id"] for job in jobs
+    )
 
     session_id = await _create_session(client, "trainer")
     response = await client.post(
@@ -265,7 +324,8 @@ async def test_calibrate_creates_one_job_per_agent(
     assert response.status_code == 201
     response = await client.post(path)
     assert response.status_code == 201
-    assert len(response.json()) == 1
+    assert len(response.json()["jobs"]) == 1
+    assert response.json()["in_flight_jobs"] == []
 
     response = await client.post(
         f"/api/v1/evaluators/{evaluator_id}/versions/9/calibrate"
@@ -564,7 +624,7 @@ async def test_calibrate_splits_an_agent_past_the_pair_cap(
     headers = {"Idempotency-Key": "calibrate-busy"}
     response = await client.post(path, json={"split": "validation"}, headers=headers)
     assert response.status_code == 201
-    jobs = response.json()
+    jobs = response.json()["jobs"]
     assert len(jobs) == 2
     task_counts = []
     for job in jobs:
@@ -576,4 +636,4 @@ async def test_calibrate_splits_an_agent_past_the_pair_cap(
 
     replayed = await client.post(path, json={"split": "validation"}, headers=headers)
     assert replayed.status_code == 201
-    assert [job["id"] for job in replayed.json()] == [job["id"] for job in jobs]
+    assert [job["id"] for job in replayed.json()["jobs"]] == [job["id"] for job in jobs]

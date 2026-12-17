@@ -4381,6 +4381,33 @@
         "title": "EvaluatorCalibrationRow",
         "type": "object"
       },
+      "EvaluatorCalibrationRunResponse": {
+        "description": "Evaluator calibration run response.",
+        "properties": {
+          "in_flight_jobs": {
+            "description": "Earlier jobs still scoring expected sessions of the set with the version, whose sessions this run skipped.",
+            "items": {
+              "$ref": "#/components/schemas/JobResponse"
+            },
+            "title": "In Flight Jobs",
+            "type": "array"
+          },
+          "jobs": {
+            "description": "Jobs created to score the set's unscored expected sessions.",
+            "items": {
+              "$ref": "#/components/schemas/JobResponse"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs",
+          "in_flight_jobs"
+        ],
+        "title": "EvaluatorCalibrationRunResponse",
+        "type": "object"
+      },
       "EvaluatorCalibrationSplitSummary": {
         "description": "Evaluator calibration split summary.",
         "properties": {
@@ -24413,7 +24440,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
       "post": {
-        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch.",
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Only evaluations and\nscoring without params count. The response also lists the earlier jobs\nstill scoring sessions of the set, which this run skips. Clients observe\nHTTP 201 on success, with no created jobs when every expected session\nis scored or being scored, 404 when the evaluator, the version, or the\nconnection does not exist, and 422 when the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch, and the jobs still in flight.",
         "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
         "parameters": [
           {
@@ -24476,11 +24503,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/JobResponse"
-                  },
-                  "title": "Response Calibrate Evaluator Version Api V1 Evaluators  Evaluator Id  Versions  Version  Calibrate Post",
-                  "type": "array"
+                  "$ref": "#/components/schemas/EvaluatorCalibrationRunResponse"
                 }
               }
             },

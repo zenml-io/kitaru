@@ -30,6 +30,7 @@ from kitaru.server.application.interfaces.plugin_repository import PluginReposit
 from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.evaluator_expectation import (
+    CalibrationBacklog,
     EvaluatorExpectationCreate,
     EvaluatorExpectationFilter,
     EvaluatorExpectationUpdate,
@@ -236,7 +237,12 @@ class EvaluatorExpectationService:
             Created evaluator expectation.
         """
         evaluator = await self._get_evaluator(evaluator_id)
-        session = await self._sessions.get(command.session_id, include_payloads=False)
+        # Lock the session so concurrent first expectations for it serialize
+        # and each reads the set the earlier one stored, rather than all
+        # reading none and picking sets independently.
+        session = await self._sessions.get(
+            command.session_id, include_payloads=False, exclusive=True
+        )
         session.check_evaluate()
         if evaluator.agent_id is not None and evaluator.agent_id != session.agent_id:
             raise ValidationError(
@@ -413,14 +419,14 @@ class EvaluatorExpectationService:
         await self._get_expectation(evaluator_id, expectation_id)
         await self._repository.delete(expectation_id)
 
-    async def list_unscored_sessions(
+    async def get_calibration_backlog(
         self,
         evaluator_id: uuid.UUID,
         version: int,
         split: ExpectationSplit,
         actor: AuthContext,
-    ) -> tuple[Plugin, dict[uuid.UUID, list[uuid.UUID]]]:
-        """List the expected sessions an evaluator version has not scored.
+    ) -> CalibrationBacklog:
+        """Find the expected sessions of a set an evaluator version has not scored.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -434,9 +440,9 @@ class EvaluatorExpectationService:
                 number.
 
         Returns:
-            Evaluator, and the ids of the sessions holding a confirmed
-            expectation of it in the set and no evaluation of the version,
-            grouped by agent id.
+            Sessions holding a confirmed expectation of the evaluator in the
+            set and no evaluation of the version, split into those no job
+            is scoring yet and the jobs scoring the rest.
         """
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
@@ -446,7 +452,13 @@ class EvaluatorExpectationService:
             evaluator_id, evaluator_version.id, split
         ):
             grouped.setdefault(agent_id, []).append(session_id)
-        return evaluator, grouped
+        return CalibrationBacklog(
+            evaluator_name=evaluator.name,
+            unscored_session_ids=grouped,
+            scoring_job_ids=await self._repository.list_scoring_job_ids(
+                evaluator_id, evaluator_version.id, split
+            ),
+        )
 
     async def _list_versions(self, evaluator_id: uuid.UUID) -> list[PluginVersion]:
         """List every version of an evaluator.

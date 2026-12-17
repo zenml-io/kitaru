@@ -255,6 +255,22 @@ def _get_failed_task_entries(tasks: list[TaskResponse]) -> list[dict[str, Any]]:
     ]
 
 
+def _get_unscored_warnings(
+    calibration: EvaluatorCalibrationResponse, split: ExpectationSplit
+) -> list[str]:
+    """Warn about confirmed expectations of a set no job scores."""
+    [current] = calibration.splits
+    unscored = current.summary.labeled - current.summary.scored
+    if unscored <= 0:
+        return []
+    return [
+        f"{unscored} confirmed expectation(s) in the {split.value} set have no "
+        f"evaluation from version {calibration.version} and no job is scoring "
+        "them. The version may not return their result names, or their "
+        "scoring failed."
+    ]
+
+
 async def run_calibration(
     reference: str,
     *,
@@ -274,24 +290,32 @@ async def run_calibration(
         evaluator, version = await registration.get_plugin_version(
             client.evaluators, reference, _LABEL
         )
-        jobs = await client.evaluators.calibrate_version(
+        run = await client.evaluators.calibrate_version(
             evaluator.id, version.version, request, idempotency_key=idempotency_key
         )
-        created = [job.model_dump(mode="json") for job in jobs]
+        created = [job.model_dump(mode="json") for job in run.jobs]
+        in_flight = [job.model_dump(mode="json") for job in run.in_flight_jobs]
         if wait_settings is None:
+            warnings: list[str] = []
+            if not run.jobs and not run.in_flight_jobs:
+                calibration = await client.evaluators.get_calibration(
+                    evaluator.id, version.version, None, split, None
+                )
+                warnings = _get_unscored_warnings(calibration, split)
             return CommandResult(
-                item={"jobs": created},
+                item={"jobs": created, "in_flight_jobs": in_flight},
+                warnings=warnings,
                 next_actions=[
                     f"kitaru evaluator calibration get {reference} "
                     f"--split {split.value}"
                 ],
             )
-        emit_event("created", {"jobs": created})
+        emit_event("created", {"jobs": created, "in_flight_jobs": in_flight})
         interval, timeout = wait_settings
         # Share one deadline so --timeout bounds the whole batch, not each job.
         deadline = time.monotonic() + timeout
         settled = []
-        for job in jobs:
+        for job in [*run.jobs, *run.in_flight_jobs]:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise receipts.get_wait_timeout(job.id, last_status=job.status.value)
@@ -307,20 +331,30 @@ async def run_calibration(
         calibration = await client.evaluators.get_calibration(
             evaluator.id, version.version, None, split, None
         )
+    settled_created, settled_in_flight = (
+        settled[: len(run.jobs)],
+        settled[len(run.jobs) :],
+    )
     receipt = {
         "operation": "calibration",
         "terminal": True,
-        "jobs": [job.model_dump(mode="json") for job, _ in settled],
+        "jobs": [job.model_dump(mode="json") for job, _ in settled_created],
+        "in_flight_jobs": [job.model_dump(mode="json") for job, _ in settled_in_flight],
         **get_split_calibration(calibration, split),
     }
-    for job, tasks in settled:
+    # Only jobs this run created fail it: an earlier job can also hold tasks
+    # of other evaluators or sessions, and the unscored warning still covers
+    # the expectations its failures left without an evaluation.
+    for job, tasks in settled_created:
         if job.status in {JobStatus.FAILED, JobStatus.CANCELED}:
             error = receipts.terminal_job_error(
                 job, {**receipt, "failed_tasks": _get_failed_task_entries(tasks)}
             )
             error.details["next_actions"] = [f"kitaru job get {job.id} --tasks"]
             raise error
-    return CommandResult(item=receipt)
+    return CommandResult(
+        item=receipt, warnings=_get_unscored_warnings(calibration, split)
+    )
 
 
 def _get_verdict(result: dict[str, Any]) -> bool | None:

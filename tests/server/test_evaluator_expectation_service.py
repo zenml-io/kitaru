@@ -56,6 +56,7 @@ from kitaru.server.domain.plugin import (
     PluginVersionNotFound,
 )
 from kitaru.server.domain.session import SessionNotEvaluatable
+from kitaru.server.utils import hash_params
 from kitaru_test_support import (
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
@@ -122,6 +123,8 @@ class Harness:
                     name=result.name,
                     data_type=result.data_type,
                     score=result.score,
+                    evaluator_params={},
+                    params_hash=hash_params({}),
                 )
             ],
             None,
@@ -255,13 +258,17 @@ async def test_list_unscored_sessions_groups_by_agent(harness: Harness) -> None:
             evaluator.id, _create(session_id), ACTOR
         )
     await harness.score(version.id, scored, True)
-    stored, grouped = await harness.service.list_unscored_sessions(
+    backlog = await harness.service.get_calibration_backlog(
         evaluator.id, version.version, ExpectationSplit.VALIDATION, ACTOR
     )
-    assert stored.id == evaluator.id
-    assert grouped == {first_agent: [first], second_agent: [second]}
+    assert backlog.evaluator_name == evaluator.name
+    assert backlog.unscored_session_ids == {
+        first_agent: [first],
+        second_agent: [second],
+    }
+    assert backlog.scoring_job_ids == []
     with pytest.raises(PluginVersionNotFound):
-        await harness.service.list_unscored_sessions(
+        await harness.service.get_calibration_backlog(
             evaluator.id, 99, ExpectationSplit.VALIDATION, ACTOR
         )
 
@@ -384,10 +391,10 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     assert validation.summary.labeled == 1
     assert validation.summary.proposed == 1
     assert [row.expectation.session_id for row in calibration.rows] == [confirmed]
-    _, grouped = await harness.service.list_unscored_sessions(
+    backlog = await harness.service.get_calibration_backlog(
         evaluator.id, version.version, ExpectationSplit.VALIDATION, ACTOR
     )
-    assert list(grouped.values()) == [[confirmed]]
+    assert list(backlog.unscored_session_ids.values()) == [[confirmed]]
 
     accepted = await harness.service.confirm_expectations(
         evaluator.id, [suggestion.id], ACTOR

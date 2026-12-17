@@ -9,6 +9,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationRunResponse,
     EvaluatorExpectationResponse,
     ExpectationSource,
     ExpectationSplit,
@@ -220,7 +221,7 @@ def test_get_calibration_requires_a_split() -> None:
 
 
 async def test_calibration_start_queues_one_set() -> None:
-    """Send the set and idempotency key and return the jobs."""
+    """Send the set and idempotency key and return created and in-flight jobs."""
     calls: list[tuple[int, Any, str | None]] = []
     now = NOW.isoformat()
     job = {
@@ -231,15 +232,18 @@ async def test_calibration_start_queues_one_set() -> None:
         "created": now,
         "updated": now,
     }
+    in_flight = {**job, "id": str(uuid.uuid4()), "status": "running"}
 
     async def calibrate_version(
         evaluator_id: uuid.UUID,
         version: int,
         request: Any,
         idempotency_key: str | None = None,
-    ) -> list[Any]:
+    ) -> EvaluatorCalibrationRunResponse:
         calls.append((version, request, idempotency_key))
-        return [SimpleNamespace(model_dump=lambda mode: job)]
+        return EvaluatorCalibrationRunResponse.model_validate(
+            {"jobs": [job], "in_flight_jobs": [in_flight]}
+        )
 
     client = SimpleNamespace(
         evaluators=SimpleNamespace(calibrate_version=calibrate_version)
@@ -263,7 +267,10 @@ async def test_calibration_start_queues_one_set() -> None:
     envelope = success_result(WorkflowStartResult, to_json_data(data))
     receipt = envelope.model_dump(mode="json")["data"]
     assert receipt["operation"] == "calibration"
-    assert [item["id"] for item in receipt["result"]] == [job["id"]]
+    assert [item["id"] for item in receipt["result"]["jobs"]] == [job["id"]]
+    assert [item["id"] for item in receipt["result"]["in_flight_jobs"]] == [
+        in_flight["id"]
+    ]
 
 
 async def test_create_expectation_without_a_result_is_a_client_error() -> None:

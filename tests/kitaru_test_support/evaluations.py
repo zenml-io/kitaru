@@ -40,6 +40,7 @@ from kitaru.server.domain.evaluation import (
     EvaluationNotFound,
 )
 from kitaru.server.domain.evaluator_expectation import (
+    DEFAULT_PARAMS_HASH,
     CalibrationPair,
     DuplicateEvaluatorExpectation,
     EvaluatorExpectation,
@@ -800,19 +801,20 @@ class FakeEvaluatorExpectationRepository:
         del self._expectations[expectation_id]
 
     def _version_evaluations(self, evaluator_version_id: uuid.UUID) -> list[Evaluation]:
-        """List the evaluations of an evaluator version, oldest first.
+        """List the evaluations of an evaluator version run without params.
 
         Args:
             evaluator_version_id: Id of the evaluator version.
 
         Returns:
-            Evaluations of the version in id order.
+            Evaluations of the version without params in id order.
         """
         return sorted(
             (
                 e
                 for e in self._evaluations._evaluations.values()
                 if e.evaluator_version_id == evaluator_version_id
+                and e.params_hash == DEFAULT_PARAMS_HASH
             ),
             key=lambda e: e.id,
         )
@@ -833,7 +835,8 @@ class FakeEvaluatorExpectationRepository:
         Returns:
             (session_id, agent_id) of every session holding a confirmed
             expectation of the evaluator in the set and no evaluation of
-            the version, in session id order.
+            the version run without params, in session id order. The fake
+            stores no tasks, so no session counts as still scoring.
         """
         assert self._sessions is not None
         scored = {e.session_id for e in self._version_evaluations(evaluator_version_id)}
@@ -850,6 +853,25 @@ class FakeEvaluatorExpectationRepository:
             for session_id in sorted(session_ids)
         ]
 
+    async def list_scoring_job_ids(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
+    ) -> list[uuid.UUID]:
+        """List the jobs still scoring expected sessions with an evaluator version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+
+        Returns:
+            No job ids, since the fake stores no tasks.
+        """
+        _ = evaluator_id, evaluator_version_id, split
+        return []
+
     async def list_calibration_pairs(
         self,
         evaluator_id: uuid.UUID,
@@ -865,7 +887,7 @@ class FakeEvaluatorExpectationRepository:
         Returns:
             Every expectation of the evaluator in every set in id order, each
             paired with the version's newest evaluation of the same session
-            and name.
+            and name run without params.
         """
         newest = (
             {

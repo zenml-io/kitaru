@@ -23,12 +23,14 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from conftest import pg_session_with_engine, postgres_available
+from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
 from kitaru.api_models.v1.filter import FilterOp
+from kitaru.api_models.v1.job import JobKind
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -39,12 +41,14 @@ from kitaru.server.adapters.db.repositories.evaluation_repository import (
 from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
     SQLEvaluatorExpectationRepository,
 )
+from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
 from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
 )
+from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationRepository,
 )
@@ -64,6 +68,7 @@ from kitaru.server.domain.evaluator_expectation import (
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
 )
+from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import (
     PackagePluginSource,
     Plugin,
@@ -71,7 +76,9 @@ from kitaru.server.domain.plugin import (
     PluginNotFound,
 )
 from kitaru.server.domain.session import Session, SessionNotFound
+from kitaru.server.domain.task import EvaluationTask
 from kitaru.server.filtering import FilterCondition
+from kitaru.server.utils import hash_params
 from kitaru_test_support import (
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
@@ -172,8 +179,9 @@ async def _score(
     session_id: uuid.UUID,
     passed: bool,
     name: str = "accuracy",
+    params: dict[str, JsonValue] | None = None,
 ) -> Evaluation:
-    """Store an evaluation of an evaluator version."""
+    """Store an evaluation of an evaluator version run with params."""
     result = EvaluationResult(name=name, score=passed)
     stored = await setup.evaluations.create_task_evaluations(
         [
@@ -184,6 +192,8 @@ async def _score(
                 name=result.name,
                 data_type=result.data_type,
                 score=result.score,
+                evaluator_params=params or {},
+                params_hash=hash_params(params or {}),
             )
         ],
         None,
@@ -351,6 +361,11 @@ async def test_list_unscored_sessions(setup: Setup) -> None:
         setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
     )
     assert unscored == [(second, setup.agent_id)]
+    await _score(setup, version.id, second, True, params={"strict": True})
+    unscored = await setup.repository.list_unscored_sessions(
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
+    )
+    assert unscored == [(second, setup.agent_id)]
 
 
 async def test_list_calibration_pairs(setup: Setup) -> None:
@@ -363,6 +378,8 @@ async def test_list_calibration_pairs(setup: Setup) -> None:
     other_version = await setup.plugins.create_version(setup.evaluator_id, SOURCE, None)
     await _score(setup, version.id, first, False)
     newest = await _score(setup, version.id, first, True)
+    await _score(setup, version.id, first, False, params={"strict": True})
+    await _score(setup, version.id, second, True, params={"strict": True})
     await _score(setup, version.id, first, False, name="tone")
     await _score(setup, other_version.id, second, True)
     third = await _create_session(setup, 3)
@@ -382,6 +399,55 @@ async def test_list_calibration_pairs(setup: Setup) -> None:
     assert pairs[0].evaluation is not None
     assert pairs[0].evaluation.id == newest.id
     assert pairs[1].evaluation is None
+
+
+async def test_scoring_counts_only_tasks_without_params(setup: Setup) -> None:
+    """Skip and report sessions only while a task without params scores them."""
+    if not setup.is_sql:
+        pytest.skip("The fake stores no tasks")
+    assert isinstance(setup.repository, SQLEvaluatorExpectationRepository)
+    session = setup.repository._session
+    first = await _create_session(setup, 1)
+    second = await _create_session(setup, 2)
+    third = await _create_session(setup, 3)
+    for session_id in (first, second, third):
+        await setup.repository.create(_expectation(setup, session_id))
+    version = await setup.plugins.create_version(setup.evaluator_id, SOURCE, None)
+    jobs = SQLJobRepository(session)
+    tasks = SQLTaskRepository(session)
+    default_job = await jobs.create(
+        Job(owner_id=setup.owner_id, kind=JobKind.EVALUATION)
+    )
+    params_job = await jobs.create(
+        Job(owner_id=setup.owner_id, kind=JobKind.EVALUATION)
+    )
+    await tasks.create(
+        EvaluationTask(
+            job_id=default_job.id,
+            plugin_version_id=version.id,
+            input_session_id=first,
+        )
+    )
+    await tasks.create(
+        EvaluationTask(
+            job_id=params_job.id,
+            plugin_version_id=version.id,
+            input_session_id=second,
+            params={"strict": True},
+        )
+    )
+    assert await setup.repository.list_unscored_sessions(
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
+    ) == sorted([(second, setup.agent_id), (third, setup.agent_id)])
+    assert await setup.repository.list_scoring_job_ids(
+        setup.evaluator_id, version.id, ExpectationSplit.VALIDATION
+    ) == [default_job.id]
+    assert (
+        await setup.repository.list_scoring_job_ids(
+            setup.evaluator_id, version.id, ExpectationSplit.TEST
+        )
+        == []
+    )
 
 
 @pytest.fixture

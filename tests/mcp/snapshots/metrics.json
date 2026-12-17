@@ -6,8 +6,8 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 399599,
-      "model_discovery_response_bytes": 378216,
+      "discovery_response_bytes": 400150,
+      "model_discovery_response_bytes": 378767,
       "model_tool_count": 19,
       "tool_count": 22,
       "tools": {
@@ -159,11 +159,11 @@
           "output_bytes": 6332
         },
         "kitaru_workflow_start": {
-          "$defs_count": 26,
-          "combined_bytes": 16949,
+          "$defs_count": 27,
+          "combined_bytes": 17500,
           "input_bytes": 7433,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9516
+          "output_bytes": 10067
         }
       }
     },
@@ -253,8 +253,8 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 387766,
-      "model_discovery_response_bytes": 366383,
+      "discovery_response_bytes": 388317,
+      "model_discovery_response_bytes": 366934,
       "model_tool_count": 17,
       "tool_count": 20,
       "tools": {
@@ -392,11 +392,11 @@
           "output_bytes": 1140
         },
         "kitaru_workflow_start": {
-          "$defs_count": 26,
-          "combined_bytes": 16949,
+          "$defs_count": 27,
+          "combined_bytes": 17500,
           "input_bytes": 7433,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9516
+          "output_bytes": 10067
         }
       }
     }

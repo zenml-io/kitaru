@@ -14,6 +14,7 @@
 """Job use cases and the job-and-task composition the command endpoints run."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 
 from kitaru.api_models.v1.filter import FilterOp
@@ -193,6 +194,22 @@ class JobService:
         """
         _ = actor
         return await self._repository.get(job_id)
+
+    async def get_jobs(
+        self, job_ids: Sequence[uuid.UUID], actor: AuthContext
+    ) -> list[Job]:
+        """Get jobs by id.
+
+        Args:
+            job_ids: Ids of the jobs.
+            actor: Caller context.
+
+        Returns:
+            Stored jobs in the order of the ids, leaving out missing ones.
+        """
+        _ = actor
+        jobs = await self._repository.get_many(job_ids)
+        return [jobs[job_id] for job_id in job_ids if job_id in jobs]
 
     async def list_jobs(
         self, job_filter: JobFilter, actor: AuthContext
