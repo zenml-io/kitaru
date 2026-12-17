@@ -22,21 +22,40 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, drop_test_database, postgres_available
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator import EvaluatorVersionResponse
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
 from kitaru.server.adapters.db.repositories.agent_repository import SQLAgentRepository
+from kitaru.server.adapters.db.repositories.plugin_repository import (
+    SQLPluginRepository,
+)
+from kitaru.server.adapters.rest.mapping.plugins import plugin_version_to_response
+from kitaru.server.api.bootstrap import (
+    DEFAULT_PLUGIN_DEFINITIONS,
+    register_default_plugins,
+)
+from kitaru.server.api.default_evaluator_specs import DEFAULT_EVALUATOR_SPECS
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
+from kitaru.server.domain.names import RESERVED_NAMESPACE
 
 SPEC_REVISION = "032_evaluator_spec"
 PREVIOUS_REVISION = "031_server_workspace_identity"
+TOOL_POLICY = f"{RESERVED_NAMESPACE}/tool-policy"
 
 
-async def _insert_version(session: AsyncSession, kind: str) -> uuid.UUID:
+async def _insert_version(
+    session: AsyncSession,
+    kind: str,
+    *,
+    name: str | None = None,
+    requirement: str = "pkg==1.0",
+    entrypoint: str = "m:f",
+) -> uuid.UUID:
     plugin_id = uuid.uuid4()
     version_id = uuid.uuid4()
     await session.execute(
@@ -44,19 +63,42 @@ async def _insert_version(session: AsyncSession, kind: str) -> uuid.UUID:
             "INSERT INTO plugin (id, kind, name, metadata, latest_version, created, "
             "updated) VALUES (:id, :kind, :name, '{}', 1, now(), now())"
         ),
-        {"id": plugin_id, "kind": kind, "name": f"{kind}-{plugin_id}"},
+        {"id": plugin_id, "kind": kind, "name": name or f"{kind}-{plugin_id}"},
     )
     await session.execute(
         text(
             "INSERT INTO plugin_version (id, plugin_id, version, type, requirement, "
-            "entrypoint, "
-            "created, updated) VALUES (:id, :plugin_id, 1, 'package', 'pkg==1.0', "
-            "'m:f', now(), "
-            "now())"
+            "entrypoint, created, updated) VALUES (:id, :plugin_id, 1, 'package', "
+            ":requirement, :entrypoint, now(), now())"
         ),
-        {"id": version_id, "plugin_id": plugin_id},
+        {
+            "id": version_id,
+            "plugin_id": plugin_id,
+            "requirement": requirement,
+            "entrypoint": entrypoint,
+        },
     )
     return version_id
+
+
+async def _insert_crowded_evaluations(
+    session: AsyncSession,
+    owner_id: uuid.UUID,
+    version_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> None:
+    """Store more distinct result names than a spec may hold."""
+    await session.execute(
+        text(
+            "INSERT INTO evaluation (id, owner_id, evaluator_version_id, session_id, "
+            "name, data_type, numerical_value, passed, created, updated) "
+            "SELECT gen_random_uuid(), :owner_id, :version_id, :session_id, "
+            "'rule.' || index, CASE WHEN index = 0 THEN 'bool' ELSE 'float' END, "
+            "1.0, CASE WHEN index = 0 THEN true END, now(), now() "
+            "FROM generate_series(0, 500) AS index"
+        ),
+        {"owner_id": owner_id, "version_id": version_id, "session_id": session_id},
+    )
 
 
 async def _insert_evaluation(session: AsyncSession, **row: Any) -> None:
@@ -153,17 +195,39 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 data_type="str",
                 string_value="unavailable",
             )
+            await _insert_evaluation(
+                session,
+                **common,
+                name="tone",
+                data_type="categorical",
+                numerical_value=0.5,
+                string_value="\x1b[31mred",
+            )
+            # A deleted version's results stay behind without a version row.
+            await _insert_evaluation(
+                session,
+                **{**common, "version_id": uuid.uuid4()},
+                name="orphan",
+                data_type="str",
+                string_value="left behind",
+            )
             crowded = await _insert_version(session, "evaluator")
-            for index in range(501):
-                await _insert_evaluation(
-                    session,
-                    owner_id=owner.id,
-                    version_id=crowded,
-                    session_id=session_id,
-                    name=f"rule.{index}",
-                    data_type="float",
-                    numerical_value=1.0,
-                )
+            await _insert_crowded_evaluations(session, owner.id, crowded, session_id)
+            tool_policy = next(
+                definition
+                for definition in DEFAULT_PLUGIN_DEFINITIONS
+                if definition.name == TOOL_POLICY
+            )
+            crowded_default = await _insert_version(
+                session,
+                "evaluator",
+                name=tool_policy.name,
+                requirement=tool_policy.requirement,
+                entrypoint=tool_policy.entrypoint,
+            )
+            await _insert_crowded_evaluations(
+                session, owner.id, crowded_default, session_id
+            )
             await session.commit()
 
         await alembic.upgrade(SPEC_REVISION)
@@ -177,16 +241,18 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 ).all()
             }
         assert rows[importer] == (None, None)
-        # More names than a spec may hold: no spec rather than one that
-        # fails to load.
-        assert rows[crowded] == (None, None)
+        assert rows[crowded][1] == "inferred"
+        (catch_all,) = EvaluatorSpec.model_validate(rows[crowded][0]).results
+        assert catch_all.name_pattern == "{name}"
+        assert catch_all.types == ["bool", "float"]
+        assert catch_all.verdict == "sometimes"
         assert rows[unused][1] == "inferred"
         assert EvaluatorSpec.model_validate(rows[unused][0]).results == []
         spec_document, origin = rows[used]
         assert origin == "inferred"
         spec = EvaluatorSpec.model_validate(spec_document)
         by_name = {result.name: result for result in spec.results}
-        assert set(by_name) == {"band", "cost", "score", "verdict"}
+        assert set(by_name) == {"band", "cost", "score", "tone", "verdict"}
         assert by_name["score"].types == ["float"]
         assert by_name["score"].verdict == "sometimes"
         assert by_name["verdict"].verdict == "always"
@@ -194,9 +260,26 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
         assert by_name["band"].labels == ["high", "low"]
         assert by_name["cost"].types == ["float", "str"]
         assert by_name["cost"].labels is None
+        # A stored label that is not a plain string leaves the label set open.
+        assert by_name["tone"].labels is None
         assert all(result.method is None for result in spec.results)
         assert all(not result.required for result in spec.results)
         assert json.loads(json.dumps(spec_document))["spec_version"] == 1
+
+        async with factory() as session:
+            repository = SQLPluginRepository(session)
+            for version_id in (used, unused, crowded, crowded_default):
+                version = await repository.get_version_by_id(version_id)
+                response = plugin_version_to_response(version, EvaluatorVersionResponse)
+                assert response.spec_origin is EvaluatorSpecOrigin.INFERRED
+            await register_default_plugins(repository)
+            await session.commit()
+        async with factory() as session:
+            synced = await SQLPluginRepository(session).get_version_by_id(
+                crowded_default
+            )
+        assert synced.spec_origin is EvaluatorSpecOrigin.DECLARED
+        assert synced.spec == DEFAULT_EVALUATOR_SPECS[TOOL_POLICY]
 
         await alembic.downgrade(PREVIOUS_REVISION)
         async with engine.connect() as connection:

@@ -59,6 +59,8 @@ export type {
   CohortVersionCreateRequest,
   CohortVersionResponse,
   CohortVersionUpdateRequest,
+  DeclaredEvaluatorSpec,
+  DeclaredResultSpec,
   EvaluationBatchCreateRequest,
   EvaluationResponse,
   EvaluatorCreateRequest,

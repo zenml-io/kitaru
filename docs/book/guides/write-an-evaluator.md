@@ -217,17 +217,17 @@ Each result declares:
 | `name` or `name_pattern` | The exact result name, or a pattern such as `numeric_rule.{rule}` for names that come from params. |
 | `types` | The data types the result can carry: `bool`, `float`, `str`, or `categorical` (a label with a score). |
 | `labels` | For `str` and `categorical` results, the labels the result can take. Leave it out to allow any label. |
-| `min_score`, `max_score` | For `float` results, the fixed range of the score. Leave out a bound that depends on the session. |
+| `min_score`, `max_score` | The fixed range of the score, which requires `float` among the `types`. Kitaru checks it only against results that carry `float`; the score of a `categorical` result, such as a confidence, is not checked. Leave out a bound that depends on the session. |
 | `verdict` | Whether the result sets `passed`: `always`, `never`, or `sometimes`. |
-| `method` | `code` for a deterministic check or `model` for a model call. Name the `provider` and `model` of a model result when they are fixed. |
+| `method` | Required. `code` for a deterministic check or `model` for a model call. Name the `provider` and `model` of a model result when they are fixed. |
 | `required` | Whether every run returns the result. |
-| `description` | What the result means, in one sentence. |
+| `description` | Required. What the result means, in one sentence. |
 
 Kitaru derives the evaluator's method from its results: `deterministic` when every result is code, `model_judge` when every result is a model call, and `hybrid` for a mix. An optional `params_schema` holds the JSON Schema of the params the evaluator accepts.
 
 When a run returns a result the spec does not declare, with a type or label it does not allow, a score outside its range, the wrong verdict, or without a required result, the server rejects the results and the evaluation task fails with a message naming each violation. To change what an evaluator returns, register a new version with a new spec; earlier versions keep theirs.
 
-Evaluator versions registered before specs existed received a spec inferred from the results they had stored. Those specs are marked `inferred` and are not enforced: a run that falls outside one is logged as a warning.
+Evaluator versions registered before specs existed received a spec inferred from the results they had stored. Those specs are marked `inferred` and are not enforced: a run that falls outside one is logged as a warning. A version that had stored more than 500 distinct result names received a single `{name}` pattern result covering every name instead.
 
 ## Check it loads, then register
 

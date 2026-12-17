@@ -1,12 +1,12 @@
 import type {
-  EvaluatorSpec,
+  DeclaredEvaluatorSpec,
   EvaluatorVersionCreateRequest,
   EvaluatorVersionResponse,
   KitaruClient,
 } from "@zenml-io/kitaru";
 
 /** Results the support triage scorers return, declared with their evaluator version. */
-const SCORER_SPEC: EvaluatorSpec = {
+const SCORER_SPEC: DeclaredEvaluatorSpec = {
   results: [
     {
       name: "decision_structure",

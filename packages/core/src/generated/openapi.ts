@@ -5812,6 +5812,97 @@ export interface components {
             status: "ok" | "error";
         };
         /**
+         * DeclaredEvaluatorSpec
+         * @description Results an evaluator version declares at registration.
+         */
+        DeclaredEvaluatorSpec: {
+            /**
+             * Params Schema
+             * @description JSON Schema of accepted params.
+             */
+            params_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Results
+             * @description Returned results.
+             */
+            results: components["schemas"]["DeclaredResultSpec"][];
+            /**
+             * Spec Version
+             * @description Spec format version.
+             * @default 1
+             * @constant
+             */
+            spec_version: 1;
+        };
+        /**
+         * DeclaredResultSpec
+         * @description One returned result with how it is computed and what it means.
+         */
+        DeclaredResultSpec: {
+            /**
+             * Description
+             * @description Meaning of the result.
+             */
+            description: string;
+            /**
+             * Labels
+             * @description Allowed str or categorical labels, null for any.
+             */
+            labels?: string[] | null;
+            /**
+             * Max Score
+             * @description Fixed highest score, checked for float results only.
+             */
+            max_score?: number | null;
+            /** @description How the result is computed. */
+            method: components["schemas"]["ResultMethod"];
+            /**
+             * Min Score
+             * @description Fixed lowest score, checked for float results only.
+             */
+            min_score?: number | null;
+            /**
+             * Model
+             * @description Model of a model result.
+             */
+            model?: string | null;
+            /**
+             * Name
+             * @description Exact result name.
+             */
+            name?: string | null;
+            /**
+             * Name Pattern
+             * @description Name pattern with {placeholder} parts, instead of name.
+             */
+            name_pattern?: string | null;
+            /**
+             * Provider
+             * @description Provider of a model result.
+             */
+            provider?: string | null;
+            /**
+             * Required
+             * @description Returned by every run.
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Target Score
+             * @description Float score to reach.
+             */
+            target_score?: number | null;
+            /**
+             * Types
+             * @description Allowed data types.
+             */
+            types: components["schemas"]["EvaluationDataType"][];
+            /** @description Whether the result sets passed. */
+            verdict: components["schemas"]["ResultVerdict"];
+        };
+        /**
          * DeviceAuthorizationResponse
          * @description Device authorization response.
          */
@@ -6507,14 +6598,14 @@ export interface components {
             labels?: string[] | null;
             /**
              * Max Score
-             * @description Fixed highest float score.
+             * @description Fixed highest score, checked for float results only.
              */
             max_score?: number | null;
             /** @description How the result is computed. */
             method?: components["schemas"]["ResultMethod"] | null;
             /**
              * Min Score
-             * @description Fixed lowest float score.
+             * @description Fixed lowest score, checked for float results only.
              */
             min_score?: number | null;
             /**
@@ -6633,7 +6724,7 @@ export interface components {
              */
             source: components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"];
             /** @description Results the version returns. */
-            spec: components["schemas"]["EvaluatorSpec"];
+            spec: components["schemas"]["DeclaredEvaluatorSpec"];
         };
         /**
          * EvaluatorVersionResponse

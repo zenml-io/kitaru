@@ -659,7 +659,7 @@ async def test_create_evaluator_version_requires_a_spec(
         url, json={"source": _PACKAGE_SOURCE, "spec": {"results": []}}
     )
     assert empty.status_code == 422
-    assert "at least one result" in empty.text
+    assert "at least 1 item" in empty.text
     undescribed = await client.post(
         url,
         json={
@@ -670,7 +670,8 @@ async def test_create_evaluator_version_requires_a_spec(
         },
     )
     assert undescribed.status_code == 422
-    assert "must declare its method" in undescribed.text
+    assert "method" in undescribed.text
+    assert "description" in undescribed.text
 
 
 async def test_evaluator_version_returns_its_spec_and_derived_method(

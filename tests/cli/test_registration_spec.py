@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from tests.cli.test_registration import EVALUATOR_SCRIPT, SPEC_RESULT, StubClient
 
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
 
@@ -42,7 +42,9 @@ def test_cli_evaluator_register_reads_the_script_spec_literal(
 
     assert exit_code == 0, capsys.readouterr().err
     _, request = client.evaluators.version_requests[0]
-    assert request.spec == EvaluatorSpec.model_validate({"results": [SPEC_RESULT]})
+    assert request.spec == DeclaredEvaluatorSpec.model_validate(
+        {"results": [SPEC_RESULT]}
+    )
 
 
 def test_cli_evaluator_register_prefers_the_spec_file(
@@ -95,6 +97,22 @@ def test_cli_evaluator_register_prefers_the_spec_file(
             "SPEC = {'results': [{'name': 'a', 'types': ['float']}]}\n"
             "def evaluate(s):\n    return []\n",
             "Invalid evaluator spec",
+        ),
+        (
+            "SPEC = {'results': []}\ndef evaluate(s):\n    return []\n",
+            "at least 1 item",
+        ),
+        (
+            "SPEC = {'results': [{'name': 'a', 'types': ['float'], "
+            "'verdict': 'never', 'method': 'code'}]}\n"
+            "def evaluate(s):\n    return []\n",
+            "description",
+        ),
+        (
+            "SPEC = {'results': [{'name': 'a', 'types': ['float'], "
+            "'verdict': 'never', 'description': 'A score.'}]}\n"
+            "def evaluate(s):\n    return []\n",
+            "method",
         ),
     ],
 )

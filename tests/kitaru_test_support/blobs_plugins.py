@@ -21,7 +21,8 @@ from typing import Any, NamedTuple
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.evaluator_spec import (
-    EvaluatorResultSpec,
+    DeclaredEvaluatorSpec,
+    DeclaredResultSpec,
     EvaluatorSpec,
     EvaluatorSpecOrigin,
     ResultMethod,
@@ -61,9 +62,9 @@ from kitaru_test_support.secrets_agents import FakeAgentRepository
 
 # Declared spec allowing any result, for tests whose evaluators are not about
 # specs.
-OPEN_EVALUATOR_SPEC = EvaluatorSpec(
+OPEN_EVALUATOR_SPEC = DeclaredEvaluatorSpec(
     results=[
-        EvaluatorResultSpec(
+        DeclaredResultSpec(
             name_pattern="{result}",
             types=list(EvaluationDataType),
             verdict=ResultVerdict.SOMETIMES,

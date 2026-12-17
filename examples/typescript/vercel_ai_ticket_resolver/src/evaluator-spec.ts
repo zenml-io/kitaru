@@ -1,10 +1,10 @@
 import type {
-  EvaluatorSpec,
+  DeclaredEvaluatorSpec,
   EvaluatorVersionCreateRequest,
 } from "@zenml-io/kitaru";
 
 /** Results the policy evaluator returns, declared with its evaluator version. */
-const POLICY_EVALUATOR_SPEC: EvaluatorSpec = {
+const POLICY_EVALUATOR_SPEC: DeclaredEvaluatorSpec = {
   results: [
     {
       name: "policy_correct",

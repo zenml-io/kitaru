@@ -180,7 +180,7 @@ def plugin_version_to_response(
     }
     if issubclass(response_class, EvaluatorVersionResponse):
         # Every evaluator version holds a spec, declared at registration or
-        # inferred from stored results by the 030 migration.
+        # inferred from stored results by the 032 migration.
         assert version.spec is not None
         assert version.spec_origin is not None
         fields["spec"] = version.spec
