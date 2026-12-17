@@ -118,7 +118,6 @@ class ScriptSource:
     content: bytes
     entrypoint: str
     description: str | None = None
-    spec: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,7 +299,6 @@ def validate_script_source(path: Path, entrypoint: str) -> ScriptSource:
         content=content,
         entrypoint=entrypoint,
         description=extract_script_description(tree),
-        spec=extract_script_spec(tree, path),
     )
 
 
@@ -820,8 +818,11 @@ def resolve_evaluator_spec(
     """
     if spec_file is not None:
         document = load_spec_document(spec_file, "Spec file")
-    elif isinstance(source, ScriptSource) and source.spec is not None:
-        document = source.spec
+    elif (
+        isinstance(source, ScriptSource)
+        and (script_spec := _read_script_spec(source)) is not None
+    ):
+        document = script_spec
     else:
         hint = (
             "add a top-level SPEC = {...} literal to the script or pass --spec FILE"
@@ -838,6 +839,12 @@ def resolve_evaluator_spec(
         raise CLIError(
             "invalid_arguments", f"Invalid evaluator spec: {error}"
         ) from error
+
+
+def _read_script_spec(source: ScriptSource) -> dict[str, Any] | None:
+    """Parse a validated script and read its top-level SPEC literal."""
+    tree = ast.parse(source.content.decode("utf-8"), filename=str(source.path))
+    return extract_script_spec(tree, source.path)
 
 
 def build_plugin_version_request(
