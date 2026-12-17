@@ -161,6 +161,47 @@ async def test_create_validation(client: httpx.AsyncClient, evaluator_id: str) -
     assert response.status_code == 409
 
 
+async def test_expectations_of_a_session_share_one_set(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Put a proposal in its session's set and reject a different named set."""
+    session_id = await _create_session(client, "assistant")
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base,
+        json={
+            "session_id": session_id,
+            "name": "accuracy",
+            "passed": True,
+            "split": "test",
+        },
+    )
+    assert response.status_code == 201
+    response = await client.post(
+        base,
+        json={
+            "session_id": session_id,
+            "name": "tone",
+            "value": "kind",
+            "status": "proposed",
+            "source": "agent",
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["split"] == "test"
+    response = await client.post(
+        base,
+        json={
+            "session_id": session_id,
+            "name": "polite",
+            "passed": True,
+            "split": "train",
+        },
+    )
+    assert response.status_code == 422
+    assert "test set" in response.json()["detail"]
+
+
 async def test_expectations_follow_their_evaluator_and_session(
     client: httpx.AsyncClient, evaluator_id: str
 ) -> None:
@@ -207,6 +248,9 @@ async def test_calibrate_creates_one_job_per_agent(
     jobs = response.json()
     assert len(jobs) == 2
     assert {job["kind"] for job in jobs} == {"evaluation"}
+    response = await client.post(path, json={"split": "test"})
+    assert response.status_code == 201
+    assert response.json() == []
 
     session_id = await _create_session(client, "trainer")
     response = await client.post(
@@ -472,3 +516,64 @@ async def test_calibration_status_per_evaluator(
     assert (
         await client.get(path, params={"evaluator_id": too_many})
     ).status_code == 422
+
+
+async def test_calibrate_rejects_params(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Refuse params, which calibration cannot tell apart from other runs."""
+    response = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate",
+        json={"params": {"strict": True}},
+    )
+    assert response.status_code == 422
+    assert "params" in json.dumps(response.json())
+
+
+async def test_calibrate_splits_an_agent_past_the_pair_cap(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Score more sessions of one agent than one job may hold."""
+    agent = (await client.post("/api/v1/agents", json={"name": "busy"})).json()
+    for _ in range(101):
+        session = (
+            await client.post(
+                "/api/v1/sessions",
+                json={
+                    "agent_id": agent["id"],
+                    "origin": "recorded",
+                    "status": "completed",
+                    "inputs": None,
+                    "outputs": None,
+                    "metadata": {},
+                },
+            )
+        ).json()
+        response = await client.post(
+            f"/api/v1/evaluators/{evaluator_id}/expectations",
+            json={
+                "session_id": session["id"],
+                "name": "accuracy",
+                "passed": True,
+                "split": "validation",
+            },
+        )
+        assert response.status_code == 201
+
+    path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
+    headers = {"Idempotency-Key": "calibrate-busy"}
+    response = await client.post(path, json={"split": "validation"}, headers=headers)
+    assert response.status_code == 201
+    jobs = response.json()
+    assert len(jobs) == 2
+    task_counts = []
+    for job in jobs:
+        tasks = await client.get(
+            f"/api/v1/jobs/{job['id']}/tasks", params={"size": 200}
+        )
+        task_counts.append(len(tasks.json()["items"]))
+    assert sorted(task_counts) == [1, 100]
+
+    replayed = await client.post(path, json={"split": "validation"}, headers=headers)
+    assert replayed.status_code == 201
+    assert [job["id"] for job in replayed.json()] == [job["id"] for job in jobs]

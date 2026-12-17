@@ -73,7 +73,12 @@ class RegistryGetCalibrationRequest(MCPModel):
     operation: Literal["get_calibration"]
     evaluator_reference: str = Field(min_length=1)
     version: int = Field(ge=1)
-    split: Literal["train", "validation", "test"]
+    split: Literal["train", "validation", "test"] = Field(
+        description=(
+            "Set to read. The test set returns summaries only; its rows, which "
+            "carry the held-out expected results, are withheld."
+        )
+    )
     compare_to: int | None = Field(
         default=None,
         ge=1,
@@ -89,7 +94,12 @@ class RegistryListExpectationsRequest(PageOptions):
 
     operation: Literal["list_expectations"]
     evaluator_reference: str = Field(min_length=1)
-    split: Literal["train", "validation", "test"]
+    split: Literal["train", "validation"] = Field(
+        description=(
+            "Set to list. The test set is held out, so its expected results are "
+            "not readable here."
+        )
+    )
     status: Literal["proposed", "confirmed"] | None = None
     name: str | None = Field(default=None, min_length=1)
 

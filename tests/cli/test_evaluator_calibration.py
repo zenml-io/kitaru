@@ -18,14 +18,21 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.api_models.v1.plugin import PackagePluginSource, ScriptPluginSource
 from kitaru.api_models.v1.session import (
     SessionDetailResponse,
     SessionOrigin,
     SessionStatus,
 )
+from kitaru.api_models.v1.task import (
+    TaskKind,
+    TaskOnFailure,
+    TaskResponse,
+    TaskStatus,
+)
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context
+from kitaru.cli import invocation_context, receipts
 from kitaru.cli.evaluator_calibration import get_agreement
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
@@ -220,6 +227,7 @@ def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]
         ({"value": "refund"}, EvaluationResult(name="r", value="reject")),
         ({"score": 0.5, "tolerance": 0.1}, EvaluationResult(name="r", score=0.55)),
         ({"score": 0.5}, EvaluationResult(name="r", score=0.55)),
+        ({"score": 0.8, "tolerance": 0.1}, EvaluationResult(name="r", score=0.7)),
         ({"score": 0.5, "passed": True}, EvaluationResult(name="r", score=0.5)),
     ],
 )
@@ -365,8 +373,25 @@ def test_calibration_get_flattens_the_chosen_set(
 def test_calibration_run_starts_jobs_for_one_set(
     client: StubClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Send the chosen set and params without waiting."""
+    """Send the chosen set without waiting."""
     code, payload = _run(
+        ["evaluator", "calibration", "run", "returns-policy@2", "--split", "train"],
+        capsys,
+    )
+
+    assert code == 0
+    version, request = client.evaluators.calibrate_calls[0]
+    assert version == 2
+    assert request.split == ExpectationSplit.TRAIN
+    assert request.params == {}
+    assert payload["item"]["jobs"] == [{"id": "j"}]
+
+
+def test_calibration_run_takes_no_params(
+    client: StubClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Refuse params, which calibration cannot tell apart."""
+    code, _ = _run(
         [
             "evaluator",
             "calibration",
@@ -380,12 +405,93 @@ def test_calibration_run_starts_jobs_for_one_set(
         capsys,
     )
 
-    assert code == 0
-    version, request = client.evaluators.calibrate_calls[0]
-    assert version == 2
-    assert request.split == ExpectationSplit.TRAIN
-    assert request.params == {"strict": True}
-    assert payload["item"]["jobs"] == [{"id": "j"}]
+    assert code != 0
+    assert client.evaluators.calibrate_calls == []
+
+
+def _job(status: JobStatus) -> JobResponse:
+    """Build a job response with a status."""
+    return JobResponse(
+        id=uuid.uuid4(),
+        owner_id=OWNER_ID,
+        created=NOW,
+        updated=NOW,
+        kind=JobKind.EVALUATION,
+        status=status,
+    )
+
+
+def _task(job: JobResponse, status: TaskStatus, error: str | None) -> TaskResponse:
+    """Build an evaluator task response of a job."""
+    return TaskResponse(
+        id=uuid.uuid4(),
+        created=NOW,
+        updated=NOW,
+        job_id=job.id,
+        kind=TaskKind.EVALUATOR,
+        status=status,
+        on_failure=TaskOnFailure.CONTINUE,
+        attempt=1,
+        labels={},
+        input_session_id=uuid.uuid4(),
+        error=error,
+        result=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (JobStatus.COMPLETED, None),
+        (JobStatus.FAILED, "remote_failed"),
+        (JobStatus.CANCELED, "remote_canceled"),
+    ],
+)
+def test_calibration_run_wait_reports_settled_jobs(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: JobStatus,
+    kind: str | None,
+) -> None:
+    """Return the settled jobs, and fail when one fails or is canceled."""
+    pending = _job(JobStatus.PENDING)
+    settled = pending.model_copy(update={"status": status})
+    failed_task = _task(settled, TaskStatus.FAILED, "spec violation")
+
+    async def calibrate_version(*args: Any, **kwargs: Any) -> list[JobResponse]:
+        return [pending]
+
+    async def wait_for_terminal_tasks(
+        api_client: Any, job_id: uuid.UUID, **kwargs: Any
+    ) -> tuple[JobResponse, list[TaskResponse]]:
+        assert job_id == pending.id
+        return settled, [failed_task] if status is not JobStatus.COMPLETED else []
+
+    monkeypatch.setattr(client.evaluators, "calibrate_version", calibrate_version)
+    monkeypatch.setattr(receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks)
+
+    exit_code, payload = _run(
+        [
+            "evaluator",
+            "calibration",
+            "run",
+            "returns-policy@2",
+            "--split",
+            "train",
+            "--wait",
+        ],
+        capsys,
+    )
+
+    assert (exit_code == 0) == (kind is None), payload
+    if kind is None:
+        assert [job["status"] for job in payload["item"]["jobs"]] == ["completed"]
+        return
+    assert payload["error"]["kind"] == kind
+    receipt = payload["error"]["details"]["receipt"]
+    assert [job["status"] for job in receipt["jobs"]] == [status.value]
+    assert receipt["failed_tasks"][0]["error"] == "spec violation"
 
 
 def test_calibration_local_scores_a_script_on_one_set(

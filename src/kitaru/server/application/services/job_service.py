@@ -173,6 +173,11 @@ class JobService:
         self._transitions = transitions
         self._policy = policy
 
+    @property
+    def evaluation_pair_limit(self) -> int:
+        """Most session and evaluator pairs one evaluation job may hold."""
+        return self._policy.evaluation_pair_limit
+
     async def get_job(self, job_id: uuid.UUID, actor: AuthContext) -> Job:
         """Get a job by id.
 

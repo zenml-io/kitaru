@@ -99,7 +99,6 @@ class CalibrationStart(MCPModel):
     evaluator_id: uuid.UUID
     version: int = Field(ge=1)
     split: Literal["train", "validation", "test"]
-    params: dict[str, JsonValue] = Field(default_factory=dict)
     idempotency_key: str | None = Field(
         default=None,
         description=IDEMPOTENCY_KEY_DESCRIPTION,

@@ -1962,7 +1962,8 @@
         "enum": [
           "too_few",
           "no_held_out",
-          "one_outcome"
+          "one_outcome",
+          "incomparable"
         ],
         "title": "CalibrationGap",
         "type": "string"
@@ -3937,7 +3938,7 @@
           },
           "params": {
             "additionalProperties": true,
-            "description": "Parameters passed to the evaluator.",
+            "description": "Parameters passed to the evaluator. Must be empty: calibration does not support evaluator parameters yet.",
             "title": "Params",
             "type": "object"
           },
@@ -4944,7 +4945,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set, an omitted value is assigned at random."
+            "description": "Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random."
           },
           "status": {
             "$ref": "#/components/schemas/ExpectationStatus",
@@ -5155,17 +5156,6 @@
             ],
             "description": "Expected score.",
             "title": "Score"
-          },
-          "split": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExpectationSplit"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Set."
           },
           "status": {
             "anyOf": [
@@ -23360,7 +23350,7 @@
         ]
       },
       "post": {
-        "description": "Create an expectation of an evaluator for a session.\n\nClients observe HTTP 201 on success, 404 when the evaluator or the\nsession does not exist, 409 when the session is in progress or the\nevaluator already has an expectation for the session and name, and 422\nwhen the evaluator is scoped to a different agent than the session's.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation create request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator expectation.",
+        "description": "Create an expectation of an evaluator for a session.\n\nClients observe HTTP 201 on success, 404 when the evaluator or the\nsession does not exist, 409 when the session is in progress or the\nevaluator already has an expectation for the session and name, and 422\nwhen the evaluator is scoped to a different agent than the session's or\nthe body names a set other than the one the session's expectations of\nthe evaluator belong to.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation create request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator expectation.",
         "operationId": "create_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations_post",
         "parameters": [
           {
@@ -24238,7 +24228,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
       "post": {
-        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set and no evaluation of the version are scored, as one job\nper agent. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when an agent's sessions exceed the pair cap.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set without params on the provider's default\n        connection.\n\nReturns:\n    Created jobs, one per agent.",
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Clients observe HTTP 201\non success, with no jobs when every expected session is scored, 404\nwhen the evaluator, the version, or the connection does not exist, and\n422 when the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch.",
         "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
         "parameters": [
           {

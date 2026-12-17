@@ -1,0 +1,5 @@
+- Calibration rejects evaluator params with HTTP 422, because it cannot tell runs with different params apart; `kitaru evaluator calibration run` and the MCP calibration start no longer take params.
+- Calibrating an evaluator version now splits an agent's unscored sessions into jobs of at most the evaluation pair cap instead of failing with HTTP 422, and skips sessions whose scoring by the version is still queued or running.
+- `kitaru evaluator calibration run --wait` now returns the settled jobs and exits with `remote_failed` or `remote_canceled` when a calibration job fails or is canceled.
+- Calibration F1 scores are 0 instead of empty when an outcome is expected or returned but never matched, a score exactly one tolerance away counts as a match despite float rounding, and huge scores no longer overflow the score statistics.
+- MCP agents can no longer read held-out labels: listing expectations accepts only the train and validation sets, and reading the test set's calibration returns its summaries without the rows.

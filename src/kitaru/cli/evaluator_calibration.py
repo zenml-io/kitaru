@@ -32,9 +32,12 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSource,
     ExpectationSplit,
     ExpectationStatus,
+    is_within_tolerance,
 )
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
+from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.plugin import ScriptPluginSource
+from kitaru.api_models.v1.task import TaskResponse, TaskStatus
 from kitaru.cli import files, invocation_context, receipts, registration, scaffold
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.client.api_client import KitaruAPIClient
@@ -237,11 +240,24 @@ async def get_calibration(
     return CommandResult(item=get_split_calibration(calibration, split))
 
 
+def _get_failed_task_entries(tasks: list[TaskResponse]) -> list[dict[str, Any]]:
+    """Describe the tasks of a job that did not complete."""
+    return [
+        {
+            "id": str(task.id),
+            "input_session_id": str(task.input_session_id),
+            "status": task.status.value,
+            "error": receipts.truncate_diagnostic(task.error),
+        }
+        for task in tasks
+        if task.status is not TaskStatus.COMPLETED
+    ]
+
+
 async def run_calibration(
     reference: str,
     *,
     split: ExpectationSplit,
-    params: str | None,
     connection: uuid.UUID | None,
     wait: bool,
     interval: float | None,
@@ -252,11 +268,7 @@ async def run_calibration(
     wait_settings = receipts.get_wait_settings(
         wait=wait, interval=interval, timeout=timeout
     )
-    request = EvaluatorCalibrationCreateRequest(
-        split=split,
-        params=registration.parse_json_object(params, option="--params"),
-        connection_id=connection,
-    )
+    request = EvaluatorCalibrationCreateRequest(split=split, connection_id=connection)
     async with invocation_context.open_asset_client() as client:
         evaluator, version = await registration.get_plugin_version(
             client.evaluators, reference, _LABEL
@@ -274,7 +286,7 @@ async def run_calibration(
                 ],
             )
         emit_event("created", {"jobs": created})
-        for job in jobs:
+        settled = [
             await receipts.wait_for_terminal_tasks(
                 client,
                 job.id,
@@ -282,12 +294,25 @@ async def run_calibration(
                 timeout=wait_settings[1],
                 initial_job=job,
             )
+            for job in jobs
+        ]
         calibration = await client.evaluators.get_calibration(
             evaluator.id, version.version, None, split, None
         )
-    return CommandResult(
-        item={"jobs": created, **get_split_calibration(calibration, split)}
-    )
+    receipt = {
+        "operation": "calibration",
+        "terminal": True,
+        "jobs": [job.model_dump(mode="json") for job, _ in settled],
+        **get_split_calibration(calibration, split),
+    }
+    for job, tasks in settled:
+        if job.status in {JobStatus.FAILED, JobStatus.CANCELED}:
+            error = receipts.terminal_job_error(
+                job, {**receipt, "failed_tasks": _get_failed_task_entries(tasks)}
+            )
+            error.details["next_actions"] = [f"kitaru job get {job.id} --tasks"]
+            raise error
+    return CommandResult(item=receipt)
 
 
 def _get_verdict(result: dict[str, Any]) -> bool | None:
@@ -325,7 +350,9 @@ def get_agreement(
         and score is not None
         and not isinstance(score, bool)
     ):
-        agrees = abs(expectation.score - score) <= (expectation.tolerance or 0.0)
+        agrees = is_within_tolerance(
+            expectation.score, score, expectation.tolerance or 0.0
+        )
     else:
         return ExpectationAgreement.INCOMPARABLE
     return ExpectationAgreement.MATCH if agrees else ExpectationAgreement.MISMATCH

@@ -46,11 +46,15 @@ class EvaluatorExpectationRepository(Protocol):
         """
         ...
 
-    async def get(self, expectation_id: uuid.UUID) -> EvaluatorExpectation:
+    async def get(
+        self, expectation_id: uuid.UUID, exclusive: bool = False
+    ) -> EvaluatorExpectation:
         """Load an evaluator expectation by id.
 
         Args:
             expectation_id: Id of the evaluator expectation.
+            exclusive: Whether to lock the row for the duration of the
+                transaction.
 
         Raises:
             EvaluatorExpectationNotFound: No evaluator expectation has this id.
@@ -98,6 +102,20 @@ class EvaluatorExpectationRepository(Protocol):
         """
         ...
 
+    async def get_session_split(
+        self, evaluator_id: uuid.UUID, session_id: uuid.UUID
+    ) -> ExpectationSplit | None:
+        """Get the set a session's expectations of an evaluator belong to.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            session_id: Id of the session.
+
+        Returns:
+            Set of the session's earliest expectation, None when it has none.
+        """
+        ...
+
     async def list_unscored_sessions(
         self,
         evaluator_id: uuid.UUID,
@@ -113,8 +131,9 @@ class EvaluatorExpectationRepository(Protocol):
 
         Returns:
             (session_id, agent_id) of every session holding a confirmed
-            expectation of the evaluator in the set and no evaluation of
-            the version, in session id order.
+            expectation of the evaluator in the set, no evaluation of the
+            version, and no pending or running evaluation task of the
+            version, in session id order.
         """
         ...
 

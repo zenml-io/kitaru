@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
+from pydantic import ValidationError
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -128,6 +129,12 @@ async def test_expectation_lifecycle(setup: Setup) -> None:
     await client.evaluators.delete_expectation(evaluator_id, created.id)
     with pytest.raises(NotFoundError):
         await client.evaluators.delete_expectation(evaluator_id, created.id)
+
+
+def test_update_request_rejects_a_split() -> None:
+    """Refuse to move an expectation to another set after creation."""
+    with pytest.raises(ValidationError):
+        EvaluatorExpectationUpdateRequest.model_validate({"split": "test"})
 
 
 async def test_create_conflict(setup: Setup) -> None:

@@ -1,0 +1,1 @@
+- Evaluator expectations now stay in the set they were created in. The expectation update request no longer accepts `split`, and `kitaru evaluator expectation update` no longer has `--split`, so a held-out session cannot quietly become training data. To move a session to another set, delete its expectations and create them again with the new `--split`.

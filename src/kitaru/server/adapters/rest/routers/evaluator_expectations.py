@@ -76,7 +76,9 @@ async def create_evaluator_expectation(
     Clients observe HTTP 201 on success, 404 when the evaluator or the
     session does not exist, 409 when the session is in progress or the
     evaluator already has an expectation for the session and name, and 422
-    when the evaluator is scoped to a different agent than the session's.
+    when the evaluator is scoped to a different agent than the session's or
+    the body names a set other than the one the session's expectations of
+    the evaluator belong to.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -238,11 +240,12 @@ async def calibrate_evaluator_version(
     """Score the expected sessions an evaluator version has not scored.
 
     Sessions holding a confirmed expectation of the evaluator in the
-    request's set and no evaluation of the version are scored, as one job
-    per agent. Clients observe HTTP 201
+    request's set, no evaluation of the version, and no scoring of the
+    version still queued or running are scored, as one job per agent and
+    per batch of at most the evaluation pair cap. Clients observe HTTP 201
     on success, with no jobs when every expected session is scored, 404
     when the evaluator, the version, or the connection does not exist, and
-    422 when an agent's sessions exceed the pair cap.
+    422 when the body carries params.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -251,24 +254,25 @@ async def calibrate_evaluator_version(
         job_service: Job service.
         actor: Caller context.
         body: Evaluator calibration create request, None scores the
-            train set without params on the provider's default
-            connection.
+            train set on the provider's default connection.
 
     Returns:
-        Created jobs, one per agent.
+        Created jobs, per agent and batch.
     """
     split = body.split if body is not None else ExpectationSplit.TRAIN
     evaluator, sessions = await service.list_unscored_sessions(
         evaluator_id, version, split, actor=actor
     )
+    limit = job_service.evaluation_pair_limit
     jobs = [
         await job_service.create_evaluations(
             evaluator_calibration_create_to_command(
-                evaluator.name, version, session_ids, body
+                evaluator.name, version, session_ids[start : start + limit], body
             ),
             actor=actor,
         )
         for session_ids in sessions.values()
+        for start in range(0, len(session_ids), limit)
     ]
     return [job_to_response(job) for job in jobs]
 

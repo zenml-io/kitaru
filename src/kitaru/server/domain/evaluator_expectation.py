@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Evaluator expectation entity, calibration, and errors."""
 
+import math
 import uuid
 from datetime import datetime
 from enum import StrEnum
@@ -27,6 +28,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSource,
     ExpectationSplit,
     ExpectationStatus,
+    is_within_tolerance,
 )
 from kitaru.server.domain.base import (
     ConflictError,
@@ -67,7 +69,7 @@ class DuplicateEvaluatorExpectation(ConflictError):
 
 
 class InvalidEvaluatorExpectation(ValidationError):
-    """Raised when an evaluator expectation's expected result is incomplete."""
+    """Raised when an evaluator expectation is invalid."""
 
 
 class _Channel(StrEnum):
@@ -183,14 +185,6 @@ class EvaluatorExpectation(DomainModel):
         """
         self.status = status
 
-    def update_split(self, split: ExpectationSplit) -> None:
-        """Move the expectation to another set.
-
-        Args:
-            split: New set.
-        """
-        self.split = split
-
     def get_channel(self, evaluation: Evaluation) -> _Channel | None:
         """Find the channel an evaluation is compared with this expectation on.
 
@@ -236,7 +230,9 @@ class EvaluatorExpectation(DomainModel):
         else:
             assert self.score is not None
             assert evaluation.score is not None
-            agrees = abs(self.score - evaluation.score) <= (self.tolerance or 0.0)
+            agrees = is_within_tolerance(
+                self.score, evaluation.score, self.tolerance or 0.0
+            )
         return ExpectationAgreement.MATCH if agrees else ExpectationAgreement.MISMATCH
 
 
@@ -335,19 +331,53 @@ def _ratio(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
 
 
-def _get_f1(precision: float | None, recall: float | None) -> float | None:
-    """Combine precision and recall into their harmonic mean.
+def _get_f1(matches: int, false_returned: int, false_expected: int) -> float | None:
+    """Compute the F1 of one outcome from its counts.
 
     Args:
-        precision: Precision.
-        recall: Recall.
+        matches: Expectations and evaluations with the outcome.
+        false_returned: Evaluations returning the outcome where another was
+            expected.
+        false_expected: Expectations of the outcome where another was
+            returned.
 
     Returns:
-        F1, None when either input is None or both are zero.
+        F1, zero when the outcome was expected or returned but never both,
+        None when it was neither.
     """
-    if precision is None or recall is None or precision + recall == 0:
+    return _ratio(2 * matches, 2 * matches + false_returned + false_expected)
+
+
+def _get_finite(value: float | None) -> float | None:
+    """Drop a value that overflowed.
+
+    Args:
+        value: Value.
+
+    Returns:
+        The value, None when it is None, infinite, or not a number.
+    """
+    return value if value is not None and math.isfinite(value) else None
+
+
+def _get_scaled(values: list[float]) -> list[float] | None:
+    """Divide values by the largest magnitude among them.
+
+    Squaring the scaled values cannot overflow, unlike huge raw values.
+
+    Args:
+        values: Values.
+
+    Returns:
+        Values within [-1, 1], unchanged when all are zero, None when one
+        is not finite.
+    """
+    largest = max((abs(value) for value in values), default=0.0)
+    if not math.isfinite(largest):
         return None
-    return 2 * precision * recall / (precision + recall)
+    if largest == 0:
+        return list(values)
+    return [value / largest for value in values]
 
 
 def _get_correlation(expected: list[float], returned: list[float]) -> float | None:
@@ -358,18 +388,24 @@ def _get_correlation(expected: list[float], returned: list[float]) -> float | No
         returned: Returned values, one per expected value.
 
     Returns:
-        Correlation, None with fewer than two points or no variance on a side.
+        Correlation, None with fewer than two points, no variance on a side,
+        or a value that is not finite.
     """
     if len(expected) < 2:
         return None
-    expected_mean = sum(expected) / len(expected)
-    returned_mean = sum(returned) / len(returned)
+    # Correlation does not change with the scale of either series.
+    scaled_expected = _get_scaled(expected)
+    scaled_returned = _get_scaled(returned)
+    if scaled_expected is None or scaled_returned is None:
+        return None
+    expected_mean = sum(scaled_expected) / len(scaled_expected)
+    returned_mean = sum(scaled_returned) / len(scaled_returned)
     covariance = sum(
         (x - expected_mean) * (y - returned_mean)
-        for x, y in zip(expected, returned, strict=True)
+        for x, y in zip(scaled_expected, scaled_returned, strict=True)
     )
-    expected_variance = sum((x - expected_mean) ** 2 for x in expected)
-    returned_variance = sum((y - returned_mean) ** 2 for y in returned)
+    expected_variance = sum((x - expected_mean) ** 2 for x in scaled_expected)
+    returned_variance = sum((y - returned_mean) ** 2 for y in scaled_returned)
     if expected_variance == 0 or returned_variance == 0:
         return None
     return covariance / (expected_variance * returned_variance) ** 0.5
@@ -476,8 +512,10 @@ def _summarize_verdicts(summary: CalibrationSummary) -> None:
     summary.failure_precision = _ratio(
         summary.true_fail, summary.true_fail + summary.false_fail
     )
-    summary.pass_f1 = _get_f1(summary.pass_precision, summary.pass_recall)
-    summary.failure_f1 = _get_f1(summary.failure_precision, summary.failure_recall)
+    summary.pass_f1 = _get_f1(summary.true_pass, summary.false_pass, summary.false_fail)
+    summary.failure_f1 = _get_f1(
+        summary.true_fail, summary.false_fail, summary.false_pass
+    )
     if summary.pass_recall is not None and summary.failure_recall is not None:
         summary.verdict_balanced_accuracy = (
             summary.pass_recall + summary.failure_recall
@@ -511,27 +549,40 @@ def _summarize_scores(
     differences = [y - x for x, y in zip(expected, returned, strict=True)]
     distances = sorted(abs(difference) for difference in differences)
     summary.score_exact = distances.count(0)
-    summary.score_mean_difference = _get_mean(differences)
-    summary.score_mean_absolute_difference = _get_mean(distances)
-    summary.score_root_mean_squared_difference = (
-        sum(distance**2 for distance in distances) / len(distances)
-    ) ** 0.5
+    summary.score_mean_difference = _get_finite(_get_mean(differences))
+    summary.score_mean_absolute_difference = _get_finite(_get_mean(distances))
+    scaled_distances = _get_scaled(distances)
+    if scaled_distances is not None:
+        summary.score_root_mean_squared_difference = (
+            distances[-1]
+            * (sum(distance**2 for distance in scaled_distances) / len(distances))
+            ** 0.5
+        )
     middle = len(distances) // 2
-    summary.score_median_absolute_difference = (
+    summary.score_median_absolute_difference = _get_finite(
         distances[middle]
         if len(distances) % 2
         else (distances[middle - 1] + distances[middle]) / 2
     )
-    summary.score_max_absolute_difference = distances[-1]
+    summary.score_max_absolute_difference = _get_finite(distances[-1])
     summary.score_correlation = _get_correlation(expected, returned)
     summary.score_rank_correlation = _get_correlation(
         _get_ranks(expected), _get_ranks(returned)
     )
-    expected_mean = sum(expected) / len(expected)
-    total = sum((x - expected_mean) ** 2 for x in expected)
+    # R squared is a ratio of two sums of squares, so scaling both sides by
+    # one factor keeps it and keeps huge values from overflowing.
+    scaled = _get_scaled([*expected, *differences])
+    if scaled is None:
+        return
+    scaled_expected, scaled_differences = (
+        scaled[: len(expected)],
+        scaled[len(expected) :],
+    )
+    expected_mean = sum(scaled_expected) / len(scaled_expected)
+    total = sum((x - expected_mean) ** 2 for x in scaled_expected)
     if total:
         summary.score_r_squared = (
-            1 - sum(difference**2 for difference in differences) / total
+            1 - sum(difference**2 for difference in scaled_differences) / total
         )
 
 
@@ -568,7 +619,11 @@ def _summarize_labels(
                 matches=matches,
                 precision=precision,
                 recall=recall,
-                f1=_get_f1(precision, recall),
+                f1=_get_f1(
+                    matches,
+                    returned_counts.get(label, 0) - matches,
+                    expected_counts.get(label, 0) - matches,
+                ),
             )
         )
     metrics = summary.label_metrics

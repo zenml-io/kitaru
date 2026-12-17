@@ -1604,7 +1604,9 @@ export interface paths {
          *     Clients observe HTTP 201 on success, 404 when the evaluator or the
          *     session does not exist, 409 when the session is in progress or the
          *     evaluator already has an expectation for the session and name, and 422
-         *     when the evaluator is scoped to a different agent than the session's.
+         *     when the evaluator is scoped to a different agent than the session's or
+         *     the body names a set other than the one the session's expectations of
+         *     the evaluator belong to.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1816,11 +1818,12 @@ export interface paths {
          * @description Score the expected sessions an evaluator version has not scored.
          *
          *     Sessions holding a confirmed expectation of the evaluator in the
-         *     request's set and no evaluation of the version are scored, as one job
-         *     per agent. Clients observe HTTP 201
+         *     request's set, no evaluation of the version, and no scoring of the
+         *     version still queued or running are scored, as one job per agent and
+         *     per batch of at most the evaluation pair cap. Clients observe HTTP 201
          *     on success, with no jobs when every expected session is scored, 404
          *     when the evaluator, the version, or the connection does not exist, and
-         *     422 when an agent's sessions exceed the pair cap.
+         *     422 when the body carries params.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1829,11 +1832,10 @@ export interface paths {
          *         job_service: Job service.
          *         actor: Caller context.
          *         body: Evaluator calibration create request, None scores the
-         *             train set without params on the provider's default
-         *             connection.
+         *             train set on the provider's default connection.
          *
          *     Returns:
-         *         Created jobs, one per agent.
+         *         Created jobs, per agent and batch.
          */
         post: operations["calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post"];
         delete?: never;
@@ -5606,7 +5608,7 @@ export interface components {
          * @description Reason confirmed expectations are not yet enough to calibrate on.
          * @enum {string}
          */
-        CalibrationGap: "too_few" | "no_held_out" | "one_outcome";
+        CalibrationGap: "too_few" | "no_held_out" | "one_outcome" | "incomparable";
         /**
          * CalibrationQuality
          * @description Band of an evaluator result's agreement on held-out expectations.
@@ -6706,7 +6708,7 @@ export interface components {
             connection_id?: string | null;
             /**
              * Params
-             * @description Parameters passed to the evaluator.
+             * @description Parameters passed to the evaluator. Must be empty: calibration does not support evaluator parameters yet.
              */
             params?: {
                 [key: string]: unknown;
@@ -7227,7 +7229,7 @@ export interface components {
              * @default human
              */
             source: components["schemas"]["ExpectationSource"];
-            /** @description Set, an omitted value is assigned at random. */
+            /** @description Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random. */
             split?: components["schemas"]["ExpectationSplit"] | null;
             /**
              * @description Whether a person has confirmed the expected result.
@@ -7343,8 +7345,6 @@ export interface components {
              * @description Expected score.
              */
             score?: number | null;
-            /** @description Set. */
-            split?: components["schemas"]["ExpectationSplit"] | null;
             /** @description Whether a person has confirmed the expected result, a changed expected result is confirmed unless this says otherwise. */
             status?: components["schemas"]["ExpectationStatus"] | null;
             /**

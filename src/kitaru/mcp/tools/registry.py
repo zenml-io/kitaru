@@ -157,17 +157,27 @@ async def _get_version(
 async def _get_calibration(
     state: MCPServerState, request: RegistryGetCalibrationRequest
 ) -> CalibrationRead:
-    """Read one set's calibration of an evaluator version."""
+    """Read one set's calibration of an evaluator version.
+
+    Rows of the test set are withheld and only its summaries are returned.
+    """
+    split = ExpectationSplit(request.split)
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
     )
     calibration = await state.client.evaluators.get_calibration(
         evaluator.id,
         request.version,
-        split=ExpectationSplit(request.split),
+        split=split,
         compare_to=request.compare_to,
     )
-    return CalibrationRead(calibration=calibration.model_dump(mode="json"))
+    dumped = calibration.model_dump(mode="json")
+    # Rows carry each expected result, and an agent that reads the held-out
+    # labels can tune an evaluator to them, which voids the test agreement.
+    if split is ExpectationSplit.TEST:
+        dumped["rows"] = []
+        dumped["rows_withheld"] = True
+    return CalibrationRead(calibration=dumped)
 
 
 async def _list_expectations(

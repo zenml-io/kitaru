@@ -75,13 +75,9 @@ class ResultCalibrationStatus(DomainModel):
 
         Returns:
             Index of the state, then of the quality band, with no band
-            ranked as good.
+            ranked below poor.
         """
-        quality = (
-            _QUALITY_ORDER.index(self.quality)
-            if self.quality is not None
-            else len(_QUALITY_ORDER)
-        )
+        quality = _QUALITY_ORDER.index(self.quality) if self.quality is not None else -1
         return _STATE_ORDER.index(self.state), quality
 
 
@@ -157,13 +153,17 @@ def _get_gaps(confirmed: list[CalibrationPair]) -> list[CalibrationGap]:
 
 
 def get_result_calibration_status(
-    name: str, pairs: Iterable[CalibrationPair], measurement: bool = False
+    name: str,
+    pairs: Iterable[CalibrationPair],
+    measurement: bool = False,
+    returned: bool = True,
 ) -> ResultCalibrationStatus:
     """Work out how far one result's calibration has come.
 
     Agreement is measured on held-out expectations only, the test set when
     the version scored any of them, else the validation set, because
-    revisions are tuned on the train set.
+    revisions are tuned on the train set. A result is calibrated only once
+    the version is compared on at least one held-out expectation.
 
     Args:
         name: Result name.
@@ -171,6 +171,8 @@ def get_result_calibration_status(
             evaluations.
         measurement: Whether the result only measures the session, which
             makes it not applicable until someone labels it anyway.
+        returned: Whether the version can return the result. A result it
+            cannot return is not applicable, whatever its expectations.
 
     Returns:
         Calibration status of the result.
@@ -189,6 +191,9 @@ def get_result_calibration_status(
         proposed=proposed,
         unscored=sum(pair.evaluation is None for pair in confirmed),
     )
+    if not returned:
+        status.state = CalibrationState.NOT_APPLICABLE
+        return status
     if not confirmed:
         if measurement and not proposed:
             status.state = CalibrationState.NOT_APPLICABLE
@@ -200,9 +205,6 @@ def get_result_calibration_status(
     if status.unscored == len(confirmed):
         status.state = CalibrationState.NOT_RUN
         return status
-    status.state = (
-        CalibrationState.OUT_OF_DATE if status.unscored else CalibrationState.CALIBRATED
-    )
     for split in (ExpectationSplit.TEST, ExpectationSplit.VALIDATION):
         summary = summarize_calibration(
             [pair for pair in confirmed if pair.expectation.split is split]
@@ -213,6 +215,15 @@ def get_result_calibration_status(
             status.agreement = summary.agreement
             status.quality = get_quality(summary.agreement)
             break
+    if status.unscored:
+        status.state = CalibrationState.OUT_OF_DATE
+    elif status.held_out_compared:
+        status.state = CalibrationState.CALIBRATED
+    else:
+        # Every held-out expectation is scored but none shares a channel with
+        # the evaluation, so scoring again cannot help, only new labels can.
+        status.state = CalibrationState.NEEDS_LABELS
+        status.gaps = [CalibrationGap.INCOMPARABLE]
     return status
 
 
@@ -221,6 +232,7 @@ def get_evaluator_calibration_status(
     version: int | None,
     declared: Iterable[EvaluatorResultSpec],
     pairs: Iterable[CalibrationPair],
+    results_declared: bool = False,
 ) -> EvaluatorCalibrationStatus:
     """Work out how far an evaluator's calibration has come.
 
@@ -232,6 +244,9 @@ def get_evaluator_calibration_status(
             Unnamed results are skipped.
         pairs: The evaluator's expectations paired with the version's
             evaluations.
+        results_declared: Whether the version returns only the declared
+            results, which makes an expected result matching none of their
+            names or name patterns not applicable.
 
     Returns:
         Status per result in name order, and the evaluator's status: that
@@ -239,9 +254,10 @@ def get_evaluator_calibration_status(
         to, not applicable when it applies to none, or not calibrated when
         no result is known.
     """
+    specs = list(declared)
     by_name: dict[str, list[CalibrationPair]] = {}
     measured: set[str] = set()
-    for result in declared:
+    for result in specs:
         if result.name is None:
             continue
         by_name[result.name] = []
@@ -250,7 +266,13 @@ def get_evaluator_calibration_status(
     for pair in pairs:
         by_name.setdefault(pair.expectation.name, []).append(pair)
     results = [
-        get_result_calibration_status(name, by_name[name], name in measured)
+        get_result_calibration_status(
+            name,
+            by_name[name],
+            name in measured,
+            returned=not results_declared
+            or any(result.matches_name(name) for result in specs),
+        )
         for name in sorted(by_name)
     ]
     applicable = [
