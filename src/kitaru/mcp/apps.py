@@ -10,7 +10,7 @@ from functools import cache
 from importlib.resources import files
 from typing import Any
 
-from mcp.server.apps import Apps, Visibility
+from mcp.server.apps import Apps, ResourceCsp, Visibility
 
 FAILURE_MATRIX_URI = "ui://kitaru/failure-matrix.html"
 SESSION_VIEWER_URI = "ui://kitaru/session-viewer.html"
@@ -47,11 +47,9 @@ def load_session_viewer_html() -> str:
 
 @cache
 def load_experiment_view_html() -> str:
-    """Read the experiment view with the Kitaru wordmark inlined."""
-    return (
-        (files("kitaru.mcp") / "ui" / "experiment_view.html")
-        .read_text(encoding="utf-8")
-        .replace("{{KITARU_LOGO}}", _get_logo_data_uri())
+    """Read the experiment view page."""
+    return (files("kitaru.mcp") / "ui" / "experiment_view.html").read_text(
+        encoding="utf-8"
     )
 
 
@@ -64,8 +62,10 @@ class ViewSpec:
         name: Resource name.
         title: Title a host shows for the view.
         description: What the view shows.
-        load: Returns the view's complete HTML. It makes no network request
-            and needs none of its own: scripts, styles, and images are inline.
+        load: Returns the view's complete HTML. Scripts, styles, and images
+            are inline; the page fetches nothing beyond what `csp` allows.
+        csp: Origins the view loads from, declared as the resource's
+            `_meta.ui.csp`. `None` keeps the host's default policy.
     """
 
     uri: str
@@ -73,12 +73,14 @@ class ViewSpec:
     title: str
     description: str
     load: Callable[[], str]
+    csp: ResourceCsp | None = None
 
 
 # Every view inlines its scripts and styles, which the default MCP Apps content
-# security policy allows, so none declares external domains. The session viewer
-# mounts custom viewers it reads through a tool call, so they run under the
-# same policy: inline code only, no network.
+# security policy allows. The experiment view also declares the Google Fonts
+# origin for the kit's brand fonts; without it the kit's fallback faces apply.
+# The session viewer mounts custom viewers it reads through a tool call, so they
+# run under the same policy: inline code only, no network.
 _VIEW_SPECS = (
     ViewSpec(
         FAILURE_MATRIX_URI,
@@ -102,6 +104,7 @@ _VIEW_SPECS = (
         "Shows an experiment run's evaluation aggregates and replays, alone or "
         "compared with another run.",
         load_experiment_view_html,
+        ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
     ),
 )
 _VIEWS = {view.uri: view for view in _VIEW_SPECS}
@@ -151,5 +154,6 @@ def build_apps_extension() -> Apps:
             name=view.name,
             title=view.title,
             description=view.description,
+            csp=view.csp,
         )
     return apps

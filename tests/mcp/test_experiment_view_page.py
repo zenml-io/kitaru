@@ -82,6 +82,12 @@ def test_every_drill_down_carries_the_hosts_arguments(page: dict[str, Any]) -> N
     assert page["hosted"]["comparing"] == []
 
 
+def test_the_lockup_opens_zenml_cloud_through_the_host(page: dict[str, Any]) -> None:
+    assert [link.rstrip("/") for link in page["hosted"]["links"]] == [
+        "https://cloud.zenml.io"
+    ]
+
+
 def test_a_local_server_gets_only_the_request(page: dict[str, Any]) -> None:
     assert all(set(call["arguments"]) == {"request"} for call in page["local"])
     assert len(page["local"]) == 3
@@ -134,7 +140,7 @@ def test_an_empty_experiment_replaces_a_run_still_loading(
     shown = page["emptyWhileBusy"]
 
     assert shown["busyBefore"] == "Loading run…"
-    assert (shown["busyAfter"], shown["className"]) == ("", "")
+    assert (shown["busyAfter"], shown["dimmed"]) == ("", "false")
     assert shown["empty"] is True
     assert shown["contexts"] == [
         "The user is looking at experiment exp-empty, which has no runs yet, "
@@ -151,17 +157,19 @@ def test_a_newer_tool_result_outranks_a_run_still_loading(
     assert page["resultWhileBusy"] == {"shown": "run-12", "busy": ""}
 
 
-def test_the_replay_drawer_shows_the_replay_as_just_read(
+def test_the_replay_detail_shows_the_replay_as_just_read(
     page: dict[str, Any],
 ) -> None:
     shown = page["replayFinishedSince"]
 
-    assert "evaluating" in shown["listed"]
+    # The row's status mark names the replay's own status.
+    assert shown["mark"] == ["running", "evaluating"]
     # Replays made together share the start of their ids, so the end is shown.
-    assert "…bbbbcccc" in shown["listed"] and "019b2c3d" not in shown["listed"]
-    # A baseline score still waiting for its result has not changed.
-    assert "◆" not in shown["listed"]
-    assert "…bbbbcccc" in shown["drawer"] and "completed" in shown["drawer"]
+    assert "bbbbcccc" in shown["listed"] and "019b2c3d" not in shown["listed"]
+    # A baseline score still waiting for its result has not moved.
+    assert shown["moves"] == 0
+    assert "019b2c3d-1111-7222-8333-aaaabbbbcccc" in shown["drawer"]
+    assert "completed" in shown["drawer"]
     assert "produced result session result-14-a" in shown["message"]
 
 
@@ -214,10 +222,10 @@ def test_the_preview_renders_without_a_host(page: dict[str, Any]) -> None:
         "refund-policy-v3-model-swap",
         "Run #14",
         "Run #12",
-        "+11.4%",
-        "\u22124.2%",
-        "91.7%",
-        "79.2%",
+        "+11.8%",
+        "\u22125.1%",
+        "83.3%",
+        "88.9%",
         "66.7% passed",
         "100% passed",
         "20 shared",
@@ -242,3 +250,94 @@ def test_the_preview_needs_the_exact_demo_address(page: dict[str, Any]) -> None:
     assert shown["posted"][0] == "ui/initialize"
     assert shown["shown"] == []
     assert shown["themeToggle"] is False
+
+
+def test_a_new_workspace_drops_what_the_old_one_read(page: dict[str, Any]) -> None:
+    shown = page["scopeChange"]
+
+    assert shown["options"] == ["exp-1"]
+    assert shown["heading"] == "refund-policy-renamed"
+    assert shown["refreshedAfterFailure"] == 0
+    assert "Workspace c is gone." in shown["status"]
+
+
+def test_a_cancelled_request_drops_the_replay_on_its_way(
+    page: dict[str, Any],
+) -> None:
+    shown = page["cancelledWhileReading"]
+
+    assert shown["contexts"] == []
+    assert shown["status"] == "The experiment request was cancelled."
+    assert shown["view"] is True
+
+
+def test_an_evaluation_keeps_its_server_figures_without_replays(
+    page: dict[str, Any],
+) -> None:
+    shown = page["evaluationFacts"]
+
+    assert shown["chips"] == "modelgpt-4o → claudeevaluatorpolicy_judge v3"
+    for part in (
+        "Scored2 → 2",
+        "Mean0.700 → 0.900",
+        "Min / max0.60 / 0.80 → 0.85 / 0.95",
+        "Passed50% → 100%",
+        "No replay of this run has a value yet.",
+    ):
+        assert part in shown["detail"]
+    assert shown["comparing"] == [
+        "Cohort overlap",
+        "Run comparison",
+        "Run #14 evaluations",
+        "Paired replays",
+    ]
+
+
+def test_the_replay_detail_keeps_every_session_and_score_fact(
+    page: dict[str, Any],
+) -> None:
+    shown = page["replayDetail"]
+
+    for part in (
+        "1 improved",
+        "Refund for order 48102",
+        "statuscompletedfailed",
+        "Replayed sessionToolError: lookup_order timed out",
+        "float · policy_judge v3",
+        "0.90warm",
+    ):
+        assert part in shown["detail"]
+    assert shown["inert"] is True
+    assert shown["cleared"] == 0
+    assert shown["titles"] == 1
+    assert shown["messages"] == 0
+
+
+def test_shared_charts_read_the_population_the_server_read(
+    page: dict[str, Any],
+) -> None:
+    charts = page["comparisonCharts"]
+
+    # One of two sessions was judged, and it passed.
+    assert charts["grounded"] == "1 of 1 passed"
+    # Only the candidate scored tone: its results on the recordings both runs replayed.
+    assert charts["toneLabels"] == "constructor 1, warm 1"
+    # The server counted no labels for prose, so there is no chart to draw.
+    assert charts["notes"] == "—"
+
+
+def test_shared_charts_give_way_when_the_server_read_more_than_the_page_lists(
+    page: dict[str, Any],
+) -> None:
+    charts = page["partialCharts"]
+
+    # The figure counts three sessions and the page lists two: the share alone.
+    assert charts["grounded"] == "100% passed"
+    assert charts["tone"] == "—"
+    assert charts["toneLabels"] is None
+    # Only the baseline counted labels; the candidate's prose still has none.
+    assert charts["notes"] == "—"
+
+
+def test_tied_labels_follow_the_servers_order(page: dict[str, Any]) -> None:
+    assert page["labelTies"] == ["être", "Warm", "constructor", "warm"]

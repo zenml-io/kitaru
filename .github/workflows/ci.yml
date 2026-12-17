@@ -502,6 +502,19 @@ jobs:
       - name: Check Alembic migrations against the ORM schema
         if: ${{ matrix.migration-check }}
         run: uv run python scripts/check_migrations.py
+      # The MCP view browser tests skip without Playwright; this job runs them for real.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: matrix.name == 'py314-mcp'
+        with:
+          node-version-file: .node-version
+      - name: Install Playwright Chromium for the MCP view browser tests
+        if: matrix.name == 'py314-mcp'
+        run: |
+          prefix="$RUNNER_TEMP/playwright"
+          npm install --prefix "$prefix" --no-save --no-package-lock --ignore-scripts playwright@1.66.0
+          "$prefix/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PLAYWRIGHT_PATH=$prefix/node_modules/playwright" >> "$GITHUB_ENV"
+          echo "KITARU_TEST_REQUIRE_BROWSER=1" >> "$GITHUB_ENV"
       - run: ${{ matrix.pytest-command }}
         env:
           # File grouping preserves module fixtures and test order within each file.

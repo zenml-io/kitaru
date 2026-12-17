@@ -1,15 +1,14 @@
-// Runs the experiment view page's script in a Node VM with a minimal DOM and
+// Runs the experiment view page's script in a Node VM with a small DOM and
 // answers its requests like an MCP Apps host would. It prints, for each
 // scenario, what the page sent and what it shows.
 // Usage: node experiment_view_driver.mjs <experiment_view.html> <metric cases as JSON>
 import fs from "node:fs";
 import vm from "node:vm";
+import { createDocument } from "./mini_dom.mjs";
 
 const html = fs.readFileSync(process.argv[2], "utf8");
 const script = html.split("<script>", 2)[1].split("</script>", 1)[0];
-// Each element the page's markup names by id, and whether it starts hidden.
-const staticElements = [...html.split("<script>", 1)[0].matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)]
-  .map((match) => ({ id: match[1], hidden: /\shidden[\s>]/.test(match[0]) }));
+const bodyMarkup = html.split("<body>", 2)[1].split("<script>", 1)[0];
 
 const RUNS = [14, 13, 12].map((number) => ({
   id: `run-${number}`, experiment_id: "exp-1", number, status: "completed",
@@ -58,39 +57,26 @@ const viewData = (number, compare) => ({
 });
 const replayData = (replayId) => ({
   replay: { id: replayId, status: "completed", baseline_session_id: "recording-a", result_session_id: "result-14-a" },
-  baseline_session: { id: "recording-a", number: 1042, status: "completed", cost: "0.0183", input_tokens: 5200, output_tokens: 410, llm_call_count: 4, tool_call_count: 3 },
-  result_session: { id: "result-14-a", number: 2520, status: "completed", llm_call_count: 5, tool_call_count: 4 },
+  baseline_session: { id: "recording-a", number: 1042, name: "Refund for order 48102", status: "completed", cost: "0.0183", input_tokens: 5200, output_tokens: 410, llm_call_count: 4, tool_call_count: 3 },
+  result_session: { id: "result-14-a", number: 2520, status: "failed", error: "ToolError: lookup_order timed out", llm_call_count: 5, tool_call_count: 4 },
   evaluations: [{
-    name: "policy_accuracy", data_type: "float", delta: { verdict: "improved", delta: 0.25 },
+    name: "policy_accuracy", data_type: "float", evaluator_name: "policy_judge", evaluator_version: 3, delta: { verdict: "improved", delta: 0.25 },
     baseline: { score: 0.6, passed: false, explanation: "Skipped the restocking fee." }, result: { score: 0.85, passed: true, explanation: "Applied the fee exception." },
+  }, {
+    name: "tone", data_type: "categorical", delta: { verdict: "changed" }, baseline: { value: "curt", score: 0.2 }, result: { value: "warm", score: 0.9 },
   }],
   evaluations_truncated: false,
 });
 
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag; this.children = []; this.attributes = {}; this.className = ""; this.hidden = false;
-    this.style = { cssText: "", setProperty() {} };
-  }
-  append(...kids) { this.children.push(...kids); }
-  replaceChildren(...kids) { this.children = kids; }
-  setAttribute(name, value) { this.attributes[name] = String(value); }
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  getBoundingClientRect() { return { height: 100 + this.children.length }; }
-  set textContent(value) { this.children = [String(value)]; }
-  get textContent() { return this.children.map((kid) => (typeof kid === "string" ? kid : kid.textContent)).join(" "); }
-}
-const walk = (node, found = []) => {
-  if (typeof node === "string") return found;
-  found.push(node);
-  for (const kid of node.children) walk(kid, found);
-  return found;
-};
-
 // Opens the page. `host` holds the arguments a host adds beside `request`.
-async function openPage({ search = "", toolName = "kitaru_experiment_view", host = {}, textOnly = false, standalone = false } = {}) {
+// Answers to the operations in `hold` wait until release() is called.
+async function openPage({ search = "", toolName = "kitaru_experiment_view", host = {}, textOnly = false, standalone = false, hold = [] } = {}) {
   const sent = [];
-  const elements = Object.fromEntries(staticElements.map(({ id, hidden }) => [id, Object.assign(new FakeElement(id), { hidden })]));
+  const held = [];
+  const { document, Node } = createDocument();
+  document.body.innerHTML = bodyMarkup;
+  const $ = (id) => document.getElementById(id);
+  const app = $("app");
   let listener;
   const receive = (data) => listener({ source: parent, data: { jsonrpc: "2.0", ...data } });
   const parent = {
@@ -108,36 +94,36 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
           : viewData(14);
         result = { structuredContent: { ok: true, data } };
       }
-      queueMicrotask(() => receive({ id: message.id, result }));
+      const answer = () => receive({ id: message.id, result });
+      if (hold.includes(message.params?.arguments?.request?.operation)) held.push(answer); else queueMicrotask(answer);
     },
   };
-  const root = new FakeElement("html");
-  const win = {
-    parent, location: { search }, postMessage: parent.postMessage,
-    addEventListener(name, callback) { if (name === "message") listener = callback; },
-  };
-  if (standalone) win.parent = win;
-  const doc = {
-    documentElement: root, head: new FakeElement("head"), body: new FakeElement("body"),
-    getElementById: (id) => elements[id] ?? null,
-    createElement: (tag) => new FakeElement(tag),
-  };
   const page = {
-    window: win, document: doc, console, URLSearchParams,
-    // Request timeouts never fire here; the preview's short waits do.
-    setTimeout: (callback, ms) => { if (ms < 1000) setImmediate(callback); },
-    ResizeObserver: class { observe() {} },
+    document, Node, console, URLSearchParams, URL,
+    location: { search }, innerHeight: 1000, innerWidth: 760,
+    postMessage: parent.postMessage,
+    addEventListener(name, callback) { if (name === "message") listener = callback; },
+    removeEventListener() {},
+    // Request timeouts never fire here; the preview's and the menus' short waits do.
+    setTimeout: (callback, ms) => { if (ms < 1000) setImmediate(callback); return 0; },
+    clearTimeout() {},
+    requestAnimationFrame: (callback) => setImmediate(callback),
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ overflowX: "visible", overflowY: "visible" }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    CSS: { escape: (value) => String(value).replace(/["\\]/g, "\\$&") },
   };
+  page.window = page;
+  page.parent = standalone ? page : parent;
   vm.runInNewContext(script, page);
   const settle = async (done) => {
     for (let turn = 0; turn < 200 && !done(); turn++) await new Promise((resolve) => setImmediate(resolve));
   };
-  const content = elements.content;
-  const text = () => content.textContent;
+  const text = () => app.textContent;
   const calls = () => sent.filter((m) => m.method === "tools/call").map((m) => m.params);
-  const find = (predicate) => walk(content).find(predicate);
-  const open = async (request = { experiment_id: "refund-policy" }) => {
-    receive({ method: "ui/notifications/tool-input", params: { arguments: { ...host, request } } });
+  const release = () => held.splice(0).forEach((answer) => answer());
+  const open = async (request = { experiment_id: "refund-policy" }, args = host) => {
+    receive({ method: "ui/notifications/tool-input", params: { arguments: { ...args, request } } });
     receive({
       method: "ui/notifications/tool-result",
       params: textOnly ? { content: [{ type: "text", text: "Experiment refund-policy." }] } : { structuredContent: { ok: true, data: viewData(14) } },
@@ -146,16 +132,24 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
   };
   // A result the host pushes by itself, as when the model calls the tool again.
   const deliver = (data) => receive({ method: "ui/notifications/tool-result", params: { structuredContent: { ok: true, data } } });
-  // Sets a picker without waiting for what it loads.
-  const pick = (id, value) => { elements[id].value = value; elements[id].onchange({ target: elements[id] }); };
-  const choose = async (id, value, shown) => {
-    pick(id, value);
+  // Picks a menu option without waiting for what it loads.
+  const pick = (trigger, value) => {
+    $(trigger).click();
+    const menu = $($(trigger).getAttribute("aria-controls"));
+    menu.querySelector(`[role="option"][data-value="${value}"]`).click();
+  };
+  const choose = async (trigger, value, shown) => {
+    pick(trigger, value);
     await settle(() => text().includes(shown));
   };
+  const options = (menu) => $(menu).querySelectorAll('[role="option"]').map((o) => o.dataset.value);
+  const selected = (menu) => $(menu).querySelector('[aria-selected="true"]')?.dataset.value ?? null;
+  const replayRow = (id) => $("content").querySelector(`[data-section="replays"] .mcp-table-row[data-key="${id}"]`);
+  const button = (label) => app.querySelectorAll("button").find((b) => b.textContent === label);
   await settle(() => search.includes("demo=1") || sent.some((m) => m.method === "ui/notifications/initialized"));
   const idle = () => settle(() => false);
   const contexts = () => sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
-  return { sent, elements, root, page, content, text, calls, find, open, deliver, pick, choose, settle, idle, contexts };
+  return { sent, document, page, $, app, text, calls, open, deliver, pick, choose, options, selected, replayRow, button, settle, idle, contexts, receive, release };
 }
 
 async function hosted(options) {
@@ -163,60 +157,63 @@ async function hosted(options) {
   await page.open();
   const handshake = page.sent.slice(0, 2).map((m) => m.method);
   const rendered = page.text();
-  const row = page.find((e) => e.attributes?.["data-replay"] === "replay-14-a");
-  row.onclick();
+  page.replayRow("replay-14-a").querySelector(".mcp-table-row__chevron").click();
   await page.settle(() => page.text().includes("Applied the fee exception."));
-  const drawer = page.text();
-  page.find((e) => e.tag === "button" && e.textContent === "Discuss replay in chat").onclick();
+  const drawer = page.replayRow("replay-14-a").querySelector(".ev-replay").textContent;
+  page.button("Discuss replay in chat").click();
   await page.choose("pick-run", "run-13", "Run #13");
   await page.choose("pick-compare", "run-12", "Cohort overlap");
+  const brand = page.$("brand");
+  brand.click();
   return {
     handshake,
     protocolVersion: page.sent[0].params.protocolVersion,
-    theme: page.root.attributes["data-theme"],
-    fullscreenOffered: !page.elements.fullscreen.hidden,
+    theme: page.document.documentElement.getAttribute("data-theme"),
+    fullscreenOffered: !page.$("fullscreen").hidden,
     rendered: ["refund-policy", "Run #14", "policy_accuracy", "tone", "gpt-4o → claude", "Paired replays"].filter((part) => !rendered.includes(part)),
     drawer: ["Skipped the restocking fee.", "Applied the fee exception.", "#1042", "#2520"].filter((part) => !drawer.includes(part)),
-    comparing: ["Run comparison", "Run #12 (Baseline)", "Run #13 (Candidate)", "2 shared"].filter((part) => !page.text().includes(part)),
+    comparing: ["Run comparison", "Run #12", "Baseline", "Run #13", "Candidate", "2 shared"].filter((part) => !page.text().includes(part)),
     calls: page.calls(),
     contexts: page.contexts(),
     messages: page.sent.filter((m) => m.method === "ui/message").map((m) => m.params.content[0].text),
+    links: page.sent.filter((m) => m.method === "ui/open-link").map((m) => m.params.url),
     sizeReported: page.sent.some((m) => m.method === "ui/notifications/size-changed"),
   };
 }
-
-const options = (select) => select.children.map((option) => option.value);
 
 // A run picked, then a comparison, before the run has arrived.
 async function rapidPicks() {
   const page = await openPage();
   await page.open();
   page.pick("pick-run", "run-13");
-  const offered = options(page.elements["pick-compare"]);
+  const offered = page.options("compare-menu");
   page.pick("pick-compare", "run-12");
   await page.idle();
   return {
-    offered, calls: page.calls(), busy: page.elements.busy.textContent,
-    missing: ["Run #13 (Candidate)", "Run #12 (Baseline)"].filter((part) => !page.text().includes(part)),
+    offered, calls: page.calls(), busy: page.$("busy").textContent,
+    missing: ["Run #13", "Candidate", "Run #12", "Baseline"].filter((part) => !page.text().includes(part)),
   };
 }
 
 // An experiment with no runs, picked while a run is still loading.
 async function emptyWhileBusy() {
-  const page = await openPage();
+  const page = await openPage({ hold: ["run_detail"] });
   await page.open();
-  page.elements["pick-experiment"].onfocus();
+  page.$("pick-experiment").focus();
   await page.idle();
-  const note = page.elements["picker-note"];
+  const note = page.$("picker-note");
   const listNote = note.hidden ? "" : note.textContent;
   page.pick("pick-run", "run-13");
-  const busyBefore = page.elements.busy.textContent;
+  await page.idle();
+  const busyBefore = page.$("busy").textContent;
   page.pick("pick-experiment", "exp-empty");
-  const busyAfter = page.elements.busy.textContent, className = page.content.className;
+  await page.idle();
+  const busyAfter = page.$("busy").textContent, dimmed = page.$("view").getAttribute("aria-busy");
+  page.release();
   await page.idle();
   const contexts = page.contexts(), empty = page.text().includes("This experiment has no runs yet.");
-  page.elements.refresh.onclick();
-  return { listNote, busyBefore, busyAfter, className, empty, contexts, listedAfterRefresh: options(page.elements["pick-experiment"]) };
+  page.$("refresh").click();
+  return { listNote, busyBefore, busyAfter, dimmed, empty, contexts, listedAfterRefresh: page.options("experiment-menu") };
 }
 
 // The host delivers a newer result while an older load is still on its way.
@@ -226,7 +223,7 @@ async function resultWhileBusy() {
   page.pick("pick-run", "run-13");
   page.deliver(viewData(12));
   await page.idle();
-  return { shown: page.elements["pick-run"].value, busy: page.elements.busy.textContent };
+  return { shown: page.selected("run-menu"), busy: page.$("busy").textContent };
 }
 
 // A replay that finished after the run was read, in a run that lists it as
@@ -239,13 +236,19 @@ async function replayFinishedSince() {
   data.run.replays = [{ id, status: "evaluating", baseline_session_id: "recording-a" }];
   for (const row of data.run.evaluations) row.replays = [{ replay_id: id, baseline: row.replays[0].baseline }];
   page.deliver(data);
-  const row = () => page.find((e) => e.attributes?.["data-replay"] === id);
-  const listed = row().textContent;
-  row().onclick();
   await page.idle();
-  const drawer = page.find((e) => e.className === "drawer-head").textContent;
-  page.find((e) => e.tag === "button" && e.textContent === "Discuss replay in chat").onclick();
-  return { listed, drawer, message: page.sent.find((m) => m.method === "ui/message").params.content[0].text };
+  const row = page.replayRow(id);
+  const listed = row.textContent;
+  const mark = row.querySelector(".mcp-status-mark");
+  const moves = row.querySelectorAll(".ev-move").length;
+  row.querySelector(".mcp-table-row__chevron").click();
+  await page.idle();
+  const drawer = row.querySelector(".ev-replay__head").textContent;
+  page.button("Discuss replay in chat").click();
+  return {
+    listed, mark: [mark.getAttribute("data-status"), mark.getAttribute("aria-label")], moves, drawer,
+    message: page.sent.find((m) => m.method === "ui/message").params.content[0].text,
+  };
 }
 
 // The compared run is older than the runs the server lists.
@@ -253,8 +256,9 @@ async function olderCompareRun() {
   const page = await openPage();
   await page.open();
   page.deliver({ ...viewData(14, 12), runs: RUNS.slice(0, 2), runs_truncated: true });
-  const { "pick-compare": select, "picker-note": note } = page.elements;
-  return { options: options(select), value: select.value, note: note.hidden ? "" : note.textContent };
+  await page.idle();
+  const note = page.$("picker-note");
+  return { options: page.options("compare-menu"), value: page.selected("compare-menu"), note: note.hidden ? "" : note.textContent };
 }
 
 // Two versions of one evaluator score the same evaluation in both runs.
@@ -270,9 +274,128 @@ async function twoVersions() {
   const [shared] = data.comparison.shared;
   data.comparison.shared = [shared, { ...shared, key: "policy_accuracy|float|ev-4", evaluator_version: 4 }];
   page.deliver(data);
-  walk(page.content).filter((e) => e.attributes?.["data-compare"])[1].onclick();
-  const details = walk(page.content).filter((e) => e.tag === "tr" && e.className === "detail");
-  return { open: details.length, detail: details[0].textContent };
+  await page.idle();
+  const section = page.$("content").querySelector('[data-section="comparison"]');
+  section.querySelector('[data-key="policy_accuracy|float|ev-4"] .mcp-table-row__chevron').click();
+  const open = section.querySelectorAll('.mcp-table-row[aria-expanded="true"]');
+  return { open: open.length, detail: open[0].querySelector(".mcp-table-row__detail-body").textContent };
+}
+
+// The host moves to another workspace while the experiment list of the first is on its way,
+// then sends a failed result; nothing read under the first workspace may surface.
+async function scopeChange() {
+  const page = await openPage({ host: { workspace: "a" }, hold: ["list_experiments"] });
+  await page.open();
+  page.$("pick-experiment").focus();
+  const renamed = viewData(14);
+  renamed.experiment = { ...renamed.experiment, name: "refund-policy-renamed" };
+  page.receive({ method: "ui/notifications/tool-input", params: { arguments: { workspace: "b", request: { experiment_id: "exp-1" } } } });
+  page.deliver(renamed);
+  page.release();
+  await page.idle();
+  const afterSwitch = { options: page.options("experiment-menu"), heading: page.$("experiment-name").textContent };
+  page.receive({ method: "ui/notifications/tool-result", params: { structuredContent: { ok: false, error: { message: "Workspace c is gone." } } } });
+  await page.idle();
+  const before = page.calls().length;
+  page.$("refresh").click();
+  await page.idle();
+  return { ...afterSwitch, refreshedAfterFailure: page.calls().length - before, status: page.$("status").textContent };
+}
+
+// The host cancels while a replay is still loading.
+async function cancelledWhileReading() {
+  const page = await openPage({ hold: ["replay_detail"] });
+  await page.open();
+  page.replayRow("replay-14-a").querySelector(".mcp-table-row__chevron").click();
+  page.receive({ method: "ui/notifications/tool-cancelled", params: {} });
+  page.release();
+  await page.idle();
+  return { contexts: page.contexts(), status: page.$("status").textContent, view: page.$("view").hidden };
+}
+
+// Header chips, and an evaluation's server figures when no replay is listed.
+async function evaluationFacts() {
+  const page = await openPage();
+  await page.open();
+  const data = viewData(14);
+  for (const row of data.run.evaluations) row.replays = [];
+  page.deliver(data);
+  await page.idle();
+  const section = page.$("content").querySelector('[data-section="evaluations"]');
+  section.querySelector('[data-key="policy_accuracy|float|ev-1"] .mcp-table-row__chevron').click();
+  return {
+    chips: page.$("overrides").textContent,
+    detail: section.querySelector('.mcp-table-row[aria-expanded="true"] .mcp-table-row__detail-body').textContent,
+    comparing: (await (async () => { page.deliver(viewData(14, 12)); await page.idle(); return page.$("content").querySelectorAll(".mcp-section-head__title").map((n) => n.textContent); })()),
+  };
+}
+
+// The replay detail, then a Discuss button from a closed opening clicked late.
+async function replayDetail() {
+  const page = await openPage();
+  await page.open();
+  const row = page.replayRow("replay-14-a");
+  row.querySelector(".mcp-table-row__chevron").click();
+  await page.settle(() => page.text().includes("Applied the fee exception."));
+  const detail = row.querySelector(".mcp-table-row__detail-body").textContent;
+  const stale = page.button("Discuss replay in chat");
+  row.querySelector(".mcp-table-row__chevron").click();
+  const inert = row.querySelector(".mcp-table-row__detail-body").hasAttribute("inert");
+  page.replayRow("replay-14-b").querySelector(".mcp-table-row__chevron").click();
+  await page.idle();
+  stale.click();
+  return {
+    detail, inert,
+    cleared: row.querySelector(".mcp-table-row__detail-body").children.length,
+    titles: page.app.querySelectorAll('[data-role="title"]').length,
+    messages: page.sent.filter((m) => m.method === "ui/message").length,
+  };
+}
+
+// Shared charts read the population the server read: verdicts over judged sessions only,
+// one-sided rows over the recordings both runs replayed, and no labels for prose.
+async function comparisonCharts({ partial = false } = {}) {
+  const page = await openPage();
+  await page.open();
+  const data = viewData(14, 12);
+  const grounded = (results) => ({
+    key: "grounded|bool|ev-3", name: "grounded", data_type: "bool",
+    baseline: { count: 2, mean: 1, pass_rate: 1 }, result: { count: results.filter(Boolean).length, mean: 0.5, pass_rate: 1 }, delta: { verdict: "unchanged" },
+    replays: ["a", "b"].map((suffix, i) => ({ replay_id: `replay-NUM-${suffix}`, baseline: { score: true, passed: true }, ...(results[i] ? { result: results[i] } : {}) })),
+  });
+  const notes = { key: "notes|str|ev-4", name: "notes", data_type: "str", baseline: { count: 2 }, result: { count: 2 }, delta: { verdict: "changed" },
+    replays: ["a", "b"].map((suffix) => ({ replay_id: `replay-NUM-${suffix}`, baseline: { value: "said sorry" }, result: { value: "said thanks" } })) };
+  for (const [detail, number] of [[data.run, 14], [data.compare_run, 12]]) {
+    const own = [grounded(number === 14 ? [{ score: true, passed: true }, { score: false }] : [{ score: true, passed: true }, { score: true, passed: true }]), notes];
+    detail.evaluations = [...detail.evaluations, ...own].map((row) => JSON.parse(JSON.stringify(row).replaceAll("NUM", String(number))));
+  }
+  // Run #12 never scored tone, so its Shared row reads each run over the recordings both replayed.
+  const tone12 = data.compare_run.evaluations.find((r) => r.name === "tone");
+  tone12.result = { count: 0 }; tone12.replays = tone12.replays.map(({ result: _result, ...rest }) => rest);
+  data.run.evaluations.find((r) => r.name === "tone").replays[1].result = { value: "constructor" };
+  // The server read more replays than the page lists, so its counts outnumber what the
+  // page can rebuild; and only the baseline counted labels for the prose evaluation.
+  const extra = partial ? 1 : 0;
+  if (partial) {
+    data.compare_run.evaluations.find((r) => r.name === "notes").result.value_counts = { "said sorry": 2 };
+    data.run.evaluations.find((r) => r.name === "tone").replays[1].result = { value: "Warm" };
+  }
+  data.comparison.shared = [
+    { key: "grounded|bool|ev-3", name: "grounded", data_type: "bool", baseline: { scored: 2 + extra, mean: 1, pass_rate: 1 }, candidate: { scored: 2 + extra, mean: 0.5, pass_rate: 1 }, delta: { verdict: "unchanged" } },
+    { key: "tone|categorical|ev-2", name: "tone", data_type: "categorical", baseline: { scored: 0 }, candidate: { scored: 2 + extra, label: "warm", label_count: 1 }, delta: { verdict: "unchanged" } },
+    { key: "notes|str|ev-4", name: "notes", data_type: "str", baseline: { scored: 2 }, candidate: { scored: 2 }, delta: { verdict: "changed" } },
+  ];
+  page.deliver(data);
+  await page.idle();
+  const chart = (key) => page.$("content").querySelector(`[data-section="comparison"] [data-key="${key}"] [data-priority="secondary"]`).textContent;
+  return { grounded: chart("grounded|bool|ev-3"), tone: chart("tone|categorical|ev-2"), notes: chart("notes|str|ev-4"),
+    toneLabels: page.$("content").querySelector('[data-section="comparison"] [data-key="tone|categorical|ev-2"] .mcp-proportional-bar')?.getAttribute("aria-label") ?? null };
+}
+
+// Tied labels go to the first in code-point order, as the server breaks the tie.
+async function labelTies() {
+  const { page } = await openPage();
+  return vm.runInContext(`sortedLabels({ warm: 1, Warm: 1, constructor: 1, "être": 2 }).map(([label]) => label)`, page);
 }
 
 // The page's own copy of the server's comparison rule.
@@ -293,17 +416,17 @@ async function demo(search, { standalone = true } = {}) {
   const page = await openPage({ search, standalone });
   await page.settle(() => page.text().includes("refund-policy-v3-model-swap"));
   const text = page.text();
-  const row = page.find((e) => e.attributes?.["data-replay"]);
+  const chevron = page.$("content").querySelector('[data-section="replays"] .mcp-table-row .mcp-table-row__chevron');
   let drawer = false;
-  if (row) {
-    row.onclick();
+  if (chevron) {
+    chevron.click();
     await page.settle(() => page.text().includes("Discuss replay in chat"));
     drawer = page.text().includes("Discuss replay in chat");
   }
   return {
     posted: page.sent.map((m) => m.method),
-    shown: ["refund-policy-v3-model-swap", "Run #14", "Run #12", "+11.4%", "−4.2%", "91.7%", "79.2%", "66.7% passed", "100% passed", "20 shared", "resolution_tone", "changed"].filter((part) => text.includes(part)),
-    themeToggle: !page.elements.theme.hidden,
+    shown: ["refund-policy-v3-model-swap", "Run #14", "Run #12", "+11.8%", "−5.1%", "83.3%", "88.9%", "66.7% passed", "100% passed", "20 shared", "resolution_tone", "changed"].filter((part) => text.includes(part)),
+    themeToggle: !page.$("theme").hidden,
     drawer,
   };
 }
@@ -319,6 +442,13 @@ console.log(JSON.stringify({
   replayFinishedSince: await replayFinishedSince(),
   olderCompareRun: await olderCompareRun(),
   twoVersions: await twoVersions(),
+  scopeChange: await scopeChange(),
+  cancelledWhileReading: await cancelledWhileReading(),
+  evaluationFacts: await evaluationFacts(),
+  replayDetail: await replayDetail(),
+  comparisonCharts: await comparisonCharts(),
+  partialCharts: await comparisonCharts({ partial: true }),
+  labelTies: await labelTies(),
   metrics: await compareMetrics(),
   demo: await demo("?demo=1"),
   noDemo: await demo("?demonstration=0"),

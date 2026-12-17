@@ -4,8 +4,11 @@
 """Experiment view handlers, their text summary, and MCP Apps wiring."""
 
 import re
+import shutil
+import subprocess
 import uuid
 from collections import Counter
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -519,6 +522,19 @@ async def test_tools_link_the_view_and_hide_the_data_tool_from_the_model() -> No
     assert content.content == load_experiment_view_html()
 
 
+async def test_the_view_declares_the_font_origin_for_hosts() -> None:
+    server = create_server(MCPSettings())
+
+    resources = {str(r.uri): r for r in await server.list_resources()}
+    [content] = list(await server.read_resource(EXPERIMENT_VIEW_URI))
+    assert isinstance(content, ReadResourceContents)
+
+    font_csp = {"ui": {"csp": {"resourceDomains": ["https://fonts.gstatic.com"]}}}
+    assert resources[EXPERIMENT_VIEW_URI].meta == font_csp
+    assert content.meta == font_csp
+    assert resources[FAILURE_MATRIX_URI].meta is None
+
+
 def test_both_tools_are_read_only() -> None:
     specs = {spec.name: spec for spec in get_tool_specs(CapabilityMode.READ_ONLY)}
 
@@ -534,11 +550,38 @@ def test_the_view_page_is_self_contained() -> None:
     html = load_experiment_view_html()
 
     assert not re.search(r"\{\{[A-Z_]+\}\}", html)
-    assert 'src="data:image/svg+xml;base64,' in html
-    # The default MCP Apps content security policy allows inline code only.
-    assert not re.search(r"https?://", html)
+    # Beyond inline code the page names two origins: the lockup's link, which
+    # the host opens, and the font origin the resource declares in its CSP.
+    origins = {m.group(1) for m in re.finditer(r"(https?://[^/\"'\s)]+)", html)}
+    assert origins == {"https://cloud.zenml.io", "https://fonts.gstatic.com"}
     assert not re.search(r"<(script|link|img|iframe)[^>]+(src|href)=\"(?!data:)", html)
-    assert "@import" not in html and "url(" not in html
+    assert "@import" not in html
+    # CSS loads only the kit's fonts.
+    css_urls = re.findall(r"url\(([^)]*)\)", html)
+    assert css_urls and all(
+        u.startswith("https://fonts.gstatic.com/s/") and u.endswith(".woff2")
+        for u in css_urls
+    )
+
+
+def test_the_view_page_inlines_the_current_app_kit() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs Node.js")
+    ui = Path(__file__).parents[2] / "src" / "kitaru" / "mcp" / "ui"
+    synced = subprocess.run(
+        [
+            node,
+            str(ui / "mcp-kit" / "sync-kit.mjs"),
+            "--check",
+            str(ui / "experiment_view.html"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert synced.returncode == 0, synced.stdout + synced.stderr
 
 
 def test_the_preview_is_only_reachable_with_the_demo_address() -> None:
