@@ -235,9 +235,15 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # evaluate_baselines bool.
     "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
     # Calibration status values are served only by the UI read model under
-    # /api/v1/ui, which the SDK does not wrap.
+    # /api/v1/ui, which the SDK does not wrap. is_within_tolerance is the
+    # score comparison shared by server and local calibration.
     "kitaru.api_models.v1.evaluator_expectation": frozenset(
-        {"CalibrationGap", "CalibrationQuality", "CalibrationState"}
+        {
+            "CalibrationGap",
+            "CalibrationQuality",
+            "CalibrationState",
+            "is_within_tolerance",
+        }
     ),
     # Annotated discriminated-union alias and ignore_args validation caps; the
     # four concrete configs are the developer-facing entry points.

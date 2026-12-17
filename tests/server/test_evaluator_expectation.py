@@ -178,7 +178,7 @@ def test_summarize_calibration() -> None:
     assert summary.pass_precision == 0.5
     assert summary.failure_precision == 0.0
     assert summary.pass_f1 == 0.5
-    assert summary.failure_f1 is None
+    assert summary.failure_f1 == 0.0
     assert summary.score_compared == 0
     assert summary.score_within_tolerance == 0
     assert summary.score_mean_difference is None
@@ -261,7 +261,7 @@ def test_summarize_calibration_score_correlation_undefined() -> None:
 
 
 def test_summarize_calibration_verdict_statistics() -> None:
-    """Derive precision and F1 per class, None on zero denominators."""
+    """Derive precision and F1 per class, F1 zero when a class never matches."""
     cases = [(True, True)] * 3 + [(False, True)] + [(True, False)] * 2
     summary = summarize_calibration(
         [
@@ -277,9 +277,9 @@ def test_summarize_calibration_verdict_statistics() -> None:
     assert summary.pass_f1 == pytest.approx(2 * 0.75 * 0.6 / 1.35)
     assert summary.failure_precision == 0.0
     assert summary.failure_recall == 0.0
-    assert summary.failure_f1 is None
+    assert summary.failure_f1 == 0.0
     assert summary.verdict_balanced_accuracy == pytest.approx(0.3)
-    assert summary.verdict_macro_f1 is None
+    assert summary.verdict_macro_f1 == pytest.approx(2 * 0.75 * 0.6 / 1.35 / 2)
     # Observed 1/2 against chance 22/36.
     assert summary.verdict_kappa == pytest.approx(-2 / 7)
     assert summary.verdict_mcc == pytest.approx(-2 / 40**0.5)
@@ -311,12 +311,71 @@ def test_summarize_calibration_label_metrics() -> None:
         ("b", 2, 3, 2, 2 / 3, 1.0),
         ("c", 1, 0, 0, None, 0.0),
     ]
-    assert [m.f1 for m in summary.label_metrics] == pytest.approx([0.5, 0.8, None])
+    assert [m.f1 for m in summary.label_metrics] == pytest.approx([0.5, 0.8, 0.0])
     assert summary.label_macro_precision == pytest.approx((0.5 + 2 / 3) / 2)
     assert summary.label_macro_recall == pytest.approx(0.5)
     assert summary.label_macro_f1 == pytest.approx(1.3 / 3)
     # Observed 3/5 against chance 10/25.
     assert summary.label_kappa == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(
+    ("expected", "tolerance", "returned", "beyond"),
+    [
+        (0.8, 0.1, 0.7, 0.69),
+        (0.7, 0.1, 0.8, 0.81),
+        (0.3, None, 0.1 + 0.2, 0.31),
+        (1.0, 0.3, 0.7, 0.69),
+    ],
+)
+def test_score_on_the_tolerance_boundary_matches(
+    expected: float, tolerance: float | None, returned: float, beyond: float
+) -> None:
+    """Match a score exactly one tolerance away despite float rounding."""
+    expectation = _expectation(score=expected, tolerance=tolerance)
+    assert (
+        expectation.get_agreement(_evaluation(score=returned))
+        is ExpectationAgreement.MATCH
+    )
+    assert (
+        expectation.get_agreement(_evaluation(score=beyond))
+        is ExpectationAgreement.MISMATCH
+    )
+
+
+def test_summarize_calibration_huge_scores() -> None:
+    """Summarize scores whose squares overflow a float without raising."""
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=expected),
+                evaluation=_evaluation(score=returned),
+            )
+            for expected, returned in [(1e200, 2e200), (2e200, 1e200), (3e200, 4e200)]
+        ]
+    )
+    assert summary.score_correlation == pytest.approx(0.6546536707)
+    assert summary.score_root_mean_squared_difference == pytest.approx(1e200)
+    assert summary.score_r_squared == pytest.approx(-0.5)
+    assert summary.score_mean_absolute_difference == pytest.approx(1e200)
+
+
+def test_summarize_calibration_overflowing_differences() -> None:
+    """Leave score metrics empty when a difference itself overflows."""
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=expected),
+                evaluation=_evaluation(score=returned),
+            )
+            for expected, returned in [(-1.5e308, 1.5e308), (0.0, 1.0)]
+        ]
+    )
+    assert summary.score_compared == 2
+    assert summary.score_mean_difference is None
+    assert summary.score_max_absolute_difference is None
+    assert summary.score_root_mean_squared_difference is None
+    assert summary.score_r_squared is None
 
 
 @pytest.mark.parametrize(

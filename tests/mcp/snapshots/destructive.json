@@ -191,6 +191,7 @@
               "type": "string"
             },
             "split": {
+              "description": "Set to read. The test set returns summaries only; its rows, which carry the held-out expected results, are withheld.",
               "enum": [
                 "train",
                 "validation",
@@ -381,10 +382,10 @@
               "type": "string"
             },
             "split": {
+              "description": "Set to list. The test set is held out, so its expected results are not readable here.",
               "enum": [
                 "train",
-                "validation",
-                "test"
+                "validation"
               ],
               "title": "Split",
               "type": "string"
@@ -24331,11 +24332,6 @@
               "const": "calibration",
               "title": "Operation",
               "type": "string"
-            },
-            "params": {
-              "additionalProperties": true,
-              "title": "Params",
-              "type": "object"
             },
             "split": {
               "enum": [

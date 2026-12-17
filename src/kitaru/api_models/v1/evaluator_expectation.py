@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Evaluator expectation API models."""
 
+import math
 import uuid
 from enum import StrEnum
 from typing import Self
@@ -28,6 +29,28 @@ from kitaru.api_models.v1.base import (
 )
 from kitaru.api_models.v1.evaluation import EvaluationName, EvaluationResponse
 from kitaru.api_models.v1.filter import FilterableListParams
+
+# Allows for the rounding of decimal scores and tolerances in binary floats,
+# where 0.8 - 0.7 lands just above 0.1.
+_TOLERANCE_REL_TOL = 1e-9
+_TOLERANCE_ABS_TOL = 1e-12
+
+
+def is_within_tolerance(expected: float, returned: float, tolerance: float) -> bool:
+    """Tell whether a returned score is within a tolerance of an expected one.
+
+    Args:
+        expected: Expected score.
+        returned: Returned score.
+        tolerance: Allowed distance, inclusive.
+
+    Returns:
+        Whether the distance is at most the tolerance, up to float rounding.
+    """
+    distance = abs(expected - returned)
+    return distance <= tolerance or math.isclose(
+        distance, tolerance, rel_tol=_TOLERANCE_REL_TOL, abs_tol=_TOLERANCE_ABS_TOL
+    )
 
 
 class ExpectationAgreement(StrEnum):
@@ -85,6 +108,7 @@ class CalibrationGap(StrEnum):
     TOO_FEW = "too_few"
     NO_HELD_OUT = "no_held_out"
     ONE_OUTCOME = "one_outcome"
+    INCOMPARABLE = "incomparable"
 
 
 class ExpectationChange(StrEnum):
@@ -118,7 +142,12 @@ class EvaluatorExpectationCreateRequest(RequestModel):
         description="Who wrote the expected result.",
     )
     split: ExpectationSplit | None = Field(
-        default=None, description="Set, an omitted value is assigned at random."
+        default=None,
+        description=(
+            "Set. Every expectation of a session belongs to the same set: a "
+            "session that already has one keeps its set and rejects a different "
+            "one, and an omitted value for a new session is assigned at random."
+        ),
     )
 
     @model_validator(mode="after")
@@ -156,7 +185,6 @@ class EvaluatorExpectationUpdateRequest(RequestModel):
             "expected result is confirmed unless this says otherwise."
         ),
     )
-    split: ExpectationSplit | None = Field(default=None, description="Set.")
 
 
 class EvaluatorExpectationConfirmRequest(RequestModel):
@@ -201,7 +229,11 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
         default=ExpectationSplit.TRAIN, description="Set to score."
     )
     params: dict[str, JsonValue] = Field(
-        default_factory=dict, description="Parameters passed to the evaluator."
+        default_factory=dict,
+        description=(
+            "Parameters passed to the evaluator. Must be empty: calibration "
+            "does not support evaluator parameters yet."
+        ),
     )
     connection_id: uuid.UUID | None = Field(
         default=None,
@@ -210,6 +242,25 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
             "default."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_params(self) -> Self:
+        """Reject evaluator parameters.
+
+        Raises:
+            ValueError: Params are set.
+
+        Returns:
+            The validated request.
+        """
+        # Calibration pairs expectations with any evaluation of the version,
+        # whatever params produced it, so a run with params would be skipped
+        # or compared against the results of other params.
+        if self.params:
+            raise ValueError(
+                "Calibration does not support evaluator params yet; omit params"
+            )
+        return self
 
 
 class EvaluatorCalibrationLabelCount(ResponseModel):

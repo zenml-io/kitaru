@@ -65,7 +65,7 @@ from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
-# Share of new expectations assigned to each set when the caller names none.
+# Share of new sessions assigned to each set when the caller names none.
 DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
     ExpectationSplit.TRAIN: 20,
     ExpectationSplit.VALIDATION: 50,
@@ -78,6 +78,43 @@ CALIBRATION_SPLITS = (
     ExpectationSplit.VALIDATION,
     ExpectationSplit.TEST,
 )
+
+
+def _get_session_split(
+    session_id: uuid.UUID,
+    requested: ExpectationSplit | None,
+    existing: ExpectationSplit | None,
+) -> ExpectationSplit:
+    """Pick the set of a new expectation for a session.
+
+    Args:
+        session_id: Id of the session.
+        requested: Set the caller named, None when it named none.
+        existing: Set the session's expectations already belong to, None
+            when it has none.
+
+    Raises:
+        InvalidEvaluatorExpectation: The caller named a set other than the
+            session's.
+
+    Returns:
+        The session's set, else the named set, else one at random weighted
+        by DEFAULT_SPLIT_WEIGHTS.
+    """
+    if existing is not None:
+        if requested is not None and requested is not existing:
+            raise InvalidEvaluatorExpectation(
+                f"Session {session_id} is in the {existing.value} set of this "
+                f"evaluator; every expectation of a session belongs to the same "
+                f"set, so it cannot go in the {requested.value} set"
+            )
+        return existing
+    if requested is not None:
+        return requested
+    return random.choices(
+        list(DEFAULT_SPLIT_WEIGHTS),
+        weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
+    )[0]
 
 
 def _get_row_order(row: CalibrationRow) -> int:
@@ -141,13 +178,18 @@ class EvaluatorExpectationService:
         return plugin
 
     async def _get_expectation(
-        self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        expectation_id: uuid.UUID,
+        exclusive: bool = False,
     ) -> EvaluatorExpectation:
         """Load an expectation of an evaluator by id.
 
         Args:
             evaluator_id: Id of the evaluator.
             expectation_id: Id of the evaluator expectation.
+            exclusive: Whether to lock the row for the duration of the
+                transaction.
 
         Raises:
             EvaluatorExpectationNotFound: The evaluator has no expectation
@@ -156,7 +198,7 @@ class EvaluatorExpectationService:
         Returns:
             Stored evaluator expectation.
         """
-        expectation = await self._repository.get(expectation_id)
+        expectation = await self._repository.get(expectation_id, exclusive=exclusive)
         if expectation.evaluator_id != evaluator_id:
             raise EvaluatorExpectationNotFound(expectation_id)
         return expectation
@@ -169,8 +211,10 @@ class EvaluatorExpectationService:
     ) -> EvaluatorExpectation:
         """Create an expectation of an evaluator for a session.
 
-        A command naming no set gets one at random, weighted by
-        DEFAULT_SPLIT_WEIGHTS.
+        Every expectation of the evaluator for one session belongs to the
+        same set. The first one for a session takes the command's set, or
+        one at random weighted by DEFAULT_SPLIT_WEIGHTS when the command
+        names none, and later ones take the session's set.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -183,7 +227,8 @@ class EvaluatorExpectationService:
             SessionNotEvaluatable: The session is in progress.
             ValidationError: The evaluator is scoped to a different agent
                 than the session's.
-            InvalidEvaluatorExpectation: The expected result is incomplete.
+            InvalidEvaluatorExpectation: The expected result is incomplete,
+                or the command names a set other than the session's.
             DuplicateEvaluatorExpectation: The evaluator already has an
                 expectation for the session and name.
 
@@ -198,12 +243,11 @@ class EvaluatorExpectationService:
                 f"Evaluator '{evaluator.name}' is scoped to a different agent"
             )
         await self._check_declared_name(evaluator, command.name)
-        split = command.split
-        if split is None:
-            split = random.choices(
-                list(DEFAULT_SPLIT_WEIGHTS),
-                weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
-            )[0]
+        split = _get_session_split(
+            command.session_id,
+            command.split,
+            await self._repository.get_session_split(evaluator_id, command.session_id),
+        )
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,
             evaluator_id=evaluator_id,
@@ -299,7 +343,11 @@ class EvaluatorExpectationService:
             Updated evaluator expectation.
         """
         _ = actor
-        expectation = await self._get_expectation(evaluator_id, expectation_id)
+        # Lock the row so a concurrent update cannot validate against the same
+        # stale snapshot and clear a different outcome field.
+        expectation = await self._get_expectation(
+            evaluator_id, expectation_id, exclusive=True
+        )
         fields = command.model_fields_set
         if fields & {"score", "value", "passed", "tolerance"}:
             expectation = expectation.update_expected(
@@ -314,8 +362,6 @@ class EvaluatorExpectationService:
             expectation.update_note(command.note)
         if command.status is not None:
             expectation.update_status(command.status)
-        if command.split is not None:
-            expectation.update_split(command.split)
         return await self._repository.update(expectation)
 
     async def confirm_expectations(
@@ -341,7 +387,9 @@ class EvaluatorExpectationService:
         _ = actor
         confirmed = []
         for expectation_id in expectation_ids:
-            expectation = await self._get_expectation(evaluator_id, expectation_id)
+            expectation = await self._get_expectation(
+                evaluator_id, expectation_id, exclusive=True
+            )
             expectation.update_status(ExpectationStatus.CONFIRMED)
             confirmed.append(await self._repository.update(expectation))
         return confirmed
@@ -448,6 +496,9 @@ class EvaluatorExpectationService:
                     version.version if version else None,
                     version.spec.results if version and version.spec else [],
                     pairs,
+                    results_declared=version is not None
+                    and version.spec is not None
+                    and version.spec_origin is EvaluatorSpecOrigin.DECLARED,
                 )
             )
         return statuses

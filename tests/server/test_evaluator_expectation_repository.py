@@ -18,6 +18,9 @@ from collections.abc import AsyncGenerator
 from typing import NamedTuple
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.evaluation import EvaluationResult
@@ -244,10 +247,8 @@ async def test_update_and_delete(setup: Setup) -> None:
     changed = stored.update_expected(score=0.5, value=None, passed=None, tolerance=0.2)
     changed.update_note("revised")
     changed.update_status(ExpectationStatus.PROPOSED)
-    changed.update_split(ExpectationSplit.TEST)
     updated = await setup.repository.update(changed)
     assert updated.status is ExpectationStatus.PROPOSED
-    assert updated.split is ExpectationSplit.TEST
     assert updated.score == 0.5
     assert updated.passed is None
     assert updated.tolerance == 0.2
@@ -285,6 +286,37 @@ async def test_query_is_scoped_to_the_evaluator(setup: Setup) -> None:
         )
     )
     assert [item.session_id for item in items] == [second]
+
+
+async def test_get_session_split(setup: Setup) -> None:
+    """Return the session's earliest set, scoped to the evaluator."""
+    mixed = await _create_session(setup, 1)
+    single = await _create_session(setup, 2)
+    empty = await _create_session(setup, 3)
+    other = await setup.plugins.create(
+        Plugin(owner_id=setup.owner_id, kind=PluginKind.EVALUATOR, name="tone")
+    )
+    # Sessions stored before sets were kept per session can hold several.
+    for name, split in (
+        ("accuracy", ExpectationSplit.TEST),
+        ("tone", ExpectationSplit.TRAIN),
+        ("polite", ExpectationSplit.TRAIN),
+    ):
+        await setup.repository.create(
+            _expectation(setup, mixed, name=name).model_copy(update={"split": split})
+        )
+    await setup.repository.create(
+        _expectation(setup, single).model_copy(update={"split": ExpectationSplit.TRAIN})
+    )
+    await setup.repository.create(
+        _expectation(setup, empty).model_copy(
+            update={"evaluator_id": other.id, "split": ExpectationSplit.TEST}
+        )
+    )
+    get = setup.repository.get_session_split
+    assert await get(setup.evaluator_id, mixed) is ExpectationSplit.TEST
+    assert await get(setup.evaluator_id, single) is ExpectationSplit.TRAIN
+    assert await get(setup.evaluator_id, empty) is None
 
 
 async def test_list_unscored_sessions(setup: Setup) -> None:
@@ -350,3 +382,71 @@ async def test_list_calibration_pairs(setup: Setup) -> None:
     assert pairs[0].evaluation is not None
     assert pairs[0].evaluation.id == newest.id
     assert pairs[1].evaluation is None
+
+
+@pytest.fixture
+async def stored_expectation() -> AsyncGenerator[
+    tuple[AsyncSession, AsyncEngine, EvaluatorExpectation], None
+]:
+    """Provide a committed Postgres expectation expecting a score and a verdict."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session_with_engine() as (session, engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        agent = await SQLAgentRepository(session).create(
+            Agent(owner_id=owner.id, name="assistant")
+        )
+        evaluator = await SQLPluginRepository(session).create(
+            Plugin(owner_id=owner.id, kind=PluginKind.EVALUATOR, name="accuracy")
+        )
+        stored_session = await SQLSessionRepository(session, engine).create(
+            Session(owner_id=owner.id, agent_id=agent.id, number=1, origin="recorded")
+        )
+        expectation = await SQLEvaluatorExpectationRepository(session).create(
+            EvaluatorExpectation(
+                owner_id=owner.id,
+                evaluator_id=evaluator.id,
+                session_id=stored_session.id,
+                name="accuracy",
+                score=0.8,
+                passed=True,
+                tolerance=0.1,
+            )
+        )
+        await session.commit()
+        yield session, engine, expectation
+
+
+@pytest.mark.parametrize(
+    "assignments",
+    ["score = NULL, tolerance = NULL, passed = NULL", "score = NULL"],
+)
+async def test_database_rejects_an_invalid_expected_result(
+    stored_expectation: tuple[AsyncSession, AsyncEngine, EvaluatorExpectation],
+    assignments: str,
+) -> None:
+    """Refuse a row without an outcome, or with a tolerance but no score."""
+    session, _, expectation = stored_expectation
+    with pytest.raises(IntegrityError):
+        await session.execute(
+            text(f"UPDATE evaluator_expectation SET {assignments} WHERE id = :id"),
+            {"id": expectation.id},
+        )
+
+
+async def test_exclusive_get_locks_the_row(
+    stored_expectation: tuple[AsyncSession, AsyncEngine, EvaluatorExpectation],
+) -> None:
+    """Hold the row so a concurrent update waits for the first to commit."""
+    session, engine, expectation = stored_expectation
+    await SQLEvaluatorExpectationRepository(session).get(expectation.id, exclusive=True)
+    async with AsyncSession(engine) as other:
+        with pytest.raises(DBAPIError, match="could not obtain lock"):
+            await other.execute(
+                text(
+                    "SELECT id FROM evaluator_expectation WHERE id = :id "
+                    "FOR UPDATE NOWAIT"
+                ),
+                {"id": expectation.id},
+            )
+    await session.rollback()

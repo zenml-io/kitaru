@@ -28,6 +28,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.api_models.v1.evaluator_spec import EvaluatorResultSpec
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
+    ResultCalibrationStatus,
     get_evaluator_calibration_status,
     get_quality,
     get_result_calibration_status,
@@ -282,3 +283,79 @@ def test_evaluator_ignores_measurements() -> None:
 
     only = get_evaluator_calibration_status(EVALUATOR_ID, 1, [_measurement("cost")], [])
     assert only.state is CalibrationState.NOT_APPLICABLE
+
+
+def test_held_out_labels_nothing_can_compare_need_labels() -> None:
+    """Withhold calibrated when every scored held-out pair is incomparable."""
+    pairs = []
+    for pair in _balanced():
+        result = EvaluationResult(name="safe", score=0.5)
+        evaluation = Evaluation(
+            owner_id=OWNER_ID,
+            evaluator_version_id=uuid.uuid4(),
+            session_id=pair.expectation.session_id,
+            name="safe",
+            data_type=result.data_type,
+            score=result.score,
+        )
+        pairs.append(
+            CalibrationPair(expectation=pair.expectation, evaluation=evaluation)
+        )
+
+    status = get_result_calibration_status("safe", pairs)
+
+    assert status.state is CalibrationState.NEEDS_LABELS
+    assert status.gaps == [CalibrationGap.INCOMPARABLE]
+    assert status.unscored == 0
+    assert status.held_out_compared == 0
+    assert status.quality is None
+
+
+def test_no_quality_band_ranks_below_poor() -> None:
+    """Rank a result without measured agreement as the least calibrated."""
+    unmeasured = ResultCalibrationStatus(
+        name="a", state=CalibrationState.OUT_OF_DATE, quality=None
+    )
+    poor = ResultCalibrationStatus(
+        name="b", state=CalibrationState.OUT_OF_DATE, quality=CalibrationQuality.POOR
+    )
+
+    assert unmeasured.get_rank() < poor.get_rank()
+
+
+def test_results_the_version_does_not_declare_are_not_applicable() -> None:
+    """Ignore expectations of results the latest version no longer returns."""
+    stale = [_pair(index % 2 == 0, None, name="tone") for index in range(20)]
+    patterned = [
+        _pair(index % 2 == 0, index % 2 == 0, name="tone_formal")
+        for index in range(MIN_CALIBRATION_LABELS)
+    ]
+    declared = [
+        *_results("safe"),
+        EvaluatorResultSpec.model_validate(
+            {"name_pattern": "tone_{style}", "types": ["bool"], "verdict": "always"}
+        ),
+    ]
+
+    status = get_evaluator_calibration_status(
+        EVALUATOR_ID,
+        2,
+        declared,
+        [*_balanced(), *stale, *patterned],
+        results_declared=True,
+    )
+
+    states = {item.name: item.state for item in status.results}
+    assert states == {
+        "safe": CalibrationState.CALIBRATED,
+        "tone": CalibrationState.NOT_APPLICABLE,
+        "tone_formal": CalibrationState.CALIBRATED,
+    }
+    assert status.state is CalibrationState.CALIBRATED
+    tone = next(item for item in status.results if item.name == "tone")
+    assert (tone.labeled, tone.unscored) == (20, 20)
+
+    inferred = get_evaluator_calibration_status(
+        EVALUATOR_ID, 2, declared, [*_balanced(), *stale]
+    )
+    assert inferred.state is CalibrationState.NOT_RUN

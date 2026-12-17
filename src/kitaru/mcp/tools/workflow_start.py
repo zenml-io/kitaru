@@ -110,10 +110,7 @@ async def _start_calibration(
     jobs = await state.client.evaluators.calibrate_version(
         request.evaluator_id,
         request.version,
-        EvaluatorCalibrationCreateRequest(
-            split=ExpectationSplit(request.split),
-            params=request.params,
-        ),
+        EvaluatorCalibrationCreateRequest(split=ExpectationSplit(request.split)),
         idempotency_key=request.idempotency_key,
     )
     return {

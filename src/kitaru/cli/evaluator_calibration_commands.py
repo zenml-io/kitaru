@@ -124,7 +124,10 @@ async def evaluator_expectation_list(
                 "train|validation|test",
                 "option",
                 False,
-                "Set; omitted assigns one at random.",
+                (
+                    "Set. A session keeps one set for all its expectations; "
+                    "omitted uses the session's set, or a random one if new."
+                ),
             ),
             ParameterSpec(
                 "--status",
@@ -184,9 +187,6 @@ async def evaluator_expectation_create(
             ParameterSpec("EXPECTATION", "UUID", "argument", True, "Expectation."),
             *_EXPECTED_PARAMETERS,
             ParameterSpec(
-                "--split", "train|validation|test", "option", False, "Move to set."
-            ),
-            ParameterSpec(
                 "--status", "proposed|confirmed", "option", False, "New status."
             ),
         ),
@@ -206,7 +206,6 @@ async def evaluator_expectation_update(
     score: float | None = None,
     tolerance: float | None = None,
     note: str | None = None,
-    split: ExpectationSplit | None = None,
     status: ExpectationStatus | None = None,
 ) -> CommandResult:
     """Update selected fields of one expectation."""
@@ -218,7 +217,6 @@ async def evaluator_expectation_update(
             ("score", score),
             ("tolerance", tolerance),
             ("note", note),
-            ("split", split),
             ("status", status),
         )
         if item is not None
@@ -318,7 +316,6 @@ async def evaluator_calibration_get(
         parameters=(
             _EVALUATOR_VERSION,
             _SPLIT,
-            _PARAMS,
             ParameterSpec(
                 "--connection", "UUID", "option", False, "Credential connection."
             ),
@@ -337,7 +334,6 @@ async def evaluator_calibration_run(
     /,
     *,
     split: ExpectationSplit,
-    params: str | None = None,
     connection: uuid.UUID | None = None,
     wait: bool = False,
     interval: float | None = None,
@@ -348,7 +344,6 @@ async def evaluator_calibration_run(
     return await evaluator_calibration.run_calibration(
         evaluator_version,
         split=split,
-        params=params,
         connection=connection,
         wait=wait,
         interval=interval,

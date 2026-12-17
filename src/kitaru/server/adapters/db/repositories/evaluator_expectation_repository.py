@@ -22,6 +22,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
 from kitaru.server.adapters.db.orm.evaluator_expectation import (
@@ -31,6 +32,7 @@ from kitaru.server.adapters.db.orm.evaluator_expectation import (
     EvaluatorExpectationORM,
 )
 from kitaru.server.adapters.db.orm.session import SessionORM
+from kitaru.server.adapters.db.orm.task import TERMINAL_STATUS_VALUES, TaskORM
 from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.evaluator_expectation import (
@@ -106,11 +108,15 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         )
         return row.to_domain()
 
-    async def get(self, expectation_id: uuid.UUID) -> EvaluatorExpectation:
+    async def get(
+        self, expectation_id: uuid.UUID, exclusive: bool = False
+    ) -> EvaluatorExpectation:
         """Load an evaluator expectation by id.
 
         Args:
             expectation_id: Id of the evaluator expectation.
+            exclusive: Whether to lock the row for the duration of the
+                transaction.
 
         Raises:
             EvaluatorExpectationNotFound: No evaluator expectation has this id.
@@ -118,7 +124,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         Returns:
             Stored evaluator expectation.
         """
-        row = await self._get_row(expectation_id)
+        row = await self._get_row(expectation_id, exclusive=exclusive)
         return row.to_domain()
 
     async def query(
@@ -169,7 +175,6 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         row.tolerance = expectation.tolerance
         row.note = expectation.note
         row.status = expectation.status.value
-        row.split = expectation.split.value
         await self._flush()
         return row.to_domain()
 
@@ -183,6 +188,34 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
             EvaluatorExpectationNotFound: No evaluator expectation has this id.
         """
         await self._delete_row(expectation_id)
+
+    async def get_session_split(
+        self, evaluator_id: uuid.UUID, session_id: uuid.UUID
+    ) -> ExpectationSplit | None:
+        """Get the set a session's expectations of an evaluator belong to.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            session_id: Id of the session.
+
+        Returns:
+            Set of the session's earliest expectation, None when it has none.
+        """
+        # Order by the UUIDv7 id so the first row is the earliest expectation.
+        # Sessions stored before sets were kept per session can hold several
+        # sets, and the earliest one never changes as more expectations are
+        # added, unlike the most common one.
+        statement = (
+            select(EvaluatorExpectationORM.split)
+            .where(
+                EvaluatorExpectationORM.evaluator_id == evaluator_id,
+                EvaluatorExpectationORM.session_id == session_id,
+            )
+            .order_by(EvaluatorExpectationORM.id)
+            .limit(1)
+        )
+        split = (await self._session.execute(statement)).scalar_one_or_none()
+        return ExpectationSplit(split) if split is not None else None
 
     async def list_unscored_sessions(
         self,
@@ -199,14 +232,28 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
 
         Returns:
             (session_id, agent_id) of every session holding a confirmed
-            expectation of the evaluator in the set and no evaluation of
-            the version, in session id order.
+            expectation of the evaluator in the set, no evaluation of the
+            version, and no pending or running evaluation task of the
+            version, in session id order.
         """
         scored = (
             select(EvaluationORM.id)
             .where(
                 EvaluationORM.session_id == EvaluatorExpectationORM.session_id,
                 EvaluationORM.evaluator_version_id == evaluator_version_id,
+            )
+            .correlate(EvaluatorExpectationORM)
+            .exists()
+        )
+        # A session whose scoring is still queued or running would be scored
+        # twice by a second calibrate call before the first one finishes.
+        scoring = (
+            select(TaskORM.id)
+            .where(
+                TaskORM.kind == TaskKind.EVALUATOR.value,
+                TaskORM.input_session_id == EvaluatorExpectationORM.session_id,
+                TaskORM.plugin_version_id == evaluator_version_id,
+                TaskORM.status.not_in(TERMINAL_STATUS_VALUES),
             )
             .correlate(EvaluatorExpectationORM)
             .exists()
@@ -222,6 +269,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
                 EvaluatorExpectationORM.split == split.value,
                 EvaluatorExpectationORM.status == ExpectationStatus.CONFIRMED.value,
                 ~scored,
+                ~scoring,
             )
             .distinct()
             .order_by(SessionORM.id)

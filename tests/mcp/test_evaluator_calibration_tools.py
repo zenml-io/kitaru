@@ -141,6 +141,72 @@ async def test_get_calibration_reads_one_set() -> None:
     assert envelope.model_dump(mode="json")["data"] == {"calibration": {"version": 2}}
 
 
+async def test_get_calibration_withholds_test_set_rows() -> None:
+    """Return the test set's summaries but none of its expected results."""
+
+    async def list_evaluators(params: Any) -> Any:
+        return SimpleNamespace(
+            items=[SimpleNamespace(id=EVALUATOR_ID, name="returns-policy")],
+            next_cursor=None,
+        )
+
+    async def get_calibration(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(
+            model_dump=lambda mode: {
+                "splits": [{"split": "test", "summary": {"agreement": 0.9}}],
+                "rows": [{"expectation": {"passed": True}}],
+            }
+        )
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(
+            list=list_evaluators, get_calibration=get_calibration
+        )
+    )
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "get_calibration",
+            "evaluator_reference": "returns-policy",
+            "version": 2,
+            "split": "test",
+        }
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    envelope = success_result(RegistryReadResult, to_json_data(data))
+    calibration = envelope.model_dump(mode="json")["data"]["calibration"]
+    assert calibration["rows"] == []
+    assert calibration["rows_withheld"] is True
+    assert calibration["splits"][0]["summary"] == {"agreement": 0.9}
+
+
+def test_list_expectations_rejects_the_test_set() -> None:
+    """Keep the held-out expected results out of an agent's reach."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(RegistryReadRequest).validate_python(
+            {
+                "operation": "list_expectations",
+                "evaluator_reference": "returns-policy",
+                "split": "test",
+            }
+        )
+
+
+def test_calibration_start_takes_no_params() -> None:
+    """Refuse params, which calibration cannot tell apart."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(WorkflowStartRequest).validate_python(
+            {
+                "operation": "calibration",
+                "evaluator_id": str(EVALUATOR_ID),
+                "version": 2,
+                "split": "train",
+                "params": {"strict": True},
+            }
+        )
+
+
 def test_get_calibration_requires_a_split() -> None:
     """Make choosing a set, and so reading the test set, deliberate."""
     with pytest.raises(ValidationError):
@@ -154,7 +220,7 @@ def test_get_calibration_requires_a_split() -> None:
 
 
 async def test_calibration_start_queues_one_set() -> None:
-    """Send the set, params, and idempotency key and return the jobs."""
+    """Send the set and idempotency key and return the jobs."""
     calls: list[tuple[int, Any, str | None]] = []
     now = NOW.isoformat()
     job = {
@@ -184,7 +250,6 @@ async def test_calibration_start_queues_one_set() -> None:
             "evaluator_id": str(EVALUATOR_ID),
             "version": 2,
             "split": "validation",
-            "params": {"strict": True},
             "idempotency_key": "calibrate-v2",
         }
     )
@@ -194,7 +259,7 @@ async def test_calibration_start_queues_one_set() -> None:
     version, sent, key = calls[0]
     assert (version, key) == (2, "calibrate-v2")
     assert sent.split == ExpectationSplit.VALIDATION
-    assert sent.params == {"strict": True}
+    assert sent.params == {}
     envelope = success_result(WorkflowStartResult, to_json_data(data))
     receipt = envelope.model_dump(mode="json")["data"]
     assert receipt["operation"] == "calibration"

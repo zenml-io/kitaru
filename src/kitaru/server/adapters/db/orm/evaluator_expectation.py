@@ -16,6 +16,7 @@
 import uuid
 
 from sqlalchemy import (
+    CheckConstraint,
     Double,
     ForeignKeyConstraint,
     Index,
@@ -36,6 +37,7 @@ from kitaru.server.adapters.db.orm.base import (
     UUIDPrimaryKeyMixin,
 )
 from kitaru.server.adapters.db.orm.orm_utils import (
+    check_constraint_name,
     foreign_key_name,
     index_name,
     unique_constraint_name,
@@ -58,6 +60,12 @@ EVALUATOR_EXPECTATION_EVALUATOR_ID_SESSION_ID_NAME_UNIQUE_CONSTRAINT = (
     unique_constraint_name(
         "evaluator_expectation", ["evaluator_id", "session_id", "name"]
     )
+)
+EVALUATOR_EXPECTATION_OUTCOME_CHECK_CONSTRAINT = check_constraint_name(
+    "evaluator_expectation", ["score", "value", "passed"]
+)
+EVALUATOR_EXPECTATION_TOLERANCE_CHECK_CONSTRAINT = check_constraint_name(
+    "evaluator_expectation", ["tolerance", "score"]
 )
 EVALUATOR_EXPECTATION_OWNER_ID_INDEX = index_name("evaluator_expectation", ["owner_id"])
 EVALUATOR_EXPECTATION_SESSION_ID_INDEX = index_name(
@@ -92,6 +100,16 @@ class EvaluatorExpectationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "session_id",
             "name",
             name=EVALUATOR_EXPECTATION_EVALUATOR_ID_SESSION_ID_NAME_UNIQUE_CONSTRAINT,
+        ),
+        # Mirror the domain invariants so concurrent partial updates can never
+        # commit a row that fails to load.
+        CheckConstraint(
+            "score IS NOT NULL OR value IS NOT NULL OR passed IS NOT NULL",
+            name=EVALUATOR_EXPECTATION_OUTCOME_CHECK_CONSTRAINT,
+        ),
+        CheckConstraint(
+            "tolerance IS NULL OR score IS NOT NULL",
+            name=EVALUATOR_EXPECTATION_TOLERANCE_CHECK_CONSTRAINT,
         ),
         Index(EVALUATOR_EXPECTATION_OWNER_ID_INDEX, "owner_id"),
         Index(EVALUATOR_EXPECTATION_SESSION_ID_INDEX, "session_id"),

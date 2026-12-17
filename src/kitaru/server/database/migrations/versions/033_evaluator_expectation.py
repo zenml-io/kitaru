@@ -63,6 +63,14 @@ def upgrade() -> None:
             name="fk_evaluator_expectation_session_id",
             ondelete="CASCADE",
         ),
+        sa.CheckConstraint(
+            "score IS NOT NULL OR value IS NOT NULL OR passed IS NOT NULL",
+            name="ck_evaluator_expectation_score_value_passed",
+        ),
+        sa.CheckConstraint(
+            "tolerance IS NULL OR score IS NOT NULL",
+            name="ck_evaluator_expectation_tolerance_score",
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
             "evaluator_id",

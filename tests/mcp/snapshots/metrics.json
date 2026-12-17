@@ -6,8 +6,8 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 399339,
-      "model_discovery_response_bytes": 377956,
+      "discovery_response_bytes": 399495,
+      "model_discovery_response_bytes": 378112,
       "model_tool_count": 19,
       "tool_count": 22,
       "tools": {
@@ -97,8 +97,8 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44428,
-          "input_bytes": 7724,
+          "combined_bytes": 44656,
+          "input_bytes": 7952,
           "maximum_nesting_depth": 8,
           "output_bytes": 36704
         },
@@ -160,16 +160,16 @@
         },
         "kitaru_workflow_start": {
           "$defs_count": 26,
-          "combined_bytes": 17021,
-          "input_bytes": 7505,
+          "combined_bytes": 16949,
+          "input_bytes": 7433,
           "maximum_nesting_depth": 8,
           "output_bytes": 9516
         }
       }
     },
     "read-only": {
-      "discovery_response_bytes": 192730,
-      "model_discovery_response_bytes": 177824,
+      "discovery_response_bytes": 192958,
+      "model_discovery_response_bytes": 178052,
       "model_tool_count": 9,
       "tool_count": 11,
       "tools": {
@@ -217,8 +217,8 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44428,
-          "input_bytes": 7724,
+          "combined_bytes": 44656,
+          "input_bytes": 7952,
           "maximum_nesting_depth": 8,
           "output_bytes": 36704
         },
@@ -253,8 +253,8 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 387506,
-      "model_discovery_response_bytes": 366123,
+      "discovery_response_bytes": 387662,
+      "model_discovery_response_bytes": 366279,
       "model_tool_count": 17,
       "tool_count": 20,
       "tools": {
@@ -337,8 +337,8 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44428,
-          "input_bytes": 7724,
+          "combined_bytes": 44656,
+          "input_bytes": 7952,
           "maximum_nesting_depth": 8,
           "output_bytes": 36704
         },
@@ -393,8 +393,8 @@
         },
         "kitaru_workflow_start": {
           "$defs_count": 26,
-          "combined_bytes": 17021,
-          "input_bytes": 7505,
+          "combined_bytes": 16949,
+          "input_bytes": 7433,
           "maximum_nesting_depth": 8,
           "output_bytes": 9516
         }

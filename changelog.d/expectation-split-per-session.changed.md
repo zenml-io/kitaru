@@ -1,0 +1,1 @@
+- An evaluator now keeps all of a session's expectations in one calibration set (train, validation, or test): a new expectation for a session that already has one joins that session's set, and naming a different set is rejected, so held-out sessions no longer leak into training.

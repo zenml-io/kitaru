@@ -694,11 +694,14 @@ class FakeEvaluatorExpectationRepository:
         self._expectations[stored.id] = stored
         return stored.model_copy()
 
-    async def get(self, expectation_id: uuid.UUID) -> EvaluatorExpectation:
+    async def get(
+        self, expectation_id: uuid.UUID, exclusive: bool = False
+    ) -> EvaluatorExpectation:
         """Load an evaluator expectation by id.
 
         Args:
             expectation_id: Id of the evaluator expectation.
+            exclusive: Ignored, the fake keeps no locks.
 
         Raises:
             EvaluatorExpectationNotFound: No evaluator expectation has this id.
@@ -706,6 +709,7 @@ class FakeEvaluatorExpectationRepository:
         Returns:
             Stored evaluator expectation.
         """
+        _ = exclusive
         expectation = self._expectations.get(expectation_id)
         if expectation is None:
             raise EvaluatorExpectationNotFound(expectation_id)
@@ -735,6 +739,30 @@ class FakeEvaluatorExpectationRepository:
             ]
         page, next_cursor = _paginate_fake(expectations, expectation_filter)
         return [e.model_copy() for e in page], next_cursor
+
+    async def get_session_split(
+        self, evaluator_id: uuid.UUID, session_id: uuid.UUID
+    ) -> ExpectationSplit | None:
+        """Get the set a session's expectations of an evaluator belong to.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            session_id: Id of the session.
+
+        Returns:
+            Set of the session's earliest expectation, None when it has none.
+        """
+        return next(
+            (
+                expectation.split
+                for expectation in sorted(
+                    self._expectations.values(), key=lambda e: e.id
+                )
+                if expectation.evaluator_id == evaluator_id
+                and expectation.session_id == session_id
+            ),
+            None,
+        )
 
     async def update(self, expectation: EvaluatorExpectation) -> EvaluatorExpectation:
         """Persist changes to an existing evaluator expectation.
