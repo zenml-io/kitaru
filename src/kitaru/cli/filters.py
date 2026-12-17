@@ -29,7 +29,7 @@ from kitaru.api_models.v1.evaluation import EvaluationListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.experiment import ExperimentListParams
 from kitaru.api_models.v1.experiment_run import ExperimentRunListParams
-from kitaru.api_models.v1.filter import Filter, FilterOp
+from kitaru.api_models.v1.filter import AndFilter, Filter, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.imports import ImportListParams
 from kitaru.api_models.v1.insight import InsightListParams
@@ -49,6 +49,23 @@ _ALLOWED_OPS = tuple(op.value for op in FilterOp)
 _ALLOWED_OPS_SET = frozenset(_ALLOWED_OPS)
 _ALLOWED_OPS_TEXT = ", ".join(_ALLOWED_OPS)
 _FILTER_ADAPTER: TypeAdapter[Filter] = TypeAdapter(Filter)
+
+
+def and_filters(*operands: Filter | None) -> Filter | None:
+    """Combine optional filter expressions with AND, flattening top-level AND nodes."""
+    flattened: list[Filter] = []
+    for operand in operands:
+        if operand is None:
+            continue
+        if isinstance(operand, AndFilter):
+            flattened.extend(operand.and_)
+        else:
+            flattened.append(operand)
+    if not flattened:
+        return None
+    if len(flattened) == 1:
+        return flattened[0]
+    return AndFilter.model_validate({"and": flattened})
 
 
 def parse_filter_option(raw: str, *, option: str = "--filter") -> Filter:

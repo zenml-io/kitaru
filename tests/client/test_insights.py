@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import pytest
 
@@ -22,11 +23,12 @@ from conftest import asgi_api_client
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp, NotFilter
 from kitaru.api_models.v1.insight import (
+    InsightFinding,
     InsightInput,
     InsightListParams,
     InsightResponse,
     InsightUpdateRequest,
-    TextInsightData,
+    TextArtifact,
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import NotFoundError
@@ -43,6 +45,8 @@ from kitaru.server.application.services.insight_service import InsightService
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     FakeAgentRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
     FakeInsightRepository,
     override_idempotency,
 )
@@ -61,12 +65,19 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
         )
     )
     agent_repository = FakeAgentRepository()
-    insight_repository = FakeInsightRepository()
+    experiment_repository = FakeExperimentRepository()
+    experiment_run_repository = FakeExperimentRunRepository()
+    insight_repository = FakeInsightRepository(
+        experiment_run_repository=experiment_run_repository
+    )
     app.dependency_overrides[get_agent_service] = lambda: AgentService(
         repository=agent_repository
     )
     app.dependency_overrides[get_insight_service] = lambda: InsightService(
-        repository=insight_repository, agent_repository=agent_repository
+        repository=insight_repository,
+        agent_repository=agent_repository,
+        experiment_run_repository=experiment_run_repository,
+        experiment_repository=experiment_repository,
     )
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
@@ -83,23 +94,20 @@ async def _make_agent(api_client: KitaruAPIClient) -> uuid.UUID:
 
 
 def _insight_input(
-    name: str = "insight", title: str = "insight", description: str | None = None
+    name: str = "insight", title: str = "insight", summary: str | None = None
 ) -> InsightInput:
-    """Build a minimal text insight input.
-
-    Args:
-        name: Insight name.
-        title: Insight title.
-        description: Insight description.
-
-    Returns:
-        Insight input ready to pass to insights.create.
-    """
+    """Build a minimal structured insight input."""
     return InsightInput(
         name=name,
         title=title,
-        description=description,
-        data=TextInsightData(content="root cause"),
+        summary=summary,
+        findings=[
+            InsightFinding(
+                id="f1",
+                title=title,
+                artifacts=[TextArtifact(content="root cause")],
+            )
+        ],
     )
 
 
@@ -109,7 +117,7 @@ async def test_create(api_client: KitaruAPIClient) -> None:
     insights = await api_client.insights.create(
         agent_id,
         [
-            _insight_input(title="first", description="rationale"),
+            _insight_input(title="first", summary="rationale"),
             _insight_input(title="second"),
         ],
     )
@@ -117,8 +125,9 @@ async def test_create(api_client: KitaruAPIClient) -> None:
     assert isinstance(insights[0], InsightResponse)
     assert insights[0].owner_id == ACCOUNT.id
     assert insights[0].agent_id == agent_id
-    assert insights[0].description == "rationale"
-    assert insights[1].description is None
+    assert insights[0].summary == "rationale"
+    assert insights[0].status == "new"
+    assert insights[1].summary is None
 
 
 async def test_create_missing_agent(api_client: KitaruAPIClient) -> None:
@@ -174,22 +183,24 @@ async def test_import_scope_excludes_manual_insights(
 
 
 async def test_update(api_client: KitaruAPIClient) -> None:
-    """Update an insight's title and description through the SDK."""
+    """Update an insight's title, summary, and status through the SDK."""
     agent_id = await _make_agent(api_client)
     created = (
-        await api_client.insights.create(agent_id, [_insight_input(description="old")])
+        await api_client.insights.create(agent_id, [_insight_input(summary="old")])
     )[0]
     updated = await api_client.insights.update(
-        created.id, InsightUpdateRequest(description="new")
+        created.id, InsightUpdateRequest(summary="new", status="reviewed")
     )
     assert updated.title == created.title
-    assert updated.description == "new"
+    assert updated.summary == "new"
+    assert updated.status == "reviewed"
 
     updated = await api_client.insights.update(
         created.id, InsightUpdateRequest(title="renamed")
     )
     assert updated.title == "renamed"
-    assert updated.description == "new"
+    assert updated.summary == "new"
+    assert updated.status == "reviewed"
 
 
 async def test_delete(api_client: KitaruAPIClient) -> None:
@@ -199,3 +210,25 @@ async def test_delete(api_client: KitaruAPIClient) -> None:
     await api_client.insights.delete(created.id)
     with pytest.raises(NotFoundError):
         await api_client.insights.get(created.id)
+
+
+async def test_create_omits_unset_experiment_run_id_on_wire(
+    api_client: KitaruAPIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omit experiment_run_id from the JSON body when None for older servers."""
+    agent_id = await _make_agent(api_client)
+    sent_bodies: list[dict[str, object]] = []
+    original_request = api_client.request
+
+    async def recording_request(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "POST" and path == "/api/v1/insights":
+            body = kwargs.get("json")
+            assert isinstance(body, dict)
+            sent_bodies.append(body)
+        return await original_request(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "request", recording_request)
+    await api_client.insights.create(agent_id, [_insight_input()])
+
+    assert len(sent_bodies) == 1
+    assert "experiment_run_id" not in sent_bodies[0]

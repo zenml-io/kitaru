@@ -79,7 +79,7 @@ async def services() -> JobAndTaskServices:
     await services.plugins.create_version(
         plugin.id,
         PackagePluginSource(
-            requirement="kitaru-post-import-insights==0.1.0",
+            requirement="kitaru-post-import-insights==0.6.0",
             entrypoint="kitaru_post_import_insights.analyzer:analyze_post_import_sessions",
         ),
         display_version=None,

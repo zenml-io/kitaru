@@ -635,6 +635,7 @@ def isolated_client_environment(
         "KITARU_CONFIG_DIR",
         "KITARU_DISABLE_CREDENTIALS_CACHE",
         "KITARU_DISABLE_CLIENT_ANALYTICS",
+        "KITARU_CLIENT_ANALYTICS_DEBUG",
         "DO_NOT_TRACK",
     ):
         monkeypatch.delenv(name, raising=False)

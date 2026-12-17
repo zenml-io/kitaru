@@ -174,7 +174,10 @@ class EvaluationStats(ResponseModel):
     )
     value_counts: dict[str, int] | None = Field(
         default=None,
-        description="Occurrences per value, only for categorical evaluations.",
+        description=(
+            "Occurrences per value for categorical evaluations and bounded "
+            "label-like string evaluations."
+        ),
     )
     min_score: float | None = Field(
         default=None,

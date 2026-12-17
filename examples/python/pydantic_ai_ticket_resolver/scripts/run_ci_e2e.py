@@ -15,6 +15,7 @@ from pathlib import Path
 import asyncpg
 
 ROOT = Path(__file__).parents[1]
+E2E_TEST_TIMEOUT_SECONDS = 600
 
 
 def _read_log(path: Path) -> str:
@@ -117,9 +118,12 @@ def _run_e2e_test(environment: dict[str, str]) -> int:
         start_new_session=os.name == "posix",
     )
     try:
-        return process.wait(timeout=600)
+        return process.wait(timeout=E2E_TEST_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        print("Quickstart example timed out after 600 seconds.", file=sys.stderr)
+        print(
+            f"Quickstart example timed out after {E2E_TEST_TIMEOUT_SECONDS} seconds.",
+            file=sys.stderr,
+        )
         _stop_process(process)
         return 1
 

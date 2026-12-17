@@ -90,11 +90,13 @@ from kitaru_test_support.secrets_agents import (
     create_connection,
     create_secret,
 )
+from kitaru_test_support.server_settings import FakeServerSettingsRepository
 from kitaru_test_support.services import (
     FakeInsightRepository,
     JobAndTaskServices,
     ReplayServices,
     TaskSubstrate,
+    build_cohort_test_app,
     build_job_and_task_services,
     build_replay_services,
     build_task_actor,
@@ -141,6 +143,7 @@ __all__ = [
     "FakePluginRepository",
     "FakeReplayRepository",
     "FakeSecretRepository",
+    "FakeServerSettingsRepository",
     "FakeSessionNodeRepository",
     "FakeSessionRepository",
     "FakeTagRepository",
@@ -152,6 +155,7 @@ __all__ = [
     "ReplayServices",
     "TaskSubstrate",
     "build_blob_service",
+    "build_cohort_test_app",
     "build_job_and_task_services",
     "build_payload_store",
     "build_replay_services",

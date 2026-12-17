@@ -13,13 +13,98 @@
 #  permissions and limitations under the License.
 """Evaluation aggregate value objects and statistics."""
 
+import json
 import uuid
 from collections import Counter
-from typing import Self
+from collections.abc import Iterable
+from itertools import chain
+from typing import Never, Self
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.server.domain.base import DomainModel
 from kitaru.server.domain.evaluation import Evaluation
+
+MAX_STR_VALUE_LENGTH = 100
+MAX_STR_DISTINCT_VALUES = 50
+
+
+def _reject_json_constant(token: str) -> Never:
+    """Reject non-standard JSON constants such as NaN and Infinity.
+
+    Args:
+        token: Non-standard JSON constant token encountered during parsing.
+
+    Raises:
+        ValueError: Always raised to enforce RFC 8259 JSON syntax.
+    """
+    raise ValueError(f"Unsupported JSON constant: {token}")
+
+
+def _is_json_container(value: str) -> bool:
+    """Check whether a string parses as a strict JSON object or array.
+
+    Args:
+        value: String value to inspect.
+
+    Returns:
+        True when the string is a serialized JSON object or array.
+    """
+    stripped = value.strip()
+    if not (
+        (stripped.startswith("{") and stripped.endswith("}"))
+        or (stripped.startswith("[") and stripped.endswith("]"))
+    ):
+        return False
+    try:
+        parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+    except ValueError:
+        return False
+    return isinstance(parsed, (dict, list))
+
+
+def _is_countable_str_value(value: str) -> bool:
+    """Check whether a string value qualifies as a discrete label.
+
+    Args:
+        value: String value to check.
+
+    Returns:
+        True when the string is short, single-line printable text and not a
+        serialized JSON object or array.
+    """
+    if len(value) > MAX_STR_VALUE_LENGTH:
+        return False
+    if not value.isprintable():
+        return False
+    return not _is_json_container(value)
+
+
+def _can_count_values(
+    data_type: EvaluationDataType, evaluations: Iterable[Evaluation]
+) -> bool:
+    """Check whether a group of evaluations should populate value counts.
+
+    Args:
+        data_type: Shared evaluation data type.
+        evaluations: Evaluations belonging to the group.
+
+    Returns:
+        True for categorical groups and bounded, label-like string groups.
+    """
+    if data_type is EvaluationDataType.CATEGORICAL:
+        return True
+    if data_type is not EvaluationDataType.STR:
+        return False
+    distinct: set[str] = set()
+    for evaluation in evaluations:
+        if evaluation.value is None:
+            continue
+        if not _is_countable_str_value(evaluation.value):
+            return False
+        distinct.add(evaluation.value)
+        if len(distinct) > MAX_STR_DISTINCT_VALUES:
+            return False
+    return True
 
 
 def _get_shared_value(values: list[float | None]) -> float | None:
@@ -51,14 +136,19 @@ class EvaluationStats(DomainModel):
     target_score: float | None = None
 
     @classmethod
-    def aggregate(
-        cls, data_type: EvaluationDataType, evaluations: list[Evaluation]
+    def _build(
+        cls,
+        data_type: EvaluationDataType,
+        evaluations: list[Evaluation],
+        *,
+        count_values: bool,
     ) -> Self:
-        """Calculate statistics for a group of evaluations.
+        """Build statistics for one side of an aggregate group.
 
         Args:
             data_type: Shared evaluation data type.
             evaluations: Evaluations to aggregate.
+            count_values: Whether to populate per-value counts.
 
         Returns:
             Statistics over the evaluations.
@@ -85,9 +175,7 @@ class EvaluationStats(DomainModel):
             min=min(scores) if scorable and scores else None,
             max=max(scores) if scorable and scores else None,
             pass_rate=sum(flags) / len(flags) if flags else None,
-            value_counts=dict(Counter(values))
-            if data_type is EvaluationDataType.CATEGORICAL
-            else None,
+            value_counts=dict(Counter(values)) if count_values else None,
             min_score=_get_shared_value(
                 [evaluation.min_score for evaluation in evaluations]
             ),
@@ -97,6 +185,50 @@ class EvaluationStats(DomainModel):
             target_score=_get_shared_value(
                 [evaluation.target_score for evaluation in evaluations]
             ),
+        )
+
+    @classmethod
+    def aggregate(
+        cls, data_type: EvaluationDataType, evaluations: list[Evaluation]
+    ) -> Self:
+        """Calculate statistics for a group of evaluations.
+
+        Args:
+            data_type: Shared evaluation data type.
+            evaluations: Evaluations to aggregate.
+
+        Returns:
+            Statistics over the evaluations.
+        """
+        return cls._build(
+            data_type,
+            evaluations,
+            count_values=_can_count_values(data_type, evaluations),
+        )
+
+    @classmethod
+    def aggregate_pair(
+        cls,
+        data_type: EvaluationDataType,
+        baseline_evaluations: list[Evaluation],
+        result_evaluations: list[Evaluation],
+    ) -> tuple[Self, Self]:
+        """Calculate baseline and result statistics with one shared count rule.
+
+        Args:
+            data_type: Shared evaluation data type.
+            baseline_evaluations: Baseline evaluations in the group.
+            result_evaluations: Result evaluations in the group.
+
+        Returns:
+            Pair of baseline and result statistics.
+        """
+        count_values = _can_count_values(
+            data_type, chain(baseline_evaluations, result_evaluations)
+        )
+        return (
+            cls._build(data_type, baseline_evaluations, count_values=count_values),
+            cls._build(data_type, result_evaluations, count_values=count_values),
         )
 
 
