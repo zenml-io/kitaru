@@ -44,6 +44,14 @@ _CATCH_ALL_PATTERN = "{name}"
 # The PlainStr rule labels must pass, copied so later model changes cannot
 # alter what this migration wrote.
 _CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+_EMPTY_SPEC: dict[str, Any] = {
+    "spec_version": 1,
+    "params_schema": None,
+    "results": [],
+}
+_EMPTY_SPEC_JSON = json.dumps(_EMPTY_SPEC)
+_DEFAULT_SPEC_FUNCTION = "plugin_version_default_evaluator_spec"
+_DEFAULT_SPEC_TRIGGER = "plugin_version_default_evaluator_spec"
 _EVALUATOR_VERSIONS = (
     "SELECT plugin_version.id FROM plugin_version "
     "JOIN plugin ON plugin.id = plugin_version.plugin_id "
@@ -175,7 +183,12 @@ def _build_inferred_specs(connection: sa.Connection) -> dict[Any, dict[str, Any]
         )
     ).mappings()
     for row in rows:
-        entry = results[row["evaluator_version_id"]].setdefault(
+        # A version registered after the version scan has no entry and is
+        # left to the backfill that runs under the table lock.
+        by_name = results.get(row["evaluator_version_id"])
+        if by_name is None:
+            continue
+        entry = by_name.setdefault(
             row["name"], {"types": set(), "any_set": False, "any_unset": False}
         )
         entry["types"].add(row["data_type"])
@@ -230,6 +243,34 @@ def upgrade() -> None:
         batch_op.add_column(
             sa.Column("spec_origin", sa.String(length=16), nullable=True)
         )
+    # Servers still running pre-032 code during a rolling upgrade keep
+    # inserting evaluator versions without a spec after this commits, so the
+    # database fills in the empty inferred spec for them. Created while the
+    # column change holds its lock so no insert lands between the backfill
+    # below and the trigger. A later migration can drop the trigger and
+    # function once no pre-032 server can run against the database.
+    connection.execute(
+        sa.text(
+            f"CREATE FUNCTION {_DEFAULT_SPEC_FUNCTION}() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$\n"
+            "BEGIN\n"
+            "  IF EXISTS (SELECT 1 FROM plugin WHERE plugin.id = NEW.plugin_id "
+            "AND plugin.kind = 'evaluator') THEN\n"
+            f"    NEW.spec := '{_EMPTY_SPEC_JSON}'::jsonb;\n"
+            "    NEW.spec_origin := 'inferred';\n"
+            "  END IF;\n"
+            "  RETURN NEW;\n"
+            "END\n"
+            "$$"
+        )
+    )
+    connection.execute(
+        sa.text(
+            f"CREATE TRIGGER {_DEFAULT_SPEC_TRIGGER} BEFORE INSERT ON plugin_version "
+            "FOR EACH ROW WHEN (NEW.spec IS NULL) "
+            f"EXECUTE FUNCTION {_DEFAULT_SPEC_FUNCTION}()"
+        )
+    )
     for version_id, spec in specs.items():
         connection.execute(
             sa.text(
@@ -238,6 +279,16 @@ def upgrade() -> None:
             ),
             {"spec": json.dumps(spec), "id": version_id},
         )
+    # Versions registered by running servers during the scan still lack a spec,
+    # and the lock taken by the column change keeps new ones out until commit.
+    connection.execute(
+        sa.text(
+            "UPDATE plugin_version SET spec = CAST(:spec AS jsonb), "
+            "spec_origin = 'inferred' "
+            f"WHERE spec IS NULL AND id IN ({_EVALUATOR_VERSIONS})"
+        ),
+        {"spec": _EMPTY_SPEC_JSON},
+    )
     with op.batch_alter_table("plugin_version", schema=None) as batch_op:
         batch_op.create_check_constraint(
             _SPEC_CHECK, "(spec IS NULL) = (spec_origin IS NULL)"
@@ -246,6 +297,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade database schema and/or data back to the previous revision."""
+    op.execute(f"DROP TRIGGER IF EXISTS {_DEFAULT_SPEC_TRIGGER} ON plugin_version")
+    op.execute(f"DROP FUNCTION IF EXISTS {_DEFAULT_SPEC_FUNCTION}()")
     with op.batch_alter_table("plugin_version", schema=None) as batch_op:
         batch_op.drop_constraint(_SPEC_CHECK, type_="check")
         batch_op.drop_column("spec_origin")
