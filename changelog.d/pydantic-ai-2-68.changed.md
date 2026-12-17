@@ -1,0 +1,1 @@
+- `kitaru-pydantic-ai` now supports the PydanticAI 2.67 through 2.81 minor lines, and `kitaru-pydantic-ai`, `kitaru-openai-agents`, and `kitaru-langgraph` accept genai-prices 0.2 and 0.3. The plugin workspace lockfile resolves `pydantic-ai-slim` 2.81.0, `genai-prices` 0.3.0, and `pydantic` 2.14.4.
