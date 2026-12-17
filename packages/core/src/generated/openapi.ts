@@ -1820,10 +1820,12 @@ export interface paths {
          *     Sessions holding a confirmed expectation of the evaluator in the
          *     request's set, no evaluation of the version, and no scoring of the
          *     version still queued or running are scored, as one job per agent and
-         *     per batch of at most the evaluation pair cap. Clients observe HTTP 201
-         *     on success, with no jobs when every expected session is scored, 404
-         *     when the evaluator, the version, or the connection does not exist, and
-         *     422 when the body carries params.
+         *     per batch of at most the evaluation pair cap. Only evaluations and
+         *     scoring without params count. The response also lists the earlier jobs
+         *     still scoring sessions of the set, which this run skips. Clients observe
+         *     HTTP 201 on success, with no created jobs when every expected session
+         *     is scored or being scored, 404 when the evaluator, the version, or the
+         *     connection does not exist, and 422 when the body carries params.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1835,7 +1837,7 @@ export interface paths {
          *             train set on the provider's default connection.
          *
          *     Returns:
-         *         Created jobs, per agent and batch.
+         *         Created jobs, per agent and batch, and the jobs still in flight.
          */
         post: operations["calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post"];
         delete?: never;
@@ -6935,6 +6937,22 @@ export interface components {
             evaluation?: components["schemas"]["EvaluationResponse"] | null;
             /** @description Expectation. */
             expectation: components["schemas"]["EvaluatorExpectationResponse"];
+        };
+        /**
+         * EvaluatorCalibrationRunResponse
+         * @description Evaluator calibration run response.
+         */
+        EvaluatorCalibrationRunResponse: {
+            /**
+             * In Flight Jobs
+             * @description Earlier jobs still scoring expected sessions of the set with the version, whose sessions this run skipped.
+             */
+            in_flight_jobs: components["schemas"]["JobResponse"][];
+            /**
+             * Jobs
+             * @description Jobs created to score the set's unscored expected sessions.
+             */
+            jobs: components["schemas"]["JobResponse"][];
         };
         /**
          * EvaluatorCalibrationSplitSummary
@@ -18801,7 +18819,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobResponse"][];
+                    "application/json": components["schemas"]["EvaluatorCalibrationRunResponse"];
                 };
             };
             /** @description Bad Request */

@@ -39,6 +39,11 @@ from kitaru.server.domain.base import (
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import EvaluationName
+from kitaru.server.utils import hash_params
+
+# Calibration compares only evaluations run without params, since params can
+# change what an evaluator returns.
+DEFAULT_PARAMS_HASH = hash_params({})
 
 
 class EvaluatorExpectationNotFound(NotFoundError):
@@ -408,7 +413,9 @@ def _get_correlation(expected: list[float], returned: list[float]) -> float | No
     returned_variance = sum((y - returned_mean) ** 2 for y in scaled_returned)
     if expected_variance == 0 or returned_variance == 0:
         return None
-    return covariance / (expected_variance * returned_variance) ** 0.5
+    correlation = covariance / (expected_variance * returned_variance) ** 0.5
+    # Rounding can push a perfect correlation just past one.
+    return max(-1.0, min(1.0, correlation))
 
 
 def _get_ranks(values: list[float]) -> list[float]:
@@ -440,9 +447,29 @@ def _get_mean(values: list[float]) -> float | None:
         values: Values.
 
     Returns:
-        Mean, None without values.
+        Mean, None without values or with a value that is not finite.
     """
-    return sum(values) / len(values) if values else None
+    if not values or not all(math.isfinite(value) for value in values):
+        return None
+    total = sum(values)
+    if math.isfinite(total):
+        return total / len(values)
+    # Divide before summing when huge values overflow the sum.
+    return math.fsum(value / len(values) for value in values)
+
+
+def _get_midpoint(low: float, high: float) -> float:
+    """Average two values.
+
+    Args:
+        low: First value.
+        high: Second value.
+
+    Returns:
+        Midpoint, halving each value first when their sum overflows.
+    """
+    total = low + high
+    return total / 2 if math.isfinite(total) else low / 2 + high / 2
 
 
 def _get_kappa(counts: dict[tuple[str, str], int]) -> float | None:
@@ -562,13 +589,17 @@ def _summarize_scores(
     summary.score_median_absolute_difference = _get_finite(
         distances[middle]
         if len(distances) % 2
-        else (distances[middle - 1] + distances[middle]) / 2
+        else _get_midpoint(distances[middle - 1], distances[middle])
     )
     summary.score_max_absolute_difference = _get_finite(distances[-1])
     summary.score_correlation = _get_correlation(expected, returned)
     summary.score_rank_correlation = _get_correlation(
         _get_ranks(expected), _get_ranks(returned)
     )
+    # Equal expected scores leave R squared undefined, and once scaled their
+    # mean can round away from them, leaving a tiny total instead of zero.
+    if min(expected) == max(expected):
+        return
     # R squared is a ratio of two sums of squares, so scaling both sides by
     # one factor keeps it and keeps huge values from overflowing.
     scaled = _get_scaled([*expected, *differences])
@@ -581,7 +612,7 @@ def _summarize_scores(
     expected_mean = sum(scaled_expected) / len(scaled_expected)
     total = sum((x - expected_mean) ** 2 for x in scaled_expected)
     if total:
-        summary.score_r_squared = (
+        summary.score_r_squared = _get_finite(
             1 - sum(difference**2 for difference in scaled_differences) / total
         )
 

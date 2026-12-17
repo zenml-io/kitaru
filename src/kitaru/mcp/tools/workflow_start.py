@@ -107,7 +107,7 @@ async def _start_calibration(
     state: MCPServerState, request: CalibrationStart
 ) -> object:
     """Queue calibration jobs for one set."""
-    jobs = await state.client.evaluators.calibrate_version(
+    run = await state.client.evaluators.calibrate_version(
         request.evaluator_id,
         request.version,
         EvaluatorCalibrationCreateRequest(split=ExpectationSplit(request.split)),
@@ -115,5 +115,5 @@ async def _start_calibration(
     )
     return {
         "operation": "calibration",
-        "result": [job.model_dump(mode="json") for job in jobs],
+        "result": run.model_dump(mode="json"),
     }

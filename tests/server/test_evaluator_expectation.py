@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Tests for the evaluator expectation entity and calibration summary."""
 
+import json
 import uuid
 
 import pytest
@@ -26,6 +27,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
+    CalibrationSummary,
     EvaluatorExpectation,
     InvalidEvaluatorExpectation,
     get_expectation_change,
@@ -376,6 +378,49 @@ def test_summarize_calibration_overflowing_differences() -> None:
     assert summary.score_max_absolute_difference is None
     assert summary.score_root_mean_squared_difference is None
     assert summary.score_r_squared is None
+
+
+def _summarize_scores(pairs: list[tuple[float, float]]) -> CalibrationSummary:
+    """Summarize expected and returned score pairs."""
+    return summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(score=expected),
+                evaluation=_evaluation(score=returned),
+            )
+            for expected, returned in pairs
+        ]
+    )
+
+
+def test_summarize_calibration_equal_expected_scores() -> None:
+    """Leave R squared empty when every expected score is the same."""
+    summary = _summarize_scores([(1.0, 6.0), (1.0, 1.0), (1.0, 1.0)])
+    assert summary.score_r_squared is None
+    assert summary.score_correlation is None
+    assert summary.score_rank_correlation is None
+    assert summary.score_mean_difference == pytest.approx(5 / 3)
+
+
+def test_summarize_calibration_r_squared_beyond_a_float() -> None:
+    """Leave R squared empty when it does not fit a float."""
+    summary = _summarize_scores([(0.0, 1e155), (1.0, 1e155)])
+    assert summary.score_r_squared is None
+    json.dumps(summary.model_dump(mode="json"), allow_nan=False)
+
+
+def test_summarize_calibration_averages_scores_whose_sum_overflows() -> None:
+    """Average and take the median of huge distances without overflowing."""
+    summary = _summarize_scores([(0.0, 1e308), (0.0, 1e308)])
+    assert summary.score_mean_absolute_difference == pytest.approx(1e308)
+    assert summary.score_mean_difference == pytest.approx(1e308)
+    assert summary.score_median_absolute_difference == pytest.approx(1e308)
+
+
+def test_summarize_calibration_bounds_a_perfect_correlation() -> None:
+    """Keep a perfect correlation within one despite rounding."""
+    summary = _summarize_scores([(0.5824816702792255, 1.7474450108376764), (0.3, 0.3)])
+    assert summary.score_correlation == 1.0
 
 
 @pytest.mark.parametrize(

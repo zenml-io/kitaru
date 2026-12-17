@@ -29,6 +29,7 @@ from kitaru.api_models.v1.base import (
 )
 from kitaru.api_models.v1.evaluation import EvaluationName, EvaluationResponse
 from kitaru.api_models.v1.filter import FilterableListParams
+from kitaru.api_models.v1.job import JobResponse
 
 # Allows for the rounding of decimal scores and tolerances in binary floats,
 # where 0.8 - 0.7 lands just above 0.1.
@@ -261,6 +262,20 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
                 "Calibration does not support evaluator params yet; omit params"
             )
         return self
+
+
+class EvaluatorCalibrationRunResponse(ResponseModel):
+    """Evaluator calibration run response."""
+
+    jobs: list[JobResponse] = Field(
+        description="Jobs created to score the set's unscored expected sessions."
+    )
+    in_flight_jobs: list[JobResponse] = Field(
+        description=(
+            "Earlier jobs still scoring expected sessions of the set with the "
+            "version, whose sessions this run skipped."
+        )
+    )
 
 
 class EvaluatorCalibrationLabelCount(ResponseModel):

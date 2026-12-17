@@ -66,3 +66,13 @@ class EvaluatorExpectationUpdate(FrozenModel):
     tolerance: float | None = None
     note: str | None = None
     status: ExpectationStatus | None = None
+
+
+class CalibrationBacklog(FrozenModel):
+    """Expected sessions of one set an evaluator version has not scored yet."""
+
+    evaluator_name: str
+    unscored_session_ids: dict[uuid.UUID, list[uuid.UUID]]
+    """Ids of the sessions neither scored nor being scored, by agent id."""
+    scoring_job_ids: list[uuid.UUID]
+    """Ids of the jobs still scoring sessions of the set."""

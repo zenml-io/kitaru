@@ -23,6 +23,7 @@ from kitaru.api_models.v1.evaluation import EvaluationName
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
     EvaluatorCalibrationResponse,
+    EvaluatorCalibrationRunResponse,
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
@@ -30,7 +31,6 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
     ExpectationSplit,
 )
-from kitaru.api_models.v1.job import JobResponse
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_evaluator_expectation_service,
@@ -236,16 +236,18 @@ async def calibrate_evaluator_version(
     job_service: Annotated[JobService, Depends(get_job_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
     body: EvaluatorCalibrationCreateRequest | None = None,
-) -> list[JobResponse]:
+) -> EvaluatorCalibrationRunResponse:
     """Score the expected sessions an evaluator version has not scored.
 
     Sessions holding a confirmed expectation of the evaluator in the
     request's set, no evaluation of the version, and no scoring of the
     version still queued or running are scored, as one job per agent and
-    per batch of at most the evaluation pair cap. Clients observe HTTP 201
-    on success, with no jobs when every expected session is scored, 404
-    when the evaluator, the version, or the connection does not exist, and
-    422 when the body carries params.
+    per batch of at most the evaluation pair cap. Only evaluations and
+    scoring without params count. The response also lists the earlier jobs
+    still scoring sessions of the set, which this run skips. Clients observe
+    HTTP 201 on success, with no created jobs when every expected session
+    is scored or being scored, 404 when the evaluator, the version, or the
+    connection does not exist, and 422 when the body carries params.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -257,24 +259,31 @@ async def calibrate_evaluator_version(
             train set on the provider's default connection.
 
     Returns:
-        Created jobs, per agent and batch.
+        Created jobs, per agent and batch, and the jobs still in flight.
     """
     split = body.split if body is not None else ExpectationSplit.TRAIN
-    evaluator, sessions = await service.list_unscored_sessions(
+    backlog = await service.get_calibration_backlog(
         evaluator_id, version, split, actor=actor
     )
     limit = job_service.evaluation_pair_limit
     jobs = [
         await job_service.create_evaluations(
             evaluator_calibration_create_to_command(
-                evaluator.name, version, session_ids[start : start + limit], body
+                backlog.evaluator_name,
+                version,
+                session_ids[start : start + limit],
+                body,
             ),
             actor=actor,
         )
-        for session_ids in sessions.values()
+        for session_ids in backlog.unscored_session_ids.values()
         for start in range(0, len(session_ids), limit)
     ]
-    return [job_to_response(job) for job in jobs]
+    in_flight = await job_service.get_jobs(backlog.scoring_job_ids, actor=actor)
+    return EvaluatorCalibrationRunResponse(
+        jobs=[job_to_response(job) for job in jobs],
+        in_flight_jobs=[job_to_response(job) for job in in_flight],
+    )
 
 
 @router.get(

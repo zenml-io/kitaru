@@ -18,6 +18,7 @@ from kitaru.api_models.v1.cohort_version import CohortVersionResponse
 from kitaru.api_models.v1.connection import ConnectionResponse
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator import EvaluatorResponse, EvaluatorVersionResponse
+from kitaru.api_models.v1.evaluator_expectation import EvaluatorCalibrationRunResponse
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.experiment_run import ExperimentRunResponse
 from kitaru.api_models.v1.importer import ImporterResponse, ImporterVersionResponse
@@ -326,7 +327,7 @@ class CalibrationStartReceipt(MCPModel):
     """Queued calibration jobs."""
 
     operation: Literal["calibration"]
-    result: list[JobResponse]
+    result: EvaluatorCalibrationRunResponse
 
 
 class WorkflowStartResult(ToolResult):

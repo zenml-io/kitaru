@@ -16,7 +16,7 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, or_, select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -40,6 +40,7 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.evaluator_expectation import (
+    DEFAULT_PARAMS_HASH,
     CalibrationPair,
     DuplicateEvaluatorExpectation,
     EvaluatorExpectation,
@@ -47,6 +48,26 @@ from kitaru.server.domain.evaluator_expectation import (
 )
 from kitaru.server.domain.plugin import PluginNotFound
 from kitaru.server.domain.session import SessionNotFound
+
+
+def _get_scoring_conditions(
+    evaluator_version_id: uuid.UUID,
+) -> list[ColumnElement[bool]]:
+    """Match the unfinished evaluation tasks of a version run without params.
+
+    Args:
+        evaluator_version_id: Id of the evaluator version.
+
+    Returns:
+        Conditions on the task row.
+    """
+    return [
+        TaskORM.kind == TaskKind.EVALUATOR.value,
+        TaskORM.plugin_version_id == evaluator_version_id,
+        TaskORM.status.not_in(TERMINAL_STATUS_VALUES),
+        or_(TaskORM.inputs.is_(None), TaskORM.inputs == {}),
+    ]
+
 
 EVALUATOR_EXPECTATION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": EvaluatorExpectationORM.id,
@@ -233,14 +254,15 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         Returns:
             (session_id, agent_id) of every session holding a confirmed
             expectation of the evaluator in the set, no evaluation of the
-            version, and no pending or running evaluation task of the
-            version, in session id order.
+            version run without params, and no pending or running evaluation
+            task of the version without params, in session id order.
         """
         scored = (
             select(EvaluationORM.id)
             .where(
                 EvaluationORM.session_id == EvaluatorExpectationORM.session_id,
                 EvaluationORM.evaluator_version_id == evaluator_version_id,
+                EvaluationORM.params_hash == DEFAULT_PARAMS_HASH,
             )
             .correlate(EvaluatorExpectationORM)
             .exists()
@@ -250,10 +272,8 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         scoring = (
             select(TaskORM.id)
             .where(
-                TaskORM.kind == TaskKind.EVALUATOR.value,
                 TaskORM.input_session_id == EvaluatorExpectationORM.session_id,
-                TaskORM.plugin_version_id == evaluator_version_id,
-                TaskORM.status.not_in(TERMINAL_STATUS_VALUES),
+                *_get_scoring_conditions(evaluator_version_id),
             )
             .correlate(EvaluatorExpectationORM)
             .exists()
@@ -277,6 +297,41 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         rows = (await self._session.execute(statement)).all()
         return [(row[0], row[1]) for row in rows]
 
+    async def list_scoring_job_ids(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID,
+        split: ExpectationSplit,
+    ) -> list[uuid.UUID]:
+        """List the jobs still scoring expected sessions with an evaluator version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+
+        Returns:
+            Ids of the jobs holding a pending or running evaluation task of
+            the version without params on a session holding a confirmed
+            expectation of the evaluator in the set, in id order.
+        """
+        statement = (
+            select(TaskORM.job_id)
+            .join(
+                EvaluatorExpectationORM,
+                EvaluatorExpectationORM.session_id == TaskORM.input_session_id,
+            )
+            .where(
+                EvaluatorExpectationORM.evaluator_id == evaluator_id,
+                EvaluatorExpectationORM.split == split.value,
+                EvaluatorExpectationORM.status == ExpectationStatus.CONFIRMED.value,
+                *_get_scoring_conditions(evaluator_version_id),
+            )
+            .distinct()
+            .order_by(TaskORM.job_id)
+        )
+        return list((await self._session.scalars(statement)).all())
+
     async def list_calibration_pairs(
         self,
         evaluator_id: uuid.UUID,
@@ -292,7 +347,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         Returns:
             Every expectation of the evaluator in every set in id order, each
             paired with the version's newest evaluation of the same session
-            and name.
+            and name run without params.
         """
         if evaluator_version_id is None:
             expectations = await self._session.scalars(
@@ -311,6 +366,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
                 EvaluationORM.session_id == EvaluatorExpectationORM.session_id,
                 EvaluationORM.name == EvaluatorExpectationORM.name,
                 EvaluationORM.evaluator_version_id == evaluator_version_id,
+                EvaluationORM.params_hash == DEFAULT_PARAMS_HASH,
             )
             .order_by(EvaluationORM.id.desc())
             .limit(1)

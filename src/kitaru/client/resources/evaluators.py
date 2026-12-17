@@ -31,6 +31,7 @@ from kitaru.api_models.v1.evaluator import (
 from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationCreateRequest,
     EvaluatorCalibrationResponse,
+    EvaluatorCalibrationRunResponse,
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationListParams,
@@ -38,7 +39,6 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
     ExpectationSplit,
 )
-from kitaru.api_models.v1.job import JobResponse
 from kitaru.client.references import (
     parse_version_reference,
     resolve_named_resource,
@@ -508,7 +508,7 @@ class EvaluatorsResource:
         version: int,
         request: EvaluatorCalibrationCreateRequest | None = None,
         idempotency_key: str | None = None,
-    ) -> builtins.list[JobResponse]:
+    ) -> EvaluatorCalibrationRunResponse:
         """Score the expected sessions an evaluator version has not scored.
 
         Args:
@@ -523,7 +523,8 @@ class EvaluatorsResource:
                 evaluator or version.
 
         Returns:
-            Created jobs, one per agent.
+            Created jobs, per agent and batch, and the earlier jobs still
+            scoring sessions of the set.
         """
         request = request or EvaluatorCalibrationCreateRequest()
         response = await self._client.request(
@@ -532,7 +533,7 @@ class EvaluatorsResource:
             json=request.model_dump(mode="json", exclude_unset=True),
             idempotency_key=idempotency_key,
         )
-        return [JobResponse.model_validate(item) for item in response.json()]
+        return EvaluatorCalibrationRunResponse.model_validate(response.json())
 
     async def get_calibration(
         self,
