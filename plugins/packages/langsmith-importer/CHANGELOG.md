@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.1 - 2026-12-15
+
 - Require `langsmith>=0.16.12,<1` for the `api` and `adapter` extras so installations replace vulnerable `orjson` with `meteorjson`.
 
 ## 0.6.0 - 2026-12-10
