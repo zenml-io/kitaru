@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from evaluators import EVALUATOR_SPECS
+
 from kitaru.analytics.events import FINISHED_ONBOARDING_SURVEY_KEY
 from kitaru.api_models.v1.account import UserUpdateRequest
 from kitaru.api_models.v1.agent import AgentCreateRequest
@@ -119,7 +121,8 @@ async def register_evaluators(client: KitaruAPIClient) -> dict[str, uuid.UUID]:
         await client.evaluators.create_version(
             evaluator.id,
             EvaluatorVersionCreateRequest(
-                source=ScriptPluginSource(blob_id=blob.id, entrypoint=entrypoint)
+                source=ScriptPluginSource(blob_id=blob.id, entrypoint=entrypoint),
+                spec=EVALUATOR_SPECS[entrypoint],
             ),
         )
         ids[name] = evaluator.id

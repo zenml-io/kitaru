@@ -30,6 +30,7 @@ from kitaru.server.adapters.db.repositories.idempotency_key_repository import (
 from kitaru.server.api import task_sweeper
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.idempotency_key import IdempotencyKey
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}]}
@@ -225,7 +226,8 @@ async def test_background_sweep_reaches_replay_settlement_subscribers(
     await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     replay = (

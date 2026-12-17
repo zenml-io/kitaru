@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
+from pydantic import ValidationError
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest
@@ -33,6 +34,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
 )
+from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
     ImporterUpdateRequest,
@@ -620,6 +622,7 @@ async def register_plugin(
     | AnalyzerCreateRequest,
     source: PluginSourceInput,
     display_version: str | None,
+    spec: DeclaredEvaluatorSpec | None = None,
 ) -> CommandResult:
     """Create a plugin parent, upload if needed, then create a version."""
     resource = get_plugin_resource(client, kind)
@@ -627,10 +630,11 @@ async def register_plugin(
     blob = None
     try:
         plugin_source, blob = await upload_plugin_source(client, source)
-        request_type = _plugin_version_request_type(kind)
         version = await resource.create_version(
             parent.id,
-            request_type(source=plugin_source, display_version=display_version),
+            build_plugin_version_request(
+                kind, plugin_source, display_version=display_version, spec=spec
+            ),
         )
     except Exception as error:
         raise _partial_failure(
@@ -655,17 +659,19 @@ async def register_plugin_version(
     display_version: str | None,
     description: str | None = None,
     idempotency_key: str | None = None,
+    spec: DeclaredEvaluatorSpec | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
     resource = get_plugin_resource(client, kind)
     parent = await resolve_asset(resource, reference, kind.title())
     reject_builtin_plugin(parent, kind)
     plugin_source, blob = await upload_plugin_source(client, source)
-    request_type = _plugin_version_request_type(kind)
     try:
         version = await resource.create_version(
             parent.id,
-            request_type(source=plugin_source, display_version=display_version),
+            build_plugin_version_request(
+                kind, plugin_source, display_version=display_version, spec=spec
+            ),
             idempotency_key=idempotency_key,
         )
     except Exception as error:
@@ -761,6 +767,111 @@ def load_spec_document(path: Path, label: str = "Spec") -> dict[str, Any]:
     return data
 
 
+def resolve_evaluator_spec(
+    source: PluginSourceInput, spec_file: Path | None
+) -> DeclaredEvaluatorSpec:
+    """Read an evaluator version's spec from --spec or the script's SPEC literal.
+
+    Args:
+        source: Validated plugin source.
+        spec_file: YAML or JSON spec file passed with --spec.
+
+    Raises:
+        CLIError: No spec is given, or the spec is invalid.
+
+    Returns:
+        Validated evaluator spec.
+    """
+    if spec_file is not None:
+        document = load_spec_document(spec_file, "Spec file")
+    elif isinstance(source, ScriptSource) and (
+        script_spec := _extract_script_spec(source)
+    ) is not None:
+        document = script_spec
+    else:
+        hint = (
+            "add a top-level SPEC = {...} literal to the script or pass --spec FILE"
+            if isinstance(source, ScriptSource)
+            else "pass --spec FILE"
+        )
+        raise CLIError(
+            "invalid_arguments",
+            f"Evaluator versions must declare the results they return: {hint}.",
+        )
+    try:
+        return DeclaredEvaluatorSpec.model_validate(document)
+    except ValidationError as error:
+        raise CLIError(
+            "invalid_arguments", f"Invalid evaluator spec: {error}"
+        ) from error
+
+
+def build_plugin_version_request(
+    kind: str,
+    source: ScriptPluginSource | PackagePluginSource,
+    *,
+    display_version: str | None,
+    spec: DeclaredEvaluatorSpec | None,
+) -> (
+    ImporterVersionCreateRequest
+    | EvaluatorVersionCreateRequest
+    | AnalyzerVersionCreateRequest
+):
+    """Build the version create request for one plugin kind."""
+    if kind == "evaluator":
+        assert spec is not None
+        return EvaluatorVersionCreateRequest(
+            source=source, display_version=display_version, spec=spec
+        )
+    if kind == "importer":
+        return ImporterVersionCreateRequest(
+            source=source, display_version=display_version
+        )
+    if kind == "analyzer":
+        return AnalyzerVersionCreateRequest(
+            source=source, display_version=display_version
+        )
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
+
+
+def _extract_script_spec(source: ScriptSource) -> dict[str, Any] | None:
+    """Read a top-level SPEC literal from a script without executing it.
+
+    Args:
+        source: Validated script source.
+
+    Raises:
+        CLIError: SPEC is not a literal mapping.
+
+    Returns:
+        The SPEC mapping, None when the script defines none.
+    """
+    path = source.path
+    tree = ast.parse(source.content.decode("utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        else:
+            continue
+        if "SPEC" not in names or node.value is None:
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, SyntaxError) as error:
+            raise CLIError(
+                "invalid_arguments",
+                f"SPEC in {str(path)!r} must be a literal mapping: {error}",
+            ) from error
+        if not isinstance(value, dict):
+            raise CLIError(
+                "invalid_arguments", f"SPEC in {str(path)!r} must be a mapping."
+            )
+        return value
+    return None
+
+
 def _extract_script_description(tree: ast.Module) -> str | None:
     """Extract a static DESCRIPTION string or module docstring from an AST."""
     description_attr: str | None = None
@@ -843,23 +954,6 @@ def get_plugin_resource(client: Any, kind: str) -> Any:
         return client.evaluators
     if kind == "analyzer":
         return client.analyzers
-    raise ValueError(f"Unsupported plugin kind {kind!r}")
-
-
-def _plugin_version_request_type(
-    kind: str,
-) -> type[
-    ImporterVersionCreateRequest
-    | EvaluatorVersionCreateRequest
-    | AnalyzerVersionCreateRequest
-]:
-    """Return the version create request type for one plugin kind."""
-    if kind == "importer":
-        return ImporterVersionCreateRequest
-    if kind == "evaluator":
-        return EvaluatorVersionCreateRequest
-    if kind == "analyzer":
-        return AnalyzerVersionCreateRequest
     raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 

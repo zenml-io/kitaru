@@ -11,6 +11,113 @@ from kitaru.task.evaluator import EvaluationResult, SessionView
 GRADES = ("poor", "good", "excellent")
 
 
+def _result(
+    name: str, types: list[str], verdict: str, description: str, **extra: Any
+) -> dict[str, Any]:
+    """Build one code-computed result spec."""
+    return {
+        "name": name,
+        "types": types,
+        "verdict": verdict,
+        "method": "code",
+        "description": description,
+        **extra,
+    }
+
+
+_OUTCOME = [
+    _result(
+        "completed", ["bool"], "always", "Whether the session completed.", required=True
+    ),
+    _result(
+        "healthy_nodes", ["bool"], "always", "Whether no node failed.", required=True
+    ),
+]
+_EXPECTED_MATCH = [
+    _result(
+        "expected_match",
+        ["bool", "str"],
+        "sometimes",
+        "Whether outputs equal metadata.expected, or skipped when none is recorded.",
+        required=True,
+    )
+]
+_EFFICIENCY = [
+    _result(
+        "token_total",
+        ["float"],
+        "never",
+        "Input plus output tokens.",
+        min_score=0.0,
+        required=True,
+    ),
+    _result(
+        "cost",
+        ["float"],
+        "never",
+        "Recorded session cost.",
+        min_score=0.0,
+        required=True,
+    ),
+    _result(
+        "latency_seconds",
+        ["float"],
+        "never",
+        "Session duration in seconds.",
+        min_score=0.0,
+        required=True,
+    ),
+    _result(
+        "tool_call_count",
+        ["float"],
+        "never",
+        "Recorded tool calls.",
+        min_score=0.0,
+        required=True,
+    ),
+    _result(
+        "token_efficiency",
+        ["float"],
+        "always",
+        "Share of params.token_budget left unused; passes within budget.",
+        min_score=0.0,
+        max_score=1.0,
+        required=True,
+    ),
+]
+_GRADE = [
+    _result(
+        "grade",
+        ["categorical"],
+        "always",
+        "Completion and token use graded as poor, good, or excellent.",
+        labels=list(GRADES),
+        required=True,
+    )
+]
+_NOTES = [
+    _result(
+        "notes",
+        ["str"],
+        "never",
+        "Plain-text summary of status, models, and tools.",
+        required=True,
+    )
+]
+
+# Spec of each entrypoint, passed when registering it as an evaluator version.
+EVALUATOR_SPECS: dict[str, dict[str, Any]] = {
+    "evaluate_outcome": {"results": _OUTCOME},
+    "evaluate_expected_match": {"results": _EXPECTED_MATCH},
+    "evaluate_efficiency": {"results": _EFFICIENCY},
+    "evaluate_grade": {"results": _GRADE},
+    "evaluate_notes": {"results": _NOTES},
+    "evaluate_suite": {
+        "results": [*_OUTCOME, *_EXPECTED_MATCH, *_EFFICIENCY, *_GRADE, *_NOTES]
+    },
+}
+
+
 def _float_param(params: dict[str, Any], name: str, default: float) -> float:
     """Read a float parameter with a default."""
     value = params.get(name, default)

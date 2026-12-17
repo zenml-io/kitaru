@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from conftest import db_settings, lifespan_client
 from kitaru.server.database.service import DatabaseService
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 
 @pytest.fixture
@@ -314,7 +315,8 @@ async def _setup_agent_subtree(client: httpx.AsyncClient) -> dict[str, Any]:
     await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     experiment = (

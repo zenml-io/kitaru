@@ -29,8 +29,8 @@ import {
   readSelectedServerUrl,
   resolveConfigDirectory,
 } from "@zenml-io/kitaru/node";
-
 import { createTicketRun, instructionsFor } from "./agent.js";
+import { buildPolicyEvaluatorVersionRequest } from "./evaluator-spec.js";
 import { ticketCases } from "./fixtures.js";
 import { renderTicketPrompt } from "./models.js";
 import {
@@ -960,14 +960,7 @@ async function ensureEvaluator(
   }
   let version: EvaluatorVersionResponse;
   if (manifest.ids.evaluator_version_id === null) {
-    const request = {
-      display_version: "1.0",
-      source: {
-        blob_id: blob.id,
-        entrypoint: "evaluate",
-        type: "script" as const,
-      },
-    };
+    const request = buildPolicyEvaluatorVersionRequest(blob.id);
     version = await runJournaledMutation(
       {
         adopt: (id) => getEvaluatorVersionForAdoption(client, evaluator.id, id),

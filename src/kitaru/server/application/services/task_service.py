@@ -14,6 +14,7 @@
 """Task use cases."""
 
 import json
+import logging
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -24,6 +25,7 @@ from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.task import TaskStatus, TaskWaitReason
 from kitaru.server.application.interfaces.job_repository import JobRepository
+from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.interfaces.replay_repository import ReplayRepository
 from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
@@ -48,6 +50,7 @@ from kitaru.server.domain.base import NotFoundError, ValidationError
 from kitaru.server.domain.plugin import IncompatiblePluginVersion
 from kitaru.server.domain.task import (
     AgentTask,
+    EvaluationTask,
     IllegalTaskStatusTransition,
     Task,
     TaskAccessDenied,
@@ -66,6 +69,8 @@ from kitaru.server.domain.worker import (
 )
 from kitaru.server.filtering import FilterCondition
 
+logger = logging.getLogger(__name__)
+
 
 class TaskService:
     """Task use cases."""
@@ -77,6 +82,7 @@ class TaskService:
         session_repository: SessionRepository,
         job_repository: JobRepository,
         replay_repository: ReplayRepository,
+        plugin_repository: PluginRepository,
         spec_builder: TaskSpecBuilder,
         transitions: TaskTransitions,
         policy: TaskPolicy,
@@ -90,6 +96,7 @@ class TaskService:
             session_repository: Session repository.
             job_repository: Job repository.
             replay_repository: Replay repository.
+            plugin_repository: Plugin repository, for evaluator specs.
             spec_builder: Task execution spec builder.
             transitions: Task transition dispatch.
             policy: Task execution policy.
@@ -99,6 +106,7 @@ class TaskService:
         self._workers = worker_repository
         self._sessions = session_repository
         self._jobs = job_repository
+        self._plugins = plugin_repository
         self._replays = replay_repository
         self._spec_builder = spec_builder
         self._transitions = transitions
@@ -424,6 +432,7 @@ class TaskService:
         elif command.status is TaskStatus.COMPLETED:
             self._check_result_size(command.result)
             await self._check_result_session(task)
+            await self._check_result_spec(task, command.result)
             transition = partial(Task.complete, result=command.result, now=now)
         elif command.status is TaskStatus.FAILED:
             self._check_result_size(command.result)
@@ -552,6 +561,39 @@ class TaskService:
         encoded = json.dumps(result).encode("utf-8")
         if len(encoded) > self._policy.max_result_bytes:
             raise TaskResultTooLarge(self._policy.max_result_bytes)
+
+    async def _check_result_spec(self, task: Task, result: Any) -> None:
+        """Check an evaluator task's results against its version's spec.
+
+        Args:
+            task: Task about to complete.
+            result: Result the completion carries.
+
+        Raises:
+            InvalidTaskResult: The result is not a list of valid evaluation
+                results.
+            EvaluationResultsBreakSpec: The version's spec is declared and the
+                results break it.
+        """
+        if not isinstance(task, EvaluationTask):
+            return
+        try:
+            version = await self._plugins.get_version_by_id(task.plugin_version_id)
+        except NotFoundError:
+            # The evaluator was deleted while its task ran, so no row will be
+            # recorded and there is no spec left to hold the results to.
+            return
+        if version.spec is None or version.spec_origin is None:
+            return
+        violations = task.check_result_spec(result, version.spec, version.spec_origin)
+        if violations:
+            logger.warning(
+                "Evaluator task %s returned results outside the inferred spec of "
+                "evaluator version %s: %s",
+                task.id,
+                version.id,
+                "; ".join(violations),
+            )
 
     async def _check_result_session(self, task: Task) -> None:
         """Require an agent task's linked result session to exist and be completed.

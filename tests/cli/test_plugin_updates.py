@@ -32,6 +32,21 @@ from kitaru.cli import invocation_context
 from kitaru.cli.output import CommandResult
 from kitaru.cli.registration import ScriptSource, prepare_plugin_source
 
+# Evaluator scripts must declare a spec; other plugin kinds ignore the literal.
+_SPEC_LINE = (
+    'SPEC = {"results": [{"name": "r", "types": ["float"], "verdict": "never", '
+    '"method": "code", "description": "R."}]}\n'
+)
+
+
+def _get_spec_args(kind: str, tmp_path: Path) -> list[str]:
+    """Return the --spec arguments a package evaluator needs, none otherwise."""
+    if kind != "evaluator":
+        return []
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(_SPEC_LINE.removeprefix("SPEC = "), encoding="utf-8")
+    return ["--spec", str(spec_file)]
+
 
 @dataclass
 class StubModel:
@@ -422,7 +437,7 @@ def test_cli_plugin_register_uses_script_description_unless_flag_overrides(
     script = tmp_path / f"{kind}.py"
     script.write_text(
         '"""Checks outputs against policy."""\n'
-        "def run(*args, **kwargs):\n    return []\n",
+        f"{_SPEC_LINE}def run(*args, **kwargs):\n    return []\n",
         encoding="utf-8",
     )
 
@@ -472,6 +487,7 @@ def test_cli_plugin_register_uses_script_description_unless_flag_overrides(
                 "demo-plugin==1.0.0",
                 "--entrypoint",
                 "demo_plugin:run",
+                *_get_spec_args(kind, tmp_path),
             ]
         )
         == 0
@@ -496,8 +512,8 @@ def test_cli_plugin_version_register_updates_description_only_when_explicit(
 
     script = tmp_path / f"{kind}.py"
     script.write_text(
-        'DESCRIPTION = "Script text that must not silently overwrite."\n'
-        "def run(*args, **kwargs):\n    return []\n",
+        f'{_SPEC_LINE}DESCRIPTION = "Script text that must not silently overwrite."\n'
+        f"{_SPEC_LINE}def run(*args, **kwargs):\n    return []\n",
         encoding="utf-8",
     )
 
@@ -559,7 +575,9 @@ def test_cli_version_register_reports_partial_failure_on_description_error(
     _install_client(monkeypatch, client)
 
     script = tmp_path / "eval.py"
-    script.write_text("def evaluate(session, **params):\n    return []\n", "utf-8")
+    script.write_text(
+        f"{_SPEC_LINE}def evaluate(session, **params):\n    return []\n", "utf-8"
+    )
 
     exit_code = app_module.main(
         [
@@ -602,7 +620,9 @@ def test_cli_plugin_version_register_skips_description_update_when_version_fails
     _install_client(monkeypatch, client)
 
     script = tmp_path / "eval.py"
-    script.write_text("def evaluate(session, **params):\n    return []\n", "utf-8")
+    script.write_text(
+        f"{_SPEC_LINE}def evaluate(session, **params):\n    return []\n", "utf-8"
+    )
 
     exit_code = app_module.main(
         [
