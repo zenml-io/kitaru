@@ -107,3 +107,5 @@ Use a clear human-readable title without a `[Codex]` prefix. Include what change
 Add a `changelog.d/<pr-number>.<section>.md` fragment for user-facing changes instead of editing `CHANGELOG.md`. Any slug works in place of the number while the PR does not exist yet. See `changelog.d/README.md` for the format.
 
 Every PR description should include a concise `Reviewer Notes` H2 or H3 section that highlights only what is unusual, risky, or needs special reviewer attention—skip routine narration. Follow it with collapsed `<details>` blocks for `Release context`, `Reproduction`, and `Local checks run`, keeping local hygiene commands secondary to reproduction and surfacing any notable release dependencies or failed/skipped checks in the `<summary>` line or outside the disclosure block.
+
+For non-trivial PRs where a visual comparison, architecture diagram, interactive walkthrough, or live verification report helps reviewers faster than raw diffs, load the `kitaru-pr-artifacts` skill to attach an optional artifact to the PR's Artifacts tab before marking the PR ready for review.
