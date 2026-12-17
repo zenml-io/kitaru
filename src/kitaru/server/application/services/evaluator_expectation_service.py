@@ -385,14 +385,15 @@ class EvaluatorExpectationService:
             Confirmed evaluator expectations in request order.
         """
         _ = actor
-        confirmed = []
-        for expectation_id in expectation_ids:
+        # Lock rows in one global order so concurrent confirms cannot deadlock.
+        confirmed: dict[uuid.UUID, EvaluatorExpectation] = {}
+        for expectation_id in sorted(set(expectation_ids)):
             expectation = await self._get_expectation(
                 evaluator_id, expectation_id, exclusive=True
             )
             expectation.update_status(ExpectationStatus.CONFIRMED)
-            confirmed.append(await self._repository.update(expectation))
-        return confirmed
+            confirmed[expectation_id] = await self._repository.update(expectation)
+        return [confirmed[expectation_id] for expectation_id in expectation_ids]
 
     async def delete_expectation(
         self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID, actor: AuthContext

@@ -32,7 +32,7 @@ from kitaru.api_models.v1.task import (
     TaskStatus,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context, receipts
+from kitaru.cli import evaluator_calibration, invocation_context, receipts
 from kitaru.cli.evaluator_calibration import get_agreement
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
@@ -492,6 +492,60 @@ def test_calibration_run_wait_reports_settled_jobs(
     receipt = payload["error"]["details"]["receipt"]
     assert [job["status"] for job in receipt["jobs"]] == [status.value]
     assert receipt["failed_tasks"][0]["error"] == "spec violation"
+
+
+@pytest.mark.parametrize(
+    ("first_wait", "expected_timeouts", "kind"),
+    [(6.0, [10.0, 4.0], None), (10.0, [10.0], "timeout")],
+)
+def test_calibration_run_wait_shares_one_deadline(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first_wait: float,
+    expected_timeouts: list[float],
+    kind: str | None,
+) -> None:
+    """Give each job only the time left, and time out once it is used up."""
+    jobs = [_job(JobStatus.PENDING), _job(JobStatus.PENDING)]
+    now = [100.0]
+    timeouts: list[float] = []
+
+    async def calibrate_version(*args: Any, **kwargs: Any) -> list[JobResponse]:
+        return jobs
+
+    async def wait_for_terminal_tasks(
+        api_client: Any, job_id: uuid.UUID, *, timeout: float, **kwargs: Any
+    ) -> tuple[JobResponse, list[TaskResponse]]:
+        timeouts.append(timeout)
+        now[0] += first_wait
+        job = next(job for job in jobs if job.id == job_id)
+        return job.model_copy(update={"status": JobStatus.COMPLETED}), []
+
+    monkeypatch.setattr(client.evaluators, "calibrate_version", calibrate_version)
+    monkeypatch.setattr(receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks)
+    monkeypatch.setattr(evaluator_calibration.time, "monotonic", lambda: now[0])
+
+    exit_code, payload = _run(
+        [
+            "evaluator",
+            "calibration",
+            "run",
+            "returns-policy@2",
+            "--split",
+            "train",
+            "--wait",
+            "--timeout",
+            "10",
+        ],
+        capsys,
+    )
+
+    assert timeouts == expected_timeouts
+    assert (exit_code == 0) == (kind is None), payload
+    if kind is not None:
+        assert payload["error"]["kind"] == kind
+        assert payload["error"]["details"]["job_id"] == str(jobs[1].id)
 
 
 def test_calibration_local_scores_a_script_on_one_set(
