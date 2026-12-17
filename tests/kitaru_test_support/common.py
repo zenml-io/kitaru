@@ -22,10 +22,13 @@ from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.server.adapters.auth.control_plane import (
+    ControlPlaneAuthorization,
     ControlPlaneClient,
     ControlPlaneError,
     ControlPlaneUser,
+    ControlPlaneWorkspace,
 )
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.pagination import decode_cursor, encode_cursor
 from kitaru.server.base import ListFilter
 from kitaru.server.domain.base import ValidationError
@@ -40,6 +43,12 @@ from kitaru.server.filtering import (
 # Scope claiming every kind with no agent pin, the former empty-scope default.
 UNSCOPED_WORKER_SCOPE = WorkerScope(
     claims=[WorkerClaim(kind=kind) for kind in TaskKind]
+)
+
+_CONTROL_PLANE_WORKSPACE = WorkspaceIdentity(
+    organization_id=uuid.UUID("5f0c2f6e-8a4b-4f3e-9d21-6b7a1c0e4d58"),
+    organization_name="acme",
+    workspace_name="ml",
 )
 
 
@@ -95,45 +104,58 @@ class FakePasswordHasher:
 
 
 class FakeControlPlaneClient(ControlPlaneClient):
-    """Fake control plane API client returning a scripted user."""
+    """Fake control plane API client authorizing a scripted user."""
 
     def __init__(
         self,
         user: ControlPlaneUser | None = None,
         error: ControlPlaneError | None = None,
+        workspace: WorkspaceIdentity = _CONTROL_PLANE_WORKSPACE,
+        workspace_id: uuid.UUID | None = None,
     ) -> None:
         """Create a fake control plane API client.
 
         Args:
             user: User returned by authorize_user.
             error: Error raised by authorize_user instead of returning.
+            workspace: Workspace returned by authorize_user.
+            workspace_id: Id of the returned workspace, None returns the
+                requested one.
         """
         self.user = user
         self.error = error
+        self.workspace = workspace
+        self.workspace_id = workspace_id
         self.received_credentials: list[str] = []
         self.received_server_id: uuid.UUID | None = None
 
     async def authorize_user(
         self, credential: str, server_id: uuid.UUID
-    ) -> ControlPlaneUser:
-        """Record the call and return the scripted user.
+    ) -> ControlPlaneAuthorization:
+        """Record the call and authorize the scripted user.
 
         Args:
             credential: Bearer token supplied by the caller.
-            server_id: Server instance this API represents.
+            server_id: Workspace this server serves.
 
         Raises:
             ControlPlaneError: The fake was configured to raise.
 
         Returns:
-            Scripted user.
+            Scripted user on the scripted workspace.
         """
         self.received_credentials.append(credential)
         self.received_server_id = server_id
         if self.error is not None:
             raise self.error
         assert self.user is not None
-        return self.user
+        return ControlPlaneAuthorization(
+            user=self.user,
+            workspace=ControlPlaneWorkspace(
+                workspace_id=self.workspace_id or server_id,
+                **self.workspace.model_dump(),
+            ),
+        )
 
     async def close(self) -> None:
         """Close the fake client, which holds no connections."""

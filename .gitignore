@@ -122,6 +122,7 @@ ipython_config.py
 #Pipfile.lock
 
 # UV
+/uv-????????????????.lock
 #   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
 #   This is especially recommended for binary packages to ensure reproducibility, and is more
 #   commonly ignored for libraries.

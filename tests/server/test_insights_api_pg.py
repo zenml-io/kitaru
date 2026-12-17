@@ -26,7 +26,20 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from conftest import db_settings, lifespan_client
 from kitaru.api_models.v1.insight import InsightFinding, TextArtifact
 from kitaru.api_models.v1.job import JobKind
+from kitaru.server.adapters.db.repositories.agent_version_repository import (
+    SQLAgentVersionRepository,
+)
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.cohort_repository import SQLCohortRepository
+from kitaru.server.adapters.db.repositories.cohort_version_repository import (
+    SQLCohortVersionRepository,
+)
+from kitaru.server.adapters.db.repositories.experiment_repository import (
+    SQLExperimentRepository,
+)
+from kitaru.server.adapters.db.repositories.experiment_run_repository import (
+    SQLExperimentRunRepository,
+)
 from kitaru.server.adapters.db.repositories.import_repository import SQLImportRepository
 from kitaru.server.adapters.db.repositories.insight_repository import (
     SQLInsightRepository,
@@ -38,11 +51,21 @@ from kitaru.server.adapters.db.repositories.plugin_repository import (
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
+from kitaru.server.domain.agent_version import AgentVersion
 from kitaru.server.domain.blob import Blob, BlobStorageBackend
+from kitaru.server.domain.cohort import Cohort
+from kitaru.server.domain.cohort_version import CohortVersion
+from kitaru.server.domain.experiment import Experiment
+from kitaru.server.domain.experiment_run import ExperimentRun
 from kitaru.server.domain.imports import Import
 from kitaru.server.domain.insight import Insight
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
+from kitaru.server.domain.replay_config import (
+    PassthroughConfig,
+    ReplayConfig,
+    ToolPolicy,
+)
 from kitaru.server.domain.task import AnalysisTask
 
 
@@ -321,3 +344,155 @@ async def test_get_insight_carries_analyzer_provenance_for_a_task_born_insight()
         assert response.status_code == 200
         assert response.json()["import_id"] is None
         assert response.json()["analyzer_params"] == {"window_days": 7}
+
+
+async def test_experiment_run_insights_filter_and_cascade_delete() -> None:
+    """Persist experiment_run_id, filter by experiment/run, and cascade on delete."""
+    settings = db_settings()
+    async with lifespan_client(settings) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+        agent_uuid = uuid.UUID(agent["id"])
+        owner_id = uuid.UUID(agent["owner_id"])
+
+        async with _raw_session(settings) as session:
+            agent_version = await SQLAgentVersionRepository(session).create(
+                AgentVersion(owner_id=owner_id, agent_id=agent_uuid, version=1)
+            )
+            cohort = await SQLCohortRepository(session).create(
+                Cohort(owner_id=owner_id, agent_id=agent_uuid, name="baseline")
+            )
+            cohort_version = await SQLCohortVersionRepository(session).create(
+                CohortVersion(
+                    owner_id=owner_id,
+                    cohort_id=cohort.id,
+                    version=1,
+                    session_count=0,
+                ),
+                session_ids=[],
+            )
+            experiment_repo = SQLExperimentRepository(session)
+            replay_config = await experiment_repo.create_replay_config(
+                ReplayConfig(
+                    owner_id=owner_id,
+                    tool_policy=ToolPolicy(default=PassthroughConfig()),
+                    evaluators=[],
+                )
+            )
+            experiment = await experiment_repo.create(
+                Experiment(
+                    owner_id=owner_id,
+                    name="prompt-ab",
+                    agent_id=agent_uuid,
+                    replay_config_id=replay_config.id,
+                )
+            )
+            run = await SQLExperimentRunRepository(session).create(
+                ExperimentRun(
+                    owner_id=owner_id,
+                    experiment_id=experiment.id,
+                    number=1,
+                    cohort_version_id=cohort_version.id,
+                    agent_version_id=agent_version.id,
+                )
+            )
+            await session.commit()
+
+        plain = await _create_insights(client, agent["id"])
+        linked_resp = await client.post(
+            "/api/v1/insights",
+            json={
+                "agent_id": agent["id"],
+                "experiment_run_id": str(run.id),
+                "insights": [
+                    {
+                        "name": "run-1-summary",
+                        "title": "Run #1 summary",
+                        "findings": [
+                            {
+                                "id": "f1",
+                                "title": "Pass rate jumped",
+                                "artifacts": [
+                                    {"type": "text", "content": "+12pp on baseline."}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        assert linked_resp.status_code == 201
+        linked = linked_resp.json()[0]
+        assert linked["experiment_run_id"] == str(run.id)
+
+        by_run = await client.get(
+            "/api/v1/insights",
+            params={
+                "filter": json.dumps(
+                    {
+                        "field": "experiment_run_id",
+                        "op": "in",
+                        "value": [str(run.id), str(uuid.uuid4())],
+                    }
+                )
+            },
+        )
+        assert [item["id"] for item in by_run.json()["items"]] == [linked["id"]]
+
+        by_experiment = await client.get(
+            "/api/v1/insights",
+            params={
+                "filter": json.dumps(
+                    {
+                        "field": "experiment_id",
+                        "op": "eq",
+                        "value": str(experiment.id),
+                    }
+                )
+            },
+        )
+        assert [item["id"] for item in by_experiment.json()["items"]] == [linked["id"]]
+
+        not_experiment = await client.get(
+            "/api/v1/insights",
+            params={
+                "filter": json.dumps(
+                    {
+                        "not": {
+                            "field": "experiment_id",
+                            "op": "eq",
+                            "value": str(experiment.id),
+                        }
+                    }
+                )
+            },
+        )
+        assert {item["id"] for item in not_experiment.json()["items"]} == {
+            item["id"] for item in plain
+        }
+
+        non_experiment = await client.get(
+            "/api/v1/insights",
+            params={
+                "filter": json.dumps({"field": "experiment_run_id", "op": "is_null"})
+            },
+        )
+        assert {item["id"] for item in non_experiment.json()["items"]} == {
+            item["id"] for item in plain
+        }
+
+        only_experiment = await client.get(
+            "/api/v1/insights",
+            params={
+                "filter": json.dumps(
+                    {"not": {"field": "experiment_run_id", "op": "is_null"}}
+                )
+            },
+        )
+        assert [item["id"] for item in only_experiment.json()["items"]] == [
+            linked["id"]
+        ]
+
+        deleted = await client.delete(f"/api/v1/experiment-runs/{run.id}")
+        assert deleted.status_code == 204
+        gone = await client.get(f"/api/v1/insights/{linked['id']}")
+        assert gone.status_code == 404

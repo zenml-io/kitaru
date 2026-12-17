@@ -24,77 +24,49 @@ Provider coverage:
   ``BRAINTRUST_API_KEY`` and ``BRAINTRUST_PROJECT_ID`` are set; otherwise
   exercises ``api.fetch`` and ``parse`` against a local BTQL HTTP stub server
   via ``BRAINTRUST_API_URL``.
+- ``langsmith``: runs a read-only ``api.fetch`` probe when ``LANGSMITH_API_KEY``
+  is set; otherwise exercises ``client.runs.query()``, ``api.fetch``, and
+  ``parse`` against a local v2 runs-query HTTP stub server via
+  ``LANGSMITH_ENDPOINT``.
 """
 
 import argparse
 import asyncio
-import importlib
 import importlib.metadata
 import inspect
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
 import httpx
+from importer_sdk_common import (
+    get_free_port as _get_free_port,
+)
+from importer_sdk_common import (
+    import_plugin_module as _import_plugin_module,
+)
+from importer_sdk_common import (
+    restore_env as _restore_env,
+)
+from importer_sdk_common import (
+    start_stub_server as _start_stub_server,
+)
+from importer_sdk_common import (
+    summarize_parsed_items as _summarize_parsed_items,
+)
+from importer_sdk_langsmith import check_langsmith
 
-from kitaru.api_models.v1.session_node import NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession
-
-ALL_PROVIDERS = ("mlflow", "phoenix", "langfuse", "logfire", "braintrust")
+ALL_PROVIDERS = ("mlflow", "phoenix", "langfuse", "logfire", "braintrust", "langsmith")
 DEFAULT_PHOENIX_IMAGE = "arizephoenix/phoenix:latest"
-
-
-def _import_plugin_module(name: str) -> Any:
-    """Import a plugin workspace module, raising a clear hint when absent."""
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            f"Could not import {name!r}. Run this script from the plugins workspace "
-            "environment: uv run --project plugins --no-sync python "
-            "devtools/check_importer_sdks.py"
-        ) from exc
-
-
-def _get_free_port() -> int:
-    """Reserve and return an unused localhost TCP port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-def _flatten_nodes(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported session nodes depth-first."""
-    return [node for root in nodes for node in (root, *_flatten_nodes(root.children))]
-
-
-def _summarize_parsed_items(items: list[Any]) -> dict[str, int]:
-    """Summarize parsed importer items into session, failure, and node counts."""
-    sessions = [item for item in items if isinstance(item, ImportedSession)]
-    failures = [item for item in items if not isinstance(item, ImportedSession)]
-    all_nodes = [node for session in sessions for node in _flatten_nodes(session.nodes)]
-    return {
-        "sessions": len(sessions),
-        "failures": len(failures),
-        "nodes": len(all_nodes),
-        "llm_nodes": sum(
-            1 for node in all_nodes if node.node_type is NodeType.LLM_CALL
-        ),
-        "tool_nodes": sum(
-            1 for node in all_nodes if node.node_type is NodeType.TOOL_CALL
-        ),
-    }
 
 
 def _wait_for_http(url: str, *, timeout_s: float = 90.0) -> None:
@@ -111,26 +83,6 @@ def _wait_for_http(url: str, *, timeout_s: float = 90.0) -> None:
             last_error = repr(exc)
         time.sleep(0.5)
     raise TimeoutError(f"Timed out waiting for {url} ({last_error})")
-
-
-def _start_stub_server(
-    handler_cls: type[BaseHTTPRequestHandler],
-) -> tuple[ThreadingHTTPServer, str]:
-    """Start a localhost HTTP server on an ephemeral port in a daemon thread."""
-    port = _get_free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{port}"
-
-
-def _restore_env(previous: dict[str, str | None]) -> None:
-    """Restore environment variables to their captured values."""
-    for key, value in previous.items():
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
 
 
 async def check_mlflow(
@@ -797,7 +749,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="*",
         choices=ALL_PROVIDERS,
         default=list(ALL_PROVIDERS),
-        help="Providers to check (default: all five).",
+        help="Providers to check (default: all six).",
     )
     parser.add_argument(
         "--phoenix-image",
@@ -843,6 +795,7 @@ async def run_checks(args: argparse.Namespace) -> int:
         "langfuse": lambda: check_langfuse(require_live=args.require_live),
         "logfire": lambda: check_logfire(require_live=args.require_live),
         "braintrust": lambda: check_braintrust(require_live=args.require_live),
+        "langsmith": lambda: check_langsmith(require_live=args.require_live),
     }
     all_ok = True
     for name in args.providers:

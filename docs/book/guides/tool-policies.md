@@ -93,6 +93,16 @@ Adapters raise a Kitaru replay error for a failed match rather than recreating t
 
 A recorded `tool_call` node has a cache key derived from the tool name and its canonical JSON arguments. During replay, the adapter computes the same key for the attempted call and asks the server for a match within the policy's scope. Calls with different arguments have different keys and do not match.
 
+Arguments the model words freely, such as a ticket note or an escalation reason, rarely repeat verbatim, so an unchanged agent can miss its own baseline. List those argument names in `ignore_args` on a `baseline`-scoped `history` config to leave them out of matching for that tool:
+
+```json
+{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"},
+ "tools": {"create_ticket": {"type": "history", "scope": "baseline", "on_miss": "fail",
+                             "ignore_args": ["note"]}}}
+```
+
+A replayed `create_ticket` call then matches a recorded call whose other arguments are identical, whatever its `note` says, and repeated calls still consume recorded occurrences in order. Ignore only top-level arguments that do not change the tool's result; ignoring an argument such as an amount, ID, or search query replays one call's result for another. Prefer setting `ignore_args` on specific tools under `tools` rather than on `default`, so a common argument name is not silently ignored on unrelated tools. If parallel calls in one turn differ only in ignored arguments, they share one key: the Claude Agent SDK rejects overlapping lookups on the same key as ambiguous, while other adapters assign occurrences in arrival order. Recorded calls whose inputs were truncated or redacted (`inputs_bounded`) are still rejected as candidates because Kitaru cannot prove the truncation was limited to an ignored argument. A failing `history` miss names a redacted preview of the arguments the call carried, so a changed value is visible in the error.
+
 A baseline can call the same tool with identical arguments more than once and receive different results. With `baseline` scope, the PydanticAI, LangGraph, OpenAI Agents, and TypeScript (Mastra and Vercel AI SDK) adapters consume those recorded results in invocation order: the first replayed call gets the first recorded result, the second gets the second, and so on. A replayed call past the last recorded occurrence is a miss and follows the configured `on_miss` behavior. With `cohort_version` and `agent` scope, the newest completed matching recording answers every call.
 
 If a tool call's arguments cannot be serialized to canonical JSON, the call has no cache key. A history lookup cannot match it, so replay follows the configured `on_miss` behavior. Keep tool arguments JSON-serializable if you plan to replay them from history.

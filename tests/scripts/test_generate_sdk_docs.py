@@ -239,9 +239,11 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kitaru.api_models.v1.experiment_run": frozenset(
         {"validate_evaluation_aggregate_group_by"}
     ),
-    # Annotated discriminated-union alias; the four concrete configs are the
-    # developer-facing entry points.
-    "kitaru.api_models.v1.replay_config": frozenset({"ToolConfig"}),
+    # Annotated discriminated-union alias and ignore_args validation caps; the
+    # four concrete configs are the developer-facing entry points.
+    "kitaru.api_models.v1.replay_config": frozenset(
+        {"ToolConfig", "MAX_IGNORE_ARGS", "MAX_IGNORE_ARG_LENGTH"}
+    ),
     # PluginSource and its two concrete sources are internal wire models used
     # only by evaluator/analyzer/importer registration, not published.
     "kitaru.api_models.v1.plugin": frozenset(
@@ -564,7 +566,7 @@ class TestExtractedPublicApi:
     def test_builtin_shadowing_annotation_is_collapsed(self, public_api: dict) -> None:
         credential_store = public_api["modules"]["client"]["classes"]["CredentialStore"]
         returns = credential_store["functions"]["list"]["returns"]
-        assert returns["annotation"] == "list"
+        assert returns["annotation"] == "list[kitaru.client.ServerCredentials]"
 
     def test_no_defining_module_paths_leak_in_annotations(
         self, public_api: dict

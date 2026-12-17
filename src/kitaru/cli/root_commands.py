@@ -33,7 +33,7 @@ from kitaru.cli.invocation_context import get_invocation
 from kitaru.cli.output import CLIError, CommandResult, emit_event, get_output_context
 from kitaru.cli.schema import ParameterSpec, describe_schema
 from kitaru.client.config import get_config_path
-from kitaru.feedback import MAX_TITLE_LENGTH, draft_feedback
+from kitaru.feedback import MAX_TITLE_LENGTH, draft_feedback, parse_feedback_target
 
 _MACHINE_TRUE = {"1", "true", "yes", "on"}
 _MACHINE_FALSE = {"0", "false", "no", "off"}
@@ -416,7 +416,8 @@ def version() -> CommandResult:
     app,
     build_spec(
         ("feedback",),
-        "Draft a GitHub issue about a Kitaru bug and print its link; send nothing.",
+        "Draft a GitHub issue about a Kitaru bug or skill and print its link; "
+        "send nothing.",
         parameters=(
             ParameterSpec(
                 "--title",
@@ -430,7 +431,7 @@ def version() -> CommandResult:
                 "string",
                 "option",
                 True,
-                "What went wrong: the command, its arguments, and its output.",
+                "What went wrong: the command or skill, its arguments, and its output.",
             ),
             ParameterSpec(
                 "--expected", "string", "option", False, "What you expected instead."
@@ -440,7 +441,14 @@ def version() -> CommandResult:
                 "string",
                 "option",
                 False,
-                "The change to Kitaru that would fix it.",
+                "The change that would fix it.",
+            ),
+            ParameterSpec(
+                "--target",
+                "string",
+                "option",
+                False,
+                "Target repository: kitaru (default) or skills.",
             ),
         ),
         offline=True,
@@ -452,6 +460,7 @@ def feedback(
     problem: Annotated[str, Parameter(name="--problem")],
     expected: Annotated[str | None, Parameter(name="--expected")] = None,
     proposed_fix: Annotated[str | None, Parameter(name="--proposed-fix")] = None,
+    target: Annotated[str, Parameter(name="--target")] = "kitaru",
 ) -> CommandResult:
     """Build a prefilled issue link that the user reviews and submits."""
     if not title.strip() or not problem.strip():
@@ -462,8 +471,17 @@ def feedback(
             f"--title must be at most {MAX_TITLE_LENGTH} characters; "
             "put the details in --problem.",
         )
+    try:
+        parsed_target = parse_feedback_target(target)
+    except ValueError as error:
+        raise CLIError("invalid_arguments", str(error)) from error
     draft = draft_feedback(
-        "CLI", title, problem, expected=expected, proposed_fix=proposed_fix
+        "CLI",
+        title,
+        problem,
+        expected=expected,
+        proposed_fix=proposed_fix,
+        target=parsed_target,
     )
     return CommandResult(
         item={"body": draft.body, "truncated": draft.truncated},

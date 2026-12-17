@@ -5,24 +5,33 @@
 
 from pydantic import Field
 
-from kitaru.feedback import MAX_TITLE_LENGTH
+from kitaru.feedback import MAX_TITLE_LENGTH, FeedbackTarget
 from kitaru.mcp.models.common import MCPModel, ToolResult
 
 
 class FeedbackDraftRequest(MCPModel):
-    """Describe a problem with Kitaru or its MCP tools for a GitHub issue draft."""
+    """Describe a problem with Kitaru, its tools, or its skills for an issue draft."""
 
     title: str = Field(min_length=8, max_length=MAX_TITLE_LENGTH)
     problem: str = Field(
         min_length=20,
         max_length=6000,
-        description="What went wrong: the tool, the arguments, and what it returned.",
+        description=(
+            "What went wrong: the tool or skill, the arguments, and what happened."
+        ),
     )
     expected: str | None = Field(default=None, max_length=3000)
     proposed_fix: str | None = Field(
         default=None,
         max_length=6000,
-        description="The change to Kitaru that would fix it, if you have one.",
+        description="The change that would fix it, if you have one.",
+    )
+    target: FeedbackTarget = Field(
+        default="kitaru",
+        description=(
+            "Repository for the draft: 'kitaru' for Kitaru bugs or tools; "
+            "'skills' for Kitaru agent skills."
+        ),
     )
 
 

@@ -29,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
           enable-cache: false
@@ -97,8 +97,9 @@ jobs:
           set -euo pipefail
           wheel=$(find package-dist -maxdepth 1 -name '*.whl' -print -quit)
           test -n "$wheel"
-          python scripts/smoke_plugin_artifacts.py \
+          uv run --no-project --with packaging==26.2 python scripts/smoke_plugin_artifacts.py \
             --validate-wheel "$wheel" \
+            --for-publication \
             --distribution "$DISTRIBUTION" \
             --version "$VERSION"
       - name: Test installed distribution

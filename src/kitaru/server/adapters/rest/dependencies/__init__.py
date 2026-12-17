@@ -46,6 +46,7 @@ from kitaru.server.adapters.rest.dependencies.execution import (
 from kitaru.server.adapters.rest.dependencies.request import (
     get_analytics_client,
     get_app_settings,
+    get_auth_server_analytics,
     get_auth_session,
     get_engine,
     get_ephemeral_workers,
@@ -102,6 +103,7 @@ __all__ = [
     "get_annotation_service",
     "get_api_key_service",
     "get_app_settings",
+    "get_auth_server_analytics",
     "get_auth_service",
     "get_auth_session",
     "get_bearer_credential",

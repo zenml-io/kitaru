@@ -175,3 +175,50 @@ def test_reasoning_without_selectors() -> None:
 def test_reasoning_ignores_unresolved_selector() -> None:
     """Resolve no reasoning when no selector matches the outputs."""
     assert _response(["/missing"], {"parts": []}).reasoning is None
+
+
+# Fields a built-in package can read. Adding a field does not fail the test
+# below. A removed or renamed field can crash an old pin, so review
+# BUILTIN_MIN_VERSIONS in kitaru.server.domain.plugin_compatibility.
+_SESSION_NODE_RESPONSE_FIELDS = frozenset(
+    {
+        "attributes",
+        "cache_key",
+        "cost",
+        "ended_at",
+        "error",
+        "external_id",
+        "id",
+        "input_text_selector",
+        "inputs",
+        "links",
+        "metadata",
+        "model",
+        "model_params",
+        "model_provider",
+        "name",
+        "node_type",
+        "output_text_selector",
+        "outputs",
+        "parent_external_id",
+        "reasoning_selectors",
+        "requested_model",
+        "session_id",
+        "started_at",
+        "status",
+        "subagent_id",
+        "system_prompt_selector",
+        "tokens",
+        "tool_name",
+        "trace_id",
+    }
+)
+
+
+def test_session_node_response_fields_are_reviewed_for_plugin_compatibility() -> None:
+    """Fail when a listed session node field is removed or renamed."""
+    fields = frozenset(SessionNodeResponse.model_fields)
+    missing = sorted(_SESSION_NODE_RESPONSE_FIELDS - fields)
+    assert fields >= _SESSION_NODE_RESPONSE_FIELDS, (
+        f"SessionNodeResponse is missing {missing}. Review BUILTIN_MIN_VERSIONS."
+    )

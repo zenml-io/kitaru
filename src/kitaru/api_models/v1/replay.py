@@ -15,11 +15,12 @@
 
 import uuid
 from enum import StrEnum
-from typing import Any, Self
+from typing import Annotated, Any, Self
 
 from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import (
+    PlainStr,
     RequestModel,
     ResponseModel,
     TimestampedResponseModel,
@@ -27,6 +28,8 @@ from kitaru.api_models.v1.base import (
 from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.plugin import EvaluatorConfig
 from kitaru.api_models.v1.replay_config import (
+    MAX_IGNORE_ARG_LENGTH,
+    MAX_IGNORE_ARGS,
     ReplayOverride,
     ToolPolicy,
 )
@@ -151,6 +154,15 @@ class ToolLookupRequest(RequestModel):
         ge=0,
         description="Zero-based match position in baseline order, the newest "
         "match when unset.",
+    )
+    ignored_args: (
+        list[Annotated[PlainStr, Field(min_length=1, max_length=MAX_IGNORE_ARG_LENGTH)]]
+        | None
+    ) = Field(
+        default=None,
+        max_length=MAX_IGNORE_ARGS,
+        description="Top-level argument names left out when computing cache_key; "
+        "must match the tool's configured ignore_args when set.",
     )
 
 

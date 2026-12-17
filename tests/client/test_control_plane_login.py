@@ -38,6 +38,7 @@ from kitaru.client.credentials import ApiToken, ApiType
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.control_plane import (
     ControlPlaneAuthenticator,
+    ControlPlaneAuthorization,
     ControlPlaneError,
     ControlPlaneUser,
 )
@@ -48,6 +49,7 @@ from kitaru_test_support import (
     FakeApiKeyRepository,
     FakeControlPlaneClient,
     FakePasswordHasher,
+    FakeServerSettingsRepository,
 )
 
 CONTROL_PLANE_URL = "https://control-plane.example.com"
@@ -158,6 +160,7 @@ async def api_client(
         control_plane=ControlPlaneAuthenticator(
             client=authorizer,
             account_repository=account_repository,
+            server_settings_repository=FakeServerSettingsRepository(),
             server_id=settings.SERVER_ID or uuid.uuid4(),
         ),
     )
@@ -255,7 +258,9 @@ async def test_rejected_stored_credential_falls_back_to_the_device_flow(
     monkeypatch.setattr(FakeControlPlaneSession, "stored_token", "stale-token")
     authorize_user = authorizer.authorize_user
 
-    async def reject_stale(credential: str, server_id: uuid.UUID) -> ControlPlaneUser:
+    async def reject_stale(
+        credential: str, server_id: uuid.UUID
+    ) -> ControlPlaneAuthorization:
         if credential == "stale-token":
             raise ControlPlaneError("Invalid credential.")
         return await authorize_user(credential, server_id)

@@ -282,20 +282,29 @@ class ExperimentRunEvaluationService:
             evaluator_name, evaluator_version = evaluator_info.get(
                 evaluator_version_id, (None, None)
             )
+            baseline_stats, result_stats = EvaluationStats.aggregate_pair(
+                data_type,
+                baseline_groups.get(key, []),
+                result_groups.get(key, []),
+            )
             groups: list[EvaluationAggregateGroup] | None = None
             if indexed_buckets is not None:
-                groups = [
-                    EvaluationAggregateGroup(
-                        key=bucket_key,
-                        baseline=EvaluationStats.aggregate(
-                            data_type, bucket_baseline.get(key, [])
-                        ),
-                        result=EvaluationStats.aggregate(
-                            data_type, bucket_result.get(key, [])
-                        ),
+                groups = []
+                for bucket_key, bucket_baseline, bucket_result in indexed_buckets:
+                    group_baseline_stats, group_result_stats = (
+                        EvaluationStats.aggregate_pair(
+                            data_type,
+                            bucket_baseline.get(key, []),
+                            bucket_result.get(key, []),
+                        )
                     )
-                    for bucket_key, bucket_baseline, bucket_result in indexed_buckets
-                ]
+                    groups.append(
+                        EvaluationAggregateGroup(
+                            key=bucket_key,
+                            baseline=group_baseline_stats,
+                            result=group_result_stats,
+                        )
+                    )
             aggregates.append(
                 EvaluationAggregate(
                     name=name,
@@ -303,12 +312,8 @@ class ExperimentRunEvaluationService:
                     evaluator_name=evaluator_name,
                     evaluator_version=evaluator_version,
                     data_type=data_type,
-                    baseline=EvaluationStats.aggregate(
-                        data_type, baseline_groups.get(key, [])
-                    ),
-                    result=EvaluationStats.aggregate(
-                        data_type, result_groups.get(key, [])
-                    ),
+                    baseline=baseline_stats,
+                    result=result_stats,
                     replays=[
                         ReplayEvaluations(
                             replay_id=replay.id,

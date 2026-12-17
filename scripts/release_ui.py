@@ -63,13 +63,18 @@ def load_ui_release(version: str, repo_root: Path = REPO_ROOT) -> UIRelease:
     tag_match = UI_TAG_PATTERN.fullmatch(tag)
     if tag_match is None:
         raise UIReleaseError(f"invalid ui-tag: {tag}")
+    allow_prerelease = tag_match.group("prerelease") is not None
+    if allow_prerelease and re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise UIReleaseError(
+            f"stable Kitaru {version} requires a stable frontend, got {tag}"
+        )
 
     return UIRelease(
         kitaru_version=version,
         repository=UI_REPOSITORY,
         tag=tag,
         archive=UI_ARCHIVE,
-        allow_prerelease=tag_match.group("prerelease") is not None,
+        allow_prerelease=allow_prerelease,
     )
 
 

@@ -15,7 +15,7 @@ icon: cloud-arrow-up
 | Agent versions | By content: display version, description, capabilities, and run spec | A destination version is reused only when its content matches, and a new version is created otherwise. Secrets named in a run spec are dropped from the copy and ignored when matching. |
 | Provider connections | By name and provider | Copied without their secret values. A destination connection of the same name for another provider fails that connection. |
 | Sessions with their nodes | By `imported_from` and `external_id` within the agent, or by the source session id | Sessions still `in_progress` and replay result sessions are skipped. |
-| Insights | By the source insight id recorded in the copy's metadata | References to sessions, nodes, and agents are rewritten. |
+| Insights | By the source insight id recorded in the copy's metadata | References to sessions, nodes, and agents are rewritten. Insights linked to an experiment run are skipped. |
 
 Cohorts, evaluators, evaluations, investigations, annotations, experiments, replays, tags, importers, and analyzers are not copied. Recreate the ones you need on the destination.
 

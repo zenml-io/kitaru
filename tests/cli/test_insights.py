@@ -57,6 +57,9 @@ class StubInsightClient:
 
     def __init__(self) -> None:
         self.agent = StubModel(uuid.uuid4(), {"name": "assistant"})
+        self.experiment = StubModel(
+            uuid.uuid4(), {"name": "prompt-ab", "agent_id": str(self.agent.id)}
+        )
         self.insight = StubModel(
             uuid.uuid4(),
             {
@@ -83,12 +86,14 @@ class StubInsightClient:
         )
         self.agent_lookups = 0
         self.create_calls: list[tuple[uuid.UUID, list[InsightInput]]] = []
+        self.create_experiment_run_ids: list[uuid.UUID | None] = []
         self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[InsightListParams] = []
         self.get_calls: list[uuid.UUID] = []
         self.update_calls: list[tuple[uuid.UUID, InsightUpdateRequest]] = []
         self.deleted: list[uuid.UUID] = []
         self.agents = self._Agents(self)
+        self.experiments = self._Experiments(self)
         self.insights = self._Insights(self)
 
     class _Agents:
@@ -105,6 +110,18 @@ class StubInsightClient:
             self.owner.agent_lookups += 1
             return SimpleNamespace(items=[self.owner.agent], next_cursor=None)
 
+    class _Experiments:
+        def __init__(self, owner: "StubInsightClient") -> None:
+            self.owner = owner
+
+        async def get(self, experiment_id: uuid.UUID) -> StubModel:
+            assert experiment_id == self.owner.experiment.id
+            return self.owner.experiment
+
+        async def list(self, params: Any) -> Any:
+            assert params.size == 2
+            return SimpleNamespace(items=[self.owner.experiment], next_cursor=None)
+
     class _Insights:
         def __init__(self, owner: "StubInsightClient") -> None:
             self.owner = owner
@@ -114,8 +131,10 @@ class StubInsightClient:
             agent_id: uuid.UUID,
             insight_inputs: list[InsightInput],
             idempotency_key: str | None = None,
+            experiment_run_id: uuid.UUID | None = None,
         ) -> list[StubModel]:
             self.owner.create_calls.append((agent_id, insight_inputs))
+            self.owner.create_experiment_run_ids.append(experiment_run_id)
             self.owner.create_idempotency_keys.append(idempotency_key)
             return [self.owner.insight]
 
@@ -524,3 +543,65 @@ def test_public_argv_creates_insights_from_insight_file(
     assert json.loads(capsys.readouterr().out)["command"] == "insight.create"
     [(_, insight_inputs)] = argv_client.create_calls
     assert [item.name for item in insight_inputs] == ["latency-regressed"]
+
+
+def test_public_argv_supports_experiment_run_flags(
+    argv_client: StubInsightClient,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Create accepts --experiment-run and list filters by experiment and run."""
+    run_id = uuid.uuid4()
+    insight_file = _write_insight_file(tmp_path, json.dumps(_TEXT_INSIGHT))
+
+    assert (
+        app_module.main(
+            [
+                "insight",
+                "create",
+                "--agent",
+                "assistant",
+                "--experiment-run",
+                str(run_id),
+                "--insight-file",
+                str(insight_file),
+            ]
+        )
+        == 0
+    )
+    create_payload = json.loads(capsys.readouterr().out)
+    assert create_payload["command"] == "insight.create"
+    assert argv_client.create_experiment_run_ids == [run_id]
+
+    assert (
+        app_module.main(
+            [
+                "insight",
+                "list",
+                "--experiment",
+                "prompt-ab",
+                "--experiment-run",
+                str(run_id),
+            ]
+        )
+        == 0
+    )
+    list_payload = json.loads(capsys.readouterr().out)
+    assert list_payload["command"] == "insight.list"
+    [params] = argv_client.list_calls
+    assert params.filter is not None
+    dumped = params.filter.model_dump(mode="json", by_alias=True)
+    assert dumped == {
+        "and": [
+            {
+                "field": "experiment_id",
+                "op": "eq",
+                "value": str(argv_client.experiment.id),
+            },
+            {
+                "field": "experiment_run_id",
+                "op": "eq",
+                "value": str(run_id),
+            },
+        ]
+    }

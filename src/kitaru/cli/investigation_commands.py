@@ -101,6 +101,13 @@ _INVESTIGATION_SESSION_VERDICT_PARAMETERS = (
                 "UTF-8 JSON file with one insight object or an array of them; "
                 "replaces --insight.",
             ),
+            ParameterSpec(
+                "--experiment-run",
+                "UUID",
+                "option",
+                False,
+                "Attach created insights to this experiment run UUID.",
+            ),
             IDEMPOTENCY_KEY_PARAMETER,
         ),
         read_only=False,
@@ -114,6 +121,7 @@ async def insight_create(
     agent: str,
     insight: list[str] | None = None,
     insight_file: Path | None = None,
+    experiment_run: uuid.UUID | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create a batch of insights for one agent."""
@@ -123,6 +131,7 @@ async def insight_create(
             agent=agent,
             insight=insight,
             insight_file=insight_file,
+            experiment_run_id=experiment_run,
             idempotency_key=idempotency_key,
         )
 
@@ -162,6 +171,20 @@ async def insight_create(
                 False,
                 "Only insights from this trace provider.",
             ),
+            ParameterSpec(
+                "--experiment",
+                "reference",
+                "option",
+                False,
+                "Only insights linked to runs of this experiment UUID or name.",
+            ),
+            ParameterSpec(
+                "--experiment-run",
+                "UUID",
+                "option",
+                False,
+                "Only insights linked to this exact experiment run UUID.",
+            ),
         ),
         errors=ASSET_READ_ERRORS,
     ),
@@ -176,6 +199,8 @@ async def insight_list(
     name: str | None = None,
     status: InsightStatus | None = None,
     source_provider: str | None = None,
+    experiment: str | None = None,
+    experiment_run: uuid.UUID | None = None,
 ) -> CommandResult:
     """List one server page of insights."""
     async with invocation_context.open_asset_client() as client:
@@ -189,6 +214,8 @@ async def insight_list(
             name=name,
             status=status,
             source_provider=source_provider,
+            experiment=experiment,
+            experiment_run_id=experiment_run,
         )
 
 
@@ -321,17 +348,20 @@ async def insight_delete(
                 "SESSION:KEY=QUESTION[]",
                 "option",
                 False,
-                "Keyed question for a session selected with --session; repeat for "
-                "each question. Every --session requires at least one "
-                "--session-question.",
+                "Keyed question as SESSION:KEY=QUESTION (for example "
+                'SESSION:verdict="Was the answer grounded?") for a session '
+                "selected with --session; repeat for each question. Every "
+                "--session requires at least one --session-question.",
             ),
             ParameterSpec(
                 "--session-highlights",
                 "SESSION:KEY=JSON_ARRAY[]",
                 "option",
                 False,
-                "Curated highlights for a question added with --session-question; "
-                "repeat for each entry.",
+                "Curated highlights as SESSION:KEY=JSON_ARRAY (for example "
+                'SESSION:verdict=\'[{"selector": {"node_id": "NODE_ID"}, '
+                '"description": "..."}]\') for a question added with '
+                "--session-question; repeat for each entry.",
             ),
             IDEMPOTENCY_KEY_PARAMETER,
         ),
