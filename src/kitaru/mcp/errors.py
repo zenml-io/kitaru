@@ -4,6 +4,7 @@
 """Canonical MCP results and stable redacted exception mapping."""
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
@@ -13,11 +14,22 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.base import JsonValue
-from kitaru.client.exceptions import APIError, parse_mastra_replay_refusal
+from kitaru.client.exceptions import (
+    APIError,
+    TokenGrantError,
+    parse_mastra_replay_refusal,
+)
 from kitaru.mcp.connection import ConnectionConfigurationError
 from kitaru.mcp.models.common import ToolError, ToolResult
 from kitaru.mcp.redaction import redact, redact_data
 from kitaru.mcp.references import ReferenceResolutionError
+
+_MAX_REMOTE_DETAIL_KEYS = 16
+_MAX_REMOTE_DETAIL_ITEMS = 64
+_MAX_REMOTE_DETAIL_NODES = 256
+_MAX_REMOTE_DETAIL_CHARS = 200
+_MAX_REMOTE_DETAIL_DEPTH = 4
+_MAX_REMOTE_DETAIL_BYTES = 4096
 
 
 @dataclass(slots=True)
@@ -181,12 +193,11 @@ def map_exception(error: BaseException) -> MCPToolError:
             "rate_limited": "The Kitaru server rate limited the request.",
             "remote_failed": "The Kitaru server failed the request.",
         }
-        refusal = parse_mastra_replay_refusal(error.detail) if status == 409 else None
         return MCPToolError(
             code,
             messages[code],
             retryable=retryable,
-            details=dict(refusal) if refusal is not None else None,
+            details=_extract_api_error_details(error),
         )
     if isinstance(error, httpx.TimeoutException):
         return MCPToolError("timeout", "The Kitaru request timed out.", retryable=True)
@@ -197,6 +208,121 @@ def map_exception(error: BaseException) -> MCPToolError:
     if isinstance(error, TimeoutError):
         return MCPToolError("timeout", "The MCP tool timed out.", retryable=True)
     return MCPToolError("internal_error", "The MCP tool failed unexpectedly.")
+
+
+def _extract_api_error_details(error: APIError) -> dict[str, JsonValue] | None:
+    """Extract bounded, redacted structured details from safe API errors."""
+    status = error.status_code
+    if status == 409:
+        refusal = parse_mastra_replay_refusal(error.detail)
+        return dict(refusal) if refusal is not None else None
+    if isinstance(error, TokenGrantError):
+        return None
+    if status not in {400, 404, 422}:
+        return None
+
+    raw: dict[str, object] = {}
+    if error.code:
+        raw["reason"] = error.code
+    if error.details:
+        for key, value in error.details.items():
+            if key == "reason" and "reason" in raw:
+                continue
+            raw[key] = value
+    if not raw:
+        return None
+
+    # Bound structure while keeping keys untruncated so credential-name
+    # classification sees trailing suffixes such as `_password`, then redact,
+    # then cap string lengths and total serialized size.
+    prepared = _prepare_remote_value(raw, depth=0, budget=[_MAX_REMOTE_DETAIL_NODES])
+    redacted = redact_data(prepared)
+    if not isinstance(redacted, dict):
+        return None
+    truncated = _truncate_remote_value(redacted)
+    if not isinstance(truncated, dict) or not truncated:
+        return None
+    return _fit_details_budget(truncated)
+
+
+def _sanitize_utf8(value: str) -> str:
+    """Replace lone Unicode surrogates so JSON/UTF-8 serialization cannot fail."""
+    return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _truncate_string(value: str) -> str:
+    """Cap a redacted, UTF-8-safe string to the remote detail character limit."""
+    if len(value) > _MAX_REMOTE_DETAIL_CHARS:
+        return value[: _MAX_REMOTE_DETAIL_CHARS - 3] + "..."
+    return value
+
+
+def _prepare_remote_value(value: object, *, depth: int, budget: list[int]) -> JsonValue:
+    """Cap container sizes and depth and sanitize UTF-8 before redaction."""
+    if budget[0] <= 0:
+        return "..."
+    budget[0] -= 1
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, str):
+        return _sanitize_utf8(value)
+    if depth >= _MAX_REMOTE_DETAIL_DEPTH:
+        return "..."
+    if isinstance(value, list):
+        return [
+            _prepare_remote_value(item, depth=depth + 1, budget=budget)
+            for item in value[:_MAX_REMOTE_DETAIL_ITEMS]
+        ]
+    if isinstance(value, Mapping):
+        prepared: dict[str, JsonValue] = {}
+        for index, (raw_key, raw_item) in enumerate(value.items()):
+            if index >= _MAX_REMOTE_DETAIL_KEYS:
+                break
+            prepared[_sanitize_utf8(str(raw_key))] = _prepare_remote_value(
+                raw_item, depth=depth + 1, budget=budget
+            )
+        return prepared
+    return _sanitize_utf8(str(value))
+
+
+def _truncate_remote_value(value: object) -> JsonValue:
+    """Cap string and key lengths after credential redaction has run."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return _truncate_string(_sanitize_utf8(value))
+    if isinstance(value, list):
+        return [_truncate_remote_value(item) for item in value]
+    if isinstance(value, Mapping):
+        return {
+            _truncate_string(_sanitize_utf8(str(key))): _truncate_remote_value(item)
+            for key, item in value.items()
+        }
+    return _truncate_string(_sanitize_utf8(str(value)))
+
+
+def _serialized_size(value: object) -> int:
+    """Return the compact UTF-8 JSON byte length of ``value``."""
+    return len(
+        json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    )
+
+
+def _fit_details_budget(details: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Keep top-level detail entries within the aggregate serialized byte cap."""
+    if _serialized_size(details) <= _MAX_REMOTE_DETAIL_BYTES:
+        return details
+    fitted: dict[str, JsonValue] = {}
+    for key, value in details.items():
+        candidate = {**fitted, key: value}
+        if _serialized_size({**candidate, "truncated": True}) <= (
+            _MAX_REMOTE_DETAIL_BYTES
+        ):
+            fitted[key] = value
+    fitted["truncated"] = True
+    return fitted
 
 
 def _details(value: object) -> dict[str, JsonValue] | None:

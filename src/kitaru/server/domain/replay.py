@@ -41,7 +41,11 @@ class ReplayNotFound(NotFoundError):
         Args:
             replay_id: Id of the missing replay.
         """
-        super().__init__(f"Replay {replay_id} was not found")
+        super().__init__(
+            f"Replay {replay_id} was not found",
+            resource="replay",
+            resource_id=replay_id,
+        )
 
 
 class ReplayAccessDenied(ForbiddenError):

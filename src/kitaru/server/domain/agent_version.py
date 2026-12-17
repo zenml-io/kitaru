@@ -40,7 +40,11 @@ class AgentVersionNotFound(NotFoundError):
         Args:
             agent_version_id: Id of the missing agent version.
         """
-        super().__init__(f"Agent version {agent_version_id} was not found")
+        super().__init__(
+            f"Agent version {agent_version_id} was not found",
+            resource="agent_version",
+            resource_id=agent_version_id,
+        )
 
 
 class AgentVersionInUse(ConflictError):

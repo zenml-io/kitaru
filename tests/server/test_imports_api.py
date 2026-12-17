@@ -427,7 +427,10 @@ async def test_create_api_import_with_an_unknown_connection(
 
     response = await client.post("/api/v1/imports", json=body)
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Connection {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Connection {missing_id} was not found",
+        "details": {"resource": "connection", "id": str(missing_id)},
+    }
 
 
 async def test_create_blob_import_carries_no_connection(

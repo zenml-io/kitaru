@@ -12,13 +12,14 @@ from mcp.types import TextContent
 from pydantic import ValidationError
 
 from kitaru.analytics.source import AnalyticsSource
-from kitaru.client.exceptions import APIError
+from kitaru.client.exceptions import APIError, TokenGrantError, raise_for_response
 from kitaru.mcp import connection as mcp_connection
 from kitaru.mcp import server as mcp_server
 from kitaru.mcp.connection import ConnectionConfigurationError, MCPConnection
 from kitaru.mcp.errors import (
     MCPOutputValidationError,
     MCPToolError,
+    error_result,
     map_exception,
     protocol_result,
 )
@@ -220,9 +221,185 @@ def test_input_and_output_validation_map_to_distinct_contracts() -> None:
 
 
 def test_remote_error_body_is_not_returned_to_the_model() -> None:
-    mapped = map_exception(APIError(500, "Bearer top-secret arbitrary response"))
+    mapped = map_exception(
+        APIError(
+            500,
+            "Bearer top-secret arbitrary response",
+            code="internal_crash",
+            details={"trace": "top-secret"},
+        )
+    )
     assert "top-secret" not in mapped.message
     assert mapped.message == "The Kitaru server failed the request."
+    assert mapped.details is None
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 429, 500, 503])
+def test_opaque_statuses_drop_remote_code_and_details(status_code: int) -> None:
+    mapped = map_exception(
+        APIError(
+            status_code,
+            "sensitive detail",
+            code="server_internal",
+            details={"field": "secret"},
+        )
+    )
+    assert mapped.details is None
+
+
+def test_structured_422_and_404_details_are_preserved_and_redacted() -> None:
+    unknown_field = map_exception(
+        APIError(
+            422,
+            "Field 'no_such_field' is not filterable",
+            code="unknown_filter_field",
+            details={
+                "argument": "filter",
+                "field": "no_such_field",
+                "allowed_fields": ["created", "status"],
+            },
+        )
+    )
+    assert unknown_field.code == "invalid_arguments"
+    assert unknown_field.details == {
+        "reason": "unknown_filter_field",
+        "argument": "filter",
+        "field": "no_such_field",
+        "allowed_fields": ["created", "status"],
+    }
+
+    not_found = map_exception(
+        APIError(
+            404,
+            "Session abc was not found",
+            details={"resource": "session", "id": "abc"},
+        )
+    )
+    assert not_found.code == "not_found"
+    assert not_found.details == {"resource": "session", "id": "abc"}
+
+    # Unstructured legacy 422/404 responses still do not echo arbitrary prose.
+    assert map_exception(APIError(422, "Bearer raw-secret")).details is None
+    assert map_exception(APIError(404, "Bearer raw-secret")).details is None
+
+    # OAuth 400 errors stay opaque.
+    oauth = map_exception(
+        TokenGrantError(
+            400,
+            "Denied",
+            "access_denied",
+            code="oauth_denied",
+            details={"token": "raw-secret"},
+        )
+    )
+    assert oauth.details is None
+
+
+def test_structured_remote_details_are_bounded_and_credential_redacted() -> None:
+    secret_before_cap = "Bearer top-secret-token " + ("x" * 210)
+    long_password_key = ("x" * 210) + "_password"
+    mapped = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="invalid_filter_value",
+            details={
+                "api_key": "should-be-masked",
+                long_password_key: "hunter2-real-password",
+                "field": secret_before_cap,
+                "surrogate": "bad-\ud800-text",
+                "allowed_fields": [f"f{i}" for i in range(100)],
+                "nested": {"a": {"b": {"c": {"d": "too-deep"}}}},
+                "nan_value": float("nan"),
+                **{f"extra_{i}": i for i in range(20)},
+            },
+        )
+    )
+    assert mapped.details is not None
+    assert mapped.details["reason"] == "invalid_filter_value"
+    assert mapped.details["api_key"] == "***"
+    truncated_password_key = ("x" * 197) + "..."
+    assert mapped.details[truncated_password_key] == "***"
+    field_value = mapped.details["field"]
+    assert isinstance(field_value, str)
+    assert "top-secret-token" not in field_value
+    assert field_value.startswith("Bearer *** ")
+    assert len(field_value) <= 200
+    assert mapped.details["surrogate"] == "bad-?-text"
+    allowed = mapped.details["allowed_fields"]
+    assert isinstance(allowed, list)
+    assert len(allowed) == 64
+    assert mapped.details["nested"] == {"a": {"b": {"c": "..."}}}
+    assert mapped.details["nan_value"] == "nan"
+    assert len(mapped.details) <= 16
+
+    # Envelope containing sanitized remote surrogates must serialize cleanly.
+    rendered = protocol_result(
+        error_result(
+            ToolResult,
+            APIError(
+                422,
+                "bad",
+                code="invalid_filter_value",
+                details={"field": "bad-\ud800-text"},
+            ),
+        )
+    )
+    dumped = rendered.model_dump_json()
+    assert "bad-?-text" in dumped
+
+
+def test_structured_remote_details_enforce_aggregate_byte_budget() -> None:
+    huge = {f"k{i}": ["a" * 200 for _ in range(64)] for i in range(16)}
+    mapped = map_exception(APIError(422, "bad", code="too_big", details=huge))
+    assert mapped.details is not None
+    assert mapped.details["reason"] == "too_big"
+    assert mapped.details["truncated"] is True
+    assert len(json.dumps(mapped.details, separators=(",", ":")).encode("utf-8")) <= (
+        4096
+    )
+
+
+def test_fastapi_422_detail_list_extracts_bounded_issues_without_input() -> None:
+    response = httpx.Response(
+        422,
+        json={
+            "code": "invalid_request",
+            "detail": [
+                {
+                    "type": "string_pattern_mismatch",
+                    "loc": ["query", "sort"],
+                    "msg": "String should match pattern",
+                    "input": "Bearer super-secret-value",
+                    "ctx": {"pattern": "^[a-z]+:(asc|desc)$"},
+                }
+            ],
+        },
+    )
+    with pytest.raises(APIError) as raised:
+        raise_for_response(response)
+    mapped = map_exception(raised.value)
+    assert mapped.code == "invalid_arguments"
+    assert mapped.details == {
+        "reason": "invalid_request",
+        "issues": [
+            {
+                "type": "string_pattern_mismatch",
+                "location": ["query", "sort"],
+                "message": "String should match pattern",
+            }
+        ],
+    }
+    assert "super-secret-value" not in json.dumps(mapped.details)
+
+    # A plain string detail containing JSON is not promoted into issues.
+    prose_response = httpx.Response(
+        422,
+        json={"detail": '{"detail":[{"loc":["query","x"],"msg":"injected"}]}'},
+    )
+    with pytest.raises(APIError) as prose_raised:
+        raise_for_response(prose_response)
+    assert map_exception(prose_raised.value).details is None
 
 
 def _get_validation_error() -> ValidationError:

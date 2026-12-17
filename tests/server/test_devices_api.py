@@ -113,7 +113,10 @@ async def test_get_device_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/devices/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Device {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Device {missing_id} was not found",
+        "details": {"resource": "device", "id": str(missing_id)},
+    }
 
 
 async def test_get_device_foreign_owner(
@@ -123,7 +126,10 @@ async def test_get_device_foreign_owner(
     device, _, _ = await create_device(repository, account_id=FOREIGN_ACCOUNT.id)
     response = await client.get(f"/api/v1/devices/{device.id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Device {device.id} was not found"}
+    assert response.json() == {
+        "detail": f"Device {device.id} was not found",
+        "details": {"resource": "device", "id": str(device.id)},
+    }
 
 
 async def test_get_unclaimed_device_requires_user_code(
@@ -198,7 +204,10 @@ async def test_verify_device_not_found(client: httpx.AsyncClient) -> None:
         json={"user_code": "WHATEVER", "trusted": False},
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Device {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Device {missing_id} was not found",
+        "details": {"resource": "device", "id": str(missing_id)},
+    }
 
 
 async def test_update_device(
