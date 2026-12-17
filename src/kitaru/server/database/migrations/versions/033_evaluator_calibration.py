@@ -11,9 +11,9 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Evaluator expectation.
+"""Evaluator calibration: expectations and calibration columns on versions.
 
-Revision ID: 033_evaluator_expectation
+Revision ID: 033_evaluator_calibration
 Revises: 032_evaluator_spec
 Create Date: 2026-12-01
 
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "033_evaluator_expectation"
+revision = "033_evaluator_calibration"
 down_revision = "032_evaluator_spec"
 branch_labels = None
 depends_on = None
@@ -86,10 +86,16 @@ def upgrade() -> None:
         batch_op.create_index(
             "ix_evaluator_expectation_session_id", ["session_id"], unique=False
         )
+    with op.batch_alter_table("plugin_version", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("description", sa.Text(), nullable=True))
+        batch_op.add_column(sa.Column("calibrated_from", sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
     """Downgrade database schema and/or data back to the previous revision."""
+    with op.batch_alter_table("plugin_version", schema=None) as batch_op:
+        batch_op.drop_column("calibrated_from")
+        batch_op.drop_column("description")
     with op.batch_alter_table("evaluator_expectation", schema=None) as batch_op:
         batch_op.drop_index("ix_evaluator_expectation_session_id")
         batch_op.drop_index("ix_evaluator_expectation_owner_id")
