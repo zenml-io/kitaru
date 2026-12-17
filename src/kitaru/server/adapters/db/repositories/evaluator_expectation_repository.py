@@ -16,7 +16,7 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, or_, select, text
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -237,6 +237,24 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         )
         split = (await self._session.execute(statement)).scalar_one_or_none()
         return ExpectationSplit(split) if split is not None else None
+
+    async def lock_calibration(
+        self, evaluator_version_id: uuid.UUID, split: ExpectationSplit
+    ) -> None:
+        """Lock calibration of an evaluator version on a set until commit.
+
+        A transaction-scoped advisory lock rather than a row lock, so that
+        recording evaluations of the version, whose foreign key takes a key
+        share lock on the version row, never waits on a calibration.
+
+        Args:
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"evaluator-calibration:{evaluator_version_id}:{split.value}"},
+        )
 
     async def list_unscored_sessions(
         self,

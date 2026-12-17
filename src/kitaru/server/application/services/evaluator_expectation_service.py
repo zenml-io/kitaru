@@ -428,6 +428,10 @@ class EvaluatorExpectationService:
     ) -> CalibrationBacklog:
         """Find the expected sessions of a set an evaluator version has not scored.
 
+        Locks calibration of the version on the set until the transaction
+        ends, so jobs created for the backlog in the same transaction are
+        the only ones scoring it.
+
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
@@ -447,6 +451,10 @@ class EvaluatorExpectationService:
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
+        # Lock before reading the backlog and hold the lock until the caller's
+        # jobs commit, so a concurrent calibration sees them as in flight
+        # instead of scoring the same sessions again.
+        await self._repository.lock_calibration(evaluator_version.id, split)
         grouped: dict[uuid.UUID, list[uuid.UUID]] = {}
         for session_id, agent_id in await self._repository.list_unscored_sessions(
             evaluator_id, evaluator_version.id, split

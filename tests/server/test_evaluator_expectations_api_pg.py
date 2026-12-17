@@ -333,6 +333,42 @@ async def test_calibrate_creates_one_job_per_agent(
     assert response.status_code == 404
 
 
+async def test_concurrent_calibrations_score_each_session_once() -> None:
+    """Serialize calibrations of one version and set so neither duplicates jobs."""
+    # Each racer holds its own request connection, so the pool fits them all.
+    async with lifespan_client(
+        db_settings(DB_POOL_SIZE=8, DB_MAX_OVERFLOW=0)
+    ) as racing_client:
+        evaluator_id = await _create_evaluator(racing_client)
+        for number in range(4):
+            session_id = await _create_session(racing_client, f"racer-{number}")
+            response = await racing_client.post(
+                f"/api/v1/evaluators/{evaluator_id}/expectations",
+                json={
+                    "session_id": session_id,
+                    "name": "accuracy",
+                    "passed": True,
+                    "split": "train",
+                },
+            )
+            assert response.status_code == 201
+
+        path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
+        responses = await asyncio.gather(
+            racing_client.post(path), racing_client.post(path)
+        )
+        assert [response.status_code for response in responses] == [201, 201]
+        created = sorted(
+            (response.json() for response in responses),
+            key=lambda body: len(body["jobs"]),
+        )
+        assert created[0]["jobs"] == []
+        assert len(created[1]["jobs"]) == 4
+        assert sorted(job["id"] for job in created[0]["in_flight_jobs"]) == sorted(
+            job["id"] for job in created[1]["jobs"]
+        )
+
+
 async def test_calibration_lists_unscored_expectations(
     client: httpx.AsyncClient, evaluator_id: str
 ) -> None:
