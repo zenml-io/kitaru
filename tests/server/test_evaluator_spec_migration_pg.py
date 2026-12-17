@@ -55,6 +55,7 @@ async def _insert_version(
     name: str | None = None,
     requirement: str = "pkg==1.0",
     entrypoint: str = "m:f",
+    spec: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     plugin_id = uuid.uuid4()
     version_id = uuid.uuid4()
@@ -65,18 +66,24 @@ async def _insert_version(
         ),
         {"id": plugin_id, "kind": kind, "name": name or f"{kind}-{plugin_id}"},
     )
+    columns = "id, plugin_id, version, type, requirement, entrypoint"
+    values = ":id, :plugin_id, 1, 'package', :requirement, :entrypoint"
+    parameters: dict[str, Any] = {
+        "id": version_id,
+        "plugin_id": plugin_id,
+        "requirement": requirement,
+        "entrypoint": entrypoint,
+    }
+    if spec is not None:
+        columns += ", spec, spec_origin"
+        values += ", CAST(:spec AS jsonb), 'declared'"
+        parameters["spec"] = json.dumps(spec)
     await session.execute(
         text(
-            "INSERT INTO plugin_version (id, plugin_id, version, type, requirement, "
-            "entrypoint, created, updated) VALUES (:id, :plugin_id, 1, 'package', "
-            ":requirement, :entrypoint, now(), now())"
+            f"INSERT INTO plugin_version ({columns}, created, updated) "
+            f"VALUES ({values}, now(), now())"
         ),
-        {
-            "id": version_id,
-            "plugin_id": plugin_id,
-            "requirement": requirement,
-            "entrypoint": entrypoint,
-        },
+        parameters,
     )
     return version_id
 
@@ -373,6 +380,66 @@ async def test_upgrade_backfills_a_version_registered_during_the_result_scan() -
             version = await SQLPluginRepository(session).get_version_by_id(late)
         assert version.spec == EvaluatorSpec(results=[])
         assert version.spec_origin is EvaluatorSpecOrigin.INFERRED
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_upgrade_defaults_the_spec_of_spec_less_evaluator_inserts() -> None:
+    """Give spec-less evaluator inserts the empty inferred spec until downgrade."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        await alembic.upgrade(SPEC_REVISION)
+        factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        declared_spec = {
+            "spec_version": 1,
+            "params_schema": None,
+            "results": [{"name": "score", "types": ["float"]}],
+        }
+        # Stand in for a pre-032 server that inserts without the spec columns.
+        async with factory() as session:
+            evaluator = await _insert_version(session, "evaluator")
+            analyzer = await _insert_version(session, "analyzer")
+            importer = await _insert_version(session, "importer")
+            declared = await _insert_version(session, "evaluator", spec=declared_spec)
+            await session.commit()
+        async with engine.connect() as connection:
+            rows = {
+                row.id: (row.spec, row.spec_origin)
+                for row in (
+                    await connection.execute(
+                        text("SELECT id, spec, spec_origin FROM plugin_version")
+                    )
+                ).all()
+            }
+        assert rows[evaluator] == (
+            {"spec_version": 1, "params_schema": None, "results": []},
+            "inferred",
+        )
+        assert rows[analyzer] == (None, None)
+        assert rows[importer] == (None, None)
+        assert rows[declared] == (declared_spec, "declared")
+
+        await alembic.downgrade(PREVIOUS_REVISION)
+        async with engine.connect() as connection:
+            leftovers = (
+                await connection.execute(
+                    text(
+                        "SELECT tgname FROM pg_trigger "
+                        "WHERE tgname = 'plugin_version_default_evaluator_spec' "
+                        "UNION ALL SELECT proname FROM pg_proc "
+                        "WHERE proname = 'plugin_version_default_evaluator_spec'"
+                    )
+                )
+            ).all()
+        assert leftovers == []
     finally:
         await engine.dispose()
         await drop_test_database(settings)
