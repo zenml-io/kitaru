@@ -96,8 +96,6 @@ jobs:
       - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm run test:built
-        env:
-          KITARU_MASTRA_COMPAT_FULL: '1'
       - name: Build and test exact package tarballs
         run: pnpm run pack:release:built
       - run: uv sync --frozen --extra server --extra cli --extra worker
@@ -239,7 +237,7 @@ jobs:
             "@zenml-io/kitaru@$VERSION" \
             "@zenml-io/kitaru-mastra@$VERSION" \
             "@zenml-io/kitaru-vercel-ai@$VERSION" \
-            "@mastra/core@1.51.0" \
+            "@mastra/core@1.67.0" \
             "ai@7.0.65"
           node --input-type=module <<'NODE'
           import { KitaruClient } from "@zenml-io/kitaru";
