@@ -1,0 +1,1 @@
+- Support OpenAI Agents SDK 0.27 in `kitaru-openai-agents`.
