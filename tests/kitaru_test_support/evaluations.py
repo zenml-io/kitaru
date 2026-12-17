@@ -819,6 +819,17 @@ class FakeEvaluatorExpectationRepository:
             key=lambda e: e.id,
         )
 
+    async def lock_calibration(
+        self, evaluator_version_id: uuid.UUID, split: ExpectationSplit
+    ) -> None:
+        """Lock calibration of an evaluator version on a set, a no-op here.
+
+        Args:
+            evaluator_version_id: Id of the evaluator version.
+            split: Set the expectations belong to.
+        """
+        _ = evaluator_version_id, split
+
     async def list_unscored_sessions(
         self,
         evaluator_id: uuid.UUID,
