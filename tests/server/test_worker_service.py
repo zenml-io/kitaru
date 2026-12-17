@@ -232,6 +232,7 @@ async def test_register_ephemeral_worker(service: WorkerService) -> None:
         selectors=[
             LabelSelector(key="kitaru/requires-credentials", values=["langfuse"])
         ],
+        trusted=True,
         actor=ACTOR,
     )
     assert worker.name == f"job-{job_id}"
@@ -254,6 +255,35 @@ async def test_register_ephemeral_worker(service: WorkerService) -> None:
     assert worker.owner_id == ACTOR.account.id
 
 
+async def test_register_untrusted_ephemeral_worker(service: WorkerService) -> None:
+    """Register an untrusted worker claiming plugins of any namespace."""
+    job_id = uuid.uuid4()
+    worker = await service.register_ephemeral_worker(
+        job_id, WorkerRuntime(platform="modal"), [], trusted=False, actor=ACTOR
+    )
+    assert worker.scope.selectors is None
+    for labels, covered in [
+        ({"kitaru/plugin_namespace": "custom"}, True),
+        ({}, True),
+        ({"kitaru/plugin_namespace": "kitaru"}, True),
+        (
+            {
+                "kitaru/plugin_namespace": "kitaru",
+                "kitaru/requires-credentials": "openai",
+            },
+            False,
+        ),
+    ]:
+        task = AnalysisTask(
+            job_id=job_id,
+            plugin_version_id=uuid.uuid4(),
+            agent_id=uuid.uuid4(),
+            import_id=uuid.uuid4(),
+            labels=labels,
+        )
+        assert worker.covers(task) is covered
+
+
 @pytest.mark.parametrize(
     ("namespace", "same_job", "covered"),
     [
@@ -269,7 +299,7 @@ async def test_ephemeral_analyzer_scope(
     """Only reserved analyzers belonging to this job can use its worker."""
     job_id = uuid.uuid4()
     worker = await service.register_ephemeral_worker(
-        job_id, WorkerRuntime(platform="modal"), [], actor=ACTOR
+        job_id, WorkerRuntime(platform="modal"), [], trusted=True, actor=ACTOR
     )
     task = AnalysisTask(
         job_id=job_id if same_job else uuid.uuid4(),

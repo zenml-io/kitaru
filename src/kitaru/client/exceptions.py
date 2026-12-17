@@ -14,7 +14,8 @@
 """Typed client exceptions."""
 
 import re
-from collections.abc import Mapping
+import uuid
+from collections.abc import Mapping, Sequence
 
 import httpx
 
@@ -25,6 +26,24 @@ from kitaru.api_models.v1.base import JsonValue
 
 class KitaruClientError(Exception):
     """Kitaru client error."""
+
+
+class InvalidReferenceError(KitaruClientError, ValueError):
+    """Reference string is blank or malformed."""
+
+
+class AmbiguousReferenceError(KitaruClientError):
+    """Reference matched more than one stored record."""
+
+    def __init__(self, message: str, *, ids: Sequence[uuid.UUID] = ()) -> None:
+        """Initialize the error.
+
+        Args:
+            message: Human-readable conflict description.
+            ids: Conflicting record ids, when known.
+        """
+        super().__init__(message)
+        self.ids: tuple[uuid.UUID, ...] = tuple(ids)
 
 
 class AgentRegistrationError(KitaruClientError):
@@ -115,6 +134,10 @@ class AuthorizationError(APIError):
 
 class NotFoundError(APIError):
     """Not found error."""
+
+
+class ReferenceNotFoundError(NotFoundError):
+    """Reference lookup found no matching stored record."""
 
 
 class ValidationError(APIError):

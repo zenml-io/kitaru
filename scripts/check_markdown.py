@@ -14,11 +14,11 @@ from pathlib import Path
 import yaml
 from markdown_it import MarkdownIt
 
+from kitaru.mcp.docs_index import TOC_LINK
+
 if __package__:
-    from scripts.build_mcp_docs_index import TOC_LINK
     from scripts.check_python_standards import Violation
 else:
-    from build_mcp_docs_index import TOC_LINK
     from check_python_standards import Violation
 
 BOOK_PATH = Path("docs/book")

@@ -11,7 +11,7 @@ ARG KITARU_VERSION=""
 
 FROM docker.io/astral/uv:${UV_VERSION} AS uv
 
-FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+FROM python:${PYTHON_VERSION}-slim-trixie AS base
 
 ARG VIRTUAL_ENV
 ARG USERNAME

@@ -65,6 +65,7 @@ def evaluation_batch_create_to_command(
     """
     return EvaluationBatchCreate(
         input_session_ids=body.input_session_ids,
+        cohort_version_id=body.cohort_version_id,
         evaluators=[evaluator_config_input(config) for config in body.evaluators],
     )
 

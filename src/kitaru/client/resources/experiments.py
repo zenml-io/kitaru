@@ -28,6 +28,7 @@ from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunResponse,
 )
+from kitaru.client.references import resolve_named_resource
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -88,6 +89,29 @@ class ExperimentsResource:
             "GET", f"/api/v1/experiments/{experiment_id}"
         )
         return ExperimentResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> ExperimentResponse:
+        """Resolve an experiment by id or exact name.
+
+        Args:
+            reference: Experiment UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No experiment matches the UUID or exact name.
+            AmbiguousReferenceError: More than one experiment has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored experiment.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Experiment",
+            params_type=ExperimentListParams,
+        )
 
     async def list(
         self, params: ExperimentListParams | None = None

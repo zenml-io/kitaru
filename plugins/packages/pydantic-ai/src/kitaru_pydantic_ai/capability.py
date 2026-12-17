@@ -61,11 +61,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
 
-from kitaru.api_models.v1.replay import (
-    ReplayResponse,
-    ToolLookupMatch,
-    ToolLookupRequest,
-)
+from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
     HistoryScope,
@@ -92,7 +88,10 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
 )
 from kitaru.api_models.v1.task import AgentTaskDetails
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 from kitaru.client import KitaruAPIClient
 
 from .pricing import (
@@ -101,6 +100,7 @@ from .pricing import (
     estimate_catalog_price,
     normalize_cost,
 )
+from .tool_policy import ToolPolicyError, ToolPolicyMissError, lookup_history_match
 
 ADAPTER_VERSION = version("kitaru-pydantic-ai")
 FRAMEWORK = "pydantic_ai"
@@ -117,14 +117,6 @@ _USER_CONTENT_TYPES = (
     UploadedFile,
     CachePoint,
 )
-
-
-class ToolPolicyError(RuntimeError):
-    """Raised when a replay tool policy cannot be applied."""
-
-
-class ToolPolicyMissError(ToolPolicyError):
-    """Raised when a replay tool lookup misses with fail behavior."""
 
 
 def _jsonable(value: Any) -> Any:
@@ -482,24 +474,6 @@ class _RunState:
     closed: bool = False
 
 
-async def _lookup_history_match(
-    state: _RunState, tool_name: str, cache_key: str, occurrence: int | None
-) -> ToolLookupMatch | None:
-    assert state.replay is not None
-    response = await state.client.replays.tool_lookup(
-        state.replay.id,
-        ToolLookupRequest(
-            tool_name=tool_name, cache_key=cache_key, occurrence=occurrence
-        ),
-    )
-    if "match" not in response.model_fields_set:
-        raise ToolPolicyError(
-            "Kitaru server tool lookup response does not include "
-            "'match'; upgrade the server before using history replay"
-        )
-    return response.match
-
-
 @dataclass
 class _KitaruCapability(AbstractCapability[Any]):
     """Run-local PydanticAI hooks for Kitaru recording and replay."""
@@ -813,7 +787,9 @@ class _KitaruCapability(AbstractCapability[Any]):
                     )
             elif isinstance(policy, HistoryConfig):
                 assert state.replay is not None
-                cache_key = compute_tool_cache_key(call.tool_name, json_args)
+                cache_key = compute_tool_cache_key(
+                    call.tool_name, json_args, policy.ignore_args
+                )
                 if cache_key is None:
                     result, mocked_policy, failed_result = await self._handle_miss(
                         policy.type, policy.on_miss, call.tool_name, args, handler
@@ -826,14 +802,24 @@ class _KitaruCapability(AbstractCapability[Any]):
                         lock = state.history_locks.setdefault(cache_key, asyncio.Lock())
                         async with lock:
                             occurrence = state.history_occurrences.get(cache_key, 0)
-                            match = await _lookup_history_match(
-                                state, call.tool_name, cache_key, occurrence
+                            match = await lookup_history_match(
+                                state.client,
+                                state.replay.id,
+                                call.tool_name,
+                                cache_key,
+                                occurrence,
+                                policy.ignore_args,
                             )
                             if match is not None:
                                 state.history_occurrences[cache_key] = occurrence + 1
                     else:
-                        match = await _lookup_history_match(
-                            state, call.tool_name, cache_key, None
+                        match = await lookup_history_match(
+                            state.client,
+                            state.replay.id,
+                            call.tool_name,
+                            cache_key,
+                            None,
+                            policy.ignore_args,
                         )
                     if match is not None:
                         mocked_policy = policy.type
@@ -907,10 +893,17 @@ class _KitaruCapability(AbstractCapability[Any]):
         """Apply static/history miss behavior."""
         if on_miss is ToolPolicyOnMiss.PASSTHROUGH:
             return await handler(args), None, False
-        message = f"No {policy_type} result for tool '{tool_name}'"
         if on_miss is ToolPolicyOnMiss.ERROR_RESULT:
-            return {"error": message}, policy_type, True
-        raise ToolPolicyMissError(message)
+            return (
+                {"error": f"No {policy_type} result for tool '{tool_name}'"},
+                policy_type,
+                True,
+            )
+        raise ToolPolicyMissError(
+            format_tool_policy_miss_message(
+                policy_type, tool_name, args, include_arguments=policy_type == "history"
+            )
+        )
 
     def _tool_policy(self, tool_name: str) -> ToolConfig | None:
         """Select a replay policy by exact tool name, then default."""

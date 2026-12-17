@@ -174,9 +174,20 @@ function canonicalJson(value: JsonValue): string | undefined {
 export function computeToolCacheKey(
   toolName: string,
   inputs: JsonValue,
+  ignoreArgs: readonly string[] = [],
 ): string | undefined {
   if (inputs === null) {
     return undefined;
+  }
+  if (
+    ignoreArgs.length > 0 &&
+    typeof inputs === "object" &&
+    !Array.isArray(inputs)
+  ) {
+    const ignored = new Set(ignoreArgs);
+    inputs = Object.fromEntries(
+      Object.entries(inputs).filter(([name]) => !ignored.has(name)),
+    ) as JsonValue;
   }
   const canonical = canonicalJson(inputs);
   if (canonical === undefined) {
@@ -198,6 +209,9 @@ export function historyCacheKey(
   toolName: string,
   inputs: JsonValue,
   inputsLossy: boolean,
+  ignoreArgs: readonly string[] = [],
 ): string | undefined {
-  return inputsLossy ? undefined : computeToolCacheKey(toolName, inputs);
+  return inputsLossy
+    ? undefined
+    : computeToolCacheKey(toolName, inputs, ignoreArgs);
 }

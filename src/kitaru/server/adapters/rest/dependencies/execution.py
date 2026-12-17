@@ -175,6 +175,7 @@ def get_job_service(
         task_repository=SQLTaskRepository(session),
         session_repository=SQLSessionRepository(session, engine),
         agent_version_repository=SQLAgentVersionRepository(session),
+        cohort_version_repository=SQLCohortVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
         connection_repository=SQLConnectionRepository(session),
         transitions=_build_task_transitions(session, engine, analytics),

@@ -41,7 +41,7 @@ Use `uv` for Python dependency management and `just` for the normal command stac
 - `just check`: run root and plugin lint/types, import and schema contracts, example coverage, formatting, and repository checks
 - `just test`: run the full pytest suite
 - `just test tests/test_file.py::test_name`: run one targeted test
-- Test parallelism: Run pytest serially (`just test`) or with at most `-n 4`; never `-n auto`. Measured on an 18-core laptop, `-n auto` finished `tests/server` only about 20% sooner than serial while using about 8x the CPU, and several agent sessions often test at once. `.claude/settings.json` caps `-n auto` at 4 workers for Claude Code; an explicit higher `-n` bypasses that cap.
+- Test parallelism: Run pytest serially (`just test`) or with at most `-n 4`; never `-n auto`. Measured on an 18-core laptop, `-n auto` finished `tests/server` only about 20% sooner than serial while using about 8x the CPU, and several agent sessions often test at once. Both `pyproject.toml` and `plugins/pyproject.toml` cap pytest-xdist at 4 workers via `--maxprocesses=4`.
 - `just build`: build wheel and sdist locally
 
 During iteration, format changed files and run tests for the changed behavior. `just fix` rewrites Python files and workflow YAML across the checkout; prefer file-scoped formatters for narrow changes and review incidental edits after a full fix.
@@ -102,6 +102,7 @@ The quickstart example lives in `examples/python/pydantic_ai_ticket_resolver/`. 
 - Never include a `[Codex] ` prefix in PR titles.
 - Link related issues when applicable.
 - Every PR description should include a concise `Reviewer Notes` H2 or H3 section focused on anything unusual, risky, or needing special attention; wrap `Release context`, `Reproduction`, and `Local checks run` in collapsed `<details>` blocks, surfacing any notable release dependencies or failed/skipped checks in the `<summary>` line or outside the block.
+- Default PR reviewers: request `schustmi` on PRs opened by `strickvl`, request `strickvl` on PRs opened by `schustmi`, and request both `schustmi` and `strickvl` on PRs opened by anyone else.
 - Track deprecated surfaces in `DEPRECATIONS.md` at the repository root.
 - Never merge a PR that has not received an approving human review — this includes dependabot bumps and trivial changes, and it must not be bypassed with `gh pr merge --admin` or similar. Documented review of every change is part of our change-management controls (relevant to compliance frameworks such as SOC 2). Prepare the PR, request review, and wait.
 
