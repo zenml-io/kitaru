@@ -180,6 +180,7 @@ async def create_version(
     actor: AuthContext,
     spec: EvaluatorSpec | None = None,
     description: str | None = None,
+    calibrated_from: int | None = None,
 ) -> PluginVersionResponseT:
     """Create a plugin version.
 
@@ -193,6 +194,8 @@ async def create_version(
         actor: Caller context.
         spec: Declared spec of an evaluator version.
         description: What changed in this version.
+        calibrated_from: Version number of the same evaluator this version
+            was calibrated from.
 
     Returns:
         Created plugin version response.
@@ -204,6 +207,7 @@ async def create_version(
         actor=actor,
         spec=spec,
         description=description,
+        calibrated_from=calibrated_from,
     )
     return plugin_version_to_response(version, response_class)
 

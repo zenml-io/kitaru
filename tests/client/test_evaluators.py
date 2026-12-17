@@ -221,3 +221,29 @@ async def test_update_version(api_client: KitaruAPIClient) -> None:
         EvaluatorVersionUpdateRequest(display_version="v1.0.1"),
     )
     assert updated.display_version == "v1.0.1"
+
+
+async def test_create_version_calibrated_from(api_client: KitaruAPIClient) -> None:
+    """Send and read back the version a calibrated version was made from."""
+    created = await api_client.evaluators.create(
+        EvaluatorCreateRequest(name="accuracy")
+    )
+    request = EvaluatorVersionCreateRequest(
+        spec=OPEN_EVALUATOR_SPEC,
+        source=PackagePluginSource(
+            requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
+        ),
+    )
+    await api_client.evaluators.create_version(created.id, request)
+    calibrated = await api_client.evaluators.create_version(
+        created.id, request.model_copy(update={"calibrated_from": 1})
+    )
+    assert calibrated.calibrated_from == 1
+    loaded = await api_client.evaluators.get_version(created.id, 2)
+    assert loaded.calibrated_from == 1
+
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.create_version(
+            created.id, request.model_copy(update={"calibrated_from": 7})
+        )
+    assert error.value.status_code == 422

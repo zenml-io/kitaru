@@ -14,6 +14,7 @@
 """Plugin update commands and script description handling."""
 
 import json
+import re
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -89,6 +90,9 @@ class StubPluginResource:
         self.version = StubModel("version", version=2)
         self.update_error: Exception | None = None
         self.version_error: Exception | None = None
+        self.expectations: list[Any] = []
+        self.expectations_error: Exception | None = None
+        self.expectation_params: list[Any] = []
 
     async def list(self, params: Any = None) -> Any:
         """Return one bounded page of configured parents."""
@@ -148,6 +152,14 @@ class StubPluginResource:
         )
         self.items = [updated if item.id == parent_id else item for item in self.items]
         return self.version
+
+    async def list_expectations(self, evaluator_id: uuid.UUID, params: Any) -> Any:
+        """Return one bounded page of configured calibration labels."""
+        del evaluator_id
+        self.expectation_params.append(params)
+        if self.expectations_error is not None:
+            raise self.expectations_error
+        return SimpleNamespace(items=self.expectations[: params.size], next_cursor=None)
 
 
 class StubBlobs:
@@ -664,3 +676,219 @@ def test_human_plugin_update_renders_description(kind: str) -> None:
 
     assert "demo" in stdout
     assert "Updated human description." in stdout
+
+
+def test_cli_evaluator_version_register_sends_calibrated_from(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """--calibrated-from reaches the version request, and is unset without it."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("demo")]
+    _install_client(monkeypatch, client)
+    base_args = [
+        "evaluator",
+        "version",
+        "register",
+        "demo",
+        "--package",
+        "kitaru-scorer==2.0.0",
+        "--entrypoint",
+        "pkg:score",
+        *_get_spec_args("evaluator", tmp_path),
+    ]
+
+    assert app_module.main([*base_args, "--calibrated-from", "1"]) == 0
+    assert app_module.main(base_args) == 0
+    capsys.readouterr()
+
+    [(_, calibrated), (_, plain)] = client.evaluators.version_requests
+    assert calibrated.calibrated_from == 1
+    assert plain.calibrated_from is None
+
+
+def test_cli_importer_version_register_rejects_calibrated_from(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only evaluator versions take --calibrated-from."""
+    client = StubClient()
+    client.importers.items = [StubModel("demo")]
+    _install_client(monkeypatch, client)
+
+    exit_code = app_module.main(
+        [
+            "importer",
+            "version",
+            "register",
+            "demo",
+            "--package",
+            "kitaru-importer==2.0.0",
+            "--entrypoint",
+            "pkg:load",
+            "--calibrated-from",
+            "1",
+        ]
+    )
+
+    assert exit_code != 0
+    capsys.readouterr()
+    assert client.importers.version_requests == []
+
+
+@pytest.mark.parametrize("command", ["evaluator.version.get", "evaluator.version.list"])
+def test_human_evaluator_version_renders_calibrated_from(command: str) -> None:
+    """Human evaluator version output shows the version it was calibrated from."""
+    version = {
+        "id": str(uuid.uuid4()),
+        "version": 3,
+        "display_version": None,
+        "calibrated_from": 2,
+        "created": "2026-08-03T00:00:00Z",
+        "updated": "2026-08-03T01:00:00Z",
+    }
+    result = (
+        CommandResult(item=version)
+        if command.endswith(".get")
+        else CommandResult(items=[version])
+    )
+
+    stdout, _ = render_text(command, result, rich=True)
+
+    if command.endswith(".get"):
+        assert re.search(r"Calibrated from\s+2\s", stdout)
+    else:
+        [row] = [line for line in stdout.splitlines() if line.startswith("│ 3")]
+        assert "Calibrated from" in stdout
+        assert row.split("│")[3].strip() == "2"
+
+
+_CALIBRATION_HINT = (
+    "v2 does not record which version it was calibrated from, and versions are "
+    "immutable. Next time a version comes from calibrating an earlier one, pass "
+    "`--calibrated-from N` (for v2 that would have been `--calibrated-from 1`)."
+)
+
+
+def _register_evaluator_version_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], *extra: str
+) -> dict[str, Any]:
+    """Register an evaluator version with JSON output and return the document."""
+    exit_code = app_module.main(
+        [
+            "--output",
+            "json",
+            "evaluator",
+            "version",
+            "register",
+            "demo",
+            "--package",
+            "kitaru-scorer==2.0.0",
+            "--entrypoint",
+            "pkg:score",
+            *_get_spec_args("evaluator", tmp_path),
+            *extra,
+        ]
+    )
+    assert exit_code == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_evaluator_version_register_hints_calibrated_from_with_labels(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """A labeled evaluator gets a provenance hint when --calibrated-from is absent."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("demo")]
+    client.evaluators.expectations = [object(), object()]
+    _install_client(monkeypatch, client)
+
+    document = _register_evaluator_version_json(tmp_path, capsys)
+
+    assert document["next_actions"] == [_CALIBRATION_HINT]
+    assert document["warnings"] == []
+    [params] = client.evaluators.expectation_params
+    assert params.size == 1
+
+
+def test_human_evaluator_version_register_renders_calibrated_from_hint(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Human output shows the provenance hint as a next step."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("demo")]
+    client.evaluators.expectations = [object()]
+    _install_client(monkeypatch, client)
+
+    exit_code = app_module.main(
+        [
+            "--output",
+            "text",
+            "evaluator",
+            "version",
+            "register",
+            "demo",
+            "--package",
+            "kitaru-scorer==2.0.0",
+            "--entrypoint",
+            "pkg:score",
+            *_get_spec_args("evaluator", tmp_path),
+        ]
+    )
+
+    assert exit_code == 0
+    stdout = " ".join(capsys.readouterr().out.split())
+    assert "`--calibrated-from 1`" in stdout
+
+
+@pytest.mark.parametrize(
+    ("latest_version", "labels", "extra"),
+    [
+        pytest.param(1, [object()], ("--calibrated-from", "1"), id="flag-given"),
+        pytest.param(1, [], (), id="no-labels"),
+        pytest.param(0, [object()], (), id="first-version"),
+    ],
+)
+def test_cli_evaluator_version_register_omits_calibrated_from_hint(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    latest_version: int,
+    labels: list[Any],
+    extra: tuple[str, ...],
+) -> None:
+    """No hint when the flag is given, labels are absent, or no version exists."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("demo", latest_version=latest_version)]
+    client.evaluators.version = StubModel("version", version=latest_version + 1)
+    client.evaluators.expectations = labels
+    _install_client(monkeypatch, client)
+
+    document = _register_evaluator_version_json(tmp_path, capsys, *extra)
+
+    assert document["next_actions"] == []
+
+
+def test_cli_evaluator_version_register_survives_label_lookup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """A failed label lookup drops the hint without failing registration."""
+    client = StubClient()
+    client.evaluators.items = [StubModel("demo")]
+    client.evaluators.expectations = [object()]
+    client.evaluators.expectations_error = RuntimeError("labels unavailable")
+    _install_client(monkeypatch, client)
+
+    document = _register_evaluator_version_json(tmp_path, capsys)
+
+    assert document["ok"] is True
+    assert document["item"]["version"]["version"] == 2
+    assert document["next_actions"] == []
+    assert document["warnings"] == []

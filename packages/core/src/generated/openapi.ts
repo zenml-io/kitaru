@@ -1733,7 +1733,8 @@ export interface paths {
          *     Clients observe HTTP 201 on success, 403 when the evaluator is
          *     server-managed, 404 when no evaluator has this id or a script source names
          *     an unknown blob, and 422 on invalid input, including a missing or
-         *     incomplete spec.
+         *     incomplete spec and a calibrated_from that is not an existing version of
+         *     this evaluator.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -7569,6 +7570,11 @@ export interface components {
          */
         EvaluatorVersionCreateRequest: {
             /**
+             * Calibrated From
+             * @description Version it was calibrated from.
+             */
+            calibrated_from?: number | null;
+            /**
              * Description
              * @description What changed in this version, as Markdown.
              */
@@ -7591,6 +7597,11 @@ export interface components {
          * @description Evaluator version response.
          */
         EvaluatorVersionResponse: {
+            /**
+             * Calibrated From
+             * @description Version it was calibrated from.
+             */
+            calibrated_from?: number | null;
             /**
              * Created
              * Format: date-time

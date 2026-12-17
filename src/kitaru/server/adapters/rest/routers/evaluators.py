@@ -182,7 +182,8 @@ async def create_evaluator_version(
     Clients observe HTTP 201 on success, 403 when the evaluator is
     server-managed, 404 when no evaluator has this id or a script source names
     an unknown blob, and 422 on invalid input, including a missing or
-    incomplete spec.
+    incomplete spec and a calibrated_from that is not an existing version of
+    this evaluator.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -202,6 +203,7 @@ async def create_evaluator_version(
         actor=actor,
         spec=body.spec,
         description=body.description,
+        calibrated_from=body.calibrated_from,
     )
 
 

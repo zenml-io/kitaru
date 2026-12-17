@@ -539,6 +539,7 @@ async def evaluator_version_register(
     description: str | None = None,
     idempotency_key: str | None = None,
     spec: Path | None = None,
+    calibrated_from: int | None = None,
 ) -> CommandResult:
     """Create the next evaluator version."""
     return await plugins.register_plugin_version_command(
@@ -552,6 +553,7 @@ async def evaluator_version_register(
         description=description,
         idempotency_key=idempotency_key,
         spec_file=spec,
+        calibrated_from=calibrated_from,
     )
 
 

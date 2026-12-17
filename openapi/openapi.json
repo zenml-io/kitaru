@@ -5613,6 +5613,19 @@
         "additionalProperties": false,
         "description": "Evaluator version create request.",
         "properties": {
+          "calibrated_from": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version it was calibrated from.",
+            "title": "Calibrated From"
+          },
           "description": {
             "anyOf": [
               {
@@ -5671,6 +5684,18 @@
       "EvaluatorVersionResponse": {
         "description": "Evaluator version response.",
         "properties": {
+          "calibrated_from": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version it was calibrated from.",
+            "title": "Calibrated From"
+          },
           "created": {
             "description": "Creation time.",
             "format": "date-time",
@@ -23885,7 +23910,7 @@
         ]
       },
       "post": {
-        "description": "Create an evaluator version.\n\nClients observe HTTP 201 on success, 403 when the evaluator is\nserver-managed, 404 when no evaluator has this id or a script source names\nan unknown blob, and 422 on invalid input, including a missing or\nincomplete spec.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator version create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator version.",
+        "description": "Create an evaluator version.\n\nClients observe HTTP 201 on success, 403 when the evaluator is\nserver-managed, 404 when no evaluator has this id or a script source names\nan unknown blob, and 422 on invalid input, including a missing or\nincomplete spec and a calibrated_from that is not an existing version of\nthis evaluator.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator version create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created evaluator version.",
         "operationId": "create_evaluator_version_api_v1_evaluators__evaluator_id__versions_post",
         "parameters": [
           {

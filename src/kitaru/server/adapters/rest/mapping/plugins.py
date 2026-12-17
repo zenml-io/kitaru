@@ -187,6 +187,7 @@ def plugin_version_to_response(
         fields["spec"] = version.spec
         fields["spec_origin"] = version.spec_origin
         fields["method"] = version.spec.get_method()
+        fields["calibrated_from"] = version.calibrated_from
     return response_class(**fields)
 
 

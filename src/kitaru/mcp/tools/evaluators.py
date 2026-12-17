@@ -101,6 +101,7 @@ async def handle_evaluators_manage(
                 source=source,
                 display_version=request.display_version,
                 spec=EvaluatorSpec.model_validate(request.spec),
+                calibrated_from=request.calibrated_from,
             ),
             idempotency_key=request.idempotency_key,
         )

@@ -199,6 +199,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # origin set exactly when the spec is.
     spec: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     spec_origin: Mapped[str | None] = mapped_column(String(16))
+    calibrated_from: Mapped[int | None]
 
     @classmethod
     def from_domain(
@@ -209,6 +210,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         source: PluginSource,
         spec: EvaluatorSpec | None,
         description: str | None = None,
+        calibrated_from: int | None = None,
     ) -> "PluginVersionORM":
         """Build a row from a plugin id, version number, code source, and spec.
 
@@ -219,6 +221,8 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             source: Plugin code source.
             spec: Declared evaluator spec, None for other plugin kinds.
             description: What changed in this version.
+            calibrated_from: Version number of the same evaluator this
+                version was calibrated from.
 
         Returns:
             Row without timestamps set.
@@ -228,6 +232,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             version=version,
             display_version=display_version,
             description=description,
+            calibrated_from=calibrated_from,
             entrypoint=source.entrypoint,
         )
         if isinstance(source, ScriptPluginSource):
@@ -285,6 +290,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             spec_origin=EvaluatorSpecOrigin(self.spec_origin)
             if self.spec_origin is not None
             else None,
+            calibrated_from=self.calibrated_from,
             created=self.created,
             updated=self.updated,
         )
