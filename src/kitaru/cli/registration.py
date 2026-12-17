@@ -107,7 +107,6 @@ class ScriptSource:
     content: bytes
     entrypoint: str
     description: str | None = None
-    spec: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,7 +288,6 @@ def validate_script_source(path: Path, entrypoint: str) -> ScriptSource:
         content=content,
         entrypoint=entrypoint,
         description=_extract_script_description(tree),
-        spec=_extract_script_spec(tree, path),
     )
 
 
@@ -786,8 +784,10 @@ def resolve_evaluator_spec(
     """
     if spec_file is not None:
         document = load_spec_document(spec_file, "Spec file")
-    elif isinstance(source, ScriptSource) and source.spec is not None:
-        document = source.spec
+    elif isinstance(source, ScriptSource) and (
+        script_spec := _extract_script_spec(source)
+    ) is not None:
+        document = script_spec
     else:
         hint = (
             "add a top-level SPEC = {...} literal to the script or pass --spec FILE"
@@ -834,12 +834,11 @@ def build_plugin_version_request(
     raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
-def _extract_script_spec(tree: ast.Module, path: Path) -> dict[str, Any] | None:
+def _extract_script_spec(source: ScriptSource) -> dict[str, Any] | None:
     """Read a top-level SPEC literal from a script without executing it.
 
     Args:
-        tree: Parsed script.
-        path: Script path, for messages.
+        source: Validated script source.
 
     Raises:
         CLIError: SPEC is not a literal mapping.
@@ -847,6 +846,8 @@ def _extract_script_spec(tree: ast.Module, path: Path) -> dict[str, Any] | None:
     Returns:
         The SPEC mapping, None when the script defines none.
     """
+    path = source.path
+    tree = ast.parse(source.content.decode("utf-8"), filename=str(path))
     for node in tree.body:
         if isinstance(node, ast.Assign):
             names = [t.id for t in node.targets if isinstance(t, ast.Name)]
