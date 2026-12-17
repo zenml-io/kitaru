@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.31.0] - 2026-12-15
+
+### Changed
+
+- Control plane sign-in now authorizes users with `GET /workspaces/{workspace_id}/authorize`. Against a control plane that does not serve this route yet, every sign-in and every request with a control plane API key is refused.
+- Changed `kitaru worker start` and `WorkerConfig` default claims to `evaluator`, `importer`, and `analyzer` so default local workers do not claim another machine's `agent` replay tasks in shared workspaces; opt into agent tasks with `--claim agent=<AGENT_VERSION_ID>` (recommended) or `--claim agent`.
+
+### Fixed
+
+- Helm installs that generate the JWT signing key or the secret encryption key no longer restart the server pods on their first upgrade.
+
 ## [0.30.0] - 2026-12-10
 
 ### Added
