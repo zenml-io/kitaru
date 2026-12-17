@@ -1,3 +1,5 @@
+export type { DeadlineOutcome } from "../deadline.js";
+export { withDeadline } from "../deadline.js";
 export type { CostCalculator, CostInput, ResolvedCost } from "./cost.js";
 export { resolveCost } from "./cost.js";
 export { MODEL_SETTING_KEYS, parseModelSettings } from "./model-settings.js";
