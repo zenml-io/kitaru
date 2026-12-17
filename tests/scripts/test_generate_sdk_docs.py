@@ -215,7 +215,7 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # EvaluationResult is published under kitaru.task.evaluator (reexport);
     # the rest are validation internals.
     "kitaru.api_models.v1.evaluation": frozenset(
-        {"EvaluationResult", "EvaluationName", "MAX_NAME_LENGTH"}
+        {"EvaluationResult", "EvaluationName", "EvaluationScore", "MAX_NAME_LENGTH"}
     ),
     # Published under kitaru.task.importer (reexports). ImportSource is an
     # annotated discriminated-union alias; the two concrete sources are the

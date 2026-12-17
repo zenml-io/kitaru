@@ -26,7 +26,7 @@ from kitaru.api_models.v1.base import (
     RequestModel,
     ResponseModel,
 )
-from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluation import EvaluationDataType, EvaluationScore
 from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.replay import (
     BaselineEvaluationMode,
@@ -122,7 +122,7 @@ class ExperimentRunResponse(OwnedResponseModel):
 class EvaluationValue(ResponseModel):
     """Evaluation value."""
 
-    score: FiniteFloat | bool | None = Field(
+    score: EvaluationScore | None = Field(
         default=None, description="Numeric or boolean score."
     )
     value: str | None = Field(default=None, description="Label or string value.")

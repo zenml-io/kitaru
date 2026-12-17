@@ -375,6 +375,14 @@ jobs:
           uv venv "$RUNNER_TEMP/client-import"
           uv pip install --python "$RUNNER_TEMP/client-import/bin/python" .
           "$RUNNER_TEMP/client-import/bin/python" -c "import kitaru.client"
+      - name: Test evaluation wire contract on minimum Pydantic
+        run: >-
+          uv run --no-project
+          --with . --with pydantic==2.12.0 --with pytest --with hypothesis
+          pytest --noconftest -o addopts=""
+          tests/api_models/test_evaluation.py
+          tests/api_models/test_wire_properties.py
+          tests/api_models/test_model_conventions.py
       - name: Test clean CLI wheel and source installations
         run: uv run --no-sync python scripts/smoke_cli_artifacts.py
       - run: uv build --wheel
