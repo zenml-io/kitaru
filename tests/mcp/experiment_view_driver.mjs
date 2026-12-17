@@ -1,7 +1,7 @@
 // Runs the experiment view page's script in a Node VM with a minimal DOM and
 // answers its requests like an MCP Apps host would. It prints, for each
 // scenario, what the page sent and what it shows.
-// Usage: node experiment_view_driver.mjs <experiment_view.html>
+// Usage: node experiment_view_driver.mjs <experiment_view.html> <metric cases as JSON>
 import fs from "node:fs";
 import vm from "node:vm";
 
@@ -51,7 +51,7 @@ const viewData = (number, compare) => ({
     compare_run: runDetail(compare),
     comparison: {
       overlap: { shared: 2, only_candidate: 0, only_baseline: 0, partial: false }, shared_partial: false,
-      shared: [{ name: "policy_accuracy", data_type: "float", evaluator_name: "policy_judge", baseline: { scored: 2, mean: 0.8 }, candidate: { scored: 2, mean: 0.9 }, delta: { verdict: "improved", delta: 0.1, ratio: 0.125 } }],
+      shared: [{ key: "policy_accuracy|float|ev-1", name: "policy_accuracy", data_type: "float", evaluator_name: "policy_judge", baseline: { scored: 2, mean: 0.8 }, candidate: { scored: 2, mean: 0.9 }, delta: { verdict: "improved", delta: 0.1, ratio: 0.125 } }],
       all: [],
     },
   } : {}),
@@ -103,7 +103,7 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
       } else if (message.method === "tools/call") {
         const { request } = message.params.arguments;
         const data = request.operation === "replay_detail" ? replayData(request.replay_id)
-          : request.operation === "list_experiments" ? { experiments: [{ id: "exp-1", name: "refund-policy" }], truncated: false }
+          : request.operation === "list_experiments" ? { experiments: [{ id: "exp-1", name: "refund-policy", latest_run: RUNS[0] }, { id: "exp-empty", name: "not-run-yet" }], truncated: true }
           : request.operation === "run_detail" ? viewData(Number(request.experiment_run_id.split("-")[1]), request.compare_run_id && Number(request.compare_run_id.split("-")[1]))
           : viewData(14);
         result = { structuredContent: { ok: true, data } };
@@ -122,12 +122,13 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
     getElementById: (id) => elements[id] ?? null,
     createElement: (tag) => new FakeElement(tag),
   };
-  vm.runInNewContext(script, {
+  const page = {
     window: win, document: doc, console, URLSearchParams,
     // Request timeouts never fire here; the preview's short waits do.
     setTimeout: (callback, ms) => { if (ms < 1000) setImmediate(callback); },
     ResizeObserver: class { observe() {} },
-  });
+  };
+  vm.runInNewContext(script, page);
   const settle = async (done) => {
     for (let turn = 0; turn < 200 && !done(); turn++) await new Promise((resolve) => setImmediate(resolve));
   };
@@ -143,13 +144,18 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
     });
     await settle(() => text().includes("refund-policy"));
   };
+  // A result the host pushes by itself, as when the model calls the tool again.
+  const deliver = (data) => receive({ method: "ui/notifications/tool-result", params: { structuredContent: { ok: true, data } } });
+  // Sets a picker without waiting for what it loads.
+  const pick = (id, value) => { elements[id].value = value; elements[id].onchange({ target: elements[id] }); };
   const choose = async (id, value, shown) => {
-    elements[id].value = value;
-    elements[id].onchange({ target: elements[id] });
+    pick(id, value);
     await settle(() => text().includes(shown));
   };
   await settle(() => search.includes("demo=1") || sent.some((m) => m.method === "ui/notifications/initialized"));
-  return { sent, elements, root, text, calls, find, open, choose, settle };
+  const idle = () => settle(() => false);
+  const contexts = () => sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
+  return { sent, elements, root, page, content, text, calls, find, open, deliver, pick, choose, settle, idle, contexts };
 }
 
 async function hosted(options) {
@@ -173,9 +179,106 @@ async function hosted(options) {
     drawer: ["Skipped the restocking fee.", "Applied the fee exception.", "#1042", "#2520"].filter((part) => !drawer.includes(part)),
     comparing: ["Run comparison", "Run #12 (Baseline)", "Run #13 (Candidate)", "2 shared"].filter((part) => !page.text().includes(part)),
     calls: page.calls(),
+    contexts: page.contexts(),
     messages: page.sent.filter((m) => m.method === "ui/message").map((m) => m.params.content[0].text),
     sizeReported: page.sent.some((m) => m.method === "ui/notifications/size-changed"),
   };
+}
+
+const options = (select) => select.children.map((option) => option.value);
+
+// A run picked, then a comparison, before the run has arrived.
+async function rapidPicks() {
+  const page = await openPage();
+  await page.open();
+  page.pick("pick-run", "run-13");
+  const offered = options(page.elements["pick-compare"]);
+  page.pick("pick-compare", "run-12");
+  await page.idle();
+  return {
+    offered, calls: page.calls(), busy: page.elements.busy.textContent,
+    missing: ["Run #13 (Candidate)", "Run #12 (Baseline)"].filter((part) => !page.text().includes(part)),
+  };
+}
+
+// An experiment with no runs, picked while a run is still loading.
+async function emptyWhileBusy() {
+  const page = await openPage();
+  await page.open();
+  page.elements["pick-experiment"].onfocus();
+  await page.idle();
+  const note = page.elements["picker-note"];
+  const listNote = note.hidden ? "" : note.textContent;
+  page.pick("pick-run", "run-13");
+  const busyBefore = page.elements.busy.textContent;
+  page.pick("pick-experiment", "exp-empty");
+  const busyAfter = page.elements.busy.textContent, className = page.content.className;
+  await page.idle();
+  const contexts = page.contexts(), empty = page.text().includes("This experiment has no runs yet.");
+  page.elements.refresh.onclick();
+  return { listNote, busyBefore, busyAfter, className, empty, contexts, listedAfterRefresh: options(page.elements["pick-experiment"]) };
+}
+
+// The host delivers a newer result while an older load is still on its way.
+async function resultWhileBusy() {
+  const page = await openPage();
+  await page.open();
+  page.pick("pick-run", "run-13");
+  page.deliver(viewData(12));
+  await page.idle();
+  return { shown: page.elements["pick-run"].value, busy: page.elements.busy.textContent };
+}
+
+// A replay that finished after the run was read, in a run that lists it as
+// evaluating with a baseline score only.
+async function replayFinishedSince() {
+  const page = await openPage();
+  await page.open();
+  const data = viewData(14);
+  const id = "019b2c3d-1111-7222-8333-aaaabbbbcccc";
+  data.run.replays = [{ id, status: "evaluating", baseline_session_id: "recording-a" }];
+  for (const row of data.run.evaluations) row.replays = [{ replay_id: id, baseline: row.replays[0].baseline }];
+  page.deliver(data);
+  const row = () => page.find((e) => e.attributes?.["data-replay"] === id);
+  const listed = row().textContent;
+  row().onclick();
+  await page.idle();
+  const drawer = page.find((e) => e.className === "drawer-head").textContent;
+  page.find((e) => e.tag === "button" && e.textContent === "Discuss replay in chat").onclick();
+  return { listed, drawer, message: page.sent.find((m) => m.method === "ui/message").params.content[0].text };
+}
+
+// The compared run is older than the runs the server lists.
+async function olderCompareRun() {
+  const page = await openPage();
+  await page.open();
+  page.deliver({ ...viewData(14, 12), runs: RUNS.slice(0, 2), runs_truncated: true });
+  const { "pick-compare": select, "picker-note": note } = page.elements;
+  return { options: options(select), value: select.value, note: note.hidden ? "" : note.textContent };
+}
+
+// Two versions of one evaluator score the same evaluation in both runs.
+async function twoVersions() {
+  const page = await openPage();
+  await page.open();
+  const data = viewData(14, 12);
+  for (const detail of [data.run, data.compare_run]) {
+    const [v3] = detail.evaluations;
+    const v4 = { ...v3, key: "policy_accuracy|float|ev-4", evaluator_version: 4, replays: v3.replays.map((v) => ({ ...v, result: { score: 0.11 } })) };
+    detail.evaluations = [v3, v4];
+  }
+  const [shared] = data.comparison.shared;
+  data.comparison.shared = [shared, { ...shared, key: "policy_accuracy|float|ev-4", evaluator_version: 4 }];
+  page.deliver(data);
+  walk(page.content).filter((e) => e.attributes?.["data-compare"])[1].onclick();
+  const details = walk(page.content).filter((e) => e.tag === "tr" && e.className === "detail");
+  return { open: details.length, detail: details[0].textContent };
+}
+
+// The page's own copy of the server's comparison rule.
+async function compareMetrics() {
+  const { page } = await openPage();
+  return JSON.parse(process.argv[3]).map((args) => page.compareMetric(...args));
 }
 
 // A host that forwards only the text result: the page asks for the data again.
@@ -199,7 +302,7 @@ async function demo(search, { standalone = true } = {}) {
   }
   return {
     posted: page.sent.map((m) => m.method),
-    shown: ["refund-policy-v3-model-swap", "Run #14", "Run #12", "+11.4%", "−4.2%", "91.7%", "79.2%", "20 shared", "resolution_tone", "changed"].filter((part) => text.includes(part)),
+    shown: ["refund-policy-v3-model-swap", "Run #14", "Run #12", "+11.4%", "−4.2%", "91.7%", "79.2%", "66.7% passed", "100% passed", "20 shared", "resolution_tone", "changed"].filter((part) => text.includes(part)),
     themeToggle: !page.elements.theme.hidden,
     drawer,
   };
@@ -210,6 +313,13 @@ console.log(JSON.stringify({
   prefixed: (await hosted({ toolName: "labs__kitaru_experiment_view", host: { workspace: "ops" } })).calls.map((call) => call.name),
   local: (await hosted({})).calls,
   textOnly: await textOnly(),
+  rapidPicks: await rapidPicks(),
+  emptyWhileBusy: await emptyWhileBusy(),
+  resultWhileBusy: await resultWhileBusy(),
+  replayFinishedSince: await replayFinishedSince(),
+  olderCompareRun: await olderCompareRun(),
+  twoVersions: await twoVersions(),
+  metrics: await compareMetrics(),
   demo: await demo("?demo=1"),
   noDemo: await demo("?demonstration=0"),
   prefixDemo: await demo("?notdemo=1"),

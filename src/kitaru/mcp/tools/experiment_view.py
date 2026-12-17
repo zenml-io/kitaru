@@ -4,12 +4,12 @@
 """Experiment view handlers: a run's pinned evaluation aggregates and replays."""
 
 import asyncio
+import math
 import uuid
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import zip_longest
 from statistics import fmean
 from typing import cast
 
@@ -45,6 +45,7 @@ from kitaru.mcp.models.experiment_view import (
     CohortOverlap,
     ComparisonRow,
     ConfigChip,
+    DeltaVerdict,
     EvaluationDetail,
     EvaluationRow,
     ExperimentDataRequest,
@@ -71,6 +72,7 @@ from kitaru.mcp.models.experiment_view import (
     StatsView,
 )
 from kitaru.mcp.references import ParentKind, resolve_parent
+from kitaru.mcp.tools.experiment_view_text import describe_experiment_view
 from kitaru.mcp.tools.paging import read_up_to
 
 RUNS_LISTED = 50
@@ -81,8 +83,6 @@ REPLAYS_SHOWN = 50
 REPLAYS_READ = 500
 EVALUATIONS_PER_REPLAY = 200
 MODEL_SWAPS_SHOWN = 3
-LABELS_IN_TEXT = 3
-OTHER_RUNS_IN_TEXT = 8
 
 _LABEL_TYPES = frozenset({EvaluationDataType.STR, EvaluationDataType.CATEGORICAL})
 
@@ -403,21 +403,20 @@ def _describe_tool_config(config: ToolConfig) -> str:
 
 
 def _evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
-    baseline, result = _stats(aggregate.baseline), _stats(aggregate.result)
+    # Two versions of one evaluator are two evaluations, so the key names the
+    # exact version.
+    version = aggregate.evaluator_version_id or (
+        f"{aggregate.evaluator_name or ''}@{aggregate.evaluator_version or ''}"
+    )
     return EvaluationRow(
-        key=f"{aggregate.name}|{aggregate.data_type.value}|"
-        f"{aggregate.evaluator_version_id or ''}",
+        key=f"{aggregate.name}|{aggregate.data_type.value}|{version}",
         name=aggregate.name,
         data_type=aggregate.data_type,
         evaluator_name=aggregate.evaluator_name,
         evaluator_version=aggregate.evaluator_version,
-        baseline=baseline,
-        result=result,
-        delta=_compare_readings(
-            aggregate.data_type,
-            _Reading(_figure(baseline), baseline.value_counts),
-            _Reading(_figure(result), result.value_counts),
-        ),
+        baseline=_stats(aggregate.baseline),
+        result=_stats(aggregate.result),
+        delta=_compare_run_sides(aggregate),
         replays=[
             ReplayValues(
                 replay_id=values.replay_id,
@@ -427,6 +426,35 @@ def _evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
             for values in aggregate.replays
         ],
     )
+
+
+def _compare_run_sides(aggregate: EvaluationAggregateResponse) -> MetricDelta:
+    """Judge a run's results against its recorded sessions.
+
+    A run in progress has scored every recorded session but only some results.
+    Setting one finished replay against all the recordings would report a move
+    that is only a difference in coverage, so unequal sides are judged over the
+    replays that have both scores.
+    """
+    baseline, result = aggregate.baseline, aggregate.result
+    if baseline.count == result.count:
+        return _compare_sides(
+            aggregate.data_type, _read_stats(baseline), _read_stats(result)
+        )
+    pairs = [
+        (values.baseline, values.result)
+        for values in aggregate.replays
+        if values.baseline is not None and values.result is not None
+    ]
+    if not pairs:
+        return MetricDelta(verdict="unchanged")
+    count_labels = _has_label_counts(aggregate)
+    delta = _compare_sides(
+        aggregate.data_type,
+        _read_values(aggregate.data_type, [left for left, _ in pairs], count_labels),
+        _read_values(aggregate.data_type, [right for _, right in pairs], count_labels),
+    )
+    return delta.model_copy(update={"paired": len(pairs)})
 
 
 def _stats(stats: EvaluationStats) -> StatsView:
@@ -439,47 +467,72 @@ def _score_value(value: EvaluationValue | None) -> ScoreValue | None:
     return ScoreValue(score=value.score, value=value.value, passed=value.passed)
 
 
-def _figure(stats: StatsView) -> float | None:
-    """The one number a side is judged by: its mean, else its pass rate."""
-    if stats.count == 0:
-        return None
-    return stats.mean if stats.mean is not None else stats.pass_rate
+def compare_metric(
+    left: float | None,
+    right: float | None,
+    left_pass_rate: float | None = None,
+    right_pass_rate: float | None = None,
+) -> MetricDelta:
+    """Describe the move from `left` to `right`, judged by pass rate alone.
 
-
-@dataclass(frozen=True, slots=True)
-class _Reading:
-    figure: float | None
-    labels: dict[str, int] | None
-
-
-def compare_metric(left: float | None, right: float | None) -> MetricDelta:
-    """Judge a move from `left` to `right`, where a higher score is better.
-
-    A value that appears or disappears is a change, not an improvement: there
-    is nothing to measure it against.
+    A lower cost is better and a lower accuracy is worse, and nothing in a
+    score says which kind it is. Only the evaluator's own pass verdicts do, so
+    without them on both sides a move is a change, never an improvement.
     """
+    judged: DeltaVerdict | None = None
+    if (
+        left_pass_rate is not None
+        and right_pass_rate is not None
+        and not _is_close(left_pass_rate, right_pass_rate)
+    ):
+        judged = "improved" if right_pass_rate > left_pass_rate else "regressed"
     if left is None and right is None:
-        return MetricDelta(verdict="unchanged")
+        return MetricDelta(verdict=judged or "unchanged")
     if left is None or right is None:
-        return MetricDelta(verdict="changed")
-    if left == right:
-        return MetricDelta(verdict="unchanged")
+        return MetricDelta(verdict=judged or "changed")
+    if _is_close(left, right):
+        return MetricDelta(verdict=judged or "unchanged")
     delta = right - left
     return MetricDelta(
-        verdict="improved" if delta > 0 else "regressed",
+        verdict=judged or "changed",
         delta=delta,
         ratio=None if left == 0 else delta / abs(left),
     )
 
 
-def _compare_readings(
-    data_type: EvaluationDataType, left: _Reading, right: _Reading
+def _is_close(left: float, right: float) -> bool:
+    # Averaging the same scores in another order differs in the last digits.
+    return math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-9)
+
+
+@dataclass(frozen=True, slots=True)
+class _SideReading:
+    side: SideValue | None
+    labels: dict[str, int] | None
+
+
+def _compare_sides(
+    data_type: EvaluationDataType, left: _SideReading, right: _SideReading
 ) -> MetricDelta:
-    # Labels have no better or worse, so a different split is only a change.
-    if data_type in _LABEL_TYPES and (left.labels or right.labels):
+    left_mean, left_rate = _get_figures(left.side)
+    right_mean, right_rate = _get_figures(right.side)
+    if left_mean is None and right_mean is None:
+        left_mean, right_mean = left_rate, right_rate
+    delta = compare_metric(left_mean, right_mean, left_rate, right_rate)
+    # Labels have no better or worse of their own, so unless the pass rate
+    # moved, a different split is only a change.
+    if (
+        data_type in _LABEL_TYPES
+        and (left.labels or right.labels)
+        and delta.verdict not in ("improved", "regressed")
+    ):
         same = _get_shares(left.labels) == _get_shares(right.labels)
         return MetricDelta(verdict="unchanged" if same else "changed")
-    return compare_metric(left.figure, right.figure)
+    return delta
+
+
+def _get_figures(side: SideValue | None) -> tuple[float | None, float | None]:
+    return (None, None) if side is None else (side.mean, side.pass_rate)
 
 
 def _get_shares(labels: dict[str, int] | None) -> dict[str, Fraction]:
@@ -498,19 +551,7 @@ def build_comparison(candidate: _LoadedRun, baseline: _LoadedRun) -> RunComparis
     candidate_recordings = set(candidate.recordings.values())
     baseline_recordings = set(baseline.recordings.values())
     shared = candidate_recordings & baseline_recordings
-    pairs = list(_pair_rows(baseline.detail.evaluations, candidate.detail.evaluations))
-    shared_rows: list[ComparisonRow] = []
-    for named, baseline_row, candidate_row in pairs:
-        paired = _scored_recordings(
-            baseline_row, baseline.recordings, shared
-        ) & _scored_recordings(candidate_row, candidate.recordings, shared)
-        shared_rows.append(
-            _comparison_row(
-                named,
-                _read_shared(baseline_row, baseline.recordings, paired),
-                _read_shared(candidate_row, candidate.recordings, paired),
-            )
-        )
+    pairs = _pair_rows(baseline.detail.evaluations, candidate.detail.evaluations)
     return RunComparison(
         overlap=CohortOverlap(
             shared=len(shared),
@@ -518,7 +559,10 @@ def build_comparison(candidate: _LoadedRun, baseline: _LoadedRun) -> RunComparis
             only_baseline=len(baseline_recordings - shared),
             partial=candidate.replays_capped or baseline.replays_capped,
         ),
-        shared=shared_rows,
+        shared=[
+            _compare_shared(pair, baseline.recordings, candidate.recordings, shared)
+            for pair in pairs
+        ],
         all=[
             _comparison_row(named, _read_all(baseline_row), _read_all(candidate_row))
             for named, baseline_row, candidate_row in pairs
@@ -533,38 +577,36 @@ _RowPair = tuple[EvaluationRow, EvaluationRow | None, EvaluationRow | None]
 
 def _pair_rows(
     baseline: Sequence[EvaluationRow], candidate: Sequence[EvaluationRow]
-) -> Iterator[_RowPair]:
-    """Pair the two runs' evaluations by name, type, and evaluator.
+) -> list[_RowPair]:
+    """Pair the two runs' evaluations by name, type, and exact evaluator version.
 
-    Yields the row that names the pair, then the baseline run's row and the
+    Each pair holds the row that names it, then the baseline run's row and the
     candidate's. An evaluation only one run reports keeps its row: a score
     that appeared or vanished between two runs is a change worth seeing.
     """
-    sides: dict[tuple[str, str, str], tuple[list[EvaluationRow], ...]] = {}
-    for index, rows in enumerate((baseline, candidate)):
-        for row in rows:
-            key = (row.name, row.data_type.value, row.evaluator_name or "")
-            sides.setdefault(key, ([], []))[index].append(row)
-    for key in sorted(sides):
-        for baseline_row, candidate_row in zip_longest(*sides[key]):
-            # The candidate is the run being read, so it names the row where
-            # both runs report it.
-            named = candidate_row or baseline_row
-            if named is not None:
-                yield named, baseline_row, candidate_row
-
-
-@dataclass(frozen=True, slots=True)
-class _SideReading:
-    side: SideValue | None
-    labels: dict[str, int] | None
+    before = {row.key: row for row in baseline}
+    after = {row.key: row for row in candidate}
+    named = sorted(
+        (before | after).values(),
+        key=lambda row: (
+            row.name,
+            row.data_type.value,
+            row.evaluator_name or "",
+            row.evaluator_version or 0,
+            row.key,
+        ),
+    )
+    return [(row, before.get(row.key), after.get(row.key)) for row in named]
 
 
 def _read_all(row: EvaluationRow | None) -> _SideReading:
     """One run over every session its replays produced, as the server counted."""
-    if row is None or row.result.count == 0:
+    return _SideReading(None, None) if row is None else _read_stats(row.result)
+
+
+def _read_stats(stats: StatsView | EvaluationStats) -> _SideReading:
+    if stats.count == 0:
         return _SideReading(None, None)
-    stats = row.result
     label, label_count = _get_top_label(stats.value_counts)
     return _SideReading(
         SideValue(
@@ -576,6 +618,37 @@ def _read_all(row: EvaluationRow | None) -> _SideReading:
         ),
         stats.value_counts,
     )
+
+
+def _compare_shared(
+    pair: _RowPair,
+    baseline_recordings: dict[uuid.UUID, uuid.UUID],
+    candidate_recordings: dict[uuid.UUID, uuid.UUID],
+    shared: set[uuid.UUID],
+) -> ComparisonRow:
+    """Compare one evaluation over the shared recordings both runs scored."""
+    named, baseline_row, candidate_row = pair
+    if not _has_results(baseline_row) or not _has_results(candidate_row):
+        # Only one run ever scored this. Its figure stays readable, and with
+        # nothing to measure it against there is no move to report.
+        return _comparison_row(
+            named,
+            _read_shared(baseline_row, baseline_recordings, shared),
+            _read_shared(candidate_row, candidate_recordings, shared),
+            MetricDelta(verdict="unchanged"),
+        )
+    paired = _scored_recordings(
+        baseline_row, baseline_recordings, shared
+    ) & _scored_recordings(candidate_row, candidate_recordings, shared)
+    return _comparison_row(
+        named,
+        _read_shared(baseline_row, baseline_recordings, paired),
+        _read_shared(candidate_row, candidate_recordings, paired),
+    )
+
+
+def _has_results(row: EvaluationRow | None) -> bool:
+    return row is not None and row.result.count > 0
 
 
 def _scored_recordings(
@@ -608,12 +681,30 @@ def _read_shared(
         for replay in row.replays
         if replay.result is not None and recordings.get(replay.replay_id) in shared
     ]
+    return _read_values(row.data_type, values, _has_label_counts(row))
+
+
+def _has_label_counts(row: EvaluationRow | EvaluationAggregateResponse) -> bool:
+    # The server leaves the counts out when a string evaluation holds prose or
+    # JSON instead of labels, and those values are not labels here either.
+    return row.result.value_counts is not None or row.baseline.value_counts is not None
+
+
+def _read_values(
+    data_type: EvaluationDataType,
+    values: Sequence[ScoreValue | EvaluationValue],
+    count_labels: bool,
+) -> _SideReading:
     if not values:
         return _SideReading(None, None)
-    numeric = row.data_type not in _LABEL_TYPES
+    numeric = data_type not in _LABEL_TYPES
     scores = [float(v.score) for v in values if numeric and v.score is not None]
     verdicts = [v.passed for v in values if v.passed is not None]
-    labels = dict(Counter(v.value for v in values if v.value is not None))
+    labels = (
+        dict(Counter(v.value for v in values if v.value is not None))
+        if count_labels
+        else None
+    )
     label, label_count = _get_top_label(labels)
     return _SideReading(
         SideValue(
@@ -637,27 +728,21 @@ def _get_top_label(labels: dict[str, int] | None) -> tuple[str | None, int | Non
 
 
 def _comparison_row(
-    named: EvaluationRow, baseline: _SideReading, candidate: _SideReading
+    named: EvaluationRow,
+    baseline: _SideReading,
+    candidate: _SideReading,
+    delta: MetricDelta | None = None,
 ) -> ComparisonRow:
     return ComparisonRow(
+        key=named.key,
         name=named.name,
         data_type=named.data_type,
         evaluator_name=named.evaluator_name,
         evaluator_version=named.evaluator_version,
         baseline=baseline.side,
         candidate=candidate.side,
-        delta=_compare_readings(
-            named.data_type,
-            _Reading(_get_side_figure(baseline.side), baseline.labels),
-            _Reading(_get_side_figure(candidate.side), candidate.labels),
-        ),
+        delta=delta or _compare_sides(named.data_type, baseline, candidate),
     )
-
-
-def _get_side_figure(side: SideValue | None) -> float | None:
-    if side is None:
-        return None
-    return side.mean if side.mean is not None else side.pass_rate
 
 
 async def _list_experiments(
@@ -812,190 +897,26 @@ def _compare_scores(
     left: EvaluationResponse | None,
     right: EvaluationResponse | None,
 ) -> MetricDelta:
+    # A replay still waiting for one of its two scores has not moved yet.
+    if left is None or right is None:
+        return MetricDelta(verdict="unchanged")
+    left_pass, right_pass = _get_pass_number(left), _get_pass_number(right)
     if data_type in _LABEL_TYPES:
-        same = (left.value if left else None) == (right.value if right else None)
+        delta = compare_metric(left_pass, right_pass, left_pass, right_pass)
+        if delta.verdict in ("improved", "regressed"):
+            return delta
+        same = left.value == right.value
         return MetricDelta(verdict="unchanged" if same else "changed")
-    return compare_metric(_get_score_number(left), _get_score_number(right))
+    return compare_metric(
+        _get_score_number(left), _get_score_number(right), left_pass, right_pass
+    )
 
 
-def _get_score_number(evaluation: EvaluationResponse | None) -> float | None:
-    if evaluation is None:
-        return None
+def _get_score_number(evaluation: EvaluationResponse) -> float | None:
     if evaluation.score is not None:
         return float(evaluation.score)
+    return _get_pass_number(evaluation)
+
+
+def _get_pass_number(evaluation: EvaluationResponse) -> float | None:
     return None if evaluation.passed is None else float(evaluation.passed)
-
-
-def describe_experiment_view(data: ExperimentViewData) -> str:
-    """Summarize the view in plain language for the model and hosts without UI."""
-    experiment = data.experiment
-    lines = [f"Experiment {experiment.name} ({experiment.id})."]
-    if experiment.overrides:
-        lines.append(
-            "Applies to every replay: "
-            + "; ".join(f"{chip.label}: {chip.value}" for chip in experiment.overrides)
-            + "."
-        )
-    if data.run is None:
-        lines.append(
-            "It has no runs yet. Start one with kitaru_workflow_start "
-            "(operation experiment_run)."
-        )
-        return "\n".join(lines)
-    detail = data.run
-    lines.append(_describe_run(detail))
-    if detail.evaluations:
-        lines += [
-            "",
-            f"Run #{detail.run.number} pinned evaluation aggregates: recorded "
-            "baseline sessions against the result sessions their replays produced.",
-            "| Evaluation | Type | Baseline | Result | Δ |",
-            "| --- | --- | --- | --- | --- |",
-            *(
-                f"| {_cell(row.name)} | {row.data_type.value} "
-                f"| {_describe_stats(row.data_type, row.baseline)} "
-                f"| {_describe_stats(row.data_type, row.result)} "
-                f"| {_describe_delta(row.data_type, row.delta)} |"
-                for row in detail.evaluations
-            ),
-        ]
-    else:
-        lines.append("No evaluation has scored this run's sessions yet.")
-    if data.compare_run is not None and data.comparison is not None:
-        lines += _describe_comparison(detail, data.compare_run, data.comparison)
-    others = [
-        f"#{run.number} {run.status.value} ({run.id})"
-        for run in data.runs
-        if run.id != detail.run.id
-        and (data.compare_run is None or run.id != data.compare_run.run.id)
-    ]
-    if others:
-        more = len(others) - OTHER_RUNS_IN_TEXT
-        lines += [
-            "",
-            "Other runs of this experiment: "
-            + ", ".join(others[:OTHER_RUNS_IN_TEXT])
-            + (f", and {more} more" if more > 0 else "")
-            + ". Pass one as compare_run_id to compare it with this run.",
-        ]
-    return "\n".join(lines)
-
-
-def _describe_run(detail: RunDetail) -> str:
-    run, progress = detail.run, detail.run.progress
-    counts = ", ".join(
-        f"{count} {label}"
-        for label, count in (
-            ("completed", progress.completed),
-            ("failed", progress.failed),
-            ("canceled", progress.canceled),
-            ("evaluating", progress.evaluating),
-            ("pending", progress.pending),
-        )
-        if count
-    )
-    breakdown = f" ({counts})" if counts else ""
-    text = (
-        f"Run #{run.number} ({run.id}) is {run.status.value}: {progress.total} "
-        f"replays{breakdown}. Agent version {run.agent_version_label}, cohort "
-        f"{run.cohort_version_label}."
-    )
-    return f"{text} Error: {run.error}" if run.error else text
-
-
-def _describe_comparison(
-    candidate: RunDetail, baseline: RunDetail, comparison: RunComparison
-) -> list[str]:
-    overlap = comparison.overlap
-    candidate_name = f"Run #{candidate.run.number}"
-    baseline_name = f"Run #{baseline.run.number}"
-    lines = [
-        "",
-        f"Compared with {baseline_name} ({baseline.run.id}, "
-        f"{baseline.run.status.value}) as the baseline run. The runs share "
-        f"{overlap.shared} recordings; {overlap.only_candidate} only in "
-        f"{candidate_name}, {overlap.only_baseline} only in {baseline_name}"
-        + (" (counted over each run's newest replays only)" if overlap.partial else "")
-        + ".",
-    ]
-    # Only shared recordings answer the same question in both runs; without
-    # any, each run over everything it replayed is all there is to read.
-    reading, rows = (
-        ("the recordings both runs replayed", comparison.shared)
-        if overlap.shared
-        else ("everything each run replayed", comparison.all)
-    )
-    if not rows:
-        return [*lines, "Neither run has an evaluation to compare."]
-    partial = (
-        " (each run's 50 most recent replays only)"
-        if overlap.shared and comparison.shared_partial
-        else ""
-    )
-    return [
-        *lines,
-        f"Result sessions of each run over {reading}{partial}:",
-        f"| Evaluation | Type | {baseline_name} (baseline) "
-        f"| {candidate_name} (candidate) | Δ |",
-        "| --- | --- | --- | --- | --- |",
-        *(
-            f"| {_cell(row.name)} | {row.data_type.value} "
-            f"| {_describe_side(row.data_type, row.baseline)} "
-            f"| {_describe_side(row.data_type, row.candidate)} "
-            f"| {_describe_delta(row.data_type, row.delta)} |"
-            for row in rows
-        ),
-    ]
-
-
-def _cell(text: str) -> str:
-    return text.replace("|", "/").replace("\n", " ")
-
-
-def _describe_stats(data_type: EvaluationDataType, stats: StatsView) -> str:
-    if stats.count == 0:
-        return "—"
-    parts = []
-    if stats.mean is not None:
-        parts.append(_describe_mean(data_type, stats.mean))
-    if stats.pass_rate is not None and data_type is not EvaluationDataType.BOOL:
-        parts.append(f"{stats.pass_rate:.1%} passed")
-    if stats.value_counts:
-        top = sorted(stats.value_counts.items(), key=lambda item: (-item[1], item[0]))
-        parts.append(
-            ", ".join(f"{label} x{count}" for label, count in top[:LABELS_IN_TEXT])
-        )
-    parts.append(f"n={stats.count}")
-    return _cell(" · ".join(parts))
-
-
-def _describe_side(data_type: EvaluationDataType, side: SideValue | None) -> str:
-    if side is None:
-        return "—"
-    parts = []
-    if side.mean is not None:
-        parts.append(_describe_mean(data_type, side.mean))
-    if side.pass_rate is not None and data_type is not EvaluationDataType.BOOL:
-        parts.append(f"{side.pass_rate:.1%} passed")
-    if side.label is not None:
-        parts.append(f"mostly {side.label} x{side.label_count}")
-    parts.append(f"n={side.scored}")
-    return _cell(" · ".join(parts))
-
-
-def _describe_mean(data_type: EvaluationDataType, mean: float) -> str:
-    # A bool evaluation's mean is its share of true results.
-    if data_type is EvaluationDataType.BOOL:
-        return f"{mean:.1%} true"
-    return f"mean {mean:.3f}"
-
-
-def _describe_delta(data_type: EvaluationDataType, delta: MetricDelta) -> str:
-    if delta.verdict == "unchanged":
-        return "—"
-    if delta.delta is None:
-        return delta.verdict
-    if data_type is EvaluationDataType.BOOL:
-        return f"{delta.delta * 100:+.1f} pp, {delta.verdict}"
-    ratio = "" if delta.ratio is None else f" ({delta.ratio:+.1%})"
-    return f"{delta.delta:+.3f}{ratio}, {delta.verdict}"

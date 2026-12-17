@@ -5,29 +5,26 @@
 
 import re
 import uuid
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from collections import Counter
 from typing import Any, cast
 
 import pytest
+from experiment_view_fakes import (
+    AGENT_VERSION,
+    COHORT_VERSION,
+    POLICY_JUDGE,
+    World,
+    build_aggregates,
+)
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.types import CallToolResult, TextContent
 from mcp_fakes import build_server_context
 
-from kitaru.api_models.v1.agent_version import AgentVersionResponse
-from kitaru.api_models.v1.base import Page
-from kitaru.api_models.v1.cohort import CohortResponse
-from kitaru.api_models.v1.cohort_version import CohortVersionResponse
 from kitaru.api_models.v1.evaluation import EvaluationDataType, EvaluationResponse
-from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateResponse,
-    ExperimentRunResponse,
 )
-from kitaru.api_models.v1.filter import FilterCondition
 from kitaru.api_models.v1.replay import ReplayResponse
-from kitaru.api_models.v1.session import SessionResponse, SessionStatus
-from kitaru.client.exceptions import APIError
 from kitaru.mcp.apps import (
     EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
@@ -44,359 +41,6 @@ from kitaru.mcp.registry import get_tool_specs
 from kitaru.mcp.server import create_server
 from kitaru.mcp.settings import CapabilityMode, MCPSettings
 from kitaru.mcp.tools.experiment_view import compare_metric
-
-T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
-OWNER = uuid.uuid4()
-AGENT = uuid.uuid4()
-AGENT_VERSION = uuid.uuid4()
-COHORT = uuid.uuid4()
-COHORT_VERSION = uuid.uuid4()
-POLICY_JUDGE = uuid.uuid4()
-RECORDINGS = [uuid.uuid4() for _ in range(4)]
-
-
-def _stamps(minute: int) -> dict[str, Any]:
-    at = T0 + timedelta(minutes=minute)
-    return {"created": at, "updated": at, "owner_id": OWNER}
-
-
-def _experiment(name: str, minute: int = 0) -> ExperimentResponse:
-    return ExperimentResponse.model_validate(
-        {
-            "id": uuid.uuid4(),
-            "name": name,
-            "description": "Does the v3 prompt hold up on the new model?",
-            "agent_id": AGENT,
-            "override": {
-                "model": {"gpt-4o": "claude-sonnet-4-5"},
-                "system_prompt": "You are a refunds agent. SECRET-PROMPT-TEXT",
-            },
-            "tool_policy": {
-                "default": {"type": "history", "scope": "baseline", "on_miss": "fail"}
-            },
-            "evaluators": [{"evaluator": "policy_judge", "version": 3}],
-            **_stamps(minute),
-        }
-    )
-
-
-def _run(
-    experiment: ExperimentResponse, number: int, *, total: int = 3
-) -> ExperimentRunResponse:
-    return ExperimentRunResponse.model_validate(
-        {
-            "id": uuid.uuid4(),
-            "experiment_id": experiment.id,
-            "number": number,
-            "status": "completed",
-            "cohort_version_id": COHORT_VERSION,
-            "agent_version_id": AGENT_VERSION,
-            "evaluate_baselines": True,
-            "baseline_evaluation_mode": "if_missing",
-            "started_at": T0 + timedelta(minutes=number),
-            "ended_at": T0 + timedelta(minutes=number + 5),
-            "progress": {
-                "pending": 0,
-                "evaluating": 0,
-                "completed": total,
-                "failed": 0,
-                "canceled": 0,
-                "total": total,
-            },
-            **_stamps(number),
-        }
-    )
-
-
-def _replay(
-    run: ExperimentRunResponse, recording: uuid.UUID, at: int
-) -> ReplayResponse:
-    return ReplayResponse.model_validate(
-        {
-            "id": uuid.uuid4(),
-            "experiment_run_id": run.id,
-            "baseline_session_id": recording,
-            "result_session_id": uuid.uuid4(),
-            "override": None,
-            "tool_policy": {"default": {"type": "passthrough"}},
-            "evaluators": [{"evaluator": "policy_judge", "version": 3}],
-            "evaluate_baselines": True,
-            "baseline_evaluation_mode": "if_missing",
-            "status": "completed",
-            "created": T0 + timedelta(seconds=at),
-            "updated": T0 + timedelta(seconds=at),
-        }
-    )
-
-
-def _float_stats(scores: list[float], target: float = 0.75) -> dict[str, Any]:
-    return {
-        "count": len(scores),
-        "mean": sum(scores) / len(scores),
-        "min": min(scores),
-        "max": max(scores),
-        "pass_rate": sum(score >= target for score in scores) / len(scores),
-        "min_score": 0.0,
-        "max_score": 1.0,
-        "target_score": target,
-    }
-
-
-def _bool_stats(verdicts: list[bool]) -> dict[str, Any]:
-    share = sum(verdicts) / len(verdicts)
-    return {"count": len(verdicts), "mean": share, "min": 0.0, "max": 1.0}
-
-
-def _label_stats(labels: list[str]) -> dict[str, Any]:
-    return {
-        "count": len(labels),
-        "value_counts": {label: labels.count(label) for label in dict.fromkeys(labels)},
-    }
-
-
-def _aggregates(
-    replays: list[ReplayResponse],
-    results: list[float],
-    *,
-    float_name: str = "policy_accuracy",
-) -> list[EvaluationAggregateResponse]:
-    recorded = [0.6, 0.7, 0.8]
-    grounded_before, grounded_after = [True, False, True], [True, True, True]
-    tone_before = ["neutral", "curt", "neutral"]
-    tone_after = ["empathetic", "empathetic", "neutral"]
-    ids = [replay.id for replay in replays]
-    groups = [
-        {
-            "name": float_name,
-            "evaluator_version_id": POLICY_JUDGE,
-            "evaluator_name": "policy_judge",
-            "evaluator_version": 3,
-            "data_type": "float",
-            "baseline": _float_stats(recorded),
-            "result": _float_stats(results),
-            "replays": [
-                {
-                    "replay_id": replay_id,
-                    "baseline": {"score": before, "passed": before >= 0.75},
-                    "result": {"score": after, "passed": after >= 0.75},
-                }
-                for replay_id, before, after in zip(ids, recorded, results, strict=True)
-            ],
-        },
-        {
-            "name": "groundedness",
-            "data_type": "bool",
-            "baseline": _bool_stats(grounded_before),
-            "result": _bool_stats(grounded_after),
-            "replays": [
-                {
-                    "replay_id": replay_id,
-                    "baseline": {"score": before},
-                    "result": {"score": after},
-                }
-                for replay_id, before, after in zip(
-                    ids, grounded_before, grounded_after, strict=True
-                )
-            ],
-        },
-        {
-            "name": "resolution_tone",
-            "data_type": "categorical",
-            "baseline": _label_stats(tone_before),
-            "result": _label_stats(tone_after),
-            "replays": [
-                {
-                    "replay_id": replay_id,
-                    "baseline": {"value": before},
-                    "result": {"value": after},
-                }
-                for replay_id, before, after in zip(
-                    ids, tone_before, tone_after, strict=True
-                )
-            ],
-        },
-    ]
-    return [EvaluationAggregateResponse.model_validate(group) for group in groups]
-
-
-def _field_value(params: Any, field: str) -> Any:
-    condition = getattr(params, "filter", None)
-    if isinstance(condition, FilterCondition) and condition.field == field:
-        return condition.value
-    return None
-
-
-class _Experiments:
-    def __init__(self, items: list[ExperimentResponse]) -> None:
-        self.items = items
-
-    async def get(self, experiment_id: uuid.UUID) -> ExperimentResponse:
-        for item in self.items:
-            if item.id == experiment_id:
-                return item
-        raise APIError(404, "Experiment not found")
-
-    async def list(self, params: Any = None) -> Page[ExperimentResponse]:
-        name = _field_value(params, "name")
-        items = [item for item in self.items if name is None or item.name == name]
-        return Page(
-            items=sorted(items, key=lambda item: item.created, reverse=True),
-            next_cursor=None,
-        )
-
-
-class _Runs:
-    def __init__(
-        self,
-        runs: list[ExperimentRunResponse],
-        aggregates: dict[uuid.UUID, list[EvaluationAggregateResponse]],
-    ) -> None:
-        self.runs, self.aggregates = runs, aggregates
-
-    async def get(self, run_id: uuid.UUID) -> ExperimentRunResponse:
-        for run in self.runs:
-            if run.id == run_id:
-                return run
-        raise APIError(404, "Experiment run not found")
-
-    async def get_evaluation_aggregates(
-        self, run_id: uuid.UUID
-    ) -> list[EvaluationAggregateResponse]:
-        return self.aggregates.get(run_id, [])
-
-    async def list(self, params: Any = None) -> Page[ExperimentRunResponse]:
-        experiment_id = _field_value(params, "experiment_id")
-        runs = sorted(
-            (
-                run
-                for run in self.runs
-                if experiment_id is None or str(run.experiment_id) == experiment_id
-            ),
-            key=lambda run: run.created,
-            reverse=True,
-        )
-        return Page(items=runs[: params.size], next_cursor=None)
-
-
-class _Replays:
-    def __init__(self, replays: list[ReplayResponse]) -> None:
-        self.replays = replays
-
-    async def get(self, replay_id: uuid.UUID) -> ReplayResponse:
-        for replay in self.replays:
-            if replay.id == replay_id:
-                return replay
-        raise APIError(404, "Replay not found")
-
-    async def list(self, params: Any) -> Page[ReplayResponse]:
-        run_id = _field_value(params, "experiment_run_id")
-        replays = sorted(
-            (r for r in self.replays if str(r.experiment_run_id) == run_id),
-            key=lambda replay: replay.created,
-            reverse=True,
-        )
-        return Page(items=replays[: params.size], next_cursor=None)
-
-
-class _Versions:
-    """Agent versions, cohort versions, and cohorts, optionally unreadable."""
-
-    def __init__(self, *, readable: bool = True) -> None:
-        self.readable = readable
-
-    async def get(self, item_id: uuid.UUID) -> Any:
-        if not self.readable:
-            raise APIError(403, "Forbidden")
-        if item_id == AGENT_VERSION:
-            return AgentVersionResponse.model_construct(
-                id=item_id, version=7, display_version=None
-            )
-        if item_id == COHORT_VERSION:
-            return CohortVersionResponse.model_construct(
-                id=item_id,
-                cohort_id=COHORT,
-                version=3,
-                display_version=None,
-                session_count=4,
-            )
-        return CohortResponse.model_construct(id=item_id, name="refund-disputes")
-
-
-class _Sessions:
-    def __init__(self) -> None:
-        self.missing: set[uuid.UUID] = set()
-
-    async def list(self, params: Any) -> Page[SessionResponse]:
-        ids = [uuid.UUID(value) for value in _field_value(params, "id")]
-        return Page(
-            items=[
-                SessionResponse.model_construct(
-                    id=session_id,
-                    number=1000 + index,
-                    name=f"dispute {index}",
-                    status=SessionStatus.COMPLETED,
-                    error=None,
-                    cost=None,
-                    tokens=None,
-                    llm_call_count=4,
-                    tool_call_count=3,
-                    started_at=T0,
-                    ended_at=T0 + timedelta(seconds=30),
-                )
-                for index, session_id in enumerate(ids)
-                if session_id not in self.missing
-            ],
-            next_cursor=None,
-        )
-
-
-class _Evaluations:
-    def __init__(self) -> None:
-        self.by_replay: dict[uuid.UUID, list[EvaluationResponse]] = {}
-
-    async def iter(self, params: Any) -> AsyncIterator[EvaluationResponse]:
-        for evaluation in self.by_replay.get(
-            uuid.UUID(_field_value(params, "replay_id")), []
-        ):
-            yield evaluation
-
-
-class _World:
-    """One experiment with two comparable runs, plus an experiment with none."""
-
-    def __init__(self, *, readable_versions: bool = True) -> None:
-        self.experiment = _experiment("refund-policy-v3-model-swap", minute=1)
-        self.empty = _experiment("escalation-routing", minute=2)
-        self.other = _experiment("tone-rewrite", minute=0)
-        self.baseline_run = _run(self.experiment, 12)
-        self.candidate_run = _run(self.experiment, 14)
-        self.foreign_run = _run(self.other, 1)
-        # Both runs replayed the first two recordings; each replayed one more.
-        self.baseline_replays = [
-            _replay(self.baseline_run, RECORDINGS[i], at)
-            for at, i in enumerate((0, 1, 3))
-        ]
-        self.candidate_replays = [
-            _replay(self.candidate_run, RECORDINGS[i], 100 + at)
-            for at, i in enumerate((0, 1, 2))
-        ]
-        versions = _Versions(readable=readable_versions)
-        self.experiments = _Experiments([self.experiment, self.empty, self.other])
-        self.experiment_runs = _Runs(
-            [self.baseline_run, self.candidate_run, self.foreign_run],
-            {
-                self.baseline_run.id: _aggregates(
-                    self.baseline_replays, [0.7, 0.7, 0.9]
-                ),
-                self.candidate_run.id: _aggregates(
-                    self.candidate_replays, [0.8, 0.9, 1.0]
-                ),
-            },
-        )
-        self.replays = _Replays([*self.baseline_replays, *self.candidate_replays])
-        self.agent_versions = self.cohort_versions = self.cohorts = versions
-        self.sessions = _Sessions()
-        self.evaluations = _Evaluations()
 
 
 async def _call(
@@ -431,7 +75,7 @@ def _rows(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 async def test_view_opens_the_newest_run_with_its_pinned_aggregates() -> None:
-    world = _World()
+    world = World()
 
     result = await _call(world, "kitaru_experiment_view", {})
 
@@ -454,7 +98,8 @@ async def test_view_opens_the_newest_run_with_its_pinned_aggregates() -> None:
     assert policy["delta"]["delta"] == pytest.approx(0.2)
     assert policy["delta"]["ratio"] == pytest.approx(0.2 / 0.7)
     assert policy["evaluator_name"] == "policy_judge"
-    assert rows["groundedness"]["delta"]["verdict"] == "improved"
+    # Its evaluator never said whether true passes, so this is only a change.
+    assert rows["groundedness"]["delta"]["verdict"] == "changed"
     assert rows["groundedness"]["delta"]["delta"] == pytest.approx(1 / 3)
     tone = rows["resolution_tone"]
     assert tone["delta"] == {"verdict": "changed"}
@@ -468,7 +113,7 @@ async def test_view_opens_the_newest_run_with_its_pinned_aggregates() -> None:
 
 
 async def test_text_summary_tables_the_aggregates_for_hosts_without_the_view() -> None:
-    text = _text(await _call(_World(), "kitaru_experiment_view", {}))
+    text = _text(await _call(World(), "kitaru_experiment_view", {}))
 
     assert "Experiment refund-policy-v3-model-swap" in text
     assert "Run #14" in text and "3 replays (3 completed)" in text
@@ -479,7 +124,7 @@ async def test_text_summary_tables_the_aggregates_for_hosts_without_the_view() -
     ) in text
     assert (
         "| groundedness | bool | 66.7% true · n=3 | 100.0% true · n=3 "
-        "| +33.3 pp, improved |"
+        "| +33.3 pp, changed |"
     ) in text
     assert (
         "| resolution_tone | categorical | neutral x2, curt x1 · n=3 "
@@ -489,7 +134,7 @@ async def test_text_summary_tables_the_aggregates_for_hosts_without_the_view() -
 
 
 async def test_overrides_are_named_without_their_prompt_text() -> None:
-    result = await _call(_World(), "kitaru_experiment_view", {})
+    result = await _call(World(), "kitaru_experiment_view", {})
 
     chips = {
         chip["label"]: chip["value"]
@@ -505,7 +150,7 @@ async def test_overrides_are_named_without_their_prompt_text() -> None:
 
 
 async def test_experiment_is_found_by_name_and_opens_its_newest_run() -> None:
-    world = _World()
+    world = World()
 
     by_name = _data(
         await _call(
@@ -525,7 +170,7 @@ async def test_experiment_is_found_by_name_and_opens_its_newest_run() -> None:
 
 
 async def test_experiment_without_runs_opens_with_no_run() -> None:
-    world = _World()
+    world = World()
 
     result = await _call(
         world, "kitaru_experiment_view", {"experiment_id": "escalation-routing"}
@@ -537,7 +182,7 @@ async def test_experiment_without_runs_opens_with_no_run() -> None:
 
 
 async def test_no_runs_anywhere_says_how_to_start_one() -> None:
-    world = _World()
+    world = World()
     world.experiment_runs.runs = []
 
     error = _error(await _call(world, "kitaru_experiment_view", {}))
@@ -547,7 +192,7 @@ async def test_no_runs_anywhere_says_how_to_start_one() -> None:
 
 
 async def test_two_runs_are_compared_over_the_recordings_both_replayed() -> None:
-    world = _World()
+    world = World()
 
     result = await _call(
         world,
@@ -596,8 +241,8 @@ async def test_two_runs_are_compared_over_the_recordings_both_replayed() -> None
 
 
 async def test_an_evaluation_only_one_run_reports_keeps_its_row() -> None:
-    world = _World()
-    world.experiment_runs.aggregates[world.baseline_run.id] = _aggregates(
+    world = World()
+    world.experiment_runs.aggregates[world.baseline_run.id] = build_aggregates(
         world.baseline_replays, [0.7, 0.7, 0.9], float_name="policy_accuracy_v1"
     )
 
@@ -644,7 +289,7 @@ async def test_an_evaluation_only_one_run_reports_keeps_its_row() -> None:
 async def test_mismatched_runs_are_refused(
     run: str, compare: str | None, experiment: str | None, message: str
 ) -> None:
-    world = _World()
+    world = World()
     request = {"experiment_run_id": str(getattr(world, run).id)}
     if compare:
         request["compare_run_id"] = str(getattr(world, compare).id)
@@ -657,7 +302,7 @@ async def test_mismatched_runs_are_refused(
 
 
 async def test_a_run_opens_when_its_versions_cannot_be_read() -> None:
-    world = _World(readable_versions=False)
+    world = World(readable_versions=False)
 
     run = _data(await _call(world, "kitaru_experiment_view", {}))["run"]["run"]
 
@@ -667,8 +312,8 @@ async def test_a_run_opens_when_its_versions_cannot_be_read() -> None:
 
 
 async def test_sensitive_looking_evaluation_names_survive_redaction() -> None:
-    world = _World()
-    world.experiment_runs.aggregates[world.candidate_run.id] = _aggregates(
+    world = World()
+    world.experiment_runs.aggregates[world.candidate_run.id] = build_aggregates(
         world.candidate_replays, [0.8, 0.9, 1.0], float_name="api_key"
     )
 
@@ -679,7 +324,7 @@ async def test_sensitive_looking_evaluation_names_survive_redaction() -> None:
 
 
 async def test_data_tool_lists_experiments_with_their_newest_runs() -> None:
-    world = _World()
+    world = World()
 
     data = _data(
         await _call(world, "kitaru_experiment_data", {"operation": "list_experiments"})
@@ -698,7 +343,7 @@ async def test_data_tool_lists_experiments_with_their_newest_runs() -> None:
 
 
 async def test_data_tool_reads_a_run_as_the_view_tool_does() -> None:
-    world = _World()
+    world = World()
     request = {
         "experiment_run_id": str(world.candidate_run.id),
         "compare_run_id": str(world.baseline_run.id),
@@ -736,7 +381,7 @@ def _evaluation(
 
 
 async def test_data_tool_reads_a_replays_sessions_and_pinned_evaluations() -> None:
-    world = _World()
+    world = World()
     replay = world.candidate_replays[0]
     assert replay.result_session_id is not None
     world.evaluations.by_replay[replay.id] = [
@@ -766,7 +411,7 @@ async def test_data_tool_reads_a_replays_sessions_and_pinned_evaluations() -> No
 
 
 async def test_a_replay_opens_when_a_session_is_gone() -> None:
-    world = _World()
+    world = World()
     replay = world.candidate_replays[0]
     world.sessions.missing = {replay.baseline_session_id}
 
@@ -784,7 +429,7 @@ async def test_a_replay_opens_when_a_session_is_gone() -> None:
 
 
 async def test_stateless_server_copies_answer_each_others_drill_downs() -> None:
-    world = _World()
+    world = World()
     request = {"experiment_run_id": str(world.candidate_run.id)}
 
     # Each call builds its own server state, as a call that reaches another
@@ -817,23 +462,40 @@ async def test_stateless_server_copies_answer_each_others_drill_downs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("left", "right", "verdict", "delta"),
+    ("left", "right", "pass_rates", "verdict", "delta"),
     [
-        (0.5, 0.75, "improved", 0.25),
-        (0.75, 0.5, "regressed", -0.25),
-        (0.5, 0.5, "unchanged", None),
-        (None, None, "unchanged", None),
+        # Nothing says whether higher is better: a cost, a latency, a bare score.
+        (0.5, 0.75, (None, None), "changed", 0.25),
+        (0.75, 0.5, (None, None), "changed", -0.25),
+        (0.5, 0.75, (None, 1.0), "changed", 0.25),
+        # The pass rate decides, whichever way the score went.
+        (0.5, 0.75, (0.0, 1.0), "improved", 0.25),
+        (0.94, 0.05, (0.0, 1.0), "improved", -0.89),
+        (0.05, 0.94, (1.0, 0.0), "regressed", 0.89),
+        (0.5, 0.75, (0.5, 0.5), "changed", 0.25),
+        (0.5, 0.5, (0.0, 1.0), "improved", None),
+        (None, None, (0.0, 1.0), "improved", None),
+        # Averages of the same scores differ in the last digits.
+        (0.15, (0.1 + 0.2) / 2, (None, None), "unchanged", None),
+        (0.5, 0.75, (0.1 + 0.2, 0.3), "changed", 0.25),
+        (0.5, 0.5, (None, None), "unchanged", None),
+        (None, None, (None, None), "unchanged", None),
         # A score that appears or disappears has nothing to be measured against.
-        (None, 0.5, "changed", None),
-        (0.5, None, "changed", None),
+        (None, 0.5, (None, None), "changed", None),
+        (0.5, None, (None, None), "changed", None),
     ],
 )
-def test_scores_read_higher_better(
-    left: float | None, right: float | None, verdict: str, delta: float | None
+def test_only_the_pass_rate_makes_a_move_better_or_worse(
+    left: float | None,
+    right: float | None,
+    pass_rates: tuple[float | None, float | None],
+    verdict: str,
+    delta: float | None,
 ) -> None:
-    result = compare_metric(left, right)
+    result = compare_metric(left, right, *pass_rates)
 
-    assert (result.verdict, result.delta) == (verdict, delta)
+    assert result.verdict == verdict
+    assert result.delta == (None if delta is None else pytest.approx(delta))
 
 
 def test_a_move_from_zero_has_no_ratio() -> None:
@@ -890,79 +552,250 @@ def test_the_preview_is_only_reachable_with_the_demo_address() -> None:
     assert expected_guard in html
 
 
+def _aggregate(
+    replays: list[ReplayResponse],
+    values: list[tuple[Any, Any]],
+    *,
+    name: str = "judge",
+    data_type: str = "float",
+    version: tuple[uuid.UUID, int] = (POLICY_JUDGE, 3),
+    count_labels: bool = True,
+) -> EvaluationAggregateResponse:
+    """One evaluation, built as the server does from (baseline, result) pairs.
+
+    A value is a score, a (score, passed) pair, a label, or None when unscored.
+    """
+
+    def read(value: Any) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return {"value": value}
+        score, passed = value if isinstance(value, tuple) else (value, None)
+        return {"score": score, "passed": passed}
+
+    def count(side: list[dict[str, Any] | None]) -> dict[str, Any]:
+        present = [value for value in side if value is not None]
+        scores = [v["score"] for v in present if v.get("score") is not None]
+        passed = [v["passed"] for v in present if v.get("passed") is not None]
+        labels = [v["value"] for v in present if "value" in v]
+        is_label = data_type in ("str", "categorical")
+        return {
+            "count": len(present),
+            "mean": sum(scores) / len(scores) if scores else None,
+            "pass_rate": sum(passed) / len(passed) if passed else None,
+            "value_counts": dict(Counter(labels))
+            if is_label and count_labels
+            else None,
+        }
+
+    baseline = [read(before) for before, _ in values]
+    result = [read(after) for _, after in values]
+    return EvaluationAggregateResponse.model_validate(
+        {
+            "name": name,
+            "evaluator_version_id": version[0],
+            "evaluator_name": "policy_judge",
+            "evaluator_version": version[1],
+            "data_type": data_type,
+            "baseline": count(baseline),
+            "result": count(result),
+            "replays": [
+                {"replay_id": replay.id, "baseline": before, "result": after}
+                for replay, before, after in zip(replays, baseline, result, strict=True)
+            ],
+        }
+    )
+
+
+async def _open(
+    world: World,
+    candidate: list[EvaluationAggregateResponse],
+    baseline: list[EvaluationAggregateResponse] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Open the candidate run, compared when the baseline run has aggregates."""
+    aggregates = world.experiment_runs.aggregates
+    aggregates[world.candidate_run.id] = candidate
+    request = {"experiment_run_id": str(world.candidate_run.id)}
+    if baseline is not None:
+        aggregates[world.baseline_run.id] = baseline
+        request["compare_run_id"] = str(world.baseline_run.id)
+    result = await _call(world, "kitaru_experiment_view", request)
+    return _data(result), _text(result)
+
+
+async def test_a_lower_cost_is_a_change_not_a_verdict() -> None:
+    world = World()
+    replays = world.candidate_replays
+
+    data, text = await _open(
+        world,
+        [
+            _aggregate(replays, [(0.4, 0.2)] * 3, name="cost"),
+            _aggregate(replays, [(3.0, 9.0)] * 3, name="latency_seconds"),
+        ],
+    )
+
+    rows = _rows(data)
+    assert rows["cost"]["delta"]["verdict"] == "changed"
+    assert rows["cost"]["delta"]["delta"] == pytest.approx(-0.2)
+    assert rows["latency_seconds"]["delta"]["verdict"] == "changed"
+    assert "-0.200 (-50.0%), changed" in text
+
+
+async def test_a_judge_that_passes_on_no_improves_as_its_score_falls() -> None:
+    world = World()
+    replays = world.candidate_replays
+
+    data, text = await _open(
+        world,
+        [
+            _aggregate(replays, [((0.94, False), (0.05, True))] * 3, name="leak_risk"),
+            _aggregate(
+                replays,
+                [((True, False), (False, True))] * 3,
+                name="leaked",
+                data_type="bool",
+            ),
+        ],
+    )
+
+    rows = _rows(data)
+    assert rows["leak_risk"]["delta"]["verdict"] == "improved"
+    assert rows["leak_risk"]["delta"]["delta"] == pytest.approx(-0.89)
+    assert rows["leaked"]["delta"]["verdict"] == "improved"
+    # The share of true results and the pass rate disagree, so both are shown.
+    assert (
+        "| leaked | bool | 100.0% true · 0.0% passed · n=3 "
+        "| 0.0% true · 100.0% passed · n=3 | -100.0 pp, improved |"
+    ) in text
+
+
+async def test_scores_that_average_the_same_are_unchanged() -> None:
+    world = World()
+
+    data, _ = await _open(
+        world,
+        [_aggregate(world.candidate_replays, [(0.15, 0.1), (0.15, 0.2), (0.15, 0.15)])],
+    )
+
+    assert _rows(data)["judge"]["delta"] == {"verdict": "unchanged"}
+
+
+async def test_two_versions_of_an_evaluator_are_never_compared() -> None:
+    world = World()
+    v3, v4 = (POLICY_JUDGE, 3), (uuid.uuid4(), 4)
+    ours, theirs = world.candidate_replays, world.baseline_replays
+
+    data, text = await _open(
+        world,
+        [
+            _aggregate(ours, [(0.5, 0.9)] * 3, version=v4),
+            _aggregate(ours, [(0.5, 0.6)] * 3, version=v3),
+        ],
+        [_aggregate(theirs, [(0.5, 0.2)] * 3, version=v4)],
+    )
+
+    assert len({row["key"] for row in data["run"]["evaluations"]}) == 2
+    for reading in ("shared", "all"):
+        only_ours, both = data["comparison"][reading]
+        assert (only_ours["evaluator_version"], both["evaluator_version"]) == (3, 4)
+        assert "baseline" not in only_ours
+        assert both["baseline"]["mean"] == pytest.approx(0.2)
+        assert both["candidate"]["mean"] == pytest.approx(0.9)
+        assert both["key"] == data["compare_run"]["evaluations"][0]["key"]
+    assert "| judge (policy_judge v3) | float | — | mean 0.600" in text
+    assert "| judge (policy_judge v4) | float | mean 0.200" in text
+
+
+async def test_strings_the_server_did_not_count_are_not_labels() -> None:
+    world = World()
+    prose = '{"reason": "' + "The refund window had closed. " * 20 + '"}'
+
+    data, text = await _open(
+        world,
+        [
+            _aggregate(
+                world.candidate_replays,
+                [(prose, prose)] * 3,
+                data_type="str",
+                count_labels=False,
+            )
+        ],
+        [
+            _aggregate(
+                world.baseline_replays,
+                [(prose, prose)] * 3,
+                data_type="str",
+                count_labels=False,
+            )
+        ],
+    )
+
+    [shared] = data["comparison"]["shared"]
+    assert shared["baseline"] == shared["candidate"] == {"scored": 2}
+    assert "refund window" not in text
+
+
+async def test_a_run_in_progress_is_judged_over_its_finished_replays() -> None:
+    world = World()
+
+    # One replay is done. Against all three recordings it would read as a fall
+    # from 0.7 to 0.3; against its own recording nothing moved but 0.1.
+    data, text = await _open(
+        world,
+        [
+            _aggregate(
+                world.candidate_replays,
+                [
+                    ((0.2, False), (0.3, False)),
+                    ((0.9, True), None),
+                    ((1.0, True), None),
+                ],
+            ),
+            _aggregate(
+                world.candidate_replays,
+                [(0.5, None), (0.5, None), (0.5, None)],
+                name="not_scored_yet",
+            ),
+        ],
+    )
+
+    rows = _rows(data)
+    row = rows["judge"]
+    assert (row["baseline"]["count"], row["result"]["count"]) == (3, 1)
+    assert row["delta"] == {
+        "verdict": "changed",
+        "delta": pytest.approx(0.1),
+        "ratio": pytest.approx(0.5),
+        "paired": 1,
+    }
+    assert "+0.100 (+50.0%), changed over the 1 replay scored on both sides" in text
+    assert rows["not_scored_yet"]["delta"] == {"verdict": "unchanged"}
+
+
 async def test_shared_comparison_intersects_scored_recordings_per_evaluation() -> None:
     """Intersect scored recordings per evaluation in Shared comparison."""
-    world = _World()
-    # Baseline scored only RECORDINGS[0]; candidate scored only RECORDINGS[1].
-    world.experiment_runs.aggregates[world.baseline_run.id] = [
-        EvaluationAggregateResponse.model_validate(
-            {
-                "name": "partial_metric",
-                "evaluator_version_id": uuid.uuid4(),
-                "evaluator_name": "policy_judge",
-                "evaluator_version": 3,
-                "data_type": "float",
-                "baseline": _float_stats([0.5]),
-                "result": _float_stats([0.4]),
-                "replays": [
-                    {
-                        "replay_id": world.baseline_replays[0].id,
-                        "baseline": {
-                            "score": 0.5,
-                            "passed": False,
-                            "target_score": 0.75,
-                        },
-                        "result": {"score": 0.4, "passed": False, "target_score": 0.75},
-                    },
-                    {
-                        "replay_id": world.baseline_replays[1].id,
-                        "baseline": None,
-                        "result": None,
-                    },
-                ],
-            }
-        )
-    ]
-    world.experiment_runs.aggregates[world.candidate_run.id] = [
-        EvaluationAggregateResponse.model_validate(
-            {
-                "name": "partial_metric",
-                "evaluator_version_id": uuid.uuid4(),
-                "evaluator_name": "policy_judge",
-                "evaluator_version": 3,
-                "data_type": "float",
-                "baseline": _float_stats([0.5]),
-                "result": _float_stats([0.9]),
-                "replays": [
-                    {
-                        "replay_id": world.candidate_replays[0].id,
-                        "baseline": None,
-                        "result": None,
-                    },
-                    {
-                        "replay_id": world.candidate_replays[1].id,
-                        "baseline": {
-                            "score": 0.5,
-                            "passed": False,
-                            "target_score": 0.75,
-                        },
-                        "result": {"score": 0.9, "passed": True, "target_score": 0.75},
-                    },
-                ],
-            }
-        )
-    ]
+    world = World()
 
-    data = _data(
-        await _call(
-            world,
-            "kitaru_experiment_view",
-            {
-                "experiment_run_id": str(world.candidate_run.id),
-                "compare_run_id": str(world.baseline_run.id),
-            },
-        )
+    # The baseline run scored only RECORDINGS[0]; the candidate only
+    # RECORDINGS[1].
+    data, _ = await _open(
+        world,
+        [
+            _aggregate(
+                world.candidate_replays[:2],
+                [(None, None), ((0.5, False), (0.9, True))],
+            )
+        ],
+        [
+            _aggregate(
+                world.baseline_replays[:2],
+                [((0.5, False), (0.4, False)), (None, None)],
+            )
+        ],
     )
+
     comparison = data["comparison"]
     assert comparison["overlap"]["shared"] == 2
     [shared_row] = comparison["shared"]
@@ -973,6 +806,26 @@ async def test_shared_comparison_intersects_scored_recordings_per_evaluation() -
     [all_row] = comparison["all"]
     assert all_row["baseline"]["mean"] == pytest.approx(0.4)
     assert all_row["candidate"]["mean"] == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("candidate_listed", [True, False])
+async def test_a_score_only_one_run_has_stays_readable_in_shared(
+    candidate_listed: bool,
+) -> None:
+    world = World()
+    unscored = _aggregate(world.candidate_replays, [(0.5, None)] * 3)
+
+    data, _ = await _open(
+        world,
+        [unscored] if candidate_listed else [],
+        [_aggregate(world.baseline_replays, [(0.5, 0.4), (0.5, 0.6), (0.5, 1.0)])],
+    )
+
+    [row] = data["comparison"]["shared"]
+    # Over the two shared recordings only, so not the third score.
+    assert row["baseline"] == {"scored": 2, "mean": pytest.approx(0.5)}
+    assert "candidate" not in row
+    assert row["delta"] == {"verdict": "unchanged"}
 
 
 def test_every_view_is_listed_for_hosts_to_register() -> None:

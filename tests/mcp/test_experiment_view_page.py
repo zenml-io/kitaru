@@ -10,8 +10,22 @@ from typing import Any
 import pytest
 
 from kitaru.mcp.apps import load_experiment_view_html
+from kitaru.mcp.tools.experiment_view import compare_metric
 
 _DRIVER = Path(__file__).with_name("experiment_view_driver.mjs")
+# Score before and after, then pass rate before and after.
+_METRICS: list[tuple[float | None, float | None, float | None, float | None]] = [
+    (0.4, 0.2, None, None),
+    (0.94, 0.05, 0.0, 1.0),
+    (0.5, 0.75, 1.0, 0.5),
+    (0.5, 0.75, 0.5, 0.5),
+    (0.5, 0.5, 0.0, 1.0),
+    (0.15, (0.1 + 0.2) / 2, None, None),
+    (3000.0, 3000.0000001, None, None),
+    (0.0, 0.5, None, None),
+    (None, 0.5, None, None),
+    (None, None, None, None),
+]
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +37,7 @@ def page(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     view = tmp_path_factory.mktemp("experiment-view") / "experiment_view.html"
     view.write_text(load_experiment_view_html(), encoding="utf-8")
     finished = subprocess.run(
-        [node, str(_DRIVER), str(view)],
+        [node, str(_DRIVER), str(view), json.dumps(_METRICS)],
         capture_output=True,
         text=True,
         check=True,
@@ -90,6 +104,91 @@ def test_discussing_a_replay_sends_its_ids_to_the_chat(page: dict[str, Any]) -> 
     assert "refund-policy" not in message
 
 
+def test_the_page_judges_a_move_as_the_server_does(page: dict[str, Any]) -> None:
+    server = [
+        compare_metric(*case).model_dump(mode="json", exclude_none=True)
+        for case in _METRICS
+    ]
+
+    assert page["metrics"] == server
+
+
+def test_a_comparison_picked_while_a_run_loads_uses_that_run(
+    page: dict[str, Any],
+) -> None:
+    shown = page["rapidPicks"]
+
+    assert shown["offered"] == ["", "run-14", "run-12"]
+    assert _requests(shown["calls"])[-1] == {
+        "operation": "run_detail",
+        "experiment_run_id": "run-13",
+        "compare_run_id": "run-12",
+    }
+    assert shown["missing"] == []
+    assert shown["busy"] == ""
+
+
+def test_an_empty_experiment_replaces_a_run_still_loading(
+    page: dict[str, Any],
+) -> None:
+    shown = page["emptyWhileBusy"]
+
+    assert shown["busyBefore"] == "Loading run…"
+    assert (shown["busyAfter"], shown["className"]) == ("", "")
+    assert shown["empty"] is True
+    assert shown["contexts"] == [
+        "The user is looking at experiment exp-empty, which has no runs yet, "
+        "in the experiment view."
+    ]
+    assert "the 2 newest experiments" in shown["listNote"]
+    # Refresh drops the list, so the next look at the menu reads it again.
+    assert shown["listedAfterRefresh"] == ["exp-empty"]
+
+
+def test_a_newer_tool_result_outranks_a_run_still_loading(
+    page: dict[str, Any],
+) -> None:
+    assert page["resultWhileBusy"] == {"shown": "run-12", "busy": ""}
+
+
+def test_the_replay_drawer_shows_the_replay_as_just_read(
+    page: dict[str, Any],
+) -> None:
+    shown = page["replayFinishedSince"]
+
+    assert "evaluating" in shown["listed"]
+    # Replays made together share the start of their ids, so the end is shown.
+    assert "…bbbbcccc" in shown["listed"] and "019b2c3d" not in shown["listed"]
+    # A baseline score still waiting for its result has not changed.
+    assert "◆" not in shown["listed"]
+    assert "…bbbbcccc" in shown["drawer"] and "completed" in shown["drawer"]
+    assert "produced result session result-14-a" in shown["message"]
+
+
+def test_a_compared_run_older_than_the_list_stays_selected(
+    page: dict[str, Any],
+) -> None:
+    shown = page["olderCompareRun"]
+
+    assert shown["options"] == ["", "run-13", "run-12"]
+    assert shown["value"] == "run-12"
+    assert "the 2 newest runs" in shown["note"]
+
+
+def test_two_evaluator_versions_open_their_own_details(page: dict[str, Any]) -> None:
+    shown = page["twoVersions"]
+
+    assert shown["open"] == 1
+    assert "0.11" in shown["detail"] and "0.85" not in shown["detail"]
+
+
+def test_the_model_is_told_ids_not_names(page: dict[str, Any]) -> None:
+    contexts = page["hosted"]["contexts"]
+
+    assert "Run #13 (run-13) of experiment exp-1" in contexts[-1]
+    assert not any("refund-policy" in context for context in contexts)
+
+
 def test_a_text_only_result_is_read_again_in_the_same_workspace(
     page: dict[str, Any],
 ) -> None:
@@ -119,6 +218,8 @@ def test_the_preview_renders_without_a_host(page: dict[str, Any]) -> None:
         "\u22124.2%",
         "91.7%",
         "79.2%",
+        "66.7% passed",
+        "100% passed",
         "20 shared",
         "resolution_tone",
         "changed",

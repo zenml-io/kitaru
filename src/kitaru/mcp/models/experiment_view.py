@@ -72,7 +72,11 @@ ExperimentDataRequest = Annotated[
 
 
 class MetricDelta(MCPModel):
-    """A move from one reading to another; scores read higher-better."""
+    """A move from one reading to another.
+
+    Only a moved pass rate is an improvement or a regression: a score does not
+    say whether higher is better, so a score that moved alone is a change.
+    """
 
     verdict: DeltaVerdict
     delta: float | None = Field(
@@ -80,6 +84,11 @@ class MetricDelta(MCPModel):
     )
     ratio: float | None = Field(
         default=None, description="Delta as a fraction of the left value."
+    )
+    paired: int | None = Field(
+        default=None,
+        description="Replays the move covers, when the two sides cover "
+        "different ones and only those scored on both are compared.",
     )
 
 
@@ -216,6 +225,7 @@ class SideValue(MCPModel):
 class ComparisonRow(MCPModel):
     """One evaluation read across two runs' replayed sessions."""
 
+    key: str = Field(description="The key of the evaluation's row in either run.")
     name: str
     data_type: EvaluationDataType
     evaluator_name: str | None = None

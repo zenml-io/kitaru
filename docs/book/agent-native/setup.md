@@ -163,13 +163,13 @@ Worker inspection is read-only by design. Use `kitaru_registry_read` with `kind:
 
 ### Experiment view
 
-Ask your assistant something like "how did the latest run of my refund experiment score?" and it calls `kitaru_experiment_view`. For each evaluation the run pinned, the result puts the recorded baseline sessions next to the result sessions the replays produced: the mean or pass rate on each side, and whether the result improved, regressed, or only changed. These are the same figures as `kitaru experiment run get RUN --aggregate`.
+Ask your assistant something like "how did the latest run of my refund experiment score?" and it calls `kitaru_experiment_view`. For each evaluation the run pinned, the result puts the recorded baseline sessions next to the result sessions the replays produced: the mean or pass rate on each side, and whether the result improved, regressed, or only changed. These are the same figures as `kitaru experiment run get RUN --aggregate`. Only a moved pass rate counts as improved or regressed. A score does not say whether higher is better (a lower cost is good, a lower accuracy is not), so an evaluation whose evaluator gives no pass or fail verdict shows the size of the move as a change.
 
 In hosts that support MCP Apps the result appears as an interactive view: the run's replay progress, one row per evaluation with a small chart of how it spread across sessions, and the run's replays. Click an evaluation to read its per-replay values, or a replay to read both of its sessions and each evaluator's explanation side by side. Other hosts get the same figures as a text table.
 
 - **Choosing the run.** Pass `experiment_id` (an id or the exact name) for an experiment's newest run, `experiment_run_id` for one run, or nothing for the newest run of any experiment. The view's own menus switch experiment and run afterwards.
 - **Comparing two runs.** Pass `compare_run_id`, another run of the same experiment, to measure the opened run against it. The two runs line up on the recordings both replayed. The comparison reads each run over only those shared recordings, or over everything it replayed, which a difference in coverage skews.
-- **Limits.** The server returns per-replay values for a run's 50 most recent replays, so the replay list, the charts, and the shared-recording figures cover those. The baseline and result figures of a single run cover every replay.
+- **Limits.** The server returns per-replay values for a run's 50 most recent replays, so the replay list, the charts, and the shared-recording figures cover those. The baseline and result figures of a single run cover every replay. While a run is still in progress, its change is measured only over the replays that already have both scores.
 
 ### Trace viewers
 

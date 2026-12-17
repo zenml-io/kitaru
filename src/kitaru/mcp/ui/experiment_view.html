@@ -132,9 +132,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .bars b { display: block; width: 100%; min-height: 3px; border-radius: 1px; background: var(--sand); }
 .bars b.p { background: var(--success); } .bars b.f { background: var(--destructive); } .bars b.was { opacity: .4; }
 .tally { display: flex; gap: 3px; width: 100%; height: 8px; min-width: 150px; }
-.tally i, .tally svg { flex: 1 1 0; min-width: 0; border-radius: 2px; display: block; }
+.tally i { flex: 1 1 0; min-width: 0; border-radius: 2px; display: block; }
 .tally i.p { background: var(--success); } .tally i.f { background: var(--destructive); } .tally i.na { background: var(--muted); }
-.tally svg { height: 8px; width: 100%; } .tally svg .p { fill: var(--success); } .tally svg .f { fill: var(--destructive); } .tally svg .na { fill: var(--muted); }
 .labels { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 150px; }
 .label-bar { display: flex; gap: 3px; height: 10px; width: 100%; }
 .label-bar i { display: block; border-radius: 2px; min-width: 2px; }
@@ -194,6 +193,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
     <button class="icon-btn" id="refresh" title="Refresh" aria-label="Refresh">↻</button>
     <button class="icon-btn" id="fullscreen" title="Fullscreen" aria-label="Toggle fullscreen" hidden>⤢</button>
   </header>
+  <p id="picker-note" class="foot" hidden></p>
   <div id="status" class="status" aria-live="polite">Reading the experiment…</div>
   <div id="content" hidden></div>
 </main>
@@ -202,16 +202,15 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 "use strict";
 const VIEW_TOOL = "kitaru_experiment_view";
 const DATA_TOOL = "kitaru_experiment_data";
-// Past this many sessions a tile each is too thin to read, so the tally merges
-// neighbouring sessions with the same verdict into one drawn stretch.
-const TALLY_TILES = 60;
 const CHIPS_PER_REPLAY = 4;
 const LABEL_TYPES = ["str", "categorical"];
 const PROGRESS = [["completed", "Completed"], ["failed", "Failed"], ["canceled", "Canceled"], ["evaluating", "Evaluating"], ["pending", "Pending"]];
 const S = {
   args: {}, hostArgs: {}, data: null, toolName: VIEW_TOOL, hostContext: {}, demo: false,
   reading: "shared", openEval: null, openCompare: null, openReplay: null, replay: null, replayError: null,
-  experiments: null, banner: null,
+  experiments: null, experimentsTruncated: false, banner: null,
+  // What the pickers were last set to while its data is still on the way.
+  pending: null,
 };
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
@@ -315,12 +314,15 @@ async function callTool(name, payload) {
 const callData = (payload) => (S.demo ? demoBackend(payload) : callTool(dataToolName(), payload));
 
 async function onToolResult(result) {
+  // The host's newest result outranks anything this view is still loading.
+  const ticket = dropLoad();
   S.hostArgs = hostArguments(S.args);
   let envelope = envelopeOf(result);
   // Some hosts forward only the text content to the view; the tool is read-only,
   // so asking the server again for the full result is safe.
   if (!envelope && !result?.isError) {
     try { envelope = envelopeOf(await request("tools/call", { name: S.toolName, arguments: S.args })); } catch { envelope = null; }
+    if (ticket !== loadTicket) return;
   }
   if (!envelope) {
     const text = result?.content?.find((c) => c.type === "text")?.text;
@@ -345,9 +347,16 @@ function showStatus(text, isError = false) {
 // Each load and each replay read gets a ticket; an answer renders only while
 // its ticket is current, so a slow one never overwrites a later choice.
 let loadTicket = 0, replayTicket = 0;
+// Forgets the load in flight, and returns the ticket that replaced it.
+function dropLoad() {
+  S.pending = null;
+  setBusy("");
+  if (S.data) renderPickers(S.data);
+  return ++loadTicket;
+}
 function adopt(data) {
   S.data = data;
-  S.openEval = S.openCompare = S.openReplay = S.replay = S.replayError = S.banner = null;
+  S.openEval = S.openCompare = S.openReplay = S.replay = S.replayError = S.banner = S.pending = null;
   replayTicket++;
   // Only shared recordings answer the same question in both runs; with none,
   // each run over everything it replayed is the only reading there is.
@@ -371,31 +380,57 @@ async function load(label, read) {
   } catch (error) {
     if (ticket !== loadTicket) return;
     S.banner = error.message;
+    S.pending = null;
     if (S.data) render(); else showStatus(error.message, true);
   } finally {
     if (ticket === loadTicket) setBusy("");
   }
 }
-const loadRun = (runId, compareId) => load("Loading run…", () => callData({
-  operation: "run_detail", experiment_run_id: runId, ...(compareId ? { compare_run_id: compareId } : {}),
-}));
+function loadRun(runId, compareId = null, experimentId = S.data?.experiment.id) {
+  S.pending = { experimentId, runId, compareId };
+  if (S.data) renderPickers(S.data);
+  return load("Loading run…", () => callData({
+    operation: "run_detail", experiment_run_id: runId, ...(compareId ? { compare_run_id: compareId } : {}),
+  }));
+}
+// The run and comparison the pickers stand at: the ones being loaded, or the
+// ones on screen. A load of another experiment's run says nothing about these.
+function pickedRuns(d) {
+  if (S.pending && S.pending.experimentId === d.experiment.id) return S.pending;
+  return { runId: d.run?.run.id ?? null, compareId: d.compare_run?.run.id ?? null };
+}
 function refresh() {
+  // A choice still loading is what the pickers show, so that is what to read.
+  if (S.pending) return loadRun(S.pending.runId, S.pending.compareId, S.pending.experimentId);
   const d = S.data;
+  S.experiments = null;
+  S.experimentsTruncated = false;
+  if (d) renderPickers(d);
   if (d?.run) return loadRun(d.run.run.id, d.compare_run?.run.id);
   if (d && !S.demo) return load("Refreshing…", () => callTool(S.toolName, { experiment_id: d.experiment.id }));
 }
 async function loadExperiments() {
   if (S.experiments) return;
   S.experiments = [];
-  try { S.experiments = (await callData({ operation: "list_experiments" })).experiments; } catch { S.experiments = null; return; }
+  try {
+    const listed = await callData({ operation: "list_experiments" });
+    S.experiments = listed.experiments;
+    S.experimentsTruncated = Boolean(listed.truncated);
+  } catch { S.experiments = null; return; }
   if (S.data) renderPickers(S.data);
 }
 function pickExperiment(id) {
   const item = (S.experiments || []).find((x) => x.id === id);
-  if (!item || id === S.data?.experiment.id) return;
-  if (item.latest_run) return loadRun(item.latest_run.id);
-  loadTicket++;
+  if (id === S.data?.experiment.id) {
+    // Back to the experiment on screen, so one still loading is not wanted.
+    if (S.pending && S.pending.experimentId !== id) dropLoad();
+    return;
+  }
+  if (!item) return;
+  if (item.latest_run) return loadRun(item.latest_run.id, null, id);
+  dropLoad();
   adopt({ experiment: { id: item.id, name: item.name, description: item.description, overrides: [], evaluators: [] }, runs: [], runs_truncated: false });
+  tellModel(describeScreen());
 }
 function tellModel(text) {
   if (S.demo || !text) return;
@@ -407,14 +442,17 @@ function sendMessage(text) {
 }
 function describeScreen() {
   const d = S.data;
-  if (!d?.run) return "";
+  if (!d) return "";
+  // Ids only: an experiment's name is text someone else wrote.
+  if (!d.run) return `The user is looking at experiment ${d.experiment.id}, which has no runs yet, in the experiment view.`;
   const run = d.run.run, other = d.compare_run?.run;
-  return `The user is looking at Run #${run.number} (${run.id}) of experiment "${d.experiment.name}" in the experiment view`
+  return `The user is looking at Run #${run.number} (${run.id}) of experiment ${d.experiment.id} in the experiment view`
     + (other ? `, compared against Run #${other.number} (${other.id}) as the baseline run.` : ".");
 }
 
 // ---------- Formatting ----------
-const shortId = (id) => String(id ?? "").slice(0, 8);
+// The end of an id, because ids made together start with the same timestamp.
+const shortId = (id) => { const text = String(id ?? ""); return text.length > 8 ? `…${text.slice(-8)}` : text; };
 const signed = (x, text) => `${x < 0 ? "−" : "+"}${text}`;
 function fmtNumber(x, digits) {
   if (Number.isInteger(x)) return String(x);
@@ -429,25 +467,42 @@ const fmtPct = (x) => `${Number.isInteger(x * 100) ? x * 100 : (x * 100).toFixed
 const isLabelType = (type) => LABEL_TYPES.includes(type);
 function fmtDelta(type, d) {
   if (!d || d.verdict === "unchanged") return "—";
-  if (d.delta == null) return "changed";
-  if (type === "bool") return signed(d.delta, `${(Math.abs(d.delta) * 100).toFixed(1)} pp`);
+  if (d.delta == null) return d.verdict;
+  // A bool evaluation moves by its share of true results, and a label has only
+  // its pass rate to move by.
+  if (type !== "float") return signed(d.delta, `${(Math.abs(d.delta) * 100).toFixed(1)} pp`);
   const size = signed(d.delta, fmtMean(Math.abs(d.delta)));
   return d.ratio == null ? size : `${size} · ${signed(d.ratio, fmtPct(Math.abs(d.ratio)))}`;
 }
-const deltaEl = (type, d) => el("span", { class: `delta ${d?.verdict || "unchanged"}`, title: d?.verdict, text: fmtDelta(type, d) });
-// Scores read higher-better. A value that appears or disappears is a change,
-// not an improvement: there is nothing to measure it against.
-function compareMetric(left, right) {
-  if (left == null && right == null) return { verdict: "unchanged" };
-  if (left == null || right == null) return { verdict: "changed" };
-  if (left === right) return { verdict: "unchanged" };
+const deltaEl = (type, d) => {
+  const scope = d?.paired == null ? "" : ` over the ${d.paired} ${d.paired === 1 ? "replay" : "replays"} scored on both sides`;
+  return el("span", { class: `delta ${d?.verdict || "unchanged"}`, title: `${d?.verdict ?? "unchanged"}${scope}`, text: `${fmtDelta(type, d)}${scope && d.verdict !== "unchanged" ? ` · ${d.paired} paired` : ""}` });
+};
+const isClose = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+// The rules of `compare_metric` on the server. A lower cost is better and a
+// lower accuracy is worse, and no score says which kind it is. Only the
+// evaluator's own pass verdicts do, so without them on both sides a move is a
+// change, never an improvement.
+function compareMetric(left, right, leftPassRate = null, rightPassRate = null) {
+  const judged = leftPassRate == null || rightPassRate == null || isClose(leftPassRate, rightPassRate) ? null
+    : rightPassRate > leftPassRate ? "improved" : "regressed";
+  if (left == null && right == null) return { verdict: judged ?? "unchanged" };
+  if (left == null || right == null) return { verdict: judged ?? "changed" };
+  if (isClose(left, right)) return { verdict: judged ?? "unchanged" };
   const delta = right - left;
-  return { verdict: delta > 0 ? "improved" : "regressed", delta, ...(left === 0 ? {} : { ratio: delta / Math.abs(left) }) };
+  return { verdict: judged ?? "changed", delta, ...(left === 0 ? {} : { ratio: delta / Math.abs(left) }) };
 }
-const scoreNumber = (v) => (v?.score != null ? Number(v.score) : v?.passed != null ? Number(v.passed) : null);
+const isJudged = (d) => d.verdict === "improved" || d.verdict === "regressed";
+const passNumber = (v) => (v?.passed == null ? null : Number(v.passed));
+const scoreNumber = (v) => (v?.score != null ? Number(v.score) : passNumber(v));
+// One recorded score against one replayed score. While either is missing
+// nothing has moved yet.
 function compareValues(type, left, right) {
-  if (isLabelType(type)) return { verdict: (left?.value ?? null) === (right?.value ?? null) ? "unchanged" : "changed" };
-  return compareMetric(scoreNumber(left), scoreNumber(right));
+  if (!left || !right) return { verdict: "unchanged" };
+  const leftPass = passNumber(left), rightPass = passNumber(right);
+  if (!isLabelType(type)) return compareMetric(scoreNumber(left), scoreNumber(right), leftPass, rightPass);
+  const delta = compareMetric(leftPass, rightPass, leftPass, rightPass);
+  return isJudged(delta) ? delta : { verdict: (left.value ?? null) === (right.value ?? null) ? "unchanged" : "changed" };
 }
 function valueText(type, v) {
   if (!v) return "—";
@@ -457,8 +512,9 @@ function valueText(type, v) {
   if (v.value != null) return v.value;
   return v.passed == null ? "—" : v.passed ? "pass" : "fail";
 }
-// The evaluator's own verdict; a bool evaluation's score is its verdict.
-const verdictOf = (v) => (v?.passed != null ? v.passed : typeof v?.score === "boolean" ? v.score : null);
+// The evaluator's own verdict. A bool score is not one: "leaked a secret" is
+// worse when it is true.
+const verdictOf = (v) => v?.passed ?? null;
 const toneOf = (v) => { const p = verdictOf(v); return p == null ? "" : p ? "pass" : "fail"; };
 const valueEl = (type, v) => el("span", { class: `val ${toneOf(v)}${v ? "" : " none"}`, text: valueText(type, v) });
 const sortedLabels = (counts) => Object.entries(counts || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -494,15 +550,23 @@ function fill(select, options, value) {
 function renderPickers(d) {
   const listed = S.experiments?.length ? S.experiments : [d.experiment];
   const experiments = listed.some((x) => x.id === d.experiment.id) ? listed : [d.experiment, ...listed];
-  fill($("pick-experiment"), experiments.map((x) => [x.id, x.name]), d.experiment.id);
-  const run = d.run?.run, other = d.compare_run?.run;
-  const runs = run && !d.runs.some((r) => r.id === run.id) ? [run, ...d.runs] : d.runs;
+  fill($("pick-experiment"), experiments.map((x) => [x.id, x.name]), S.pending?.experimentId ?? d.experiment.id);
+  const { runId, compareId } = pickedRuns(d);
+  // An open run can be older than the newest runs the server lists.
+  const unlisted = [d.run?.run, d.compare_run?.run].filter((r) => r && !d.runs.some((x) => x.id === r.id));
+  const runs = [...d.runs, ...unlisted].sort((a, b) => b.number - a.number);
   const label = (r) => `Run #${r.number} · ${r.status}`;
-  fill($("pick-run"), runs.length ? runs.map((r) => [r.id, label(r)]) : [["", "No runs"]], run?.id ?? "");
+  fill($("pick-run"), runs.length ? runs.map((r) => [r.id, label(r)]) : [["", "No runs"]], runId ?? "");
   $("pick-run").disabled = !runs.length;
-  const others = runs.filter((r) => r.id !== run?.id);
-  fill($("pick-compare"), [["", other ? "No comparison" : "Compare with…"], ...others.map((r) => [r.id, label(r)])], other?.id ?? "");
+  const others = runs.filter((r) => r.id !== runId);
+  fill($("pick-compare"), [["", compareId ? "No comparison" : "Compare with…"], ...others.map((r) => [r.id, label(r)])], compareId ?? "");
   $("pick-compare").disabled = !others.length;
+  const newest = [
+    d.runs_truncated ? `the ${d.runs.length} newest runs` : null,
+    S.experimentsTruncated && S.experiments?.length ? `the ${S.experiments.length} newest experiments` : null,
+  ].filter(Boolean);
+  $("picker-note").hidden = !newest.length;
+  $("picker-note").textContent = newest.length ? `The menus list ${newest.join(" and ")}. Ask your assistant to open an older one.` : "";
 }
 
 function experimentHead(d) {
@@ -581,11 +645,13 @@ const tableOf = (heads, rows) => el("div", { class: "card tbl-wrap" }, el("table
 // A figure with its label, verdict share, and how many sessions it covers.
 function figureCell(type, f) {
   if (!f || !f.count) return el("span", { class: "none", text: "—" });
+  // A bool evaluation that passes when it is false needs both figures.
+  const passDiffers = f.passRate != null && (type !== "bool" || f.mean == null || !isClose(f.mean, f.passRate));
   const [label, labelCount] = f.label != null ? [f.label, f.labelCount] : sortedLabels(f.labels)[0] || [];
   return el("span", { class: "cell" },
-    f.mean != null ? el("span", { class: "val", text: type === "bool" ? fmtPct(f.mean) : fmtMean(f.mean) }) : null,
+    f.mean != null ? el("span", { class: "val", text: type === "bool" ? `${fmtPct(f.mean)}${passDiffers ? " true" : ""}` : fmtMean(f.mean) }) : null,
     label != null ? el("span", { class: "tag mono", title: `${label}: ${labelCount}`, text: label }) : null,
-    f.passRate != null && type !== "bool" ? el("span", { class: "tag", text: `${fmtPct(f.passRate)} passed` }) : null,
+    passDiffers ? el("span", { class: "tag", text: `${fmtPct(f.passRate)} passed` }) : null,
     el("span", { class: "n", text: `n=${f.count}` }));
 }
 const statsFigure = (s) => ({ count: s.count, mean: s.mean, passRate: s.pass_rate, labels: s.value_counts });
@@ -602,10 +668,9 @@ function comparisonSection(d) {
     ? `Each run over the ${o.shared} ${o.shared === 1 ? "recording" : "recordings"} both replayed${c.shared_partial ? ", from each run's 50 most recent replays" : ""}.`
     : "Each run over everything it replayed, which a difference in coverage will skew.";
   const body = rows.flatMap((row) => {
-    const key = `${row.name}|${row.data_type}|${row.evaluator_name ?? ""}`;
-    const open = S.openCompare === key;
+    const open = S.openCompare === row.key;
     return [
-      el("tr", { ...rowProps(open, () => { S.openCompare = open ? null : key; render(); }), "data-compare": row.name },
+      el("tr", { ...rowProps(open, () => { S.openCompare = open ? null : row.key; render(); }), "data-compare": row.name },
         nameCell(row),
         el("td", {}, figureCell(row.data_type, sideFigure(row.baseline))),
         el("td", {}, figureCell(row.data_type, sideFigure(row.candidate))),
@@ -623,9 +688,8 @@ function comparisonSection(d) {
 
 // One recording both runs replayed, with the result each run got on it.
 function pairedDetail(d, row) {
-  const matches = (r) => r.name === row.name && r.data_type === row.data_type && (r.evaluator_name ?? "") === (row.evaluator_name ?? "");
   const resultsByRecording = (detail) => {
-    const evaluation = detail.evaluations.find(matches);
+    const evaluation = detail.evaluations.find((r) => r.key === row.key);
     const recordings = new Map(detail.replays.map((r) => [r.id, r.baseline_session_id]));
     return new Map((evaluation?.replays || []).filter((v) => v.result && recordings.has(v.replay_id)).map((v) => [recordings.get(v.replay_id), v.result]));
   };
@@ -670,8 +734,15 @@ function evaluationsSection(detail, comparing) {
 function acrossSessions(row, tall) {
   if (isLabelType(row.data_type)) return labelBar(row.result.value_counts, tall);
   if (!row.replays.length) return el("span", { class: "none", text: "—" });
-  if (row.data_type === "bool") return verdictTally(row.replays.map((v) => verdictOf(v.result)));
+  if (row.data_type === "bool") return boolChart(row.replays.map((v) => v.result), tall);
   return sessionBars(row, tall);
+}
+// Pass or fail per session, or just the split when the evaluator never said
+// which of true and false passes.
+function boolChart(values, legend) {
+  if (values.some((v) => verdictOf(v) != null)) return verdictTally(values.map(verdictOf));
+  const count = (score) => values.filter((v) => v?.score === score).length;
+  return labelBar(Object.fromEntries([["true", count(true)], ["false", count(false)]].filter(([, n]) => n)), legend);
 }
 // One slot per replay: the recorded score faded, the replay's score beside it,
 // both against the furthest either side reached from zero.
@@ -689,18 +760,7 @@ function sessionBars(row, tall) {
 function verdictTally(verdicts) {
   const tone = (v) => (v == null ? "na" : v ? "p" : "f");
   const label = `${verdicts.filter((v) => v === true).length} of ${verdicts.filter((v) => v != null).length} passed`;
-  if (verdicts.length <= TALLY_TILES) return el("div", { class: "tally", role: "img", "aria-label": label }, verdicts.map((v) => el("i", { class: tone(v) })));
-  // Neighbours with the same verdict draw as one stretch. The markup is built
-  // from counts and three fixed class names only.
-  let markup = "", start = 0;
-  for (let i = 1; i <= verdicts.length; i++) {
-    if (i < verdicts.length && tone(verdicts[i]) === tone(verdicts[start])) continue;
-    markup += `<rect class="${tone(verdicts[start])}" x="${start}" y="0" width="${i - start}" height="1"/>`;
-    start = i;
-  }
-  const holder = el("div", { class: "tally", role: "img", "aria-label": label });
-  holder.innerHTML = `<svg viewBox="0 0 ${verdicts.length} 1" preserveAspectRatio="none">${markup}</svg>`;
-  return holder;
+  return el("div", { class: "tally", role: "img", "aria-label": label }, verdicts.map((v) => el("i", { class: tone(v) })));
 }
 function labelBar(counts, legend) {
   const labels = sortedLabels(counts);
@@ -723,7 +783,7 @@ function evaluationDetail(row) {
   ].filter(Boolean).map(([k, v]) => el("span", {}, `${k} `, el("span", { class: "num", text: v }))));
   const chart = (side) => {
     if (isLabelType(type)) return labelBar(row[side].value_counts, true);
-    if (type === "bool") return verdictTally(row.replays.map((v) => verdictOf(v[side])));
+    if (type === "bool") return boolChart(row.replays.map((v) => v[side]), true);
     return null;
   };
   const side = (key, title) => el("div", { class: "side" }, el("h3", { text: title }), chart(key), facts(row[key]));
@@ -817,21 +877,24 @@ function sessionCard(who, session, fallbackId) {
 
 function replayDrawer(replay) {
   const close = el("button", { class: "icon-btn", text: "✕", title: "Close", "aria-label": "Close", onclick: closeReplay });
-  const head = el("div", { class: "drawer-head" }, el("h3", { text: `Replay ${shortId(replay.id)}` }), statusBadge(replay.status), el("span", { class: "grow" }), close);
+  // The table's row is as old as the run on screen; the replay may have
+  // finished since, and its detail was read just now.
+  const d = S.replay;
+  const current = d?.replay ?? replay;
+  const head = el("div", { class: "drawer-head" }, el("h3", { text: `Replay ${shortId(current.id)}` }), statusBadge(current.status), el("span", { class: "grow" }), close);
   const drawer = (...kids) => el("div", { class: "detail" }, head, kids);
   if (S.replayError) return drawer(el("div", { class: "banner error", text: `Could not read the replay: ${S.replayError}` }));
-  const d = S.replay;
   if (!d) return drawer(el("div", { class: "kicker", text: "Reading both sessions…" }));
   const side = (who, v) => el("div", {},
     el("span", { class: "cell" }, el("span", { class: "kicker", text: who }), v ? null : el("span", { class: "none", text: "not scored" }),
       v ? el("span", { class: `val ${toneOf(v)}`, text: valueText(v.value != null && v.score == null ? "str" : "float", v) }) : null,
       v?.value != null && v.score != null ? el("span", { class: "tag mono", text: v.value }) : null,
-      v?.passed != null && typeof v.score !== "boolean" ? el("span", { class: `tag ${v.passed ? "pass" : "fail"}`, text: v.passed ? "passed" : "failed" }) : null),
+      v?.passed != null && v.passed !== v.score ? el("span", { class: `tag ${v.passed ? "pass" : "fail"}`, text: v.passed ? "passed" : "failed" }) : null),
     v?.explanation ? el("div", { class: "why", text: v.explanation }) : null);
-  const ask = el("button", { class: "btn primary", text: "Discuss replay in chat", onclick: () => sendMessage(discussText(replay)) });
+  const ask = el("button", { class: "btn primary", text: "Discuss replay in chat", onclick: () => sendMessage(discussText(current)) });
   return drawer(
-    replay.error ? el("div", { class: "run-error", text: replay.error }) : null,
-    el("div", { class: "sessions" }, sessionCard("Baseline · recorded", d.baseline_session, replay.baseline_session_id), sessionCard("Result · replayed", d.result_session, replay.result_session_id)),
+    current.error ? el("div", { class: "run-error", text: current.error }) : null,
+    el("div", { class: "sessions" }, sessionCard("Baseline · recorded", d.baseline_session, current.baseline_session_id), sessionCard("Result · replayed", d.result_session, current.result_session_id)),
     el("h3", { text: `Evaluations (${d.evaluations.length})` }),
     d.evaluations.length ? d.evaluations.map((e) => el("div", { class: "ev-pair" },
       el("div", { class: "ev-pair-top" }, el("span", { class: "ev-name", text: e.name }),
@@ -851,8 +914,17 @@ function discussText(replay) {
 }
 
 // ---------- Interaction ----------
-$("pick-run").onchange = (event) => { const id = event.target.value; if (id) loadRun(id, S.data?.compare_run?.run.id === id ? null : S.data?.compare_run?.run.id); };
-$("pick-compare").onchange = (event) => { const run = S.data?.run?.run; if (run) loadRun(run.id, event.target.value || null); };
+$("pick-run").onchange = (event) => {
+  const id = event.target.value;
+  if (!id || !S.data) return;
+  const { compareId } = pickedRuns(S.data);
+  loadRun(id, compareId === id ? null : compareId);
+};
+$("pick-compare").onchange = (event) => {
+  const id = event.target.value;
+  const { runId } = S.data ? pickedRuns(S.data) : {};
+  if (runId) loadRun(runId, id && id !== runId ? id : null);
+};
 $("pick-experiment").onchange = (event) => pickExperiment(event.target.value);
 $("pick-experiment").onfocus = $("pick-experiment").onpointerenter = () => loadExperiments();
 $("refresh").onclick = () => refresh();
@@ -883,9 +955,10 @@ function buildDemo() {
   const EVALUATORS = [
     { name: "policy_accuracy", data_type: "float", evaluator_name: "refund_policy_judge", evaluator_version: 3, target: 0.75 },
     { name: "groundedness", data_type: "bool", evaluator_name: "groundedness_check", evaluator_version: 2 },
-    { name: "latency_score", data_type: "float", evaluator_name: "latency_budget", evaluator_version: 1 },
+    { name: "latency_score", data_type: "float", evaluator_name: "latency_budget", evaluator_version: 1, target: 0.8 },
     { name: "resolution_tone", data_type: "categorical", evaluator_name: "tone_classifier", evaluator_version: 4 },
   ];
+  const keyOf = (e) => `${e.name}|${e.data_type}|${e.evaluator_name}@${e.evaluator_version}`;
   const WHY = {
     policy_accuracy: ["Quoted the 30-day window but skipped the restocking fee exception.", "Applied the refund window and the fee exception as the policy states."],
     groundedness: ["Cited a clause that is not in the retrieved policy text.", "Every claim traces to the retrieved policy text."],
@@ -918,10 +991,16 @@ function buildDemo() {
       ...(verdicts.length ? { pass_rate: verdicts.filter(Boolean).length / verdicts.length } : {}),
       ...(Object.keys(counts).length ? { value_counts: counts } : {}), ...(e.target ? { min_score: 0, max_score: 1, target_score: e.target } : {}) };
   };
-  const figure = (s) => (s.count ? s.mean ?? s.pass_rate ?? null : null);
   const shares = (counts) => { const total = Object.values(counts || {}).reduce((a, b) => a + b, 0); return JSON.stringify(Object.entries(counts || {}).map(([k, v]) => [k, v / total]).sort()); };
-  const delta = (e, left, right, leftCounts, rightCounts) => (e.data_type === "categorical"
-    ? { verdict: shares(leftCounts) === shares(rightCounts) ? "unchanged" : "changed" } : compareMetric(left, right));
+  const delta = (e, left, right) => (e.data_type === "categorical"
+    ? { verdict: shares(left.value_counts) === shares(right.value_counts) ? "unchanged" : "changed" }
+    : compareMetric(left.mean, right.mean, left.pass_rate, right.pass_rate));
+  // A run in progress is judged over the replays scored on both sides.
+  const runDelta = (e, pairs, baseline, result) => {
+    if (baseline.count === result.count) return delta(e, baseline, result);
+    const paired = pairs.filter((p) => p.baseline && p.result);
+    return { ...delta(e, stats(e, paired.map((p) => p.baseline)), stats(e, paired.map((p) => p.result))), paired: paired.length };
+  };
   const runs = runSpecs.map((spec) => {
     const runId = id();
     const replays = recordings.slice(spec.from, spec.to).map((recording, i) => {
@@ -935,8 +1014,8 @@ function buildDemo() {
     const evaluations = EVALUATORS.map((e) => {
       const pairs = replays.map((r) => ({ replay_id: r.id, baseline: value(e, recorded[e.name][r.index]), result: r.done ? value(e, spec.results[e.name][r.local]) : null }));
       const baseline = stats(e, pairs.map((p) => p.baseline)), result = stats(e, pairs.map((p) => p.result));
-      return { key: `${e.name}|${e.data_type}|${e.evaluator_name}`, name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
-        baseline, result, delta: delta(e, figure(baseline), figure(result), baseline.value_counts, result.value_counts),
+      return { key: keyOf(e), name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
+        baseline, result, delta: runDelta(e, pairs, baseline, result),
         replays: pairs.map((p) => ({ replay_id: p.replay_id, ...(p.baseline ? { baseline: p.baseline } : {}), ...(p.result ? { result: p.result } : {}) })) };
     });
     const summary = { id: runId, experiment_id: "demo", number: spec.number, status: spec.status, started_at: spec.started, ...(spec.ended ? { ended_at: spec.ended } : {}),
@@ -952,22 +1031,21 @@ function buildDemo() {
     description: "Does the v3 refund policy prompt hold up when the support agent moves from gpt-4o to claude-sonnet-4-5?",
     overrides: [{ label: "model", value: "gpt-4o → claude-sonnet-4-5" }, { label: "system prompt", value: "replaced" }, { label: "tools", value: "history (baseline, on miss fail)" }],
     evaluators: EVALUATORS.map((e) => `${e.evaluator_name} v${e.evaluator_version}`) };
-  const side = (e, values) => {
-    const s = stats(e, values);
-    if (!s.count) return [null, null];
+  const side = (s) => {
     const top = sortedLabels(s.value_counts)[0];
-    return [{ scored: s.count, ...(s.mean != null ? { mean: s.mean } : {}), ...(s.pass_rate != null ? { pass_rate: s.pass_rate } : {}), ...(top ? { label: top[0], label_count: top[1] } : {}) }, s.value_counts];
+    return { scored: s.count, ...(s.mean != null ? { mean: s.mean } : {}), ...(s.pass_rate != null ? { pass_rate: s.pass_rate } : {}), ...(top ? { label: top[0], label_count: top[1] } : {}) };
   };
   const compare = (candidate, baseline) => {
     const ids = (run) => new Set(run.replays.map((r) => r.recording.id));
     const mine = ids(candidate), theirs = ids(baseline);
     const shared = new Set([...mine].filter((x) => theirs.has(x)));
+    const scored = (run) => new Set(run.replays.filter((r) => r.done).map((r) => r.recording.id));
+    const bothScored = new Set([...scored(candidate)].filter((x) => scored(baseline).has(x)));
     const rows = (onlyShared) => EVALUATORS.map((e) => {
-      const read = (run) => side(e, run.replays.filter((r) => r.done && (!onlyShared || shared.has(r.recording.id))).map((r) => value(e, run.spec.results[e.name][r.local])));
-      const [left, leftCounts] = read(baseline), [right, rightCounts] = read(candidate);
-      const number = (s) => (s ? s.mean ?? s.pass_rate ?? null : null);
-      return { name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
-        ...(left ? { baseline: left } : {}), ...(right ? { candidate: right } : {}), delta: delta(e, number(left), number(right), leftCounts, rightCounts) };
+      const read = (run) => stats(e, run.replays.filter((r) => r.done && (!onlyShared || bothScored.has(r.recording.id))).map((r) => value(e, run.spec.results[e.name][r.local])));
+      const left = read(baseline), right = read(candidate);
+      return { key: keyOf(e), name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
+        baseline: side(left), candidate: side(right), delta: delta(e, left, right) };
     });
     return { overlap: { shared: shared.size, only_candidate: mine.size - shared.size, only_baseline: theirs.size - shared.size, partial: false }, shared: rows(true), all: rows(false), shared_partial: false };
   };
