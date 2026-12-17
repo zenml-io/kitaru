@@ -15,12 +15,14 @@
 
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator import EvaluatorVersionResponse
 from kitaru.api_models.v1.evaluator_spec import (
     DeclaredEvaluatorSpec,
     EvaluatorMethod,
@@ -29,6 +31,7 @@ from kitaru.api_models.v1.evaluator_spec import (
     compile_name_pattern,
     match_name_pattern,
 )
+from kitaru.server.adapters.rest.mapping.plugins import plugin_version_to_response
 from kitaru.server.domain.evaluator_spec import (
     InvalidEvaluatorSpec,
     check_declared_spec,
@@ -157,6 +160,23 @@ def test_update_spec_declares_a_spec_on_a_version_without_one() -> None:
     version.update_spec(spec)
 
     assert (version.spec, version.spec_origin) == (spec, EvaluatorSpecOrigin.DECLARED)
+
+
+def test_version_response_reads_a_version_without_a_spec_as_inferred_empty() -> None:
+    """Map a version stored by a pre-spec server without failing."""
+    version = PluginVersion(
+        plugin_id=uuid.uuid4(),
+        version=1,
+        source=PackagePluginSource(requirement="pkg==1.0", entrypoint="m:f"),
+        created=datetime.now(UTC),
+        updated=datetime.now(UTC),
+    )
+
+    response = plugin_version_to_response(version, EvaluatorVersionResponse)
+
+    assert response.spec == EvaluatorSpec(results=[])
+    assert response.spec_origin is EvaluatorSpecOrigin.INFERRED
+    assert response.method is EvaluatorMethod.UNKNOWN
 
 
 def test_declared_spec_model_requires_results_methods_and_descriptions() -> None:

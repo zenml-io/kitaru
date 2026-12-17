@@ -18,7 +18,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, drop_test_database, postgres_available
@@ -55,6 +55,7 @@ async def _insert_version(
     name: str | None = None,
     requirement: str = "pkg==1.0",
     entrypoint: str = "m:f",
+    spec: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     plugin_id = uuid.uuid4()
     version_id = uuid.uuid4()
@@ -65,20 +66,47 @@ async def _insert_version(
         ),
         {"id": plugin_id, "kind": kind, "name": name or f"{kind}-{plugin_id}"},
     )
+    columns = "id, plugin_id, version, type, requirement, entrypoint"
+    values = ":id, :plugin_id, 1, 'package', :requirement, :entrypoint"
+    parameters: dict[str, Any] = {
+        "id": version_id,
+        "plugin_id": plugin_id,
+        "requirement": requirement,
+        "entrypoint": entrypoint,
+    }
+    if spec is not None:
+        columns += ", spec, spec_origin"
+        values += ", CAST(:spec AS jsonb), 'declared'"
+        parameters["spec"] = json.dumps(spec)
     await session.execute(
         text(
-            "INSERT INTO plugin_version (id, plugin_id, version, type, requirement, "
-            "entrypoint, created, updated) VALUES (:id, :plugin_id, 1, 'package', "
-            ":requirement, :entrypoint, now(), now())"
+            f"INSERT INTO plugin_version ({columns}, created, updated) "
+            f"VALUES ({values}, now(), now())"
         ),
-        {
-            "id": version_id,
-            "plugin_id": plugin_id,
-            "requirement": requirement,
-            "entrypoint": entrypoint,
-        },
+        parameters,
     )
     return version_id
+
+
+async def _insert_recorded_session(
+    session: AsyncSession,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """Store an owner and one completed session that evaluations can point at."""
+    owner = await SQLAccountRepository(session).create(Account(name="owner"))
+    agent = await SQLAgentRepository(session).create(
+        Agent(owner_id=owner.id, name="assistant")
+    )
+    session_id = uuid.uuid4()
+    await session.execute(
+        text(
+            "INSERT INTO session (id, owner_id, agent_id, number, origin, "
+            "status, metadata, llm_call_count, tool_call_count, created, "
+            "updated) VALUES (:id, :owner_id, :agent_id, 1, 'recorded', "
+            "'completed', '{}', 0, 0, now(), now())"
+        ),
+        {"id": session_id, "owner_id": owner.id, "agent_id": agent.id},
+    )
+    return owner.id, session_id
 
 
 async def _insert_crowded_evaluations(
@@ -135,25 +163,12 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
             bind=engine, class_=AsyncSession, expire_on_commit=False
         )
         async with factory() as session:
-            owner = await SQLAccountRepository(session).create(Account(name="owner"))
-            agent = await SQLAgentRepository(session).create(
-                Agent(owner_id=owner.id, name="assistant")
-            )
-            session_id = uuid.uuid4()
-            await session.execute(
-                text(
-                    "INSERT INTO session (id, owner_id, agent_id, number, origin, "
-                    "status, metadata, llm_call_count, tool_call_count, created, "
-                    "updated) VALUES (:id, :owner_id, :agent_id, 1, 'recorded', "
-                    "'completed', '{}', 0, 0, now(), now())"
-                ),
-                {"id": session_id, "owner_id": owner.id, "agent_id": agent.id},
-            )
+            owner_id, session_id = await _insert_recorded_session(session)
             used = await _insert_version(session, "evaluator")
             unused = await _insert_version(session, "evaluator")
             importer = await _insert_version(session, "importer")
             common = {
-                "owner_id": owner.id,
+                "owner_id": owner_id,
                 "version_id": used,
                 "session_id": session_id,
             }
@@ -212,7 +227,7 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 string_value="left behind",
             )
             crowded = await _insert_version(session, "evaluator")
-            await _insert_crowded_evaluations(session, owner.id, crowded, session_id)
+            await _insert_crowded_evaluations(session, owner_id, crowded, session_id)
             tool_policy = next(
                 definition
                 for definition in DEFAULT_PLUGIN_DEFINITIONS
@@ -226,7 +241,7 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 entrypoint=tool_policy.entrypoint,
             )
             await _insert_crowded_evaluations(
-                session, owner.id, crowded_default, session_id
+                session, owner_id, crowded_default, session_id
             )
             await session.commit()
 
@@ -294,6 +309,139 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
                 )
             ).scalars()
             assert not {"spec", "spec_origin"} & set(columns)
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_upgrade_backfills_a_version_registered_during_the_result_scan() -> None:
+    """Skip a version missing from the version scan and backfill an empty spec."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        await alembic.upgrade(PREVIOUS_REVISION)
+        factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        async with factory() as session:
+            owner_id, session_id = await _insert_recorded_session(session)
+            await session.commit()
+
+        late_plugin = uuid.uuid4()
+        late = uuid.uuid4()
+        inserted = False
+
+        # Stand in for a running server that registers a version and stores a
+        # result between the migration's version scan and its result scan.
+        def _register_late_version(
+            connection: Connection,
+            cursor: Any,
+            statement: str,
+            parameters: Any,
+            context: Any,
+            executemany: bool,
+        ) -> None:
+            nonlocal inserted
+            if inserted or "GROUP BY evaluator_version_id, name" not in statement:
+                return
+            inserted = True
+            cursor.execute(
+                "INSERT INTO plugin (id, kind, name, metadata, latest_version, "
+                f"created, updated) VALUES ('{late_plugin}', 'evaluator', 'late', "
+                "'{}', 1, now(), now())"
+            )
+            cursor.execute(
+                "INSERT INTO plugin_version (id, plugin_id, version, type, "
+                "requirement, entrypoint, created, updated) VALUES "
+                f"('{late}', '{late_plugin}', 1, 'package', 'pkg==1.0', 'm:f', "
+                "now(), now())"
+            )
+            cursor.execute(
+                "INSERT INTO evaluation (id, owner_id, evaluator_version_id, "
+                "session_id, name, data_type, numerical_value, created, updated) "
+                f"VALUES (gen_random_uuid(), '{owner_id}', '{late}', "
+                f"'{session_id}', 'score', 'float', 1.0, now(), now())"
+            )
+
+        event.listen(
+            engine.sync_engine, "before_cursor_execute", _register_late_version
+        )
+        try:
+            await alembic.upgrade(SPEC_REVISION)
+        finally:
+            event.remove(
+                engine.sync_engine, "before_cursor_execute", _register_late_version
+            )
+        assert inserted
+
+        async with factory() as session:
+            version = await SQLPluginRepository(session).get_version_by_id(late)
+        assert version.spec == EvaluatorSpec(results=[])
+        assert version.spec_origin is EvaluatorSpecOrigin.INFERRED
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_upgrade_defaults_the_spec_of_spec_less_evaluator_inserts() -> None:
+    """Give spec-less evaluator inserts the empty inferred spec until downgrade."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        await alembic.upgrade(SPEC_REVISION)
+        factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        declared_spec = {
+            "spec_version": 1,
+            "params_schema": None,
+            "results": [{"name": "score", "types": ["float"]}],
+        }
+        # Stand in for a pre-032 server that inserts without the spec columns.
+        async with factory() as session:
+            evaluator = await _insert_version(session, "evaluator")
+            analyzer = await _insert_version(session, "analyzer")
+            importer = await _insert_version(session, "importer")
+            declared = await _insert_version(session, "evaluator", spec=declared_spec)
+            await session.commit()
+        async with engine.connect() as connection:
+            rows = {
+                row.id: (row.spec, row.spec_origin)
+                for row in (
+                    await connection.execute(
+                        text("SELECT id, spec, spec_origin FROM plugin_version")
+                    )
+                ).all()
+            }
+        assert rows[evaluator] == (
+            {"spec_version": 1, "params_schema": None, "results": []},
+            "inferred",
+        )
+        assert rows[analyzer] == (None, None)
+        assert rows[importer] == (None, None)
+        assert rows[declared] == (declared_spec, "declared")
+
+        await alembic.downgrade(PREVIOUS_REVISION)
+        async with engine.connect() as connection:
+            leftovers = (
+                await connection.execute(
+                    text(
+                        "SELECT tgname FROM pg_trigger "
+                        "WHERE tgname = 'plugin_version_default_evaluator_spec' "
+                        "UNION ALL SELECT proname FROM pg_proc "
+                        "WHERE proname = 'plugin_version_default_evaluator_spec'"
+                    )
+                )
+            ).all()
+        assert leftovers == []
     finally:
         await engine.dispose()
         await drop_test_database(settings)
