@@ -402,6 +402,37 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     assert validation.summary.proposed == 0
 
 
+async def test_confirm_locks_each_row_once_in_id_order(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lock sorted, distinct ids, and return the rows in request order."""
+    evaluator = await harness.create_evaluator()
+    created = [
+        await harness.service.create_expectation(
+            evaluator.id, _create(await harness.create_session()), ACTOR
+        )
+        for _ in range(3)
+    ]
+    ids = [created[2].id, created[0].id, created[1].id, created[2].id]
+    locked: list[uuid.UUID] = []
+    get = harness.expectations.get
+
+    async def record_get(
+        expectation_id: uuid.UUID, exclusive: bool = False
+    ) -> EvaluatorExpectation:
+        if exclusive:
+            locked.append(expectation_id)
+        return await get(expectation_id, exclusive)
+
+    monkeypatch.setattr(harness.expectations, "get", record_get)
+
+    confirmed = await harness.service.confirm_expectations(evaluator.id, ids, ACTOR)
+
+    assert locked == sorted(set(ids))
+    assert [item.id for item in confirmed] == ids
+    assert all(item.status is ExpectationStatus.CONFIRMED for item in confirmed)
+
+
 async def test_sets_are_calibrated_separately(harness: Harness) -> None:
     """Assign a set at random when none is named, and keep sets apart."""
     evaluator = await harness.create_evaluator()

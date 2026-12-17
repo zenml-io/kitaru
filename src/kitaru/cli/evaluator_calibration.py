@@ -16,6 +16,7 @@
 import asyncio
 import json
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -286,16 +287,23 @@ async def run_calibration(
                 ],
             )
         emit_event("created", {"jobs": created})
-        settled = [
-            await receipts.wait_for_terminal_tasks(
-                client,
-                job.id,
-                interval=wait_settings[0],
-                timeout=wait_settings[1],
-                initial_job=job,
+        interval, timeout = wait_settings
+        # Share one deadline so --timeout bounds the whole batch, not each job.
+        deadline = time.monotonic() + timeout
+        settled = []
+        for job in jobs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise receipts.get_wait_timeout(job.id, last_status=job.status.value)
+            settled.append(
+                await receipts.wait_for_terminal_tasks(
+                    client,
+                    job.id,
+                    interval=interval,
+                    timeout=remaining,
+                    initial_job=job,
+                )
             )
-            for job in jobs
-        ]
         calibration = await client.evaluators.get_calibration(
             evaluator.id, version.version, None, split, None
         )
