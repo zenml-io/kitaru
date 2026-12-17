@@ -397,7 +397,9 @@ async def test_sessions_api_and_ui_routes_support_started_at_and_number_sort() -
         payload_store=build_payload_store().store,
     )
     evaluation_service = EvaluationService(
-        repository=evaluations, session_repository=sessions
+        repository=evaluations,
+        session_repository=sessions,
+        task_repository=FakeTaskRepository(),
     )
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_evaluation_service] = lambda: evaluation_service

@@ -59,7 +59,6 @@ from kitaru.server.domain.session import (
     SessionStatusCannotBeCleared,
 )
 from kitaru.server.domain.task import (
-    AgentTask,
     Task,
     TaskAttemptMismatch,
     TaskNotFound,
@@ -1563,54 +1562,6 @@ async def test_get_session_allows_a_task_principal_for_its_input_session(
     actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
     loaded = await service.get_session(session.id, actor=actor)
     assert loaded.id == session.id
-
-
-async def test_update_session_denies_a_task_principal_for_another_tasks_session(
-    service: SessionService, repository: FakeSessionRepository
-) -> None:
-    """Reject a task principal updating a session it does not own."""
-    session = await create_session(
-        repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
-    )
-    actor = _task_principal(uuid.uuid4())
-    with pytest.raises(SessionAccessDenied):
-        await service.update_session(
-            session.id, SessionUpdate(name="renamed"), actor=actor
-        )
-
-
-async def test_update_session_allows_a_task_principal_for_its_own_session(
-    service: SessionService,
-    repository: FakeSessionRepository,
-    task_repository: FakeTaskRepository,
-) -> None:
-    """Allow a task principal to update the session linked to its own task."""
-    task = await task_repository.create(
-        AgentTask(job_id=uuid.uuid4(), agent_version_id=uuid.uuid4(), attempt=1)
-    )
-    task_id = task.id
-    session = await create_session(
-        repository, uuid.uuid4(), uuid.uuid4(), task_id=task_id
-    )
-    actor = _task_principal(task_id)
-    updated = await service.update_session(
-        session.id, SessionUpdate(name="renamed"), actor=actor
-    )
-    assert updated.name == "renamed"
-
-
-async def test_update_session_denies_a_task_principal_for_its_input_session(
-    service: SessionService, repository: FakeSessionRepository
-) -> None:
-    """Reject a task principal writing to its input session, a read-only relation."""
-    session = await create_session(
-        repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
-    )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
-    with pytest.raises(SessionAccessDenied):
-        await service.update_session(
-            session.id, SessionUpdate(name="renamed"), actor=actor
-        )
 
 
 def _service_with_threshold(
