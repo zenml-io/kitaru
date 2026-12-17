@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_spec import (
+    DeclaredEvaluatorSpec,
     EvaluatorMethod,
     EvaluatorSpec,
     EvaluatorSpecOrigin,
@@ -33,6 +34,7 @@ from kitaru.server.domain.evaluator_spec import (
     check_declared_spec,
     find_result_violations,
 )
+from kitaru.server.domain.plugin import PackagePluginSource, PluginVersion
 from kitaru.server.domain.task import EvaluationResultsBreakSpec, EvaluationTask
 
 
@@ -142,6 +144,36 @@ def test_declared_spec_needs_results_methods_and_descriptions() -> None:
     with pytest.raises(InvalidEvaluatorSpec, match="description"):
         check_declared_spec(_spec(_result("a", ["float"], description="  ")))
     check_declared_spec(_spec(_result("a", ["float"])))
+
+
+def test_update_spec_declares_a_spec_on_a_version_without_one() -> None:
+    version = PluginVersion(
+        plugin_id=uuid.uuid4(),
+        version=1,
+        source=PackagePluginSource(requirement="pkg==1.0", entrypoint="m:f"),
+    )
+    spec = _spec(_result("a", ["float"]))
+
+    version.update_spec(spec)
+
+    assert (version.spec, version.spec_origin) == (spec, EvaluatorSpecOrigin.DECLARED)
+
+
+def test_declared_spec_model_requires_results_methods_and_descriptions() -> None:
+    with pytest.raises(ValidationError, match="at least 1 item"):
+        DeclaredEvaluatorSpec.model_validate({"results": []})
+    with pytest.raises(ValidationError, match="method"):
+        DeclaredEvaluatorSpec.model_validate(
+            {"results": [_result("a", ["float"], method=None)]}
+        )
+    with pytest.raises(ValidationError, match="blank"):
+        DeclaredEvaluatorSpec.model_validate(
+            {"results": [_result("a", ["float"], description="  ")]}
+        )
+    declared = DeclaredEvaluatorSpec.model_validate(
+        {"results": [_result("a", ["float"])]}
+    )
+    check_declared_spec(declared)
 
 
 @pytest.mark.parametrize(

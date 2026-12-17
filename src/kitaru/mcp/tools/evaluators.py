@@ -16,7 +16,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSource,
     ExpectationStatus,
 )
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import ScriptPluginSource
 from kitaru.mcp.errors import MCPToolError, map_exception
 from kitaru.mcp.lifecycle import MCPServerState
@@ -101,7 +101,7 @@ async def handle_evaluators_manage(
             EvaluatorVersionCreateRequest(
                 source=source,
                 display_version=request.display_version,
-                spec=EvaluatorSpec.model_validate(request.spec),
+                spec=DeclaredEvaluatorSpec.model_validate(request.spec),
                 calibrated_from=request.calibrated_from,
             ),
             idempotency_key=request.idempotency_key,

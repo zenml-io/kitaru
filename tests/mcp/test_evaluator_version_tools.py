@@ -108,7 +108,34 @@ def test_evaluator_version_requires_a_valid_spec() -> None:
                 "operation": "create_version",
                 "evaluator_id": uuid.uuid4(),
                 "source": _PACKAGE_SOURCE,
-                "spec": {"results": [{"types": ["float"], "verdict": "never"}]},
+                "spec": {
+                    "results": [
+                        {
+                            "types": ["float"],
+                            "verdict": "never",
+                            "method": "code",
+                            "description": "A score.",
+                        }
+                    ]
+                },
+            }
+        )
+    with pytest.raises(ValidationError, match="description"):
+        EvaluatorVersionCreate.model_validate(
+            {
+                "operation": "create_version",
+                "evaluator_id": uuid.uuid4(),
+                "source": _PACKAGE_SOURCE,
+                "spec": {
+                    "results": [
+                        {
+                            "name": "a",
+                            "types": ["float"],
+                            "verdict": "never",
+                            "method": "code",
+                        }
+                    ]
+                },
             }
         )
 

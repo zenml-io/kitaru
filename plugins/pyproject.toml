@@ -1,8 +1,10 @@
 [tool.uv]
 exclude-newer = "3 days"
 # Exempt ty from the cooldown so ty 1.0.0 (2026-12-01) can land immediately.
-# Remove this entry once ty 1.0.0 is older than the 3-day cooldown window.
-exclude-newer-package = { ty = false }
+# Also exempt the 2026-12-09/10 meteorjson migration releases for the LangChain
+# / LangGraph / LangSmith stack to drop vulnerable orjson immediately.
+# Remove each entry once those releases are older than the 3-day cooldown window.
+exclude-newer-package = { ty = false, meteorjson = false, langsmith = false, langgraph-sdk = false, langchain-core = false, langgraph = false, langchain = false, deepagents = false }
 
 [tool.uv.workspace]
 members = ["packages/*"]

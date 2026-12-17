@@ -6,8 +6,8 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 399495,
-      "model_discovery_response_bytes": 378112,
+      "discovery_response_bytes": 399599,
+      "model_discovery_response_bytes": 378216,
       "model_tool_count": 19,
       "tool_count": 22,
       "tools": {
@@ -62,10 +62,10 @@
         },
         "kitaru_evaluators_manage": {
           "$defs_count": 20,
-          "combined_bytes": 15867,
+          "combined_bytes": 15919,
           "input_bytes": 6658,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9209
+          "output_bytes": 9261
         },
         "kitaru_experiments_manage": {
           "$defs_count": 26,
@@ -97,10 +97,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44656,
+          "combined_bytes": 44708,
           "input_bytes": 7952,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36704
+          "output_bytes": 36756
         },
         "kitaru_review_manage": {
           "$defs_count": 118,
@@ -168,8 +168,8 @@
       }
     },
     "read-only": {
-      "discovery_response_bytes": 192958,
-      "model_discovery_response_bytes": 178052,
+      "discovery_response_bytes": 193010,
+      "model_discovery_response_bytes": 178104,
       "model_tool_count": 9,
       "tool_count": 11,
       "tools": {
@@ -217,10 +217,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44656,
+          "combined_bytes": 44708,
           "input_bytes": 7952,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36704
+          "output_bytes": 36756
         },
         "kitaru_review_read": {
           "$defs_count": 63,
@@ -253,8 +253,8 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 387662,
-      "model_discovery_response_bytes": 366279,
+      "discovery_response_bytes": 387766,
+      "model_discovery_response_bytes": 366383,
       "model_tool_count": 17,
       "tool_count": 20,
       "tools": {
@@ -302,10 +302,10 @@
         },
         "kitaru_evaluators_manage": {
           "$defs_count": 20,
-          "combined_bytes": 15867,
+          "combined_bytes": 15919,
           "input_bytes": 6658,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9209
+          "output_bytes": 9261
         },
         "kitaru_experiments_manage": {
           "$defs_count": 26,
@@ -337,10 +337,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 62,
-          "combined_bytes": 44656,
+          "combined_bytes": 44708,
           "input_bytes": 7952,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36704
+          "output_bytes": 36756
         },
         "kitaru_review_manage": {
           "$defs_count": 118,

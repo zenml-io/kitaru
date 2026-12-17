@@ -23,6 +23,7 @@ from kitaru.api_models.v1.base import (
     TimestampedResponseModel,
 )
 from kitaru.api_models.v1.evaluator_spec import (
+    DeclaredEvaluatorSpec,
     EvaluatorMethod,
     EvaluatorSpec,
     EvaluatorSpecOrigin,
@@ -108,7 +109,7 @@ class EvaluatorVersionCreateRequest(RequestModel):
     description: str | None = Field(
         default=None, description="What changed in this version, as Markdown."
     )
-    spec: EvaluatorSpec = Field(description="Results the version returns.")
+    spec: DeclaredEvaluatorSpec = Field(description="Results the version returns.")
     calibrated_from: int | None = Field(
         default=None,
         ge=1,

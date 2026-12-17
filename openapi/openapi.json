@@ -1947,6 +1947,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -2873,6 +2874,190 @@
           "name"
         ],
         "title": "CycleStep",
+        "type": "object"
+      },
+      "DeclaredEvaluatorSpec": {
+        "additionalProperties": false,
+        "description": "Results an evaluator version declares at registration.",
+        "properties": {
+          "params_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JSON Schema of accepted params.",
+            "title": "Params Schema"
+          },
+          "results": {
+            "description": "Returned results.",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredResultSpec"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Results",
+            "type": "array"
+          },
+          "spec_version": {
+            "const": 1,
+            "default": 1,
+            "description": "Spec format version.",
+            "title": "Spec Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "DeclaredEvaluatorSpec",
+        "type": "object"
+      },
+      "DeclaredResultSpec": {
+        "additionalProperties": false,
+        "description": "One returned result with how it is computed and what it means.",
+        "properties": {
+          "description": {
+            "description": "Meaning of the result.",
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 255,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed str or categorical labels, null for any.",
+            "title": "Labels"
+          },
+          "max_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fixed highest score, checked for float results only.",
+            "title": "Max Score"
+          },
+          "method": {
+            "$ref": "#/components/schemas/ResultMethod",
+            "description": "How the result is computed."
+          },
+          "min_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fixed lowest score, checked for float results only.",
+            "title": "Min Score"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model of a model result.",
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact result name.",
+            "title": "Name"
+          },
+          "name_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name pattern with {placeholder} parts, instead of name.",
+            "title": "Name Pattern"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider of a model result.",
+            "title": "Provider"
+          },
+          "required": {
+            "default": false,
+            "description": "Returned by every run.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "target_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Float score to reach.",
+            "title": "Target Score"
+          },
+          "types": {
+            "description": "Allowed data types.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluationDataType"
+            },
+            "minItems": 1,
+            "title": "Types",
+            "type": "array"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/ResultVerdict",
+            "description": "Whether the result sets passed."
+          }
+        },
+        "required": [
+          "types",
+          "verdict",
+          "method",
+          "description"
+        ],
+        "title": "DeclaredResultSpec",
         "type": "object"
       },
       "DeviceAuthorizationResponse": {
@@ -5379,7 +5564,7 @@
                 "type": "null"
               }
             ],
-            "description": "Fixed highest float score.",
+            "description": "Fixed highest score, checked for float results only.",
             "title": "Max Score"
           },
           "method": {
@@ -5402,7 +5587,7 @@
                 "type": "null"
               }
             ],
-            "description": "Fixed lowest float score.",
+            "description": "Fixed lowest score, checked for float results only.",
             "title": "Min Score"
           },
           "model": {
@@ -5660,7 +5845,7 @@
             "title": "Source"
           },
           "spec": {
-            "$ref": "#/components/schemas/EvaluatorSpec",
+            "$ref": "#/components/schemas/DeclaredEvaluatorSpec",
             "description": "Results the version returns."
           }
         },

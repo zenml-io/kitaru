@@ -17,7 +17,7 @@ import re
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import FiniteFloat, JsonValue, PlainStr, RequestModel
 from kitaru.api_models.v1.evaluation import EvaluationDataType, EvaluationName
@@ -139,10 +139,12 @@ class EvaluatorResultSpec(RequestModel):
         description="Allowed str or categorical labels, null for any.",
     )
     min_score: FiniteFloat | None = Field(
-        default=None, description="Fixed lowest float score."
+        default=None,
+        description="Fixed lowest score, checked for float results only.",
     )
     max_score: FiniteFloat | None = Field(
-        default=None, description="Fixed highest float score."
+        default=None,
+        description="Fixed highest score, checked for float results only.",
     )
     target_score: FiniteFloat | None = Field(
         default=None, description="Float score to reach."
@@ -303,3 +305,42 @@ class EvaluatorSpec(RequestModel):
             if result.name == name:
                 return [result]
         return [result for result in self.results if result.matches_name(name)]
+
+
+class DeclaredResultSpec(EvaluatorResultSpec):
+    """One returned result with how it is computed and what it means."""
+
+    # Narrowing the optional fields is what makes them required in a declared
+    # spec; the model is validated whole at construction.
+    method: ResultMethod = Field(  # ty: ignore[incompatible-mutable-override]
+        description="How the result is computed."
+    )
+    description: str = Field(  # ty: ignore[incompatible-mutable-override]
+        min_length=1, description="Meaning of the result."
+    )
+
+    @field_validator("description")
+    @classmethod
+    def _check_description(cls, value: str) -> str:
+        """Reject a description made only of whitespace.
+
+        Args:
+            value: Description to check.
+
+        Raises:
+            ValueError: The description is blank.
+
+        Returns:
+            The description.
+        """
+        if not value.strip():
+            raise ValueError("description must not be blank")
+        return value
+
+
+class DeclaredEvaluatorSpec(EvaluatorSpec):
+    """Results an evaluator version declares at registration."""
+
+    results: list[DeclaredResultSpec] = Field(  # ty: ignore[incompatible-attribute-override]
+        min_length=1, max_length=MAX_RESULTS, description="Returned results."
+    )
