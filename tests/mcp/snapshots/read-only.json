@@ -1434,7 +1434,7 @@
                 }
               ],
               "default": null,
-              "description": "Fixed highest float score.",
+              "description": "Fixed highest score, checked for float results only.",
               "title": "Max Score"
             },
             "method": {
@@ -1459,7 +1459,7 @@
                 }
               ],
               "default": null,
-              "description": "Fixed lowest float score.",
+              "description": "Fixed lowest score, checked for float results only.",
               "title": "Min Score"
             },
             "model": {

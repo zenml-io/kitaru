@@ -35,7 +35,24 @@ This file holds no secret. It declares a shape, and the shape is "this plugin ne
 
 You type the key itself at a hidden prompt when you run `kitaru connection create`, and the server keeps it as an encrypted secret, the same way Kitaru's importers and analyzers hold their provider credentials.
 
-Every evaluator version declares the results it returns. Save the spec that ships in the wheel at `kitaru_typesafe_evaluator/spec.json` as `spec.json` next to the connection schema. It covers every question with the name pattern `{question}`, because the result names come from the `questions` you pass at evaluation time, and marks the results as computed by a model.
+Every evaluator version declares the results it returns. Save this spec as `spec.json` next to the connection schema. It covers every question with the name pattern `{question}`, because the result names come from the `questions` you pass at evaluation time, and marks the results as computed by a model. Kitaru checks its `min_score` against float results only, so the confidence a choice question carries is not checked against it.
+
+```json
+{
+  "spec_version": 1,
+  "results": [
+    {
+      "name_pattern": "{question}",
+      "types": ["float", "categorical", "str"],
+      "min_score": 0.0,
+      "verdict": "sometimes",
+      "method": "model",
+      "provider": "typesafe",
+      "description": "Answer to one question from params.questions, named after the question. A yes/no question scores 0 to 1, a choice question carries the chosen option with its confidence, a score question scores from 0 to the number of criteria minus 1, and a question jev could not answer carries the label unavailable. passed is set when the question defines pass_when and jev is sure."
+    }
+  ]
+}
+```
 
 Then register the evaluator under a name you choose:
 

@@ -558,6 +558,7 @@ async def test_fetch_by_time_window_defaults_until_to_now(
 
     after = datetime.now(UTC)
     until = datetime.fromisoformat(fake_logfire.list_max_timestamps[0])
+    assert until.tzinfo is not None
     assert before <= until <= after
 
 

@@ -58,10 +58,18 @@ export type EvaluatorSpec = Omit<
   components["schemas"]["EvaluatorSpec"],
   "results" | "spec_version"
 > & { results: EvaluatorResultSpec[]; spec_version?: 1 };
+export type DeclaredResultSpec = Omit<
+  components["schemas"]["DeclaredResultSpec"],
+  "required"
+> & { required?: boolean };
+export type DeclaredEvaluatorSpec = Omit<
+  components["schemas"]["DeclaredEvaluatorSpec"],
+  "results" | "spec_version"
+> & { results: DeclaredResultSpec[]; spec_version?: 1 };
 export type EvaluatorVersionCreateRequest = Omit<
   components["schemas"]["EvaluatorVersionCreateRequest"],
   "spec"
-> & { spec: EvaluatorSpec };
+> & { spec: DeclaredEvaluatorSpec };
 export type EvaluatorVersionResponse =
   components["schemas"]["EvaluatorVersionResponse"];
 export type EvaluatorVersionUpdateRequest =

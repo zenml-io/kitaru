@@ -29,7 +29,7 @@ dependencies = [
 [project.optional-dependencies]
 api = [
     "kitaru>=0.27.7",
-    "langsmith>=0.16,<1",
+    "langsmith>=0.16.12,<1",
 ]
 adapter = [
     "kitaru-langsmith-importer[api]",
