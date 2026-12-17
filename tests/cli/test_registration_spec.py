@@ -15,6 +15,7 @@ from tests.cli.test_registration import EVALUATOR_SCRIPT, SPEC_RESULT, StubClien
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
+from kitaru.cli.registration import validate_script_source
 
 
 def _run_evaluator_register(
@@ -138,3 +139,41 @@ def test_cli_evaluator_register_rejects_a_missing_or_invalid_spec_before_upload(
     assert message in payload["error"]["message"]
     assert client.blobs.uploads == []
     assert client.evaluators.created_requests == []
+
+
+def test_cli_evaluator_register_spec_file_overrides_a_non_literal_script_spec(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A computed SPEC in the script does not block an explicit --spec file."""
+    client = StubClient()
+    script = tmp_path / "evaluator.py"
+    script.write_text("SPEC = build_spec()\ndef evaluate(s):\n    return []\n")
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps({"results": [SPEC_RESULT]}))
+
+    exit_code = _run_evaluator_register(
+        monkeypatch,
+        client,
+        "--script",
+        str(script),
+        "--entrypoint",
+        "evaluate",
+        "--spec",
+        str(spec_file),
+    )
+
+    assert exit_code == 0, capsys.readouterr().err
+    _, request = client.evaluators.version_requests[0]
+    assert request.spec == DeclaredEvaluatorSpec.model_validate(
+        {"results": [SPEC_RESULT]}
+    )
+
+
+def test_script_source_validation_ignores_a_non_literal_spec(tmp_path: Path) -> None:
+    """Importer, analyzer, and agent scripts may define any SPEC they like."""
+    script = tmp_path / "importer.py"
+    script.write_text("SPEC = build_spec()\ndef parse(s):\n    return []\n")
+
+    source = validate_script_source(script, "parse")
+
+    assert source.entrypoint == "parse"
