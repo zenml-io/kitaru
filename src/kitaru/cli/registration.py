@@ -34,7 +34,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
 )
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
     ImporterUpdateRequest,
@@ -624,7 +624,7 @@ async def register_plugin(
     | AnalyzerCreateRequest,
     source: PluginSourceInput,
     display_version: str | None,
-    spec: EvaluatorSpec | None = None,
+    spec: DeclaredEvaluatorSpec | None = None,
 ) -> CommandResult:
     """Create a plugin parent, upload if needed, then create a version."""
     resource = get_plugin_resource(client, kind)
@@ -661,7 +661,7 @@ async def register_plugin_version(
     display_version: str | None,
     description: str | None = None,
     idempotency_key: str | None = None,
-    spec: EvaluatorSpec | None = None,
+    spec: DeclaredEvaluatorSpec | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
     resource = get_plugin_resource(client, kind)
@@ -771,7 +771,7 @@ def load_spec_document(path: Path, label: str = "Spec") -> dict[str, Any]:
 
 def resolve_evaluator_spec(
     source: PluginSourceInput, spec_file: Path | None
-) -> EvaluatorSpec:
+) -> DeclaredEvaluatorSpec:
     """Read an evaluator version's spec from --spec or the script's SPEC literal.
 
     Args:
@@ -799,7 +799,7 @@ def resolve_evaluator_spec(
             f"Evaluator versions must declare the results they return: {hint}.",
         )
     try:
-        return EvaluatorSpec.model_validate(document)
+        return DeclaredEvaluatorSpec.model_validate(document)
     except ValidationError as error:
         raise CLIError(
             "invalid_arguments", f"Invalid evaluator spec: {error}"
@@ -811,7 +811,7 @@ def build_plugin_version_request(
     source: ScriptPluginSource | PackagePluginSource,
     *,
     display_version: str | None,
-    spec: EvaluatorSpec | None,
+    spec: DeclaredEvaluatorSpec | None,
 ) -> (
     ImporterVersionCreateRequest
     | EvaluatorVersionCreateRequest

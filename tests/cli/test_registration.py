@@ -18,7 +18,7 @@ import pytest
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
 from kitaru.api_models.v1.evaluator import EvaluatorCreateRequest
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.importer import ImporterCreateRequest
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
@@ -233,7 +233,7 @@ async def test_registration_receipt_returns_fresh_parent(
             "source": PackageSource("demo==1.0", "demo:run"),
             "display_version": None,
             "spec": (
-                EvaluatorSpec.model_validate({"results": [SPEC_RESULT]})
+                DeclaredEvaluatorSpec.model_validate({"results": [SPEC_RESULT]})
                 if kind == "evaluator"
                 else None
             ),

@@ -22,7 +22,7 @@ from kitaru.cli.schema import describe_schema
 # Evaluator versions must declare their results.
 _EVALUATOR_SCRIPT = (
     "SPEC = {'results': [{'name': 'passed', 'types': ['bool'], "
-    "'verdict': 'always'}]}\n"
+    "'verdict': 'always', 'method': 'code', 'description': 'Session passed.'}]}\n"
     "def evaluate(session):\n    return {'passed': True}\n"
 )
 

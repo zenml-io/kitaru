@@ -454,8 +454,10 @@ class PluginVersion(DomainModel):
             spec: New declared spec.
         """
         check_declared_spec(spec)
-        self.spec = spec
-        self.spec_origin = EvaluatorSpecOrigin.DECLARED
+        # Write both fields at once because validate_assignment checks their
+        # pairing after every single assignment, which fails from no spec.
+        self.__dict__.update(spec=spec, spec_origin=EvaluatorSpecOrigin.DECLARED)
+        self.__pydantic_fields_set__.update(("spec", "spec_origin"))
 
 
 class PluginConfig(FrozenModel):
