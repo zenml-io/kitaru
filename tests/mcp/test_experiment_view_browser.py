@@ -137,6 +137,9 @@ def test_the_side_panel_keeps_focus_while_the_replay_loads(
     assert drawer["after"].startswith("ev-replay-title-")
     assert drawer["connected"] is True
     assert drawer["controls"] == "drawer"
+    # The id's tail, as in the table, shown whole.
+    assert drawer["title"].startswith("Replay ") and len(drawer["title"]) == 15
+    assert drawer["titleWhole"] is True
 
 
 def test_another_workspace_leaves_nothing_of_the_first_to_open(
@@ -208,3 +211,10 @@ def test_a_long_label_stays_inside_its_cell(browser: dict[str, Any]) -> None:
     assert labels["spilled"] == []
     assert labels["cutInRows"] is True
     assert labels["wholeInDetails"] is True
+
+
+def test_a_per_replay_table_shows_five_rows_whole(browser: dict[str, Any]) -> None:
+    per_replay = browser["perReplay"]
+
+    assert per_replay["5"] == {"rows": 5, "scrolls": False}
+    assert per_replay["6"] == {"rows": 6, "scrolls": True}

@@ -168,7 +168,9 @@ def test_the_replay_detail_shows_the_replay_as_just_read(
     assert "bbbbcccc" in shown["listed"] and "019b2c3d" not in shown["listed"]
     # A baseline score still waiting for its result has not moved.
     assert shown["moves"] == 0
-    assert "019b2c3d-1111-7222-8333-aaaabbbbcccc" in shown["drawer"]
+    # The title ends with the id's tail, as the table does; the full id is its title.
+    assert "Replay bbbbcccc" in shown["drawer"]
+    assert shown["drawerTitle"] == "019b2c3d-1111-7222-8333-aaaabbbbcccc"
     assert "completed" in shown["drawer"]
     assert "produced result session result-14-a" in shown["message"]
 
@@ -280,7 +282,7 @@ def test_an_evaluation_keeps_its_server_figures_without_replays(
     for part in (
         "Scored2 → 2",
         "Mean0.700 → 0.900",
-        "Min / max0.60 / 0.80 → 0.85 / 0.95",
+        "Min / max0.600 / 0.800 → 0.850 / 0.950",
         "Passed50% → 100%",
         "No replay of this run has a value yet.",
     ):
@@ -305,8 +307,11 @@ def test_the_replay_detail_keeps_every_session_and_score_fact(
         "Replayed sessionToolError: lookup_order timed out",
         "float · policy_judge v3",
         "0.90warm",
+        # One evaluation's scores and move share their decimals.
+        "0.600failed0.850passed+0.250",
     ):
         assert part in shown["detail"]
+    assert shown["evaluationsHead"] == ["Evaluations (2)", 2]
     assert shown["inert"] is True
     assert shown["cleared"] == 0
     assert shown["titles"] == 1
@@ -341,3 +346,21 @@ def test_shared_charts_give_way_when_the_server_read_more_than_the_page_lists(
 
 def test_tied_labels_follow_the_servers_order(page: dict[str, Any]) -> None:
     assert page["labelTies"] == ["être", "Warm", "constructor", "warm"]
+
+
+def test_the_fullscreen_control_names_what_a_click_does(page: dict[str, Any]) -> None:
+    edges = page["hostEdges"]
+
+    assert edges["inline"] == "Fullscreen"
+    assert edges["fullscreen"] == "Exit fullscreen"
+
+
+def test_a_rejected_call_reads_as_one_line(page: dict[str, Any]) -> None:
+    edges = page["hostEdges"]
+
+    assert edges["raw"] is False
+    assert edges["status"] == (
+        "Couldn't load this experiment."
+        "Tool arguments are invalid: request.experiment_id: Input should be a valid"
+        " string; request.bogus: Extra inputs are not permitted."
+    )

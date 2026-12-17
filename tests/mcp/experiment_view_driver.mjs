@@ -244,9 +244,10 @@ async function replayFinishedSince() {
   row.querySelector(".mcp-table-row__chevron").click();
   await page.idle();
   const drawer = row.querySelector(".ev-replay__head").textContent;
+  const drawerTitle = row.querySelector('.ev-replay__head [data-role="title"]').getAttribute("title");
   page.button("Discuss replay in chat").click();
   return {
-    listed, mark: [mark.getAttribute("data-status"), mark.getAttribute("aria-label")], moves, drawer,
+    listed, mark: [mark.getAttribute("data-status"), mark.getAttribute("aria-label")], moves, drawer, drawerTitle,
     message: page.sent.find((m) => m.method === "ui/message").params.content[0].text,
   };
 }
@@ -338,6 +339,10 @@ async function replayDetail() {
   row.querySelector(".mcp-table-row__chevron").click();
   await page.settle(() => page.text().includes("Applied the fee exception."));
   const detail = row.querySelector(".mcp-table-row__detail-body").textContent;
+  const evaluationsHead = (() => {
+    const head = row.querySelector(".ev-detail-head");
+    return head ? [head.querySelector(".ev-detail-label").textContent, head.querySelectorAll(".ev-moves__item").length] : null;
+  })();
   const stale = page.button("Discuss replay in chat");
   row.querySelector(".mcp-table-row__chevron").click();
   const inert = row.querySelector(".mcp-table-row__detail-body").hasAttribute("inert");
@@ -345,11 +350,32 @@ async function replayDetail() {
   await page.idle();
   stale.click();
   return {
-    detail, inert,
+    detail, inert, evaluationsHead,
     cleared: row.querySelector(".mcp-table-row__detail-body").children.length,
     titles: page.app.querySelectorAll('[data-role="title"]').length,
     messages: page.sent.filter((m) => m.method === "ui/message").length,
   };
+}
+
+// The fullscreen control names what it does, and a call the host rejected reads as one line.
+async function hostEdges() {
+  const page = await openPage();
+  await page.open();
+  const label = () => page.$("fullscreen").getAttribute("aria-label");
+  const inline = label();
+  page.receive({ method: "ui/notifications/host-context-changed", params: { displayMode: "fullscreen" } });
+  await page.idle();
+  const fullscreen = label();
+  page.receive({ method: "ui/notifications/tool-input", params: { arguments: { request: { experiment_id: 5, bogus: 1 } } } });
+  page.receive({ method: "ui/notifications/tool-result", params: { isError: true, content: [{ type: "text", text: [
+    "Error executing tool kitaru_experiment_view: 2 validation errors for experiment_view_toolArguments",
+    "request.experiment_id", "  Input should be a valid string [type=string_type]",
+    "    For further information visit https://errors.pydantic.dev/2.14/v/string_type",
+    "request.bogus", "  Extra inputs are not permitted [type=extra_forbidden]",
+    "    For further information visit https://errors.pydantic.dev/2.14/v/extra_forbidden",
+  ].join("\n") }] } });
+  await page.idle();
+  return { inline, fullscreen, status: page.$("status").textContent, raw: page.$("status").querySelector("pre") != null };
 }
 
 // Shared charts read the population the server read: verdicts over judged sessions only,
@@ -449,6 +475,7 @@ console.log(JSON.stringify({
   comparisonCharts: await comparisonCharts(),
   partialCharts: await comparisonCharts({ partial: true }),
   labelTies: await labelTies(),
+  hostEdges: await hostEdges(),
   metrics: await compareMetrics(),
   demo: await demo("?demo=1"),
   noDemo: await demo("?demonstration=0"),

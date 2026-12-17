@@ -196,7 +196,9 @@ try {
   await frame.waitForSelector("#drawer .ev-sessions");
   out.drawer = await frame.evaluate((before) => {
     const chevron = document.querySelector('[data-section="replays"] .mcp-table-row:nth-of-type(3) .mcp-table-row__chevron');
-    return { before, after: document.activeElement.id, connected: document.activeElement.isConnected, controls: chevron.getAttribute("aria-controls") };
+    const title = document.querySelector('#drawer [data-role="title"]');
+    return { before, after: document.activeElement.id, connected: document.activeElement.isConnected, controls: chevron.getAttribute("aria-controls"),
+      title: title.textContent, titleWhole: title.scrollWidth <= title.clientWidth };
   }, loading);
 
   // Every missing value reads in the faint foreground, whichever cell or fact it sits in.
@@ -298,6 +300,22 @@ try {
       cutInRows: cut.length > 0 && cut.every((t) => t.scrollWidth > t.clientWidth && t.title.startsWith(label)),
     };
   }, [spills.toString(), LONG]);
+
+  // A run's per-replay table shows five rows whole and scrolls only from the sixth.
+  out.perReplay = {};
+  const single = Object.keys(fixtures.views).find((k) => k.startsWith(fixtures.first.split("|")[0]) && k.endsWith("|"));
+  for (const count of [5, 6]) {
+    const view = structuredClone(fixtures.views[single]);
+    view.run.replays = view.run.replays.slice(0, count);
+    for (const row of view.run.evaluations) row.replays = row.replays.slice(0, count);
+    ({ page, frame } = await openHost(760, { firstView: view }));
+    await frame.click('[data-section="evaluations"] .mcp-table-row .mcp-table-row__chevron');
+    await frame.waitForSelector(".ev-sub .mcp-table-row");
+    out.perReplay[count] = await frame.evaluate(() => {
+      const table = document.querySelector(".ev-sub");
+      return { rows: table.querySelectorAll(":scope > .mcp-table-row").length, scrolls: table.scrollHeight > table.clientHeight + 1 };
+    });
+  }
 
   // A short frame: the run menu fits the space it opens into, and keys move inside it
   // without scrolling the frame.

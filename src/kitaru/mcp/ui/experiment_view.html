@@ -766,7 +766,7 @@
 .mcp-app .mcp-table-cell .mcp-tag:not(:has(> *)) { display: inline-block; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
 /* An open row's details have room for the whole value, so there it wraps instead. */
 .mcp-app .mcp-table-row__detail .mcp-verdict { flex-wrap: wrap; }
-.mcp-app .mcp-table-row__detail :is(.mcp-verdict, .mcp-verdict > span, .mcp-tag) { white-space: normal; overflow-wrap: anywhere; }
+.mcp-app .mcp-table-row__detail :is(.mcp-verdict, .mcp-verdict > span, .mcp-tag) { white-space: normal; overflow-wrap: break-word; word-break: normal; }
 .mcp-app .mcp-table-row__detail .mcp-tag { height: auto; min-height: 20px; }
 
 /* Inline notice / callout (§9.13) */
@@ -1398,7 +1398,8 @@ html, body { margin: 0; background: transparent; }
   .mcp-app .ev-sections .mcp-table [data-priority="secondary"] { display: none; }
   .mcp-app .ev-sections { --c1: 120px; --c2: 120px; --c3: 120px; --ev-sub: minmax(96px, 1fr) 88px 88px 140px; }
 }
-.mcp-app .ev-sub { --mcp-cols: var(--ev-sub); --mcp-max-h: 250px; }
+/* Header and five whole rows (49px each with their border, plus the table's two), then it scrolls. */
+.mcp-app .ev-sub { --mcp-cols: var(--ev-sub); --mcp-max-h: calc(33px + 5 * 49px + 2px); }
 .mcp-app .ev-section-note { margin-top: -4px; }
 .mcp-app .ev-contents { display: contents; }
 .mcp-app .ev-clip { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1431,6 +1432,7 @@ html, body { margin: 0; background: transparent; }
 /* Open row details (E3, E7, E8) */
 .mcp-app .ev-detail { display: flex; flex-direction: column; gap: 24px; padding-block: 8px; }
 .mcp-app .ev-detail-block { display: flex; flex-direction: column; gap: 8px; }
+.mcp-app .ev-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .mcp-app .ev-detail-label { color: var(--foreground); font-size: var(--text-label); line-height: var(--leading-label); font-weight: 500; }
 .mcp-app .ev-facts { padding-top: 8px; }
 .mcp-app .ev-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px 24px; }
@@ -1452,9 +1454,12 @@ html, body { margin: 0; background: transparent; }
 .mcp-app .ev-drawer .ev-sessions { --mcp-cols: minmax(88px, 1fr) 96px 96px 96px; }
 .mcp-app .ev-drawer .ev-evals { --mcp-cols: 36px minmax(88px, 1fr) 96px 96px 88px; }
 /* Values and deltas wrap inside their track rather than run into the next one. */
+/* The replay's id never gives way to its status; the status moves under it when the head is tight. */
+.mcp-app .ev-drawer .mcp-drawer__title-line { flex-wrap: wrap; row-gap: 4px; }
+.mcp-app .ev-drawer [data-role="title"] { flex: none; }
 /* The side panel is a replay's details too: its values wrap like an open row's. */
 .mcp-app .ev-drawer .mcp-verdict { flex-wrap: wrap; }
-.mcp-app .ev-drawer :is(.mcp-verdict, .mcp-verdict > span, .mcp-tag) { white-space: normal; overflow-wrap: anywhere; }
+.mcp-app .ev-drawer :is(.mcp-verdict, .mcp-verdict > span, .mcp-tag) { white-space: normal; overflow-wrap: break-word; word-break: normal; }
 .mcp-app .ev-drawer .mcp-tag { height: auto; min-height: 20px; }
 .mcp-app :is(.ev-evals, .ev-sessions) .mcp-delta { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; white-space: normal; }
 .mcp-app .ev-evals[data-expandable] .mcp-table-row__detail-body { padding-left: 0; padding-right: 0; }
@@ -1474,7 +1479,7 @@ html, body { margin: 0; background: transparent; }
         <div class="mcp-host-frame__actions">
           <button class="mcp-icon-button" type="button" id="theme" aria-label="Light / dark" hidden></button>
           <button class="mcp-icon-button" type="button" id="refresh" data-role="refresh" aria-label="Refresh"></button>
-          <button class="mcp-icon-button" type="button" id="fullscreen" aria-label="Fullscreen" aria-pressed="false" hidden></button>
+          <button class="mcp-icon-button" type="button" id="fullscreen" aria-label="Fullscreen" hidden></button>
         </div>
       </header>
       <div class="sr-only" id="busy" role="status" aria-live="polite" data-mcp-live>Reading the experiment…</div>
@@ -2211,7 +2216,11 @@ html, body { margin: 0; background: transparent; }
     // keyboard focus opened, and the other way around. The latest one to show wins.
     let tip = null, timer = 0, warm = false, coolTimer = 0, shownBy = null, target = null;
     const TARGET = "[data-tooltip], .mcp-icon-button[aria-label]";
+    // A node removed, hidden or on its way out (a closed drawer's Close button) has no box to
+    // point at; a hover timer that fires after that shows nothing.
+    const gone = (node) => !node.isConnected || Boolean(node.closest('[hidden], [inert], [data-state="closing"]')) || node.checkVisibility?.() === false;
     function show(node, by) {
+      if (gone(node)) return;
       const text = node.getAttribute("data-tooltip") || node.getAttribute("aria-label");
       if (!text) return;
       tip ??= el("div", { class: "mcp-tooltip", role: "tooltip", "aria-hidden": "true" });
@@ -2251,6 +2260,11 @@ html, body { margin: 0; background: transparent; }
     });
     root.addEventListener("focusout", (e) => { if (e.target === target) hide("focus"); });
     root.addEventListener("keydown", (e) => { if (e.key === "Escape" && tip?.isConnected) hide(); });
+    // A tip whose node is removed or hidden (a drawer closed, a list re-rendered) goes with it.
+    if (typeof MutationObserver !== "undefined") {
+      new MutationObserver(() => { if (target && gone(target)) hide(); })
+        .observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "inert", "data-state"] });
+    }
   }
 
   const exitRuns = new WeakMap();
@@ -2386,7 +2400,8 @@ function applyHostContext(ctx) {
 function syncFullscreenButton() {
   const on = S.hostContext.displayMode === "fullscreen";
   syncFrameSize();
-  $("fullscreen").setAttribute("aria-pressed", String(on));
+  // The label names what a click does, so it changes instead of a pressed state.
+  $("fullscreen").setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
   $("fullscreen").replaceChildren(icon(on ? "minimize-2" : "maximize-2", 14));
 }
 
@@ -2498,7 +2513,10 @@ async function onToolResult(result) {
   if (!envelope) {
     forget();
     const text = result?.content?.find((c) => c.type === "text")?.text;
-    if (text) showStatus("", { text }); else showStatus("No experiment data arrived.");
+    // A call the host rejected before the tool ran: the model keeps the full text, the
+    // view says what went wrong in a line.
+    if (result?.isError) showStatus("Couldn't load this experiment.", { body: errorReason(text) });
+    else if (text) showStatus("", { text }); else showStatus("No experiment data arrived.");
     return;
   }
   if (!envelope.ok) { forget(); showStatus("Couldn't load this experiment.", { body: envelope.error?.message }); return; }
@@ -2525,6 +2543,22 @@ function showLoading() {
   reportSize();
 }
 // The whole frame for one message: a fatal error, or the tool's text when no data came.
+// The readable part of an error the host or the MCP server wrote as text. Argument
+// validation lists each issue as its field, then an indented message.
+function errorReason(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  if (!lines.length) return "";
+  if (/validation errors? for /.test(lines[0])) {
+    const issues = [];
+    for (let i = 1; i < lines.length; i++) {
+      if (/^\s/.test(lines[i]) || !lines[i + 1] || !/^\s/.test(lines[i + 1])) continue;
+      issues.push(`${lines[i]}: ${lines[i + 1].trim().replace(/\s*\[type=[^\]]*\]$/, "")}`);
+    }
+    if (issues.length) return `Tool arguments are invalid: ${issues.slice(0, 3).join("; ")}${issues.length > 3 ? "; …" : ""}.`;
+  }
+  const first = lines[0].replace(/^Error executing tool [^:]+:\s*/, "");
+  return first.length > 200 ? `${first.slice(0, 199)}…` : first;
+}
 function showStatus(title, { body = "", text = null } = {}) {
   const status = $("status");
   status.className = "";
@@ -2679,24 +2713,35 @@ function describeScreen() {
 // The end of an id, because ids made together start with the same timestamp.
 const shortId = (id) => String(id ?? "").slice(-8);
 const signed = (x, text) => `${x < 0 ? "−" : "+"}${text}`;
+// Every number of one evaluation (scores, means, ranges, targets, moves) prints with the
+// same decimals, so 8 and 7.5 read as 8.00 and 7.50 beside a mean of 7.60.
 function fmtNumber(x, digits) {
-  if (Number.isInteger(x)) return String(x);
-  // Two or three decimals would print a small score as zero, which is a wrong
-  // number rather than a rounded one.
-  if (Math.abs(x) < 0.01) return String(Number(x.toPrecision(3)));
+  // A small number rounded to the shared decimals would print as zero, which is a
+  // wrong number rather than a rounded one.
+  if (x !== 0 && Math.abs(x) < 10 ** -digits) return String(Number(x.toPrecision(2)));
   return x.toFixed(digits);
 }
-const fmtMean = (x) => fmtNumber(x, 3);
-const fmtScore = (x) => fmtNumber(x, 2);
+const decimalsOf = (x) => [0, 1, 2].find((d) => isClose(Number(x.toFixed(d)), x)) ?? 3;
+// One decimal more than the evaluation's scores carry, so a mean or a move between them
+// still shows, up to three.
+function digitsFor(row, extra = []) {
+  const matches = [S.data?.run, S.data?.compare_run].flatMap((detail) => detail?.evaluations ?? [])
+    .filter((r) => (row.key ? r.key === row.key : r.name === row.name));
+  const scores = [...matches.flatMap((r) => r.replays.flatMap((v) => [v.baseline, v.result])), ...extra]
+    .map((v) => v?.score).filter((x) => typeof x === "number");
+  const stats = matches.flatMap((r) => [r.baseline, r.result]).flatMap((st) => [st?.min, st?.max, st?.min_score, st?.max_score, st?.target_score])
+    .filter((x) => typeof x === "number");
+  return Math.min(3, Math.max(0, ...[...scores, ...stats].map(decimalsOf)) + 1);
+}
 const fmtPct = (x) => `${Number.isInteger(x * 100) ? x * 100 : (x * 100).toFixed(1)}%`;
 const isLabelType = (type) => LABEL_TYPES.includes(type);
-function fmtDelta(type, d) {
+function fmtDelta(type, d, digits = 3) {
   if (!d || d.verdict === "unchanged") return "—";
   if (d.delta == null) return d.verdict;
   // A bool evaluation moves by its share of true results, and a label has only
   // its pass rate to move by.
   if (type !== "float") return signed(d.delta, `${(Math.abs(d.delta) * 100).toFixed(1)} pp`);
-  const size = signed(d.delta, fmtMean(Math.abs(d.delta)));
+  const size = signed(d.delta, fmtNumber(Math.abs(d.delta), digits));
   return d.ratio == null ? size : `${size} · ${signed(d.ratio, fmtPct(Math.abs(d.ratio)))}`;
 }
 const isClose = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
@@ -2725,11 +2770,11 @@ function compareValues(type, left, right) {
   const delta = compareMetric(leftPass, rightPass, leftPass, rightPass);
   return isJudged(delta) ? delta : { verdict: (left.value ?? null) === (right.value ?? null) ? "unchanged" : "changed" };
 }
-function valueText(type, v) {
+function valueText(type, v, digits = 3) {
   if (!v) return "—";
   if (isLabelType(type) && v.value != null) return v.value;
   if (typeof v.score === "boolean") return v.score ? "true" : "false";
-  if (v.score != null) return fmtScore(v.score);
+  if (v.score != null) return fmtNumber(Number(v.score), digits);
   if (v.value != null) return v.value;
   return v.passed == null ? "—" : v.passed ? "pass" : "fail";
 }
@@ -2755,8 +2800,8 @@ function duration(a, b) {
 
 // ---------- Small parts ----------
 const missing = () => h("span", { class: "mcp-missing" }, "—");
-const valueEl = (type, v) => {
-  const text = valueText(type, v);
+const valueEl = (type, v, digits) => {
+  const text = valueText(type, v, digits);
   return text === "—" ? missing() : h("span", { title: typeof v?.value === "string" ? text : null }, text);
 };
 const tag = (text, tone) => h("span", { class: "mcp-tag", "data-tone": tone, title: text }, text);
@@ -2795,13 +2840,13 @@ const idCell = (id) => h("span", { class: "text-body-mono", title: id }, shortId
 // The arrow for a move: a judged move points its way, and so does a score that only changed.
 const arrowFor = (d) => `arrow-${{ improved: "up", regressed: "down" }[d.verdict] ?? (d.delta > 0 ? "up" : d.delta < 0 ? "down" : "right")}`;
 // McpDelta for an evaluation move.
-function deltaEl(type, d) {
+function deltaEl(type, d, digits) {
   const verdict = d?.verdict ?? "unchanged";
   const scope = d?.paired == null ? "" : ` over the ${d.paired} ${d.paired === 1 ? "replay" : "replays"} scored on both sides`;
   if (verdict === "unchanged") return h("span", { class: "mcp-delta", "data-direction": "unchanged", title: `unchanged${scope}` }, h("span", {}, "—"));
   const dir = verdict === "improved" ? "up" : verdict === "regressed" ? "down" : "changed";
   // The relative change is its own part, so a narrow column can drop it.
-  const [size, ratio] = fmtDelta(type, d).split(" · ");
+  const [size, ratio] = fmtDelta(type, d, digits).split(" · ");
   return h("span", { class: "mcp-delta", "data-direction": dir, "data-sentiment": dir === "up" ? "good" : dir === "down" ? "bad" : null, title: `${verdict}${scope}` },
     icon(arrowFor(d), 12),
     h("span", {}, size, ratio ? h("span", { class: "ev-ratio" }, ` · ${ratio}`) : null), scope ? h("span", { class: "ev-paired" }, `${d.paired} paired`) : null);
@@ -2819,16 +2864,16 @@ function moveIcon(d) {
   return dir ? icon(arrowFor(d), 12, { class: "ev-move", "data-dir": dir }) : null;
 }
 // One score with its verdict mark, and the way it moved from the recorded score.
-function verdictValue(type, v, { move = null, title, plain = false } = {}) {
+function verdictValue(type, v, { move = null, title, plain = false, digits } = {}) {
   if (!v) return missing();
   const verdict = verdictOf(v);
   const asTag = !plain && isLabelType(type) && v.value != null;
   return h("span", { class: "mcp-verdict", "data-tone": verdict == null ? null : verdict ? "good" : "bad", title },
     verdict != null ? icon(verdict ? "check" : "x", 12) : null,
-    asTag ? tag(v.value) : valueEl(type, v), moveIcon(move));
+    asTag ? tag(v.value) : valueEl(type, v, digits), moveIcon(move));
 }
 // A figure with its label, verdict share, and how many sessions it covers.
-function figureCell(type, f) {
+function figureCell(type, f, digits = 3) {
   if (!f || !f.count) return missing();
   // A bool evaluation that passes when it is false needs both figures.
   const passDiffers = f.passRate != null && (type !== "bool" || f.mean == null || !isClose(f.mean, f.passRate));
@@ -2836,7 +2881,7 @@ function figureCell(type, f) {
   const labelTag = label != null ? h("span", { class: "mcp-tag", title: `${label}: ${labelCount}` }, label) : null;
   const tags = [f.mean != null ? labelTag : null, passDiffers ? tag(`${fmtPct(f.passRate)} passed`) : null].filter(Boolean);
   return h("div", { class: "ev-figure" },
-    f.mean != null ? h("span", { class: "ev-figure__v" }, type === "bool" ? `${fmtPct(f.mean)}${passDiffers ? " true" : ""}` : fmtMean(f.mean))
+    f.mean != null ? h("span", { class: "ev-figure__v" }, type === "bool" ? `${fmtPct(f.mean)}${passDiffers ? " true" : ""}` : fmtNumber(f.mean, digits))
       : labelTag ? h("span", { class: "ev-figure__v" }, labelTag) : null,
     h("span", { class: "ev-figure__n" }, `n=${f.count}`),
     tags.length ? h("span", { class: "ev-figure__t" }, tags) : null);
@@ -2945,18 +2990,18 @@ function dotStrip(type, pairs) {
     h("div", { class: "mcp-dot-strip__above" }, h("span", {}, "0"), h("span", {}, axis(hi)))));
 }
 // One fact per figure, before → after; a fact neither side has is left out.
-function sideFacts(type, before, after) {
+function sideFacts(type, before, after, digits = 3) {
   const both = (label, read) => {
     const [x, y] = [before ? read(before) : null, after ? read(after) : null];
     return x == null && y == null ? null : [label, [x ?? missing(), " → ", y ?? missing()]];
   };
   const scored = (s) => s.count ?? s.scored ?? null;
-  const target = (s) => (s.target_score != null ? fmtScore(s.target_score) : null);
+  const target = (s) => (s.target_score != null ? fmtNumber(s.target_score, digits) : null);
   const oneTarget = before && after && target(before) === target(after);
   return facts([
     both("Scored", (s) => (scored(s) == null ? null : String(scored(s)))),
-    both(type === "bool" ? "True" : "Mean", (s) => (s.mean == null ? null : type === "bool" ? fmtPct(s.mean) : fmtMean(s.mean))),
-    type === "float" ? both("Min / max", (s) => (s.min != null && s.max != null ? `${fmtScore(s.min)} / ${fmtScore(s.max)}` : null)) : null,
+    both(type === "bool" ? "True" : "Mean", (s) => (s.mean == null ? null : type === "bool" ? fmtPct(s.mean) : fmtNumber(s.mean, digits))),
+    type === "float" ? both("Min / max", (s) => (s.min != null && s.max != null ? `${fmtNumber(s.min, digits)} / ${fmtNumber(s.max, digits)}` : null)) : null,
     both("Passed", (s) => (s.pass_rate == null ? null : fmtPct(s.pass_rate))),
     oneTarget ? (target(before) == null ? null : ["Target", target(before)]) : both("Target", target),
   ]);
@@ -3331,9 +3376,9 @@ function comparisonSection(d) {
       label: (row) => row.name, open: (row) => S.openCompare === row.key, detailSig: () => `${S.version}|${S.reading}`, toggle: toggleCompare,
       cells: (row) => [
         identityCell(row),
-        cell({}, figureCell(row.data_type, sideFigure(row.baseline))),
-        cell({}, figureCell(row.data_type, sideFigure(row.candidate))),
-        cell({}, deltaEl(row.data_type, row.delta)),
+        cell({}, figureCell(row.data_type, sideFigure(row.baseline), digitsFor(row))),
+        cell({}, figureCell(row.data_type, sideFigure(row.candidate), digitsFor(row))),
+        cell({}, deltaEl(row.data_type, row.delta, digitsFor(row))),
         cell({ "data-edge": "end", "data-priority": "secondary" }, comparisonChart(d, row)),
       ],
       detail: (row) => [pairedDetail(d, row)],
@@ -3344,7 +3389,7 @@ function comparisonSection(d) {
 // One evaluation across both runs: each run's figures over the selected population, then
 // the recordings both runs scored with the result each run got on them.
 function pairedDetail(d, row) {
-  const type = row.data_type;
+  const type = row.data_type, digits = digitsFor(row);
   const pairs = pairedResults(d, row.key);
   const [baseRow, candRow] = [evaluationOf(d.compare_run, row.key), evaluationOf(d.run, row.key)];
   const targets = (own) => (own?.result.target_score != null ? { target_score: own.result.target_score } : {});
@@ -3361,13 +3406,13 @@ function pairedDetail(d, row) {
       [runLabel(d.compare_run), counts(d.compare_run, population?.baseline, baseRow), shared ? population.baseline : null],
       [runLabel(d.run), counts(d.run, population?.result, candRow), shared ? population.result : null],
     ]),
-    sideFacts(type, before, after),
+    sideFacts(type, before, after, digits),
     h("div", { class: "ev-detail-block" },
       h("span", { class: "ev-detail-label" }, `Recordings both runs scored (${pairs.length})`),
       type === "float" && (!shared || population.pairs) ? dotStrip(type, pairs) : null,
       pairs.length
         ? miniTable("Recordings both runs scored", [{ text: "Recording" }, { text: runLabel(d.compare_run) }, { text: runLabel(d.run) }, { text: "Δ" }],
-          pairs.map((p) => [idCell(p.id), verdictValue(type, p.baseline), verdictValue(type, p.result), deltaEl(type, compareValues(type, p.baseline, p.result))]))
+          pairs.map((p) => [idCell(p.id), verdictValue(type, p.baseline, { digits }), verdictValue(type, p.result, { digits }), deltaEl(type, compareValues(type, p.baseline, p.result), digits)]))
         : h("p", { class: "mcp-empty-note" }, "No recording has a result from both runs among their newest replays.")));
 }
 
@@ -3384,9 +3429,9 @@ function evaluationsSection(detail, comparing) {
       label: (row) => row.name, open: (row) => S.openEval === row.key, detailSig: () => String(S.version), toggle: toggleEval,
       cells: (row) => [
         identityCell(row),
-        cell({}, figureCell(row.data_type, statsFigure(row.baseline))),
-        cell({}, figureCell(row.data_type, statsFigure(row.result))),
-        cell({}, deltaEl(row.data_type, row.delta)),
+        cell({}, figureCell(row.data_type, statsFigure(row.baseline), digitsFor(row))),
+        cell({}, figureCell(row.data_type, statsFigure(row.result), digitsFor(row))),
+        cell({}, deltaEl(row.data_type, row.delta, digitsFor(row))),
         // Moves come from the replays listed, which a long run trims to its newest.
         cell({ "data-edge": "end", "data-priority": "secondary", title: row.data_type === "float" ? sample : null },
           isLabelType(row.data_type) ? labelBar(row.result.value_counts ?? Object.create(null))
@@ -3401,17 +3446,17 @@ function evaluationsSection(detail, comparing) {
 // The server's figures for both sides, each side's chart, then every listed replay. Verdict
 // tallies need every session, so a run trimmed to its newest replays shows none.
 function evaluationDetail(row, sample, truncated) {
-  const type = row.data_type;
+  const type = row.data_type, digits = digitsFor(row);
   const values = (side) => (truncated ? null : row.replays.map((v) => v[side]));
   return h("div", { class: "ev-detail" },
     sideCharts(type, [["Recorded", row.baseline.value_counts, values("baseline")], ["Replayed", row.result.value_counts, values("result")]]),
-    sideFacts(type, row.baseline, row.result),
+    sideFacts(type, row.baseline, row.result, digits),
     h("div", { class: "ev-detail-block" },
       h("span", { class: "ev-detail-label" }, `Per replay (${row.replays.length})`),
       type === "float" ? dotStrip(type, row.replays) : null,
       row.replays.length
         ? miniTable("Per replay", [{ text: "Replay" }, { text: "Recorded" }, { text: "Replayed" }, { text: "Δ" }],
-          row.replays.map((v) => [idCell(v.replay_id), verdictValue(type, v.baseline), verdictValue(type, v.result), deltaEl(type, compareValues(type, v.baseline, v.result))]), { footer: sample })
+          row.replays.map((v) => [idCell(v.replay_id), verdictValue(type, v.baseline, { digits }), verdictValue(type, v.result, { digits }), deltaEl(type, compareValues(type, v.baseline, v.result), digits)]), { footer: sample })
         : h("p", { class: "mcp-empty-note" }, "No replay of this run has a value yet.")));
 }
 
@@ -3457,9 +3502,10 @@ function replaysSection(detail) {
           const v = row && values[i].get(replay.id);
           const props = { "data-edge": i === slots.length - 1 ? "end" : null, "data-priority": row ? null : "secondary" };
           if (!row) return cell(props);
-          const title = `${row.name}: ${valueText(row.data_type, v?.result)} (baseline ${valueText(row.data_type, v?.baseline)})`;
+          const digits = digitsFor(row);
+          const title = `${row.name}: ${valueText(row.data_type, v?.result, digits)} (baseline ${valueText(row.data_type, v?.baseline, digits)})`;
           if (!v?.result) return cell({ ...props, title: v?.baseline ? title : null }, missing());
-          return cell(props, verdictValue(row.data_type, v.result, { move: compareValues(row.data_type, v.baseline, v.result), plain: true, title }));
+          return cell(props, verdictValue(row.data_type, v.result, { move: compareValues(row.data_type, v.baseline, v.result), plain: true, title, digits }));
         }),
       ],
     },
@@ -3524,7 +3570,7 @@ function updatePanel(box, replay, side) {
   if (box.dataset.opening !== opening || !box.firstElementChild) {
     box.dataset.opening = opening;
     const title = h(side ? "h2" : "h3", { class: side ? "mcp-drawer__title" : "ev-replay__title", id: `ev-replay-title-${opening}-${side ? "side" : "inline"}`, tabindex: "-1", "data-role": "title" },
-      "Replay ", h("span", { class: "mcp-mono" }, current.id));
+      "Replay ", h("span", { class: "mcp-mono" }, shortId(current.id)));
     const pill = h("span", { class: "ev-contents", "data-role": "pill" });
     const ask = h("span", { class: side ? "mcp-drawer__actions" : "ev-contents", "data-role": "ask" });
     const close = h("button", { class: "mcp-icon-button mcp-drawer__close", type: "button", "data-size": "sm", "aria-label": "Close", onclick: closeReplay }, icon("x", 14));
@@ -3549,11 +3595,7 @@ function updatePanel(box, replay, side) {
   const body = part("body");
   if (d || S.replayError) body.removeAttribute("aria-busy"); else body.setAttribute("aria-busy", "true");
   const sig = replayStateSig();
-  if (body.dataset.sig !== sig) { body.dataset.sig = sig; body.replaceChildren(...replayBody(current, d)); }
-}
-function replayBody(current, d) {
-  const moves = replayMoves(current.id);
-  return [moves ? h("div", { class: "ev-replay__moves" }, moves) : null, ...replayState(current, d)].filter(Boolean);
+  if (body.dataset.sig !== sig) { body.dataset.sig = sig; body.replaceChildren(...replayState(current, d)); }
 }
 function replayState(current, d) {
   if (S.replayError) return [stateBanner("error", "Couldn't load this replay.", S.replayError, "circle-alert")];
@@ -3567,7 +3609,8 @@ function replayState(current, d) {
     current.error ? notice(current.error) : null,
     ...sessionsTable(current, d),
     h("div", { class: "ev-detail-block" },
-      h("span", { class: "ev-detail-label" }, `Evaluations (${evaluations.length})`),
+      // How the evaluations moved belongs to them, so it sits beside their label.
+      h("div", { class: "ev-detail-head" }, h("span", { class: "ev-detail-label" }, `Evaluations (${evaluations.length})`), replayMoves(current.id)),
       evaluations.length ? replayEvaluations(evaluations, d.evaluations_truncated) : h("p", { class: "mcp-empty-note" }, "No evaluation is pinned to this replay yet.")),
   ].filter(Boolean);
 }
@@ -3606,17 +3649,18 @@ function sessionsTable(current, d) {
   ];
 }
 // A replay's score on one side: its number, its label, and its verdict when that is not the score itself.
-function sideValue(v) {
+function sideValue(v, digits) {
   if (!v) return h("span", { class: "ev-not-scored" }, "not scored");
   const verdict = verdictOf(v);
   return h("span", { class: "mcp-verdict", "data-tone": verdict == null ? null : verdict ? "good" : "bad" },
     verdict != null ? icon(verdict ? "check" : "x", 12) : null,
-    v.score != null || v.value == null ? valueEl("float", v) : null,
+    v.score != null || v.value == null ? valueEl("float", v, digits) : null,
     v.value != null ? tag(v.value) : null,
     v.passed != null && v.passed !== v.score ? tag(v.passed ? "passed" : "failed", v.passed ? null : "destructive") : null);
 }
 function replayEvaluations(evaluations, truncated) {
   const rows = evaluations.map((e) => {
+    const digits = digitsFor(e, [e.baseline, e.result]);
     const why = [e.baseline?.explanation, e.result?.explanation];
     const explained = why.some(Boolean);
     const id = `ev-why-${++detailSeq}`;
@@ -3624,9 +3668,9 @@ function replayEvaluations(evaluations, truncated) {
       h("div", { class: "mcp-table-row__lane", role: "cell" }, explained
         ? h("button", { class: "mcp-table-row__chevron", type: "button", "aria-expanded": "false", "aria-controls": id, "aria-label": e.name }, icon("chevron-right", 16)) : null),
       identityCell(e),
-      cell({}, sideValue(e.baseline)),
-      cell({}, sideValue(e.result)),
-      cell({ "data-edge": "end", "data-col": "delta" }, deltaEl(e.data_type, e.delta)),
+      cell({}, sideValue(e.baseline, digits)),
+      cell({}, sideValue(e.result, digits)),
+      cell({ "data-edge": "end", "data-col": "delta" }, deltaEl(e.data_type, e.delta, digits)),
       explained ? h("div", { class: "mcp-table-row__detail", id, role: "cell" }, h("div", { class: "mcp-table-row__detail-body" },
         h("div", { class: "ev-explain" }, why.map((text) => h("p", {}, text || ""))))) : null);
     if (explained) row.addEventListener("click", (event) => {
