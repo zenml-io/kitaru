@@ -145,10 +145,10 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Node payloads (inputs, outputs) are returned only when you ask (`include_payloads=True`); listings stay cheap by default. The CLI mirrors both reads:
+Session and node payloads (`inputs` and `outputs`) are omitted from listings by default so list calls stay cheap. Pass `include_payloads=True` on `SessionListParams` (with `list()` or `iter()`) or `SessionNodeListParams` to read payloads in bulk without per-session `get()` calls. The CLI mirrors both reads:
 
 ```bash
-kitaru session list --agent support-agent --origin recorded
+kitaru session list --agent support-agent --origin recorded --include-payloads
 kitaru session nodes <session-id> --include-payloads
 ```
 

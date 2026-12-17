@@ -178,6 +178,7 @@ async def test_aggregates_float_evaluations(
                     },
                 },
             ],
+            "groups": None,
         }
     ]
 

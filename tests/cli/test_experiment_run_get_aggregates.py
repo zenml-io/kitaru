@@ -177,7 +177,7 @@ def test_public_run_get_aggregate_errors_remain_structured(
     """A failed run or aggregate request emits one error without partial output."""
     client = argv_client
 
-    async def fail_get(run_id: uuid.UUID) -> None:
+    async def fail_get(run_id: uuid.UUID, **_: object) -> None:
         assert run_id == client.run_id
         raise APIError(status_code, "Inspection failed")
 
@@ -203,3 +203,146 @@ def test_public_run_get_aggregate_errors_remain_structured(
     assert payload["error"]["kind"] == kind
     assert client.get_calls == (1 if method == "get_evaluation_aggregates" else 0)
     assert client.aggregate_calls == []
+
+
+def test_public_run_get_forwards_group_by_and_renders_groups(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing --aggregate --group-by forwards group_by and renders per-group stats."""
+    client = argv_client
+    client.evaluation_aggregates = [
+        EvaluationAggregateResponse.model_validate(
+            {
+                "name": "quality",
+                "evaluator_version_id": None,
+                "evaluator_name": None,
+                "evaluator_version": None,
+                "data_type": "bool",
+                "baseline": {"count": 4, "mean": 0.5, "pass_rate": 0.5},
+                "result": {"count": 4, "mean": 0.75, "pass_rate": 0.75},
+                "replays": [],
+                "groups": [
+                    {
+                        "key": "random",
+                        "baseline": {"count": 2, "mean": 1.0, "pass_rate": 1.0},
+                        "result": {"count": 2, "mean": 0.5, "pass_rate": 0.5},
+                    },
+                    {
+                        "key": None,
+                        "baseline": {"count": 2, "mean": 0.0, "pass_rate": 0.0},
+                        "result": {"count": 2, "mean": 1.0, "pass_rate": 1.0},
+                    },
+                ],
+            }
+        )
+    ]
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "get",
+                str(client.run_id),
+                "--aggregate",
+                "--group-by",
+                "metadata.stratum",
+                "--output",
+                "json",
+            ]
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert captured.err == ""
+    assert client.aggregate_calls == [client.run_id]
+    assert client.aggregate_group_by_calls == ["metadata.stratum"]
+    assert payload["item"]["evaluation_aggregates"][0]["groups"][0]["key"] == "random"
+
+    from kitaru.cli.presentation_formatters import format_evaluation_aggregates
+
+    rendered = format_evaluation_aggregates(payload["item"]["evaluation_aggregates"])
+    assert "Groups:" in rendered
+    assert "random:" in rendered
+    assert "(unlabeled):" in rendered
+
+
+def test_public_run_get_rejects_group_by_without_aggregate(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing --group-by without --aggregate exits with invalid_arguments."""
+    client = argv_client
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "get",
+                str(client.run_id),
+                "--group-by",
+                "metadata.stratum",
+                "--output",
+                "json",
+            ]
+        )
+        == 2
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err)
+    assert payload["error"]["kind"] == "invalid_arguments"
+    assert client.get_calls == 0
+    assert client.aggregate_calls == []
+
+
+def test_public_run_get_redacts_sensitive_metadata_group_keys(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Grouping by credential-named metadata redacts group labels in CLI output."""
+    client = argv_client
+    client.evaluation_aggregates = [
+        EvaluationAggregateResponse.model_validate(
+            {
+                "name": "quality",
+                "evaluator_version_id": None,
+                "evaluator_name": None,
+                "evaluator_version": None,
+                "data_type": "bool",
+                "baseline": {"count": 1, "mean": 1.0, "pass_rate": 1.0},
+                "result": {"count": 1, "mean": 1.0, "pass_rate": 1.0},
+                "replays": [],
+                "groups": [
+                    {
+                        "key": "super-secret-value",
+                        "baseline": {"count": 1, "mean": 1.0, "pass_rate": 1.0},
+                        "result": {"count": 1, "mean": 1.0, "pass_rate": 1.0},
+                    }
+                ],
+            }
+        )
+    ]
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "get",
+                str(client.run_id),
+                "--aggregate",
+                "--group-by",
+                "metadata.auth.password",
+                "--output",
+                "json",
+            ]
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert "super-secret-value" not in captured.out
+    payload = json.loads(captured.out)
+    assert payload["item"]["evaluation_aggregates"][0]["groups"][0]["key"] == "***"
