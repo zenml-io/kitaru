@@ -136,3 +136,37 @@ async def test_evaluator_version_sends_the_spec_to_the_sdk() -> None:
     assert request.spec.model_dump(mode="json")["results"][0]["name_pattern"] == (
         "{result}"
     )
+
+
+async def test_evaluator_version_sends_calibrated_from_to_the_sdk() -> None:
+    requests: list[Any] = []
+
+    async def create_version(
+        _id: uuid.UUID, request: object, idempotency_key: str | None = None
+    ) -> object:
+        requests.append(request)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(create_version=create_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorVersionCreate(
+            spec=OPEN_EVALUATOR_SPEC_JSON,
+            operation="create_version",
+            evaluator_id=uuid.uuid4(),
+            source=_PACKAGE_SOURCE,
+            calibrated_from=2,
+        ),
+    )
+    [request] = requests
+    assert request.calibrated_from == 2
+    with pytest.raises(ValidationError, match="calibrated_from"):
+        EvaluatorVersionCreate.model_validate(
+            {
+                "operation": "create_version",
+                "evaluator_id": uuid.uuid4(),
+                "source": _PACKAGE_SOURCE,
+                "spec": OPEN_EVALUATOR_SPEC_JSON,
+                "calibrated_from": 0,
+            }
+        )

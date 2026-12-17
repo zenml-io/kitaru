@@ -6,6 +6,7 @@
 """Shared asset registration, upload, and exact-resolution helpers."""
 
 import ast
+import asyncio
 import json
 import re
 import shlex
@@ -74,7 +75,10 @@ from kitaru.cli.references import (
     ReferenceResolutionError,
     resolve_parent_resource,
 )
-from kitaru.cli.registration_receipts import build_registration_result
+from kitaru.cli.registration_receipts import (
+    build_registration_result,
+    suggest_calibrated_from,
+)
 from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
 from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
 from kitaru.cli.script_metadata import (
@@ -675,6 +679,7 @@ async def register_plugin_version(
     idempotency_key: str | None = None,
     spec: EvaluatorSpec | None = None,
     version_description: str | None = None,
+    calibrated_from: int | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
     resource = get_plugin_resource(client, kind)
@@ -690,6 +695,7 @@ async def register_plugin_version(
                 display_version=display_version,
                 spec=spec,
                 description=version_description,
+                calibrated_from=calibrated_from,
             ),
             idempotency_key=idempotency_key,
         )
@@ -733,7 +739,18 @@ async def register_plugin_version(
                     "--description ...`."
                 ),
             ) from error
-    return await build_registration_result(kind, resource, parent, version, blob=blob)
+    if kind != "evaluator" or calibrated_from is not None:
+        return await build_registration_result(
+            kind, resource, parent, version, blob=blob
+        )
+    # Both calls only read, so run the hint lookup alongside the parent refresh.
+    result, hint = await asyncio.gather(
+        build_registration_result(kind, resource, parent, version, blob=blob),
+        suggest_calibrated_from(client, parent, version),
+    )
+    if hint is not None:
+        result.next_actions.append(hint)
+    return result
 
 
 def plugin_parent_request(
@@ -830,6 +847,7 @@ def build_plugin_version_request(
     display_version: str | None,
     spec: EvaluatorSpec | None,
     description: str | None = None,
+    calibrated_from: int | None = None,
 ) -> (
     ImporterVersionCreateRequest
     | EvaluatorVersionCreateRequest
@@ -843,6 +861,7 @@ def build_plugin_version_request(
             display_version=display_version,
             spec=spec,
             description=description,
+            calibrated_from=calibrated_from,
         )
     if kind == "importer":
         return ImporterVersionCreateRequest(

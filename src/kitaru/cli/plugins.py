@@ -66,6 +66,13 @@ EVALUATOR_SPEC_PARAMETER = ParameterSpec(
     "YAML or JSON file declaring the results the version returns. For --script, "
     "falls back to a top-level SPEC literal.",
 )
+EVALUATOR_CALIBRATED_FROM_PARAMETER = ParameterSpec(
+    "--calibrated-from",
+    "integer",
+    "option",
+    False,
+    "Version number of this evaluator the new version was calibrated from.",
+)
 
 
 def build_plugin_register_parameters(kind: str) -> tuple[ParameterSpec, ...]:
@@ -156,7 +163,11 @@ def build_plugin_version_register_parameters(kind: str) -> tuple[ParameterSpec, 
             kind.upper(), "reference", "argument", True, f"{kind.title()} UUID or name."
         ),
         *PLUGIN_SOURCE_PARAMETERS,
-        *((EVALUATOR_SPEC_PARAMETER,) if kind == "evaluator" else ()),
+        *(
+            (EVALUATOR_SPEC_PARAMETER, EVALUATOR_CALIBRATED_FROM_PARAMETER)
+            if kind == "evaluator"
+            else ()
+        ),
         ParameterSpec(
             "--description",
             "string",
@@ -409,6 +420,7 @@ async def register_plugin_version_command(
     idempotency_key: str | None = None,
     spec_file: Path | None = None,
     version_description: str | None = None,
+    calibrated_from: int | None = None,
 ) -> CommandResult:
     """Run one kind-specific version registration."""
     source = registration.prepare_plugin_source(
@@ -430,6 +442,7 @@ async def register_plugin_version_command(
             idempotency_key=idempotency_key,
             spec=spec,
             version_description=version_description,
+            calibrated_from=calibrated_from,
         )
 
 

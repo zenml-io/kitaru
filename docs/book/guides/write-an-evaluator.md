@@ -277,7 +277,7 @@ await client.sessions.create_evaluations(
 )
 ```
 
-Run the evaluator over the same slice, then compare the `tone` column against `human_tone` per session. Where they disagree, the explanation field tells you which side is confused. Fix the evaluator (new version) or the criteria, and repeat until the agreement rate earns your trust. The labeled slice is worth keeping as a [cohort](../concepts/cohorts.md): it is your calibration set for every future evaluator version.
+Run the evaluator over the same slice, then compare the `tone` column against `human_tone` per session. Where they disagree, the explanation field tells you which side is confused. Fix the evaluator (new version) or the criteria, and repeat until the agreement rate earns your trust. When the fix comes from those disagreements, register it with `kitaru evaluator version register refund-quality --script refund_quality_evaluator.py --calibrated-from 2` (the version you calibrated) so the new version records where it came from; `kitaru evaluator version get` and `list` show it as `Calibrated from`. The labeled slice is worth keeping as a [cohort](../concepts/cohorts.md): it is your calibration set for every future evaluator version.
 
 ## Backfill your history
 

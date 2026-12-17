@@ -109,6 +109,11 @@ class EvaluatorVersionCreateRequest(RequestModel):
         default=None, description="What changed in this version, as Markdown."
     )
     spec: EvaluatorSpec = Field(description="Results the version returns.")
+    calibrated_from: int | None = Field(
+        default=None,
+        ge=1,
+        description="Version it was calibrated from.",
+    )
 
 
 class EvaluatorVersionUpdateRequest(RequestModel):
@@ -138,3 +143,7 @@ class EvaluatorVersionResponse(TimestampedResponseModel):
         description="declared, or inferred from stored results."
     )
     method: EvaluatorMethod = Field(description="Derived from result methods.")
+    calibrated_from: int | None = Field(
+        default=None,
+        description="Version it was calibrated from.",
+    )

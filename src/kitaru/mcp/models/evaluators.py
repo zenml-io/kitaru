@@ -91,6 +91,7 @@ class EvaluatorVersionCreate(MCPModel):
         )
     )
     display_version: str | None = None
+    calibrated_from: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(
         default=None,
         description=IDEMPOTENCY_KEY_DESCRIPTION,

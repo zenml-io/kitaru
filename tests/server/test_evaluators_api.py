@@ -716,3 +716,34 @@ async def test_evaluator_version_returns_its_spec_and_derived_method(
         await client.get(f"/api/v1/evaluators/{created['id']}/versions/1")
     ).json()
     assert fetched["spec"] == body["spec"]
+
+
+async def test_evaluator_version_records_calibrated_from(
+    client: httpx.AsyncClient,
+) -> None:
+    """A calibrated version names its source, and an unknown source is a 422."""
+    created = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    url = f"/api/v1/evaluators/{created['id']}/versions"
+    body = {"source": _PACKAGE_SOURCE, "spec": OPEN_EVALUATOR_SPEC_JSON}
+    first = (await client.post(url, json=body)).json()
+    assert first["calibrated_from"] is None
+
+    calibrated = await client.post(url, json={**body, "calibrated_from": 1})
+    assert calibrated.status_code == 201
+    assert calibrated.json()["version"] == 2
+    assert calibrated.json()["calibrated_from"] == 1
+    fetched = (await client.get(f"{url}/2")).json()
+    assert fetched["calibrated_from"] == 1
+    listed = (await client.get(url)).json()
+    assert {item["version"]: item["calibrated_from"] for item in listed["items"]} == {
+        1: None,
+        2: 1,
+    }
+
+    unknown = await client.post(url, json={**body, "calibrated_from": 5})
+    assert unknown.status_code == 422
+    assert "is not an existing version" in unknown.text
+    zero = await client.post(url, json={**body, "calibrated_from": 0})
+    assert zero.status_code == 422

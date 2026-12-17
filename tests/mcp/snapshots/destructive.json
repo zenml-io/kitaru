@@ -1606,6 +1606,19 @@
         "EvaluatorVersionResponse": {
           "description": "Evaluator version response.",
           "properties": {
+            "calibrated_from": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Version it was calibrated from.",
+              "title": "Calibrated From"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",
@@ -25452,6 +25465,19 @@
           "additionalProperties": false,
           "description": "Create a version from an existing blob or exact package pin.",
           "properties": {
+            "calibrated_from": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Calibrated From"
+            },
             "display_version": {
               "anyOf": [
                 {
@@ -26130,6 +26156,19 @@
         "EvaluatorVersionResponse": {
           "description": "Evaluator version response.",
           "properties": {
+            "calibrated_from": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Version it was calibrated from.",
+              "title": "Calibrated From"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",

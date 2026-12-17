@@ -204,6 +204,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         display_version: str | None,
         spec: EvaluatorSpec | None = None,
         description: str | None = None,
+        calibrated_from: int | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -213,6 +214,8 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             display_version: Human-readable designator.
             spec: Declared evaluator spec, None for other plugin kinds.
             description: What changed in this version.
+            calibrated_from: Version number of the same evaluator this
+                version was calibrated from.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -232,7 +235,13 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         if version_number is None:
             raise PluginNotFound(plugin_id)
         row = PluginVersionORM.from_domain(
-            plugin_id, version_number, display_version, source, spec, description
+            plugin_id,
+            version_number,
+            display_version,
+            source,
+            spec,
+            description,
+            calibrated_from,
         )
         constraints: dict[str, Callable[[], DomainError]] = {
             PLUGIN_VERSION_PLUGIN_ID_VERSION_UNIQUE_CONSTRAINT: lambda: (
