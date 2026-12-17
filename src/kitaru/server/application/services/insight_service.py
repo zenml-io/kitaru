@@ -158,7 +158,7 @@ class InsightService:
     async def update_insight(
         self, insight_id: uuid.UUID, command: InsightUpdate, actor: AuthContext
     ) -> Insight:
-        """Partially update an insight's title, summary, or status.
+        """Partially or fully update an insight's report content or review status.
 
         Args:
             insight_id: Id of the insight.
@@ -167,14 +167,19 @@ class InsightService:
 
         Raises:
             InsightNotFound: No insight has this id.
-            ValidationError: The command clears a required field.
+            ValidationError: The command clears a required field or leaves an
+                invalid findings/highlight combination.
 
         Returns:
             Updated insight.
         """
         _ = actor
-        insight = await self._repository.get(insight_id)
+        insight = await self._repository.get(insight_id, exclusive=True)
         fields = command.model_fields_set
+        if "name" in fields:
+            if command.name is None:
+                raise ValidationError("Insight name cannot be cleared")
+            insight.update_name(command.name)
         if "title" in fields:
             if command.title is None:
                 raise ValidationError("Insight title cannot be cleared")
@@ -185,6 +190,41 @@ class InsightService:
             if command.status is None:
                 raise ValidationError("Insight status cannot be cleared")
             insight.update_status(command.status)
+        if "source_provider" in fields:
+            insight.update_source_provider(command.source_provider)
+        if "coverage" in fields:
+            insight.update_coverage(command.coverage)
+        if "next_step" in fields:
+            insight.update_next_step(command.next_step)
+        if "findings" in fields or "highlight" in fields:
+            findings = insight.findings
+            if "findings" in fields:
+                if command.findings is None:
+                    raise ValidationError("Insight findings cannot be cleared")
+                findings = command.findings
+            highlight = (
+                command.highlight if "highlight" in fields else insight.highlight
+            )
+            try:
+                insight.update_findings_and_highlight(findings, highlight)
+            except ValidationError as error:
+                if (
+                    "highlight" not in fields
+                    and highlight is not None
+                    and str(error).startswith("Highlight ")
+                ):
+                    raise ValidationError(
+                        f"Stored {error} Pass highlight (or null) alongside findings."
+                    ) from None
+                raise
+        if "suggested_questions" in fields:
+            if command.suggested_questions is None:
+                raise ValidationError("Insight suggested_questions cannot be cleared")
+            insight.update_suggested_questions(command.suggested_questions)
+        if "metadata" in fields:
+            if command.metadata is None:
+                raise ValidationError("Insight metadata cannot be cleared")
+            insight.update_metadata(command.metadata)
         return await self._repository.update(insight)
 
     async def delete_insight(self, insight_id: uuid.UUID, actor: AuthContext) -> None:

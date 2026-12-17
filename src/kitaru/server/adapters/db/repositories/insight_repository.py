@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Mapping
 
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 
 from kitaru.server.adapters.db.filtering import (
     FilterBinding,
@@ -131,11 +132,13 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
         )
         return [row.to_domain() for row in rows]
 
-    async def get(self, insight_id: uuid.UUID) -> Insight:
+    async def get(self, insight_id: uuid.UUID, exclusive: bool = False) -> Insight:
         """Load an insight by id.
 
         Args:
             insight_id: Id of the insight.
+            exclusive: Whether to lock the row for the duration of the
+                transaction.
 
         Raises:
             InsightNotFound: No insight has this id.
@@ -143,7 +146,7 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
         Returns:
             Stored insight.
         """
-        row = await self._get_row(insight_id)
+        row = await self._get_row(insight_id, exclusive=exclusive)
         return row.to_domain()
 
     async def query(
@@ -185,9 +188,19 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
             Stored insight with the updated timestamp renewed.
         """
         row = await self._get_row(insight.id)
-        row.title = insight.title
-        row.summary = insight.summary
-        row.status = insight.status
+        row.apply_domain(insight)
+        # SQLAlchemy compares JSONB values with Python equality, which treats
+        # 1 and True as equal; mark JSONB columns modified so type-only changes
+        # still flush to PostgreSQL.
+        for column in (
+            "coverage",
+            "highlight",
+            "next_step",
+            "findings",
+            "suggested_questions",
+            "metadata_",
+        ):
+            flag_modified(row, column)
         await self._flush()
         return row.to_domain()
 

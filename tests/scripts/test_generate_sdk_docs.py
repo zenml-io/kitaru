@@ -259,7 +259,7 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
             "Verdict",
         }
     ),
-    # Batch and report size caps.
+    # Batch/report size caps and the shared findings/highlight validator helper.
     "kitaru.api_models.v1.insight": frozenset(
         {
             "MAX_INSIGHT_BATCH_SIZE",
@@ -267,6 +267,7 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
             "MAX_ARTIFACTS_PER_FINDING",
             "MAX_SUGGESTED_QUESTIONS",
             "MAX_CONTRIBUTING_SESSIONS_PER_FINDING",
+            "check_findings_and_highlight",
         }
     ),
 }
