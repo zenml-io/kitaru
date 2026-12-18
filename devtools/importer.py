@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from kitaru.api_models.v1.imports import ImportFailure
-from kitaru.task.importer import ImportedSession, SessionImportError, flatten_nodes
+from kitaru.task.importer import ImportedSession, SessionImportError
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
@@ -81,7 +81,20 @@ def parse_record(value: dict[str, Any]) -> ImportedSession:
     if "nodes" in value:
         value = {**value, "nodes": resolve_indexed_nodes(value["nodes"])}
     session = ImportedSession.model_validate(value)
-    flatten_nodes(session.nodes)
+    seen: set[str] = set()
+    for node in session.nodes:
+        if not node.external_id:
+            raise ValueError("node external_id must be non-empty")
+        if node.parent_external_id == node.external_id:
+            raise ValueError("node cannot reference itself as parent")
+        if any(link.external_id == node.external_id for link in node.links):
+            raise ValueError("node cannot link to itself")
+        if node.external_id in seen:
+            raise SessionImportError(
+                f"Imported node external id '{node.external_id}' is not unique "
+                "within the session"
+            )
+        seen.add(node.external_id)
     return session
 
 

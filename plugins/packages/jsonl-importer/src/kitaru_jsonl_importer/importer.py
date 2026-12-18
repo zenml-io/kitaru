@@ -24,7 +24,7 @@ from typing import Any
 from pydantic_core import PydanticSerializationError
 
 from kitaru.api_models.v1.imports import ImportFailure
-from kitaru.task.importer import ImportedSession, SessionImportError, flatten_nodes
+from kitaru.task.importer import ImportedSession, SessionImportError
 
 
 class InvalidImport(ValueError):
@@ -109,7 +109,20 @@ def parse(
             if "nodes" in value:
                 value = {**value, "nodes": _resolve_indexed_nodes(value["nodes"])}
             session = ImportedSession.model_validate(value)
+            seen_external_ids: set[str] = set()
             for node in session.nodes:
+                if not node.external_id:
+                    raise ValueError("node external_id must be non-empty")
+                if node.parent_external_id == node.external_id or any(
+                    link.external_id == node.external_id for link in node.links
+                ):
+                    raise ValueError("a node cannot reference itself")
+                if node.external_id in seen_external_ids:
+                    raise SessionImportError(
+                        f"Imported node external id '{node.external_id}' is not "
+                        "unique within the session"
+                    )
+                seen_external_ids.add(node.external_id)
                 if node.cost is not None and (
                     not node.cost.is_finite() or node.cost < 0
                 ):
@@ -119,7 +132,6 @@ def parse(
                     for count in node.tokens.model_dump().values()
                 ):
                     raise ValueError("node token counts must be nonnegative")
-            flatten_nodes(session.nodes)
             session.model_dump_json()
             yield session
         except (
