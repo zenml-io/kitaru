@@ -148,6 +148,14 @@ class SessionAgentMismatch(ValidationError):
         )
 
 
+class SessionBatchAgentMismatch(ValidationError):
+    """Raised when a batch of sessions targets more than one agent."""
+
+    def __init__(self) -> None:
+        """Initialize the error."""
+        super().__init__("All sessions in a batch must belong to the same agent")
+
+
 class SessionAgentRequired(ValidationError):
     """Raised when a session create carries no agent and none can be inferred."""
 

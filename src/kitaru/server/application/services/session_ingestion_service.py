@@ -14,6 +14,10 @@
 """Atomic creation of sessions and their initial nodes."""
 
 import logging
+from typing import Protocol, runtime_checkable
+
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from kitaru.server.application.interfaces.transaction_scope import TransactionScope
 from kitaru.server.application.models.auth import AuthContext
@@ -26,9 +30,70 @@ from kitaru.server.application.models.session_node import SessionNodeUpsert
 from kitaru.server.application.services.session_node_service import SessionNodeService
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.domain.base import DomainError
-from kitaru.server.domain.session import DuplicateSessionExternalId, Session
+from kitaru.server.domain.imports import ImportNotFound
+from kitaru.server.domain.session import (
+    DuplicateSessionExternalId,
+    Session,
+    SessionBatchAgentMismatch,
+)
+from kitaru.server.domain.task import (
+    TaskAccessDenied,
+    TaskAttemptMismatch,
+    TaskNotFound,
+    TaskNotRunning,
+    TaskResultSessionAlreadyLinked,
+)
 
 logger = logging.getLogger(__name__)
+
+_BATCH_LEVEL_ERRORS = (
+    TaskNotFound,
+    TaskNotRunning,
+    TaskAttemptMismatch,
+    TaskAccessDenied,
+    TaskResultSessionAlreadyLinked,
+    ImportNotFound,
+    SessionBatchAgentMismatch,
+    SQLAlchemyTimeoutError,
+)
+_RETRYABLE_SQLSTATES = frozenset({"40P01", "40001"})
+
+
+@runtime_checkable
+class _HasSqlstate(Protocol):
+    """Driver exception carrying a PostgreSQL SQLSTATE code."""
+
+    sqlstate: str | None
+
+
+def _get_sqlstate(exc: DBAPIError) -> str | None:
+    """Return the first PostgreSQL SQLSTATE found in a DBAPIError cause chain."""
+    cause: BaseException | None = exc.orig
+    while cause is not None:
+        if isinstance(cause, _HasSqlstate) and cause.sqlstate is not None:
+            return cause.sqlstate
+        cause = cause.__cause__
+    return None
+
+
+def _is_retryable_db_error(exc: BaseException) -> bool:
+    """Report whether an exception is a retryable database failure."""
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    sqlstate = _get_sqlstate(exc)
+    if sqlstate is None:
+        return False
+    return sqlstate in _RETRYABLE_SQLSTATES or sqlstate.startswith(("08", "57"))
+
+
+def _is_invalid_db_value(exc: BaseException) -> bool:
+    """Report whether an exception is a PostgreSQL data error (class 22)."""
+    if not isinstance(exc, DBAPIError):
+        return False
+    sqlstate = _get_sqlstate(exc)
+    return sqlstate is not None and sqlstate.startswith("22")
 
 
 class SessionIngestionService:
@@ -93,7 +158,11 @@ class SessionIngestionService:
         try:
             async with self._transaction_scope.savepoint():
                 return await self._ingest_bulk(items, actor)
-        except Exception:
+        except _BATCH_LEVEL_ERRORS:
+            raise
+        except Exception as exc:
+            if _is_retryable_db_error(exc):
+                raise
             logger.warning(
                 "Bulk session ingest failed, retrying in halves", exc_info=True
             )
@@ -150,11 +219,19 @@ class SessionIngestionService:
         try:
             async with self._transaction_scope.savepoint():
                 session = await self.ingest_session(item.session, item.nodes, actor)
+        except _BATCH_LEVEL_ERRORS:
+            raise
         except DuplicateSessionExternalId:
             return SessionIngestResult(duplicate=True)
         except DomainError as exc:
             return SessionIngestResult(error=str(exc))
         except Exception as exc:
+            if _is_retryable_db_error(exc):
+                raise
+            if _is_invalid_db_value(exc):
+                return SessionIngestResult(
+                    error="Request contained a value the database cannot store"
+                )
             logger.exception("Session ingest failed")
             return SessionIngestResult(error=f"Internal error: {type(exc).__name__}")
         return SessionIngestResult(session_id=session.id)

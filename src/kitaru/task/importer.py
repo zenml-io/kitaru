@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES, ImportFailure, ImportStats
 from kitaru.api_models.v1.session import (
@@ -596,7 +596,9 @@ async def _ingest_session_batch(
             SessionIngestBatchRequest(sessions=requests)
         )
     except APIError as exc:
-        if exc.status_code in (httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED):
+        if exc.status_code == httpx.codes.METHOD_NOT_ALLOWED or (
+            exc.status_code == httpx.codes.NOT_FOUND and exc.detail == "Not Found"
+        ):
             return None
         raise
     return response.results
@@ -902,12 +904,28 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                                 continue
                             skipped += 1
                             continue
-                        request = SessionIngestRequest(
-                            session=session_request(
-                                item, details.agent_id, details.provider
-                            ),
-                            nodes=flatten_nodes(item.nodes),
-                        )
+                        try:
+                            request = SessionIngestRequest(
+                                session=session_request(
+                                    item, details.agent_id, details.provider
+                                ),
+                                nodes=flatten_nodes(item.nodes),
+                            )
+                        except (ValidationError, SessionImportError, ValueError) as exc:
+                            pending.append(
+                                (
+                                    line,
+                                    ImportFailure(
+                                        line=line,
+                                        external_id=item.external_id,
+                                        error=str(exc),
+                                    ),
+                                    None,
+                                )
+                            )
+                            if _is_chunk_full():
+                                await _flush()
+                            continue
                         pending.append((line, item, request))
                         pending_ids.add(item.external_id)
                         pending_nodes += len(request.nodes)

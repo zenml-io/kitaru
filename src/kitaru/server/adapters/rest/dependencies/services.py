@@ -449,7 +449,6 @@ def get_analyzer_service(
 
 def get_session_service(
     session: Annotated[AsyncSession, Depends(get_session)],
-    engine: Annotated[AsyncEngine, Depends(get_engine)],
     payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
     analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
 ) -> SessionService:
@@ -457,7 +456,6 @@ def get_session_service(
 
     Args:
         session: Request-scoped database session.
-        engine: Application database engine.
         payload_store: Payload store for the current request.
         analytics: Analytics tracker for the current request.
 
@@ -499,14 +497,12 @@ def get_task_policy(settings: APISettings) -> TaskPolicy:
 
 def get_session_node_service(
     session: Annotated[AsyncSession, Depends(get_session)],
-    engine: Annotated[AsyncEngine, Depends(get_engine)],
     payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
 ) -> SessionNodeService:
     """Return a session node service for the current request.
 
     Args:
         session: Request-scoped database session.
-        engine: Application database engine.
         payload_store: Payload store for the current request.
 
     Returns:

@@ -29,7 +29,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -381,6 +381,18 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         constraints: dict[str, Callable[[], DomainError]] = {
             SESSION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(rows[0]["agent_id"]),
         }
+        version_id = next(
+            (
+                row["agent_version_id"]
+                for row in rows
+                if row.get("agent_version_id") is not None
+            ),
+            None,
+        )
+        if version_id is not None:
+            constraints[SESSION_AGENT_VERSION_ID_FOREIGN_KEY] = lambda: (
+                AgentVersionNotFound(version_id)
+            )
         try:
             async with self._session.begin_nested():
                 result = await self._session.execute(statement, rows)
@@ -417,9 +429,12 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         driver_connection = raw.driver_connection
         if not isinstance(driver_connection, asyncpg.Connection):
             raise TypeError("Session COPY requires an asyncpg connection")
-        await driver_connection.copy_records_to_table(
-            STAGING_TABLE, records=rows, columns=list(columns)
-        )
+        try:
+            await driver_connection.copy_records_to_table(
+                STAGING_TABLE, records=rows, columns=list(columns)
+            )
+        except asyncpg.exceptions.PostgresError as exc:
+            raise DBAPIError(f"COPY {STAGING_TABLE}", None, exc) from exc
         # Staged rows enter in session number order, so the first of two
         # duplicates in one batch wins.
         result = await self._session.execute(

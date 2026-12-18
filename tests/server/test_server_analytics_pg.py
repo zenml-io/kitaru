@@ -321,3 +321,33 @@ async def test_track_omits_control_plane_user_id_without_external_id() -> None:
     _, _, properties = client.tracked[0]
     assert properties["service_account"] is False
     assert "control_plane_user_id" not in properties
+
+
+async def test_nested_savepoints_preserve_committed_siblings_and_defer_flush() -> None:
+    """Savepoint commits wait for outer commit; rollbacks drop only their own events."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    client = _RecordingAnalyticsClient()
+    user_id = uuid.uuid4()
+    async with pg_session() as session:
+        analytics = ServerAnalytics(client=client, session=session)
+        async with session.begin_nested():
+            analytics.track(
+                user_id, AnalyticsEvent.SESSION_COMPLETED, {"which": "first"}
+            )
+        # Savepoint commit must not flush before the outer transaction commits.
+        assert client.tracked == []
+        try:
+            async with session.begin_nested():
+                analytics.track(
+                    user_id, AnalyticsEvent.SESSION_COMPLETED, {"which": "rolled_back"}
+                )
+                raise RuntimeError("abort savepoint")
+        except RuntimeError:
+            pass
+        assert client.tracked == []
+        await session.commit()
+
+    assert len(client.tracked) == 1
+    assert client.tracked[0][2]["which"] == "first"

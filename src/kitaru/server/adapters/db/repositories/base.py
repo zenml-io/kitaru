@@ -86,7 +86,10 @@ class BaseSQLRepository(Generic[RowT]):
         row = await self._session.get(
             self.orm_class,
             entity_id,
-            with_for_update={"read": True} if shared and not exclusive else exclusive,
+            with_for_update={"read": True, "key_share": True}
+            if shared and not exclusive
+            else exclusive,
+            populate_existing=exclusive or shared,
             options=[defer(column) for column in deferred_columns],
         )
         if row is None:

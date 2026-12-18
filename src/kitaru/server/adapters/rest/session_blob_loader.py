@@ -103,10 +103,8 @@ async def _load_sub_chunk(
             data_stores = get_blob_data_stores(request, session, settings)
             payload_store = get_payload_store(session, settings, data_stores)
             analytics = get_server_analytics(session, app.state.analytics)
-            sessions = get_session_service(
-                session, database.engine, payload_store, analytics
-            )
-            nodes = get_session_node_service(session, database.engine, payload_store)
+            sessions = get_session_service(session, payload_store, analytics)
+            nodes = get_session_node_service(session, payload_store)
             scope = get_transaction_scope(session)
             ingestion = get_session_ingestion_service(sessions, nodes, scope)
             bulk = get_session_bulk_ingest_service(

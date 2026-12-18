@@ -62,6 +62,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_secret_service,
     get_session_node_service,
     get_session_service,
+    get_transaction_scope,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -91,6 +92,7 @@ from kitaru_test_support import (
     FakeSessionNodeRepository,
     FakeSessionRepository,
     FakeTaskRepository,
+    NullTransactionScope,
     build_payload_store,
     override_idempotency,
 )
@@ -159,6 +161,7 @@ def build_workspace_client() -> KitaruAPIClient:
         ),
         get_session_service: session_service,
         get_session_node_service: node_service,
+        get_transaction_scope: NullTransactionScope(),
         get_insight_service: InsightService(
             repository=FakeInsightRepository(
                 experiment_run_repository=experiment_run_repository

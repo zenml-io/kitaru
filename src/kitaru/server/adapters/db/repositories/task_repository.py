@@ -493,7 +493,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             select(TaskORM.id)
             .where(TaskORM.id.in_(candidate_ids), *candidate_filter)
             .order_by(TaskORM.id.asc())
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, key_share=True)
         )
         statement = (
             update(TaskORM)
