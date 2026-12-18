@@ -50,6 +50,7 @@ from kitaru.server.domain.session import (
     SessionAgentRequired,
     SessionAgentVersionMismatch,
     SessionBaselineNotFound,
+    SessionBatchAgentMismatch,
     SessionReplayFinalizationInvalid,
     SessionStatus,
     SessionStatusCannotBeCleared,
@@ -286,7 +287,7 @@ class SessionService:
             NotImplementedError: The caller is an agent task.
             SessionAgentRequired: A command names no agent and no task to
                 infer one from.
-            SessionAgentMismatch: Commands resolve to different agents.
+            SessionBatchAgentMismatch: Commands resolve to different agents.
 
         Returns:
             Built sessions in command order, None for a session whose
@@ -295,13 +296,24 @@ class SessionService:
         task_id, task, import_ = await self._load_task_context(actor)
         if isinstance(task, AgentTask):
             raise NotImplementedError
-        resolved = [
-            await self._resolve_agent(command, task, import_) for command in commands
-        ]
+        resolved_cache: dict[
+            tuple[uuid.UUID | None, uuid.UUID | None],
+            tuple[uuid.UUID, uuid.UUID | None],
+        ] = {}
+        resolved: list[tuple[uuid.UUID, uuid.UUID | None]] = []
+        for command in commands:
+            cache_key = (command.agent_id, command.agent_version_id)
+            if cache_key not in resolved_cache:
+                resolved_cache[cache_key] = await self._resolve_agent(
+                    command, task, import_
+                )
+            resolved.append(resolved_cache[cache_key])
         agent_ids = {agent_id for agent_id, _ in resolved}
         if len(agent_ids) != 1:
-            raise NotImplementedError
+            raise SessionBatchAgentMismatch()
         agent_id = next(iter(agent_ids))
+        # Lock the agent counter row before offloading payloads so every
+        # session writer acquires locks in the same order (agent -> blob).
         last = await self._repository.allocate_session_numbers(agent_id, len(commands))
         first = last - len(commands) + 1
         sessions = [

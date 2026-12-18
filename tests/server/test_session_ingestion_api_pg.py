@@ -7,11 +7,10 @@ from typing import Annotated, Any
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from conftest import db_settings, lifespan_client
 from kitaru.server.adapters.rest.dependencies import (
-    get_engine,
     get_payload_store,
     get_session,
     get_session_node_service,
@@ -106,10 +105,9 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
     def configure(app: FastAPI) -> None:
         def node_service(
             session: Annotated[AsyncSession, Depends(get_session)],
-            engine: Annotated[AsyncEngine, Depends(get_engine)],
             payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
         ) -> SessionNodeService:
-            service = get_session_node_service(session, engine, payload_store)
+            service = get_session_node_service(session, payload_store)
             original_ingest = service.ingest_initial_nodes
 
             async def ingest(
@@ -206,3 +204,37 @@ async def test_ingest_batch_isolates_duplicates_and_failures(
         "duplicate",
         "duplicate",
     ]
+
+
+async def test_ingest_batch_rejects_mixed_agents(client: httpx.AsyncClient) -> None:
+    """Mixed-agent batches are rejected with 422 rather than split."""
+    first = (await client.post("/api/v1/agents", json={"name": "agent-a"})).json()
+    second = (await client.post("/api/v1/agents", json={"name": "agent-b"})).json()
+    body = {
+        "sessions": [
+            _body(first["id"], 1),
+            _body(second["id"], 1),
+        ]
+    }
+    response = await client.post("/api/v1/sessions/ingest/batch", json=body)
+    assert response.status_code == 422
+
+
+async def test_ingest_copy_data_error_translates_to_422_and_isolates_in_batch(
+    client: httpx.AsyncClient,
+) -> None:
+    """Overlong subagent_id in COPY maps to 422 on single and failed in batch."""
+    agent = (await client.post("/api/v1/agents", json={"name": "copy-err"})).json()
+    bad = _body(agent["id"], 1)
+    bad["nodes"][0]["subagent_id"] = "x" * 300
+    single = await client.post("/api/v1/sessions/ingest", json=bad)
+    assert single.status_code == 422
+
+    batch = _batch_body(agent["id"], "copy-batch", count=2)
+    batch["sessions"][1]["nodes"][0]["subagent_id"] = "x" * 300
+    resp = await client.post("/api/v1/sessions/ingest/batch", json=batch)
+    assert resp.status_code == 201, resp.text
+    results = resp.json()["results"]
+    assert results[0]["outcome"] == "created"
+    assert results[1]["outcome"] == "failed"
+    assert "cannot store" in results[1]["error"]

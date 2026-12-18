@@ -31,7 +31,6 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
-    SessionIngestBlobRequest,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -42,8 +41,8 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_task_only,
     authorize_with_task,
-    get_blob_service,
     get_evaluation_service,
+    get_session_bulk_ingest_service,
     get_session_ingestion_service,
     get_session_node_service,
     get_session_service,
@@ -53,6 +52,7 @@ from kitaru.server.adapters.rest.mapping.evaluations import (
     session_evaluations_request_to_creates,
 )
 from kitaru.server.adapters.rest.mapping.session_nodes import (
+    session_ingest_bulk_line_to_command,
     session_ingest_result_to_response,
     session_ingest_to_command,
     session_node_batch_to_upserts,
@@ -69,10 +69,11 @@ from kitaru.server.adapters.rest.mapping.sessions import (
 )
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
-from kitaru.server.adapters.rest.session_blob_loader import load_session_blob
 from kitaru.server.application.models.auth import AuthContext, TaskAuthContext
-from kitaru.server.application.services.blob_service import BlobService
 from kitaru.server.application.services.evaluation_service import EvaluationService
+from kitaru.server.application.services.session_bulk_ingest_service import (
+    SessionBulkIngestService,
+)
 from kitaru.server.application.services.session_ingestion_service import (
     SessionIngestionService,
 )
@@ -80,6 +81,11 @@ from kitaru.server.application.services.session_node_service import (
     SessionNodeService,
 )
 from kitaru.server.application.services.session_service import SessionService
+from kitaru.server.application.session_bulk_lines import (
+    GZIP_MEDIA_TYPE,
+    NDJSON_MEDIA_TYPE,
+)
+from kitaru.server.domain.session import InvalidBulkIngestPayload
 
 router = APIRouter(route_class=KitaruAPIRoute)
 
@@ -179,38 +185,79 @@ async def ingest_sessions(
     )
 
 
+def _is_bulk_payload_gzipped(request: Request) -> bool:
+    """Resolve whether a bulk session ingest request body is gzip compressed."""
+    media_type = (
+        (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    )
+    encoding = (request.headers.get("content-encoding") or "").strip().lower()
+    if media_type == GZIP_MEDIA_TYPE:
+        if encoding not in ("", "identity", "gzip"):
+            raise InvalidBulkIngestPayload(f"unsupported content-encoding {encoding!r}")
+        return True
+    if media_type in ("", NDJSON_MEDIA_TYPE, "application/ndjson"):
+        if encoding == "gzip":
+            return True
+        if encoding in ("", "identity"):
+            return False
+        raise InvalidBulkIngestPayload(f"unsupported content-encoding {encoding!r}")
+    raise InvalidBulkIngestPayload(f"unsupported content-type {media_type!r}")
+
+
 @router.post(
-    "/ingest/blob",
+    "/ingest/bulk",
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(400, 403, 404),
+    responses=error_responses(400, 403, 409, 413),
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                GZIP_MEDIA_TYPE: {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+                NDJSON_MEDIA_TYPE: {
+                    "schema": {"type": "string"},
+                },
+            },
+        }
+    },
 )
 @idempotent
-async def ingest_session_blob(
+async def ingest_session_bulk(
     request: Request,
-    body: SessionIngestBlobRequest,
-    blob_service: Annotated[BlobService, Depends(get_blob_service)],
+    service: Annotated[
+        SessionBulkIngestService, Depends(get_session_bulk_ingest_service)
+    ],
     actor: Annotated[TaskAuthContext, Depends(authorize_task_only)],
 ) -> SessionIngestBatchResponse:
-    """Create the sessions of a normalized blob with all their initial nodes.
+    """Create sessions from a normalized NDJSON payload in one transaction.
 
     Each session is created atomically with its nodes, and a failing session
-    does not affect the others. The blob is deleted once it is loaded. Clients
-    observe HTTP 201 with a result per blob line, in line order, 403 when the
-    caller is not an import task or the blob belongs to another account, 404
-    when the blob does not exist, and 422 when the blob content cannot be
-    decoded.
+    does not affect the others. Clients observe HTTP 201 with a result per
+    line, in line order, 403 when the caller is not an import task, 409 when
+    the import task is not running or its attempt is fenced, 413 when the
+    payload exceeds compressed, decompressed, or line-count caps, and 422
+    when the payload cannot be decoded.
 
     Args:
-        request: Incoming request.
-        body: Blob naming the sessions to create.
-        blob_service: Blob service.
+        request: Incoming request carrying raw or gzipped NDJSON lines.
+        service: Bulk session ingest service sharing the request transaction.
         actor: Caller context.
 
     Returns:
         Result per session.
     """
-    results = await load_session_blob(request, blob_service, body.blob_id, actor=actor)
-    return SessionIngestBatchResponse(results=results)
+    gzipped = _is_bulk_payload_gzipped(request)
+    body = await request.body()
+    results = await service.ingest_payload(
+        body,
+        gzipped=gzipped,
+        decode=session_ingest_bulk_line_to_command,
+        actor=actor,
+    )
+    return SessionIngestBatchResponse(
+        results=[session_ingest_result_to_response(result) for result in results]
+    )
 
 
 @router.get("")

@@ -22,6 +22,7 @@ from typing import Any
 import asyncpg
 from sqlalchemy import ColumnElement, Select, case, func, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import defer
 
 from kitaru.api_models.v1.session import SessionOrigin, TokenUsage
@@ -189,11 +190,13 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             )
         try:
             await self._copy_records(columns, records)
-        except asyncpg.exceptions.ForeignKeyViolationError as exc:
-            # The driver generates this attribute dynamically, invisible to ty.
-            name = exc.constraint_name  # ty: ignore[missing-attribute]
-            if name == SESSION_NODE_SESSION_ID_FOREIGN_KEY:
-                raise SessionNotFound(nodes[0].session_id) from exc
+        except DBAPIError as exc:
+            orig = exc.orig
+            if isinstance(orig, asyncpg.exceptions.ForeignKeyViolationError):
+                # The driver generates this attribute dynamically, invisible to ty.
+                name = orig.constraint_name  # ty: ignore[missing-attribute]
+                if name == SESSION_NODE_SESSION_ID_FOREIGN_KEY:
+                    raise SessionNotFound(nodes[0].session_id) from exc
             raise
 
     async def insert_rows(
@@ -226,10 +229,15 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             raise TypeError("Session node COPY requires an asyncpg connection")
         # Open a savepoint because a failed COPY aborts the enclosing
         # transaction otherwise.
-        async with self._session.begin_nested():
-            await driver_connection.copy_records_to_table(
-                SessionNodeORM.__tablename__, records=records, columns=list(columns)
-            )
+        try:
+            async with self._session.begin_nested():
+                await driver_connection.copy_records_to_table(
+                    SessionNodeORM.__tablename__, records=records, columns=list(columns)
+                )
+        except asyncpg.exceptions.PostgresError as exc:
+            raise DBAPIError(
+                f'COPY "{SessionNodeORM.__tablename__}"', None, exc
+            ) from exc
 
     async def get_by_external_ids(
         self,

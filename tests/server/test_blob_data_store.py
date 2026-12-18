@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Contract tests for blob data stores."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
@@ -21,8 +22,9 @@ import boto3
 import pytest
 from moto.server import ThreadedMotoServer
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from conftest import pg_session, postgres_available
+from conftest import pg_session, pg_session_with_engine, postgres_available
 from kitaru.server.adapters.db.blob_data_store import DatabaseBlobDataStore
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStore
 from kitaru.server.blob_storage_settings import S3BlobStorageSettings
@@ -181,3 +183,42 @@ async def test_s3_stores_objects_under_prefix(
     await store.put("a" * 64, b"content")
     listed = _create_s3_client(s3_endpoint).list_objects_v2(Bucket=bucket)
     assert [obj["Key"] for obj in listed["Contents"]] == [f"blobs/{'a' * 64}"]
+
+
+async def test_database_put_many_sorts_keys_for_concurrent_writers() -> None:
+    """Insert hashes in ascending order so opposite-order batches do not deadlock."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (seed, engine):
+        await seed.commit()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        first_hash = "1" * 64
+        second_hash = "2" * 64
+        tx1_ready = asyncio.Event()
+
+        async def first_writer() -> None:
+            async with factory() as session:
+                store = DatabaseBlobDataStore(session)
+                # Hold the first hash uncommitted so an unsorted second writer
+                # that inserts second_hash first would deadlock on first_hash.
+                await store.put_many({first_hash: b"one"})
+                tx1_ready.set()
+                await asyncio.sleep(0.05)
+                await store.put_many({second_hash: b"two", first_hash: b"one"})
+                await session.commit()
+
+        async def second_writer() -> None:
+            async with factory() as session:
+                store = DatabaseBlobDataStore(session)
+                await tx1_ready.wait()
+                await store.put_many({second_hash: b"two", first_hash: b"one"})
+                await session.commit()
+
+        await asyncio.wait_for(
+            asyncio.gather(first_writer(), second_writer()), timeout=5
+        )
+        async with factory() as verify:
+            assert await DatabaseBlobDataStore(verify).get_many(
+                [first_hash, second_hash]
+            ) == {first_hash: b"one", second_hash: b"two"}

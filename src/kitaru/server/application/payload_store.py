@@ -147,11 +147,33 @@ class PayloadStore:
             owner_id,
         )
 
+    async def offload_prepared_json(
+        self, items: Sequence[tuple[bytes, str]], owner_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        """Offload pre-encoded and pre-hashed JSON payloads in one round trip.
+
+        Args:
+            items: ``(utf8_bytes, sha256_hex)`` pairs over the offload threshold.
+            owner_id: Owner stamped on newly created blob registry rows.
+
+        Returns:
+            Blob ids in item order.
+        """
+        if not items:
+            return []
+        return await self._store_blobs(
+            [data for data, _ in items],
+            [PayloadMediaType.JSON.value] * len(items),
+            owner_id,
+            precomputed_sha256s=[sha256 for _, sha256 in items],
+        )
+
     async def _store_blobs(
         self,
         serialized: Sequence[bytes],
         media_types: Sequence[str],
         owner_id: uuid.UUID,
+        precomputed_sha256s: Sequence[str] | None = None,
     ) -> list[uuid.UUID]:
         """Store serialized payloads in one round trip, deduping by content.
 
@@ -159,11 +181,17 @@ class PayloadStore:
             serialized: Serialized payloads to store.
             media_types: Media type of each payload.
             owner_id: Owner stamped on newly created blob registry rows.
+            precomputed_sha256s: Optional hex digests already computed off the
+                event loop, aligned with ``serialized``.
 
         Returns:
             Blob ids in payload order.
         """
-        sha256s = [hashlib.sha256(data).hexdigest() for data in serialized]
+        sha256s = (
+            list(precomputed_sha256s)
+            if precomputed_sha256s is not None
+            else [hashlib.sha256(data).hexdigest() for data in serialized]
+        )
         # Keyed by (sha256, media_type), since two payloads can hash to the
         # same content while carrying different media types.
         first_index_by_key: dict[tuple[str, str], int] = {}

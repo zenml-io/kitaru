@@ -27,6 +27,7 @@ from kitaru.analytics.source import (
     current_event_context,
 )
 from kitaru.server.adapters.db.analytics import register_analytics_listeners
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.server_analytics import (
     ServerAnalytics,
     current_actor,
@@ -53,6 +54,11 @@ class _RecordingAnalyticsClient(AnalyticsClient):
         self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
         self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
         self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.contexts: list[dict[str, Any]] = []
+
+    def update_context(self, values: dict[str, Any]) -> None:
+        """Record a context update instead of mutating shared state."""
+        self.contexts.append(dict(values))
 
     def track(
         self,
@@ -321,3 +327,64 @@ async def test_track_omits_control_plane_user_id_without_external_id() -> None:
     _, _, properties = client.tracked[0]
     assert properties["service_account"] is False
     assert "control_plane_user_id" not in properties
+
+
+async def test_nested_savepoints_preserve_committed_siblings_and_defer_flush() -> None:
+    """Savepoint commits wait for outer commit; rollbacks drop only their own events."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    client = _RecordingAnalyticsClient()
+    user_id = uuid.uuid4()
+    async with pg_session() as session:
+        analytics = ServerAnalytics(client=client, session=session)
+        async with session.begin_nested():
+            analytics.track(
+                user_id, AnalyticsEvent.SESSION_COMPLETED, {"which": "first"}
+            )
+        # Savepoint commit must not flush before the outer transaction commits.
+        assert client.tracked == []
+        try:
+            async with session.begin_nested():
+                analytics.track(
+                    user_id, AnalyticsEvent.SESSION_COMPLETED, {"which": "rolled_back"}
+                )
+                raise RuntimeError("abort savepoint")
+        except RuntimeError:
+            pass
+        assert client.tracked == []
+        await session.commit()
+
+    assert len(client.tracked) == 1
+    assert client.tracked[0][2]["which"] == "first"
+
+
+async def test_nested_savepoints_preserve_outer_workspace_on_rollback() -> None:
+    """Rolling back a savepoint that set a workspace restores the outer workspace."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    client = _RecordingAnalyticsClient()
+    outer = WorkspaceIdentity(
+        organization_id=uuid.uuid4(),
+        organization_name="org-outer",
+        workspace_name="ws-outer",
+    )
+    rolled_back = WorkspaceIdentity(
+        organization_id=uuid.uuid4(),
+        organization_name="org-inner",
+        workspace_name="ws-rolled-back",
+    )
+    async with pg_session() as session:
+        analytics = ServerAnalytics(client=client, session=session)
+        analytics.set_workspace(outer)
+        try:
+            async with session.begin_nested():
+                analytics.set_workspace(rolled_back)
+                raise RuntimeError("abort savepoint")
+        except RuntimeError:
+            pass
+        assert client.contexts == []
+        await session.commit()
+
+    assert client.contexts == [outer.model_dump()]

@@ -33,6 +33,24 @@ from kitaru.server.domain.account import Account
 
 _BUFFER_KEY = "kitaru_analytics_buffer"
 
+
+def _savepoint_depth(session: Session) -> int:
+    """Return the current nested savepoint depth on a sync SQLAlchemy session.
+
+    Args:
+        session: Sync session underlying an AsyncSession.
+
+    Returns:
+        Zero outside a savepoint, positive inside nested savepoints.
+    """
+    depth = 0
+    transaction = session.get_nested_transaction()
+    while transaction is not None and transaction.nested:
+        depth += 1
+        transaction = transaction.parent
+    return depth
+
+
 current_actor: ContextVar[Account | None] = ContextVar(
     "kitaru_analytics_actor", default=None
 )
@@ -108,11 +126,11 @@ _BufferedMessage = _BufferedTrack | _BufferedIdentify | _BufferedAlias
 
 @dataclass
 class _AnalyticsBuffer:
-    """Messages and a workspace queued on a session until it commits."""
+    """Messages and workspace updates queued on a session until it commits."""
 
     client: AnalyticsClient
-    messages: list[_BufferedMessage] = field(default_factory=list)
-    workspace: WorkspaceIdentity | None = None
+    messages: list[tuple[int, _BufferedMessage]] = field(default_factory=list)
+    workspaces: list[tuple[int, WorkspaceIdentity]] = field(default_factory=list)
 
 
 class ServerAnalytics:
@@ -154,7 +172,10 @@ class ServerAnalytics:
                 properties["control_plane_user_id"] = actor.external_id
         properties.update(current_event_context.get().properties)
         self._get_buffer().messages.append(
-            _BufferedTrack(user_id=user_id, event=event, properties=properties)
+            (
+                self._savepoint_depth(),
+                _BufferedTrack(user_id=user_id, event=event, properties=properties),
+            )
         )
 
     def identify(
@@ -169,7 +190,10 @@ class ServerAnalytics:
         if not self._client.enabled:
             return
         self._get_buffer().messages.append(
-            _BufferedIdentify(user_id=user_id, traits=traits or {})
+            (
+                self._savepoint_depth(),
+                _BufferedIdentify(user_id=user_id, traits=traits or {}),
+            )
         )
 
     def alias(self, user_id: uuid.UUID, previous_id: uuid.UUID) -> None:
@@ -182,7 +206,10 @@ class ServerAnalytics:
         if not self._client.enabled:
             return
         self._get_buffer().messages.append(
-            _BufferedAlias(user_id=user_id, previous_id=previous_id)
+            (
+                self._savepoint_depth(),
+                _BufferedAlias(user_id=user_id, previous_id=previous_id),
+            )
         )
 
     def set_workspace(self, workspace: WorkspaceIdentity) -> None:
@@ -193,7 +220,15 @@ class ServerAnalytics:
         """
         if not self._client.enabled:
             return
-        self._get_buffer().workspace = workspace
+        self._get_buffer().workspaces.append((self._savepoint_depth(), workspace))
+
+    def _savepoint_depth(self) -> int:
+        """Return the current nested savepoint depth on the request session.
+
+        Returns:
+            Zero outside a savepoint, positive inside nested savepoints.
+        """
+        return _savepoint_depth(self._session.sync_session)
 
     def _get_buffer(self) -> _AnalyticsBuffer:
         """Get the session's buffer, creating it on first use.
@@ -209,17 +244,30 @@ class ServerAnalytics:
 
 
 def flush_analytics_buffer(session: Session) -> None:
-    """Name the buffered workspace, then deliver every buffered message.
+    """Deliver buffered messages on top-level commit or promote on savepoint.
 
     Args:
         session: Sync session underlying a committed AsyncSession.
     """
-    buffer: _AnalyticsBuffer | None = session.info.pop(_BUFFER_KEY, None)
+    depth = _savepoint_depth(session)
+    if depth > 0:
+        buffer: _AnalyticsBuffer | None = session.info.get(_BUFFER_KEY)
+        if buffer is None:
+            return
+        parent_depth = depth - 1
+        buffer.messages = [
+            (min(msg_depth, parent_depth), msg) for msg_depth, msg in buffer.messages
+        ]
+        buffer.workspaces = [
+            (min(ws_depth, parent_depth), ws) for ws_depth, ws in buffer.workspaces
+        ]
+        return
+    buffer = session.info.pop(_BUFFER_KEY, None)
     if buffer is None:
         return
-    if buffer.workspace is not None:
-        buffer.client.update_context(buffer.workspace.model_dump())
-    for message in buffer.messages:
+    if buffer.workspaces:
+        buffer.client.update_context(buffer.workspaces[-1][1].model_dump())
+    for _, message in buffer.messages:
         if isinstance(message, _BufferedTrack):
             buffer.client.track(message.user_id, message.event, message.properties)
         elif isinstance(message, _BufferedIdentify):
@@ -229,9 +277,21 @@ def flush_analytics_buffer(session: Session) -> None:
 
 
 def discard_analytics_buffer(session: Session) -> None:
-    """Discard the workspace and every message buffered on a rolled back session.
+    """Discard buffered messages on rollback, scoping to the rolled-back savepoint.
 
     Args:
         session: Sync session underlying a rolled back AsyncSession.
     """
+    depth = _savepoint_depth(session)
+    if depth > 0:
+        buffer: _AnalyticsBuffer | None = session.info.get(_BUFFER_KEY)
+        if buffer is None:
+            return
+        buffer.messages = [
+            (msg_depth, msg) for msg_depth, msg in buffer.messages if msg_depth < depth
+        ]
+        buffer.workspaces = [
+            (ws_depth, ws) for ws_depth, ws in buffer.workspaces if ws_depth < depth
+        ]
+        return
     session.info.pop(_BUFFER_KEY, None)

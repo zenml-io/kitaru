@@ -16,7 +16,7 @@
 import uuid
 
 from kitaru.api_models.v1.session_node import (
-    SessionIngestBlobItem,
+    SessionIngestBulkItem,
     SessionIngestOutcome,
     SessionIngestRequest,
     SessionNodeBatchRequest,
@@ -108,16 +108,16 @@ def session_ingest_to_command(body: SessionIngestRequest) -> SessionIngest:
     )
 
 
-def session_ingest_blob_line_to_command(line: bytes) -> SessionIngest:
-    """Convert a session ingest blob line to its application command.
+def session_ingest_bulk_line_to_command(line: bytes) -> SessionIngest:
+    """Convert a session ingest bulk line to its application command.
 
     Args:
-        line: JSON line of a normalized session blob.
+        line: JSON line of a normalized bulk ingest payload.
 
     Returns:
         Ingest command.
     """
-    return session_ingest_to_command(SessionIngestBlobItem.model_validate_json(line))
+    return session_ingest_to_command(SessionIngestBulkItem.model_validate_json(line))
 
 
 def session_ingest_result_to_response(

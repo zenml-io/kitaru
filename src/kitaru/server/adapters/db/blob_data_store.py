@@ -22,6 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kitaru.server.adapters.db.orm.blob_content import BlobContentORM
 from kitaru.server.domain.blob import BlobContentNotFound
 
+_PUT_MANY_CHUNK_SIZE = 5_000
+_GET_MANY_CHUNK_SIZE = 10_000
+
 
 class DatabaseBlobDataStore:
     """Blob content store backed by the application database."""
@@ -56,17 +59,17 @@ class DatabaseBlobDataStore:
         """
         if not data_by_sha256:
             return
-        statement = (
-            insert(BlobContentORM)
-            .values(
-                [
-                    {"sha256": sha256, "data": data}
-                    for sha256, data in data_by_sha256.items()
-                ]
+        statement = insert(BlobContentORM).on_conflict_do_nothing()
+        # Insert in hash order, since two multi-row inserts taking the same
+        # unique keys in different orders can deadlock.
+        rows = [
+            {"sha256": sha256, "data": data}
+            for sha256, data in sorted(data_by_sha256.items())
+        ]
+        for start in range(0, len(rows), _PUT_MANY_CHUNK_SIZE):
+            await self._session.execute(
+                statement, rows[start : start + _PUT_MANY_CHUNK_SIZE]
             )
-            .on_conflict_do_nothing()
-        )
-        await self._session.execute(statement)
 
     async def get(self, sha256: str) -> bytes:
         """Load content by its hash.
@@ -100,9 +103,13 @@ class DatabaseBlobDataStore:
         """
         if not sha256s:
             return {}
-        statement = select(BlobContentORM).where(BlobContentORM.sha256.in_(sha256s))
-        rows = (await self._session.scalars(statement)).all()
-        data_by_sha256 = {row.sha256: row.data for row in rows}
+        data_by_sha256: dict[str, bytes] = {}
+        unique_sha256s = list(dict.fromkeys(sha256s))
+        for start in range(0, len(unique_sha256s), _GET_MANY_CHUNK_SIZE):
+            chunk = unique_sha256s[start : start + _GET_MANY_CHUNK_SIZE]
+            statement = select(BlobContentORM).where(BlobContentORM.sha256.in_(chunk))
+            rows = (await self._session.scalars(statement)).all()
+            data_by_sha256.update({row.sha256: row.data for row in rows})
         for sha256 in sha256s:
             if sha256 not in data_by_sha256:
                 raise BlobContentNotFound(sha256)

@@ -40,6 +40,9 @@ from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.blob import Blob, BlobInUse, BlobNotFound
 
+_CREATE_MANY_CHUNK_SIZE = 2_000
+_LOOKUP_CHUNK_SIZE = 10_000
+
 
 class SQLBlobRepository(BaseSQLRepository[BlobORM]):
     """Blob repository backed by the application database."""
@@ -107,13 +110,18 @@ class SQLBlobRepository(BaseSQLRepository[BlobORM]):
         # owner foreign key, rejects the batch. Passing the rows as parameters
         # rather than through values() lets SQLAlchemy reuse one cached
         # single-row compile and send the rows as one multi-row insert.
+        stored: dict[tuple[str, str], Blob] = {}
         async with self._session.begin_nested():
-            rows = (
-                await self._session.scalars(
-                    statement, [BlobORM.column_values(blob) for blob in ordered]
+            for start in range(0, len(ordered), _CREATE_MANY_CHUNK_SIZE):
+                chunk = ordered[start : start + _CREATE_MANY_CHUNK_SIZE]
+                rows = (
+                    await self._session.scalars(
+                        statement, [BlobORM.column_values(blob) for blob in chunk]
+                    )
+                ).all()
+                stored.update(
+                    {(row.sha256, row.media_type): row.to_domain() for row in rows}
                 )
-            ).all()
-        stored = {(row.sha256, row.media_type): row.to_domain() for row in rows}
         conflicted = [
             (blob.sha256, blob.media_type)
             for blob in ordered
@@ -155,11 +163,17 @@ class SQLBlobRepository(BaseSQLRepository[BlobORM]):
             Stored blobs keyed by (sha256, media_type), keys with no matching
             row omitted.
         """
-        statement = select(BlobORM).where(
-            tuple_(BlobORM.sha256, BlobORM.media_type).in_(keys)
-        )
-        rows = (await self._session.scalars(statement)).all()
-        return {(row.sha256, row.media_type): row.to_domain() for row in rows}
+        stored: dict[tuple[str, str], Blob] = {}
+        for start in range(0, len(keys), _LOOKUP_CHUNK_SIZE):
+            chunk = keys[start : start + _LOOKUP_CHUNK_SIZE]
+            statement = select(BlobORM).where(
+                tuple_(BlobORM.sha256, BlobORM.media_type).in_(chunk)
+            )
+            rows = (await self._session.scalars(statement)).all()
+            stored.update(
+                {(row.sha256, row.media_type): row.to_domain() for row in rows}
+            )
+        return stored
 
     async def get(self, blob_id: uuid.UUID) -> Blob:
         """Load a blob by id.
@@ -202,9 +216,16 @@ class SQLBlobRepository(BaseSQLRepository[BlobORM]):
         """
         if not sha256s:
             return {}
-        statement = select(BlobORM).where(BlobORM.sha256.in_(sha256s))
-        rows = (await self._session.scalars(statement)).all()
-        return {(row.sha256, row.media_type): row.to_domain() for row in rows}
+        stored: dict[tuple[str, str], Blob] = {}
+        unique_sha256s = list(dict.fromkeys(sha256s))
+        for start in range(0, len(unique_sha256s), _LOOKUP_CHUNK_SIZE):
+            chunk = unique_sha256s[start : start + _LOOKUP_CHUNK_SIZE]
+            statement = select(BlobORM).where(BlobORM.sha256.in_(chunk))
+            rows = (await self._session.scalars(statement)).all()
+            stored.update(
+                {(row.sha256, row.media_type): row.to_domain() for row in rows}
+            )
+        return stored
 
     async def delete(self, blob_id: uuid.UUID) -> None:
         """Delete a blob by id.

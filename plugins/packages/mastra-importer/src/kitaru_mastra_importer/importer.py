@@ -12,7 +12,7 @@ from pydantic_core import PydanticSerializationError
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession, flatten_nodes
+from kitaru.task.importer import ImportedNode, ImportedSession
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 _MAX_TOKEN_COUNT = 2**63 - 1
@@ -397,7 +397,20 @@ def _normalize(
             }
         },
     )
-    flatten_nodes(session.nodes)
+    seen_external_ids: set[str] = set()
+    for node in session.nodes:
+        if not node.external_id:
+            raise ValueError("node external_id must be non-empty")
+        if node.parent_external_id == node.external_id or any(
+            link.external_id == node.external_id for link in node.links
+        ):
+            raise ValueError("a node cannot reference itself")
+        if node.external_id in seen_external_ids:
+            raise ValueError(
+                f"Imported node external id '{node.external_id}' is not unique "
+                "within the session"
+            )
+        seen_external_ids.add(node.external_id)
     session.model_dump_json()
     return session
 

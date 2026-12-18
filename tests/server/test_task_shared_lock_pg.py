@@ -15,53 +15,88 @@
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.job import JobKind, JobStatus
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerRuntime, WorkerScope
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
+from kitaru.server.adapters.db.repositories.worker_repository import SQLWorkerRepository
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.task import ImportTask
+from kitaru.server.domain.worker import Worker
 
 
-async def test_shared_lock_admits_readers_and_holds_back_writers() -> None:
-    """Shared holders do not wait for each other and a writer waits for both."""
+async def test_shared_lock_admits_readers_heartbeats_and_holds_back_exclusive() -> None:
+    """Shared holders share with each other and heartbeats, while exclusive waits."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     async with pg_session_with_engine() as (seed, engine):
         owner = await SQLAccountRepository(seed).create(Account(name="owner"))
+        now = datetime.now(UTC)
+        worker = await SQLWorkerRepository(seed).register(
+            Worker(
+                name="bench-worker",
+                owner_id=owner.id,
+                scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
+                runtime=WorkerRuntime(platform="linux"),
+                last_seen_at=now,
+            )
+        )
         job = await SQLJobRepository(seed).create(
-            Job(owner_id=owner.id, kind=JobKind.IMPORT, status=JobStatus.PENDING)
+            Job(owner_id=owner.id, kind=JobKind.IMPORT, status=JobStatus.RUNNING)
         )
         task = await SQLTaskRepository(seed).create(
-            ImportTask(job_id=job.id, import_id=uuid.uuid4())
+            ImportTask(
+                job_id=job.id,
+                import_id=uuid.uuid4(),
+                status=TaskStatus.RUNNING,
+                worker_id=worker.id,
+                claimed_at=now,
+                started_at=now,
+            )
         )
         await seed.commit()
         factory = async_sessionmaker(engine, expire_on_commit=False)
-        async with factory() as first, factory() as second, factory() as writer:
+        async with (
+            factory() as first,
+            factory() as second,
+            factory() as heartbeat,
+            factory() as exclusive_writer,
+        ):
             await SQLTaskRepository(first).get(task.id, shared=True)
             await asyncio.wait_for(
                 SQLTaskRepository(second).get(task.id, shared=True), timeout=5
             )
-            update = asyncio.create_task(
-                writer.execute(
-                    text("UPDATE task SET status = status WHERE id = :id"),
-                    {"id": task.id},
-                )
+            # Heartbeats must not starve while import ingest holds a shared lock.
+            stamped, skipped = await asyncio.wait_for(
+                SQLTaskRepository(heartbeat).stamp_heartbeats(
+                    [task.id], worker.id, datetime.now(UTC)
+                ),
+                timeout=5,
+            )
+            assert task.id in stamped
+            assert not skipped
+            await heartbeat.commit()
+
+            # Exclusive lock (requeue/cancel/settle) must wait for shared holders.
+            exclusive = asyncio.create_task(
+                SQLTaskRepository(exclusive_writer).get(task.id, exclusive=True)
             )
             await asyncio.sleep(0.3)
-            assert not update.done()
+            assert not exclusive.done()
             await first.commit()
             await asyncio.sleep(0.3)
-            assert not update.done()
+            assert not exclusive.done()
             await second.commit()
-            await asyncio.wait_for(update, timeout=5)
-            await writer.commit()
+            await asyncio.wait_for(exclusive, timeout=5)
+            await exclusive_writer.commit()
