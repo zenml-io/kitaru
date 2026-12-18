@@ -518,6 +518,9 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx() -> None:
             json={"task_ids": [task_id]},
             headers=_bearer(worker_token),
         )
+        calls["get_spec"] = await client.get(
+            f"/api/v1/tasks/{task_id}/spec", headers=_bearer(task_token)
+        )
         for status in ("running", "completed", "failed", "timed_out", "canceled"):
             calls[f"patch_{status}"] = await client.patch(
                 f"/api/v1/tasks/{task_id}",
@@ -527,7 +530,7 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx() -> None:
         calls["get_task"] = await client.get(
             f"/api/v1/tasks/{task_id}", headers=_bearer(task_token)
         )
-        calls["get_spec"] = await client.get(
+        calls["get_spec_after_complete"] = await client.get(
             f"/api/v1/tasks/{task_id}/spec", headers=_bearer(task_token)
         )
 
@@ -544,6 +547,7 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx() -> None:
         # has to resolve the vanished import, cannot be served.
         assert calls["heartbeat"].status_code == 200, calls["heartbeat"].text
         assert calls["heartbeat"].json()["cancel_task_ids"] == []
+        assert calls["get_spec"].status_code == 404
         # The task was already moved to running above, so that repeat is the
         # usual illegal transition rather than anything to do with the input.
         assert calls["patch_running"].status_code == 409, calls["patch_running"].text
@@ -551,7 +555,7 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx() -> None:
             "patch_completed"
         ].text
         assert calls["get_task"].status_code == 200
-        assert calls["get_spec"].status_code == 404
+        assert calls["get_spec_after_complete"].status_code == 409
 
 
 async def test_completing_evaluator_task_after_input_deleted_never_5xx() -> None:

@@ -48,11 +48,12 @@ from kitaru.server.filtering import (
 
 
 async def check_task_attempt(actor: AuthContext, tasks: TaskRepository) -> None:
-    """Require a task principal's token to name the task's current attempt.
+    """Lock a task principal's task shared and require it to be running on its attempt.
 
-    A requeue leaves the superseded attempt's token unexpired, and the task
-    id it carries stays valid across attempts, so the attempt has to be
-    checked against the stored task.
+    Acquires a shared row lock (``FOR KEY SHARE``) so a concurrent requeue or
+    terminal status transition cannot commit until the caller's transaction
+    finishes. Call this before locking any session row to preserve the global
+    task-then-session lock order.
 
     An account principal always passes.
 
@@ -62,12 +63,14 @@ async def check_task_attempt(actor: AuthContext, tasks: TaskRepository) -> None:
 
     Raises:
         TaskNotFound: The principal names a task that no longer exists.
+        TaskNotRunning: The task is not currently running.
         TaskAttemptMismatch: The token is fenced by an attempt the task has
             moved past.
     """
     if not isinstance(actor.principal, TaskPrincipal):
         return
-    task = await tasks.get(actor.principal.task_id)
+    task = await tasks.lock_shared(actor.principal.task_id)
+    task.check_running()
     task.check_attempt(actor.principal.attempt)
 
 
