@@ -1,0 +1,1 @@
+- Forward worker-coverage `diagnostics` warnings to interactive `stderr` when `--wait` or `watch` runs with `--output json` (unless `--machine` is set), deduplicate repeated human diagnostic and recovery lines, escape single-line control characters, keep piped and `--machine` `stderr` single-document JSON on failure, and document `--output jsonl` for streaming waits.
