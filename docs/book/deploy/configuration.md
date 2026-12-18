@@ -38,7 +38,7 @@ Useful global flags and their environment twins:
 
 | Flag | Env | Meaning |
 | --- | --- | --- |
-| `--output/-o json` or `jsonl` | none | Machine-readable output for scripts and assistants (`jsonl` streams progress line by line). On failure, writes one JSON error object to stderr, nothing to stdout, and exits nonzero. |
+| `--output/-o json` or `jsonl` | none | Machine-readable output for scripts and assistants. Use `jsonl` (the default when piped) on `--wait` and `watch` commands to stream progress and worker-coverage diagnostics one JSON event per line; `json` waits for one final JSON document and forwards diagnostics warnings to interactive stderr unless `--machine` is set. On failure, `--output json` leaves stdout empty while `--output jsonl` keeps any events already emitted; piped or `--machine` stderr receives one JSON error object (interactive `json` stderr may show diagnostic warning lines before the error object), and the command exits nonzero. |
 | `--non-interactive` | `KITARU_NON_INTERACTIVE` | Never prompt; fail instead |
 | `--machine` | `KITARU_MACHINE_MODE` | Stable, parseable output defaults |
 | `--request-timeout` | none | Per-request timeout (default 30s) |
