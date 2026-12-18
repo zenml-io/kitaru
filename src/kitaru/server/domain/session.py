@@ -28,6 +28,7 @@ from kitaru.server.domain.base import (
     DomainModel,
     ForbiddenError,
     NotFoundError,
+    PayloadTooLargeError,
     ValidationError,
 )
 from kitaru.server.domain.blob import Blob
@@ -154,6 +155,30 @@ class SessionBatchAgentMismatch(ValidationError):
     def __init__(self) -> None:
         """Initialize the error."""
         super().__init__("All sessions in a batch must belong to the same agent")
+
+
+class InvalidBulkIngestPayload(ValidationError):
+    """Raised when a bulk session ingest payload cannot be decoded."""
+
+    def __init__(self, reason: str) -> None:
+        """Initialize the error.
+
+        Args:
+            reason: Why the payload cannot be decoded.
+        """
+        super().__init__(f"Bulk ingest payload is invalid: {reason}")
+
+
+class BulkIngestPayloadTooLarge(PayloadTooLargeError):
+    """Raised when a bulk session ingest payload exceeds size or line limits."""
+
+    def __init__(self, reason: str) -> None:
+        """Initialize the error.
+
+        Args:
+            reason: Which limit was exceeded.
+        """
+        super().__init__(f"Bulk ingest payload is too large: {reason}")
 
 
 class SessionAgentRequired(ValidationError):

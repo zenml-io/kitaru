@@ -25,7 +25,6 @@ from kitaru.server.domain.base import (
     ForbiddenError,
     NotFoundError,
     PayloadTooLargeError,
-    ValidationError,
 )
 from kitaru.server.domain.ids import uuid7
 
@@ -95,18 +94,6 @@ class BlobTooLarge(PayloadTooLargeError):
             max_bytes: Maximum allowed blob size in bytes.
         """
         super().__init__(f"Blob exceeds {max_bytes} bytes")
-
-
-class InvalidBlobContent(ValidationError):
-    """Raised when a blob's content cannot be decoded."""
-
-    def __init__(self, reason: str) -> None:
-        """Initialize the error.
-
-        Args:
-            reason: Why the content cannot be decoded.
-        """
-        super().__init__(f"Blob content is invalid: {reason}")
 
 
 class Blob(DomainModel):

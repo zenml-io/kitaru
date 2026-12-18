@@ -25,7 +25,6 @@ from sqlalchemy import (
     exists,
     inspect,
     select,
-    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -141,8 +140,6 @@ def _compile_has_evaluation_condition(
     )
     return evaluation_exists.exists() if expected else ~evaluation_exists.exists()
 
-
-STAGING_TABLE = "kitaru_session_stage"
 
 PAYLOAD_COLUMNS = (
     SessionORM.inputs,
@@ -400,15 +397,54 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             self._raise_translated(exc, constraints)
         return set(result.scalars().all())
 
+    async def find_existing_source_ids(
+        self, agent_id: uuid.UUID, pairs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Return ``(imported_from, external_id)`` pairs already stored for an agent.
+
+        Args:
+            agent_id: Agent whose sessions are checked.
+            pairs: Non-null ``(imported_from, external_id)`` pairs to look up.
+
+        Returns:
+            Subset of ``pairs`` already present for ``agent_id``.
+        """
+        if not pairs:
+            return set()
+        by_source: dict[str, list[str]] = {}
+        for imported_from, external_id in dict.fromkeys(pairs):
+            by_source.setdefault(imported_from, []).append(external_id)
+        found: set[tuple[str, str]] = set()
+        chunk_size = 10_000
+        for imported_from, external_ids in by_source.items():
+            for start in range(0, len(external_ids), chunk_size):
+                chunk = external_ids[start : start + chunk_size]
+                statement = select(SessionORM.external_id).where(
+                    SessionORM.agent_id == agent_id,
+                    SessionORM.imported_from == imported_from,
+                    SessionORM.external_id.in_(chunk),
+                )
+                rows = (await self._session.scalars(statement)).all()
+                found.update(
+                    (imported_from, ext_id) for ext_id in rows if ext_id is not None
+                )
+        return found
+
     async def copy_rows(
-        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+        self,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        *,
+        assume_unique: bool = False,
     ) -> set[uuid.UUID]:
-        """Persist new sessions from column values through a staging table.
+        """Persist new sessions from column values directly via COPY.
 
         Args:
             columns: Column names, covering every column of the table.
             rows: Column values per session, in column order, JSON columns as
                 serialized text.
+            assume_unique: Whether the caller already filtered out duplicate
+                source identities under the agent counter lock.
 
         Returns:
             Ids of the stored sessions, a session whose imported_from and
@@ -416,14 +452,49 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         """
         if not rows:
             return set()
+        valid_columns = set(SessionORM.__table__.columns.keys())
+        if not set(columns) <= valid_columns:
+            raise ValueError("Unknown session columns in COPY")
+        id_index = columns.index("id")
+        to_insert: Sequence[Sequence[Any]]
+        if assume_unique:
+            to_insert = rows
+        else:
+            agent_index = columns.index("agent_id")
+            number_index = columns.index("number")
+            imported_from_index = columns.index("imported_from")
+            external_id_index = columns.index("external_id")
+            ordered = sorted(rows, key=lambda row: row[number_index])
+            pairs_by_agent: dict[uuid.UUID, list[tuple[str, str]]] = {}
+            for row in ordered:
+                imported_from = row[imported_from_index]
+                external_id = row[external_id_index]
+                if imported_from is not None and external_id is not None:
+                    pairs_by_agent.setdefault(row[agent_index], []).append(
+                        (imported_from, external_id)
+                    )
+            existing_by_agent: dict[uuid.UUID, set[tuple[str, str]]] = {}
+            for agent_id, pairs in pairs_by_agent.items():
+                existing_by_agent[agent_id] = await self.find_existing_source_ids(
+                    agent_id, pairs
+                )
+            seen: set[tuple[uuid.UUID, str, str]] = set()
+            filtered: list[Sequence[Any]] = []
+            for row in ordered:
+                agent_id = row[agent_index]
+                imported_from = row[imported_from_index]
+                external_id = row[external_id_index]
+                if imported_from is not None and external_id is not None:
+                    pair = (imported_from, external_id)
+                    full_key = (agent_id, imported_from, external_id)
+                    if pair in existing_by_agent.get(agent_id, ()) or full_key in seen:
+                        continue
+                    seen.add(full_key)
+                filtered.append(row)
+            to_insert = filtered
+        if not to_insert:
+            return set()
         table = SessionORM.__tablename__
-        column_list = ", ".join(f'"{column}"' for column in columns)
-        await self._session.execute(
-            text(
-                f"CREATE TEMP TABLE {STAGING_TABLE} "
-                f'(LIKE "{table}" INCLUDING DEFAULTS) ON COMMIT DROP'
-            )
-        )
         connection = await self._session.connection()
         raw = await connection.get_raw_connection()
         driver_connection = raw.driver_connection
@@ -431,24 +502,11 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             raise TypeError("Session COPY requires an asyncpg connection")
         try:
             await driver_connection.copy_records_to_table(
-                STAGING_TABLE, records=rows, columns=list(columns)
+                table, records=to_insert, columns=list(columns)
             )
         except asyncpg.exceptions.PostgresError as exc:
-            raise DBAPIError(f"COPY {STAGING_TABLE}", None, exc) from exc
-        # Staged rows enter in session number order, so the first of two
-        # duplicates in one batch wins.
-        result = await self._session.execute(
-            text(
-                f'INSERT INTO "{table}" ({column_list}) '
-                f"SELECT {column_list} FROM {STAGING_TABLE} ORDER BY number "
-                "ON CONFLICT ON CONSTRAINT "
-                f"{SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT} "
-                "DO NOTHING RETURNING id"
-            )
-        )
-        created = set(result.scalars().all())
-        await self._session.execute(text(f"DROP TABLE {STAGING_TABLE}"))
-        return created
+            raise DBAPIError(f'COPY "{table}"', None, exc) from exc
+        return {row[id_index] for row in to_insert}
 
     async def apply_rollups_many(
         self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]

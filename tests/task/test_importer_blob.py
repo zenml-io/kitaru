@@ -11,8 +11,9 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Tests for the blob load path of the import flow."""
+"""Tests for the direct bulk ingest path and double-buffering in the import flow."""
 
+import gzip
 import json
 import uuid
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
+    SessionIngestBulkItem,
     SessionIngestOutcome,
     SessionIngestRequest,
     SessionIngestResult,
@@ -44,18 +46,16 @@ from kitaru.client.exceptions import APIError
 from kitaru.task.importer import SESSION_BATCH_SIZE, run
 
 _PARSER_SCRIPT = """
-import json
-
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
 
-def build_session(external_id, node_count):
+def build_session(external_id, node_count, inputs=None, bad_node=False):
     nodes = [
         ImportedNode(
-            external_id=f"{external_id}-node-{i}",
+            external_id="" if bad_node else f"{external_id}-node-{i}",
             node_type=NodeType.LLM_CALL,
             name=f"call-{i}",
             status=NodeStatus.COMPLETED,
@@ -68,7 +68,7 @@ def build_session(external_id, node_count):
     return ImportedSession(
         status=SessionStatus.COMPLETED,
         name=external_id,
-        inputs=None,
+        inputs=inputs,
         outputs=None,
         external_id=external_id,
         nodes=nodes,
@@ -82,10 +82,13 @@ def parse(payload: bytes, params: dict):
                 line=item["line"], external_id=None, error="unparsable item"
             )
         else:
-            yield build_session(item["id"], item.get("nodes", 0))
+            yield build_session(
+                item["id"],
+                item.get("nodes", 0),
+                inputs=item.get("inputs"),
+                bad_node=item.get("bad_node", False),
+            )
 """
-
-_ENTRY_LOADS = list[list[tuple[int, SessionIngestRequest]]]
 
 
 def _sessions(*external_ids: str, nodes: int = 0) -> list[dict[str, Any]]:
@@ -131,21 +134,44 @@ class _ImportRun:
         monkeypatch.setenv("KITARU_TASK_PLUGIN_PATH", str(plugin_path))
         monkeypatch.setenv("KITARU_TASK_PAYLOAD_PATH", str(payload_path))
         monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(self.result_path))
-        self.blob_loads: _ENTRY_LOADS = []
+        self.bulk_loads: list[list[SessionIngestBulkItem]] = []
         self.batches: list[int] = []
         self.singles: list[str] = []
         self.node_ingests: list[tuple[uuid.UUID, int]] = []
         self.created_ids: dict[str, uuid.UUID] = {}
+        self.bulk_supported = True
+        self.bulk_failing = False
 
         async def get_spec(requested_task_id: uuid.UUID) -> TaskSpecResponse:
             return spec
+
+        async def ingest_bulk(
+            payload: bytes, *, compressed: bool = True
+        ) -> SessionIngestBatchResponse:
+            raw = gzip.decompress(payload) if compressed else payload
+            items = [
+                SessionIngestBulkItem.model_validate_json(line)
+                for line in raw.splitlines()
+                if line
+            ]
+            self.bulk_loads.append(items)
+            if self.bulk_failing:
+                raise APIError(httpx.codes.INTERNAL_SERVER_ERROR, "boom")
+            if not self.bulk_supported:
+                raise APIError(httpx.codes.NOT_FOUND, "Not Found")
+            return SessionIngestBatchResponse(
+                results=[self._result_for(item.session.external_id) for item in items]
+            )
 
         async def ingest_batch(
             request: SessionIngestBatchRequest,
         ) -> SessionIngestBatchResponse:
             self.batches.append(len(request.sessions))
             return SessionIngestBatchResponse(
-                results=[self._result(item) for item in request.sessions]
+                results=[
+                    self._result_for(item.session.external_id)
+                    for item in request.sessions
+                ]
             )
 
         async def ingest(request: SessionIngestRequest) -> Any:
@@ -162,6 +188,7 @@ class _ImportRun:
             SimpleNamespace(
                 tasks=SimpleNamespace(get_spec=get_spec),
                 sessions=SimpleNamespace(
+                    ingest_bulk=ingest_bulk,
                     ingest_batch=ingest_batch,
                     ingest=ingest,
                     ingest_nodes=ingest_nodes,
@@ -169,35 +196,18 @@ class _ImportRun:
             ),
         )
 
-    def _result(self, request: SessionIngestRequest) -> SessionIngestResult:
+    def _result_for(self, external_id: str | None) -> SessionIngestResult:
         """Answer the way a server does, an external id starting with dup exists."""
-        external_id = request.session.external_id or ""
-        if external_id.startswith("dup"):
+        ext = external_id or ""
+        if ext.startswith("dup"):
             return SessionIngestResult(outcome=SessionIngestOutcome.DUPLICATE)
-        if external_id.startswith("bad"):
+        if ext.startswith("bad"):
             return SessionIngestResult(
                 outcome=SessionIngestOutcome.FAILED, error="rejected"
             )
-        session_id = self.created_ids.setdefault(external_id, uuid.uuid4())
+        session_id = self.created_ids.setdefault(ext, uuid.uuid4())
         return SessionIngestResult(
             outcome=SessionIngestOutcome.CREATED, session_id=session_id
-        )
-
-    def set_loader(self, supported: bool = True, failing: bool = False) -> None:
-        """Replace the blob loader of the import flow."""
-
-        async def load_session_blob(
-            client: KitaruAPIClient, entries: list[tuple[int, SessionIngestRequest]]
-        ) -> list[SessionIngestResult] | None:
-            self.blob_loads.append(entries)
-            if failing:
-                raise APIError(httpx.codes.INTERNAL_SERVER_ERROR, "boom")
-            if not supported:
-                return None
-            return [self._result(request) for _, request in entries]
-
-        self.monkeypatch.setattr(
-            "kitaru.task.importer.load_session_blob", load_session_blob
         )
 
     async def run(self) -> ImportStats:
@@ -220,32 +230,30 @@ def new_run(
     return build
 
 
-async def test_run_loads_a_blob_per_session_chunk(
+async def test_run_sends_a_bulk_chunk_per_session_limit(
     new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Flush the pending sessions to the blob loader at the session limit."""
-    monkeypatch.setattr("kitaru.task.importer.BLOB_CHUNK_MAX_SESSIONS", 3)
+    """Flush pending sessions to the bulk endpoint at the session limit."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 3)
     import_run = new_run(_sessions("a", "b", "c", "d", "e", "f", "g"))
-    import_run.set_loader()
     stats = await import_run.run()
-    assert [len(entries) for entries in import_run.blob_loads] == [3, 3, 1]
-    assert [line for entries in import_run.blob_loads for line, _ in entries] == list(
-        range(1, 8)
-    )
+    assert [len(entries) for entries in import_run.bulk_loads] == [3, 3, 1]
+    assert [
+        entry.line for entries in import_run.bulk_loads for entry in entries
+    ] == list(range(1, 8))
     assert (stats.created, stats.skipped, stats.failed) == (7, 0, 0)
     assert import_run.batches == []
     assert import_run.singles == []
 
 
-async def test_run_loads_a_blob_per_node_chunk(
+async def test_run_sends_a_bulk_chunk_per_node_limit(
     new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Flush the pending sessions to the blob loader at the node limit."""
-    monkeypatch.setattr("kitaru.task.importer.BLOB_CHUNK_MAX_NODES", 5)
+    """Flush pending sessions to the bulk endpoint at the node limit."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_NODES", 5)
     import_run = new_run(_sessions("a", "b", "c", "d", "e", nodes=2))
-    import_run.set_loader()
     await import_run.run()
-    assert [len(entries) for entries in import_run.blob_loads] == [3, 2]
+    assert [len(entries) for entries in import_run.bulk_loads] == [3, 2]
 
 
 async def test_run_reports_failures_in_line_order(
@@ -261,7 +269,6 @@ async def test_run_reports_failures_in_line_order(
             {"kind": "session", "id": "d"},
         ]
     )
-    import_run.set_loader()
     stats = await import_run.run()
     assert (stats.created, stats.skipped, stats.failed) == (2, 1, 2)
     assert [(failure.line, failure.error) for failure in stats.failures] == [
@@ -270,44 +277,80 @@ async def test_run_reports_failures_in_line_order(
     ]
 
 
-async def test_run_falls_back_to_the_batch_endpoint_without_a_load_endpoint(
+async def test_run_falls_back_to_batch_endpoint_without_bulk_endpoint(
     new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Ingest through the batch endpoint for the rest of the run."""
-    monkeypatch.setattr("kitaru.task.importer.BLOB_CHUNK_MAX_SESSIONS", 30)
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 30)
     import_run = new_run(_sessions(*(f"s{i}" for i in range(80))))
-    import_run.set_loader(supported=False)
+    import_run.bulk_supported = False
     stats = await import_run.run()
-    assert len(import_run.blob_loads) == 1
+    assert len(import_run.bulk_loads) == 1
     assert import_run.batches == [SESSION_BATCH_SIZE, 5, SESSION_BATCH_SIZE, 25]
     assert import_run.singles == []
     assert stats.created == 80
 
 
-async def test_run_ingests_one_session_at_a_time_when_a_load_fails(
+async def test_run_falls_back_to_batch_when_bulk_chunk_fails(
     new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fall back to single sessions for the failed chunk and keep loading blobs."""
-    monkeypatch.setattr("kitaru.task.importer.BLOB_CHUNK_MAX_SESSIONS", 3)
+    """Fall back to batch ingest (not singles) when a bulk request fails."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 3)
     import_run = new_run(_sessions("a", "b", "c", "d", "e"))
-    import_run.set_loader(failing=True)
+    import_run.bulk_failing = True
     stats = await import_run.run()
-    assert [len(entries) for entries in import_run.blob_loads] == [3, 2]
-    assert import_run.singles == ["a", "b", "c", "d", "e"]
-    assert import_run.batches == []
+    assert [len(entries) for entries in import_run.bulk_loads] == [3, 2]
+    assert import_run.batches == [3, 2]
+    assert import_run.singles == []
     assert stats.created == 5
+
+
+async def test_run_routes_oversized_single_session_directly(
+    new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Route a single session above the bulk size cap directly to /ingest."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_MAX_SINGLE_SESSION_BYTES", 500)
+    import_run = new_run(
+        [
+            {"kind": "session", "id": "small-1"},
+            {"kind": "session", "id": "huge", "inputs": "x" * 1000},
+            {"kind": "session", "id": "small-2"},
+        ]
+    )
+    stats = await import_run.run()
+    assert stats.created == 3
+    assert import_run.singles == ["huge"]
+    assert [
+        entry.session.external_id for chunk in import_run.bulk_loads for entry in chunk
+    ] == ["small-1", "small-2"]
+
+
+async def test_run_validation_error_preserves_earlier_buffered_sessions(
+    new_run: Callable[..., _ImportRun],
+) -> None:
+    """One invalid node records a failure without dropping earlier valid sessions."""
+    import_run = new_run(
+        [
+            {"kind": "session", "id": "valid-1"},
+            {"kind": "session", "id": "bad-node-session", "nodes": 1, "bad_node": True},
+            {"kind": "session", "id": "valid-2"},
+        ]
+    )
+    stats = await import_run.run()
+    assert (stats.created, stats.skipped, stats.failed) == (2, 0, 1)
+    assert stats.failures[0].line == 2
+    assert stats.failures[0].external_id == "bad-node-session"
 
 
 async def test_run_stops_at_exactly_max_sessions(
     new_run: Callable[..., _ImportRun],
 ) -> None:
-    """Create exactly the session limit with a blob chunk larger than it."""
+    """Create exactly the session limit with a bulk chunk larger than it."""
     import_run = new_run(_sessions(*(f"s{i}" for i in range(10))), max_sessions=5)
-    import_run.set_loader()
     stats = await import_run.run()
     assert stats.created == 5
     assert stats.limit_reached is True
-    assert [len(entries) for entries in import_run.blob_loads] == [5]
+    assert [len(entries) for entries in import_run.bulk_loads] == [5]
 
 
 async def test_run_does_not_count_duplicates_against_max_sessions(
@@ -317,18 +360,17 @@ async def test_run_does_not_count_duplicates_against_max_sessions(
     import_run = new_run(
         _sessions("dup-1", "dup-2", "a", "b", "c", "d", "e", "f"), max_sessions=3
     )
-    import_run.set_loader()
     stats = await import_run.run()
     assert (stats.created, stats.skipped, stats.limit_reached) == (3, 2, True)
 
 
 async def test_run_adds_the_nodes_of_a_repeated_external_id_to_its_session(
-    new_run: Callable[..., _ImportRun],
+    new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Load the pending chunk first, then ingest the repeat as nodes."""
+    """Drain pending and in-flight chunks before appending repeat nodes."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 2)
     import_run = new_run(_sessions("a", "b", "a", "c", nodes=1))
-    import_run.set_loader()
     stats = await import_run.run()
-    assert [len(entries) for entries in import_run.blob_loads] == [2, 1]
+    assert [len(entries) for entries in import_run.bulk_loads] == [2, 1]
     assert import_run.node_ingests == [(import_run.created_ids["a"], 1)]
     assert (stats.created, stats.skipped, stats.failed) == (3, 1, 0)

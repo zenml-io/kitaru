@@ -28,7 +28,6 @@ from typing import NamedTuple
 from unittest.mock import patch
 
 from conftest import asgi_api_client
-from kitaru.api_models.v1.session_node import SessionIngestRequest
 from kitaru.api_models.v1.task import TaskStatus
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.server.adapters.rest.dependencies import (
@@ -132,14 +131,12 @@ async def build_task_app() -> AsyncGenerator[TaskAppFixture, None]:
     override_idempotency(app, ACCOUNT)
     agent = await create_agent(services.agents, ACCOUNT.id)
 
-    async def no_load_endpoint(
-        client: KitaruAPIClient, entries: list[tuple[int, SessionIngestRequest]]
-    ) -> None:
+    async def no_load_endpoint(client: KitaruAPIClient, compressed: bytes) -> None:
         return None
 
-    # The app has no database for the blob endpoints, so the import reports the
-    # load endpoint as missing and runs through the batch path.
-    with patch("kitaru.task.importer.load_session_blob", no_load_endpoint):
+    # The app has no database for the bulk endpoint, so the import reports the
+    # bulk endpoint as missing and runs through the batch path.
+    with patch("kitaru.task.importer.send_bulk_chunk", no_load_endpoint):
         async with asgi_api_client(app) as client:
             yield TaskAppFixture(
                 client=client, services=services, agent=agent, auth=auth

@@ -30,7 +30,6 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchRequest,
     SessionIngestBatchResponse,
-    SessionIngestBlobRequest,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -128,28 +127,38 @@ class SessionsResource:
         )
         return SessionIngestBatchResponse.model_validate(response.json())
 
-    async def ingest_blob(
-        self, request: SessionIngestBlobRequest, idempotency_key: str | None = None
+    async def ingest_bulk(
+        self,
+        payload: bytes,
+        *,
+        compressed: bool = True,
+        idempotency_key: str | None = None,
+        timeout: float = 120.0,
     ) -> SessionIngestBatchResponse:
-        """Create the sessions of a normalized blob with their initial nodes.
+        """Create sessions from a normalized NDJSON payload in one transaction.
 
         Args:
-            request: Blob naming the sessions to create.
+            payload: Raw or gzip-compressed newline-delimited JSON of
+                ``SessionIngestBulkItem`` records.
+            compressed: Whether ``payload`` is gzip compressed.
             idempotency_key: Idempotency key overriding the transport's
                 random default.
+            timeout: Bounded HTTP timeout in seconds.
 
         Raises:
             APIError: The request failed.
 
         Returns:
-            Per-session results in blob line order.
+            Per-session results in payload line order.
         """
+        media_type = "application/gzip" if compressed else "application/x-ndjson"
         response = await self._client.request(
             "POST",
-            "/api/v1/sessions/ingest/blob",
-            json=request.model_dump(mode="json", exclude_unset=True),
+            "/api/v1/sessions/ingest/bulk",
+            content=payload,
+            headers={"Content-Type": media_type},
             idempotency_key=idempotency_key,
-            disable_timeout=True,
+            timeout=timeout,
         )
         return SessionIngestBatchResponse.model_validate(response.json())
 

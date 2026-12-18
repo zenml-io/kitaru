@@ -16,10 +16,12 @@
 import json
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
+from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.session_node import SessionNode
@@ -149,3 +151,40 @@ def node_from_row(columns: Sequence[str], row: Sequence[Any]) -> SessionNode:
         attributes=_get_payload(values["attributes"], values["attributes_blob_id"]),
         metadata=json.loads(values["metadata"]),
     )
+
+
+def parse_start_cursor(payload: str) -> tuple[datetime | None, uuid.UUID]:
+    """Parse a ``started_at|id`` cursor payload."""
+    started_at, separator, row_id = payload.rpartition("|")
+    if not separator:
+        raise ValidationError("Invalid cursor")
+    try:
+        last_started_at = datetime.fromisoformat(started_at) if started_at else None
+        last_id = uuid.UUID(row_id)
+    except ValueError as exc:
+        raise ValidationError("Invalid cursor") from exc
+    if last_started_at is not None and (
+        last_started_at.tzinfo is None or last_started_at.utcoffset() is None
+    ):
+        raise ValidationError("Invalid cursor")
+    return last_started_at, last_id
+
+
+def follows_start_cursor(
+    started_at: datetime | None,
+    row_id: uuid.UUID,
+    last_started_at: datetime | None,
+    last_id: uuid.UUID,
+    *,
+    descending: bool,
+) -> bool:
+    """Return whether a row follows the cursor under NULLS LAST start ordering."""
+    if last_started_at is None:
+        if started_at is not None:
+            return False
+        return row_id < last_id if descending else row_id > last_id
+    if started_at is None:
+        return True
+    if descending:
+        return (started_at, row_id) < (last_started_at, last_id)
+    return (started_at, row_id) > (last_started_at, last_id)

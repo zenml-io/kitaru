@@ -3264,7 +3264,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/sessions/ingest/blob": {
+    "/api/v1/sessions/ingest/bulk": {
         parameters: {
             query?: never;
             header?: never;
@@ -3274,26 +3274,25 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Ingest Session Blob
-         * @description Create the sessions of a normalized blob with all their initial nodes.
+         * Ingest Session Bulk
+         * @description Create sessions from a normalized NDJSON payload in one transaction.
          *
          *     Each session is created atomically with its nodes, and a failing session
-         *     does not affect the others. The blob is deleted once it is loaded. Clients
-         *     observe HTTP 201 with a result per blob line, in line order, 403 when the
-         *     caller is not an import task or the blob belongs to another account, 404
-         *     when the blob does not exist, and 422 when the blob content cannot be
-         *     decoded.
+         *     does not affect the others. Clients observe HTTP 201 with a result per
+         *     line, in line order, 403 when the caller is not an import task, 409 when
+         *     the import task is not running or its attempt is fenced, 413 when the
+         *     payload exceeds compressed, decompressed, or line-count caps, and 422
+         *     when the payload cannot be decoded.
          *
          *     Args:
-         *         request: Incoming request.
-         *         body: Blob naming the sessions to create.
-         *         blob_service: Blob service.
+         *         request: Incoming request carrying raw or gzipped NDJSON lines.
+         *         service: Bulk session ingest service sharing the request transaction.
          *         actor: Caller context.
          *
          *     Returns:
          *         Result per session.
          */
-        post: operations["ingest_session_blob_api_v1_sessions_ingest_blob_post"];
+        post: operations["ingest_session_bulk_api_v1_sessions_ingest_bulk_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9956,18 +9955,6 @@ export interface components {
              * @description Results in request order.
              */
             results: components["schemas"]["SessionIngestResult"][];
-        };
-        /**
-         * SessionIngestBlobRequest
-         * @description Session ingest blob request.
-         */
-        SessionIngestBlobRequest: {
-            /**
-             * Blob Id
-             * Format: uuid
-             * @description Blob of newline-delimited session ingest blob items.
-             */
-            blob_id: string;
         };
         /**
          * SessionIngestOutcome
@@ -21660,7 +21647,7 @@ export interface operations {
             };
         };
     };
-    ingest_session_blob_api_v1_sessions_ingest_blob_post: {
+    ingest_session_bulk_api_v1_sessions_ingest_bulk_post: {
         parameters: {
             query?: never;
             header?: {
@@ -21671,7 +21658,8 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionIngestBlobRequest"];
+                "application/gzip": string;
+                "application/x-ndjson": string;
             };
         };
         responses: {
@@ -21711,8 +21699,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not Found */
-            404: {
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -13,7 +13,7 @@
 #  permissions and limitations under the License.
 """Direct row building for normalized session lines."""
 
-import json
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -21,7 +21,7 @@ from datetime import datetime
 from decimal import Context, Decimal, Inexact
 from typing import Any
 
-from pydantic_core import from_json
+from pydantic_core import from_json, to_json
 
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
@@ -95,6 +95,7 @@ _TOKEN_KEYS = (
 )
 _LINK_KEYS = frozenset({"external_id", "kind"})
 _MAX_LINK_KIND_LENGTH = 64
+_MAX_SUBAGENT_ID_LENGTH = 255
 
 _DATETIME = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z"
@@ -186,8 +187,12 @@ SESSION_ORIGIN_INDEX = SESSION_COLUMNS.index("origin")
 SESSION_STATUS_INDEX = SESSION_COLUMNS.index("status")
 SESSION_STARTED_AT_INDEX = SESSION_COLUMNS.index("started_at")
 SESSION_ENDED_AT_INDEX = SESSION_COLUMNS.index("ended_at")
+SESSION_EXTERNAL_ID_INDEX = SESSION_COLUMNS.index("external_id")
+SESSION_IMPORTED_FROM_INDEX = SESSION_COLUMNS.index("imported_from")
 SESSION_FRAMEWORK_INDEX = SESSION_COLUMNS.index("framework")
 SESSION_ADAPTER_VERSION_INDEX = SESSION_COLUMNS.index("adapter_version")
+_SESSION_INPUTS_INDEX = SESSION_COLUMNS.index("inputs")
+_SESSION_OUTPUTS_INDEX = SESSION_COLUMNS.index("outputs")
 _SESSION_COST_INDEX = SESSION_COLUMNS.index("cost")
 _SESSION_TOKENS_INDEX = SESSION_COLUMNS.index("input_tokens")
 _SESSION_LLM_COUNT_INDEX = SESSION_COLUMNS.index("llm_call_count")
@@ -218,14 +223,19 @@ class BulkParseContext:
     now: datetime
 
 
+PreparedOffload = tuple[bytes, str]
+
+
 @dataclass
 class ParsedSession:
     """Rows of one session line."""
 
     session: list[Any]
-    session_offloads: list[tuple[int, str]] = field(default_factory=list)
+    session_offloads: list[tuple[int, PreparedOffload]] = field(default_factory=list)
     nodes: list[list[Any]] = field(default_factory=list)
-    node_offloads: list[tuple[list[Any], int, str]] = field(default_factory=list)
+    node_offloads: list[tuple[list[Any], int, PreparedOffload]] = field(
+        default_factory=list
+    )
 
 
 def _get_optional_str(source: dict[str, Any], key: str) -> str | None:
@@ -307,23 +317,39 @@ def _get_list(source: dict[str, Any], key: str) -> list[Any]:
     return value
 
 
-def _dump(value: Any) -> str | None:
-    """Serialize a payload value to its compact JSON text.
+def _dump_json_bytes(value: Any) -> bytes | None:
+    """Serialize a payload value to compact UTF-8 JSON bytes.
 
     Args:
         value: Payload value.
 
     Returns:
-        JSON text, None for a null value.
+        JSON bytes, None for a null value.
     """
     if value is None:
         return None
-    return json.dumps(value, separators=(",", ":"))
+    return to_json(value)
+
+
+def _dump_json_text(value: Any) -> str:
+    """Serialize a non-null JSONB column value to compact JSON text."""
+    if value == {}:
+        return "{}"
+    if value == []:
+        return "[]"
+    return to_json(value).decode("utf-8")
+
+
+def _dump_optional_json_text(value: Any) -> str | None:
+    """Serialize an optional JSONB column value to compact JSON text."""
+    if value is None:
+        return None
+    return _dump_json_text(value)
 
 
 def _parse_session(
     session: Any, context: BulkParseContext, has_nodes: bool
-) -> tuple[list[Any], list[tuple[int, str]]]:
+) -> tuple[list[Any], list[tuple[int, PreparedOffload]]]:
     """Build the row of a session object.
 
     Args:
@@ -366,15 +392,21 @@ def _parse_session(
     ):
         raise _Rejected
     metadata = _get_object(session, "metadata", {})
-    offloads: list[tuple[int, str]] = []
+    offloads: list[tuple[int, PreparedOffload]] = []
     threshold = context.payload_threshold_bytes
     payload_texts: list[str | None] = []
-    for key in ("inputs", "outputs"):
-        text = _dump(session[key])
-        if text is not None and (threshold == 0 or len(text) > threshold):
-            offloads.append((SESSION_COLUMNS.index(key), text))
-            text = None
-        payload_texts.append(text)
+    for index, key in (
+        (_SESSION_INPUTS_INDEX, "inputs"),
+        (_SESSION_OUTPUTS_INDEX, "outputs"),
+    ):
+        raw_bytes = _dump_json_bytes(session[key])
+        if raw_bytes is None:
+            payload_texts.append(None)
+        elif threshold == 0 or len(raw_bytes) > threshold:
+            offloads.append((index, (raw_bytes, hashlib.sha256(raw_bytes).hexdigest())))
+            payload_texts.append(None)
+        else:
+            payload_texts.append(raw_bytes.decode("utf-8"))
     row = [
         context.now,
         context.now,
@@ -398,7 +430,7 @@ def _parse_session(
         _get_datetime(session, "started_at"),
         _get_datetime(session, "ended_at"),
         _get_optional_str(session, "external_id"),
-        json.dumps(metadata, separators=(",", ":")),
+        _dump_json_text(metadata),
         imported_from,
         _get_optional_str(session, "framework"),
         _get_optional_str(session, "adapter_version"),
@@ -462,7 +494,7 @@ def _apply_rollups(session: list[Any], nodes: list[list[Any]]) -> None:
 
 def _parse_node(
     node: Any, session_id: uuid.UUID, context: BulkParseContext
-) -> tuple[list[Any], list[tuple[int, str]]]:
+) -> tuple[list[Any], list[tuple[int, PreparedOffload]]]:
     """Build the COPY row of a node object.
 
     Args:
@@ -531,12 +563,15 @@ def _parse_node(
     model_params = _get_object(node, "model_params", None)
     metadata = _get_object(node, "metadata", {})
     tool_name = _get_optional_str(node, "tool_name")
+    subagent_id = _get_optional_str(node, "subagent_id")
+    if subagent_id is not None and len(subagent_id) > _MAX_SUBAGENT_ID_LENGTH:
+        raise _Rejected
     inputs = node["inputs"]
     cache_key = None
     if node_type == NodeType.TOOL_CALL.value and tool_name is not None:
         cache_key = compute_tool_cache_key(tool_name, inputs)
 
-    offloads: list[tuple[int, str]] = []
+    offloads: list[tuple[int, PreparedOffload]] = []
     threshold = context.payload_threshold_bytes
     payload_texts: list[str | None] = []
     for index, value in (
@@ -544,11 +579,14 @@ def _parse_node(
         (_OUTPUTS_INDEX, node["outputs"]),
         (_ATTRIBUTES_INDEX, node["attributes"]),
     ):
-        text = _dump(value)
-        if text is not None and (threshold == 0 or len(text) > threshold):
-            offloads.append((index, text))
-            text = None
-        payload_texts.append(text)
+        raw_bytes = _dump_json_bytes(value)
+        if raw_bytes is None:
+            payload_texts.append(None)
+        elif threshold == 0 or len(raw_bytes) > threshold:
+            offloads.append((index, (raw_bytes, hashlib.sha256(raw_bytes).hexdigest())))
+            payload_texts.append(None)
+        else:
+            payload_texts.append(raw_bytes.decode("utf-8"))
 
     row = [
         context.now,
@@ -557,7 +595,7 @@ def _parse_node(
         session_id,
         external_id,
         parent_external_id,
-        json.dumps(links, separators=(",", ":")),
+        _dump_json_text(links),
         _get_optional_str(node, "trace_id"),
         node_type,
         node["name"],
@@ -568,7 +606,7 @@ def _parse_node(
         _get_optional_str(node, "input_text_selector"),
         _get_optional_str(node, "output_text_selector"),
         _get_optional_str(node, "system_prompt_selector"),
-        json.dumps(reasoning_selectors, separators=(",", ":")),
+        _dump_json_text(reasoning_selectors),
         payload_texts[0],
         None,
         payload_texts[1],
@@ -578,13 +616,13 @@ def _parse_node(
         _get_optional_str(node, "model_provider"),
         *token_values,
         cost,
-        _dump(model_params),
+        _dump_optional_json_text(model_params),
         tool_name,
         cache_key,
-        _get_optional_str(node, "subagent_id"),
+        subagent_id,
         payload_texts[2],
         None,
-        json.dumps(metadata, separators=(",", ":")),
+        _dump_json_text(metadata),
     ]
     return row, offloads
 
@@ -593,12 +631,16 @@ def parse_session_line(raw: bytes, context: BulkParseContext) -> ParsedSession |
     """Build the rows of a normalized session line without model validation.
 
     Args:
-        raw: Line of a normalized blob.
+        raw: Line of a normalized bulk ingest payload.
         context: Shared load values.
 
     Returns:
         Parsed rows, None when the line needs the validating path.
     """
+    # PostgreSQL text/jsonb rejects NUL bytes; send such lines to the
+    # validating path so one bad line does not roll back a whole chunk.
+    if b"\x00" in raw or b"\\u0000" in raw or b"\\U0000" in raw:
+        return None
     try:
         document = from_json(raw, allow_inf_nan=False)
         if (

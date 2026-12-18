@@ -11,12 +11,11 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Tests for loading normalized sessions through an uploaded blob."""
+"""Tests for direct compressed bulk session ingestion on the worker."""
 
 import gzip
-import uuid
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 
 import httpx
 import pytest
@@ -24,37 +23,27 @@ import pytest
 from kitaru.api_models.v1.session import SessionCreateRequest, SessionOrigin
 from kitaru.api_models.v1.session_node import (
     SessionIngestBatchResponse,
-    SessionIngestBlobItem,
-    SessionIngestBlobRequest,
+    SessionIngestBulkItem,
     SessionIngestOutcome,
     SessionIngestRequest,
     SessionIngestResult,
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
-from kitaru.task.session_blob import GZIP_MEDIA_TYPE, load_session_blob
+from kitaru.task.session_bulk import ingest_session_bulk
 
 
 class _Client:
-    """Fake client recording the upload and the load request."""
+    """Fake client recording direct bulk ingest requests."""
 
     def __init__(self, load_error: APIError | None = None) -> None:
-        self.uploads: list[tuple[bytes, str]] = []
-        self.requests: list[SessionIngestBlobRequest] = []
-        self.blob_id = uuid.uuid4()
-        self.upload_error: APIError | None = None
+        self.payloads: list[tuple[bytes, bool]] = []
         self._load_error = load_error
 
-        async def upload(content: bytes, media_type: str) -> Any:
-            if self.upload_error is not None:
-                raise self.upload_error
-            self.uploads.append((content, media_type))
-            return SimpleNamespace(id=self.blob_id)
-
-        async def ingest_blob(
-            request: SessionIngestBlobRequest,
+        async def ingest_bulk(
+            payload: bytes, *, compressed: bool = True
         ) -> SessionIngestBatchResponse:
-            self.requests.append(request)
+            self.payloads.append((payload, compressed))
             if self._load_error is not None:
                 raise self._load_error
             return SessionIngestBatchResponse(
@@ -66,10 +55,7 @@ class _Client:
 
         self.client = cast(
             KitaruAPIClient,
-            SimpleNamespace(
-                blobs=SimpleNamespace(upload=upload),
-                sessions=SimpleNamespace(ingest_blob=ingest_blob),
-            ),
+            SimpleNamespace(sessions=SimpleNamespace(ingest_bulk=ingest_bulk)),
         )
 
 
@@ -92,47 +78,47 @@ def _entries() -> list[tuple[int, SessionIngestRequest]]:
     ]
 
 
-async def test_load_session_blob_uploads_gzipped_lines_and_loads_the_blob() -> None:
-    """Upload one gzip line per session and ask the server to load the blob."""
+async def test_ingest_session_bulk_sends_gzipped_lines_directly() -> None:
+    """Send one gzipped NDJSON line per session without a separate blob upload."""
     fake = _Client()
-    results = await load_session_blob(fake.client, _entries())
+    results = await ingest_session_bulk(fake.client, _entries())
     assert results is not None
     assert len(results) == 2
-    [(content, media_type)] = fake.uploads
-    assert media_type == GZIP_MEDIA_TYPE
+    [(content, compressed)] = fake.payloads
+    assert compressed is True
     items = [
-        SessionIngestBlobItem.model_validate_json(line)
+        SessionIngestBulkItem.model_validate_json(line)
         for line in gzip.decompress(content).splitlines()
     ]
     assert [(item.line, item.session.external_id) for item in items] == [
         (3, "a"),
         (7, "b"),
     ]
-    assert fake.requests == [SessionIngestBlobRequest(blob_id=fake.blob_id)]
 
 
 @pytest.mark.parametrize(
-    "status", [httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED]
+    ("status", "detail"),
+    [
+        (httpx.codes.NOT_FOUND, "Not Found"),
+        (httpx.codes.METHOD_NOT_ALLOWED, "Method Not Allowed"),
+    ],
 )
-async def test_load_session_blob_returns_none_without_a_load_endpoint(
-    status: int,
+async def test_ingest_session_bulk_returns_none_without_endpoint(
+    status: int, detail: str
 ) -> None:
-    """Report a server without the load endpoint as None."""
-    fake = _Client(load_error=APIError(status, "missing"))
-    assert await load_session_blob(fake.client, _entries()) is None
+    """Report a server without the bulk endpoint as None."""
+    fake = _Client(load_error=APIError(status, detail))
+    assert await ingest_session_bulk(fake.client, _entries()) is None
 
 
-async def test_load_session_blob_raises_other_load_errors() -> None:
-    """Propagate a load failure that is not a missing endpoint."""
-    fake = _Client(load_error=APIError(httpx.codes.INTERNAL_SERVER_ERROR, "boom"))
+async def test_ingest_session_bulk_propagates_domain_404_and_other_errors() -> None:
+    """Propagate domain 404s and 5xx errors instead of disabling bulk mode."""
+    fake_domain_404 = _Client(
+        load_error=APIError(httpx.codes.NOT_FOUND, "Task abc was not found")
+    )
+    with pytest.raises(APIError, match="Task abc"):
+        await ingest_session_bulk(fake_domain_404.client, _entries())
+
+    fake_500 = _Client(load_error=APIError(httpx.codes.INTERNAL_SERVER_ERROR, "boom"))
     with pytest.raises(APIError, match="boom"):
-        await load_session_blob(fake.client, _entries())
-
-
-async def test_load_session_blob_raises_upload_errors() -> None:
-    """Propagate an upload failure, a missing upload route is not a missing load."""
-    fake = _Client()
-    fake.upload_error = APIError(httpx.codes.NOT_FOUND, "missing")
-    with pytest.raises(APIError, match="missing"):
-        await load_session_blob(fake.client, _entries())
-    assert fake.requests == []
+        await ingest_session_bulk(fake_500.client, _entries())

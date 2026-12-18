@@ -21,7 +21,7 @@ from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.resource_access import check_task_blob_read
-from kitaru.server.domain.blob import Blob, BlobAccessDenied, BlobTooLarge
+from kitaru.server.domain.blob import Blob, BlobTooLarge
 
 
 class BlobService:
@@ -124,28 +124,6 @@ class BlobService:
         """
         check_task_blob_read(blob_id, actor)
         blob = await self._repository.get(blob_id)
-        store = self._data_stores.get_store(blob.stored_in)
-        return blob, await store.get(blob.sha256)
-
-    async def read_own_blob(
-        self, blob_id: uuid.UUID, actor: AuthContext
-    ) -> tuple[Blob, bytes]:
-        """Get the metadata and content of a blob the caller's account owns.
-
-        Args:
-            blob_id: Id of the blob.
-            actor: Caller context.
-
-        Raises:
-            BlobAccessDenied: The blob belongs to another account.
-            BlobNotFound: No blob has this id.
-
-        Returns:
-            Stored blob and its content.
-        """
-        blob = await self._repository.get(blob_id)
-        if blob.owner_id != actor.account.id:
-            raise BlobAccessDenied(blob_id)
         store = self._data_stores.get_store(blob.stored_in)
         return blob, await store.get(blob.sha256)
 

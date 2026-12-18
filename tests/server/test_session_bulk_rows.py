@@ -120,3 +120,7 @@ def test_unhandled_lines_return_none() -> None:
     assert parse_session_line(_line([], agent_id=str(uuid.uuid4())), CONTEXT) is None
     finished = _line([_node("a")], status="completed", origin="recorded")
     assert parse_session_line(finished, CONTEXT) is None
+    assert (
+        parse_session_line(_line([_node("a", subagent_id="x" * 256)]), CONTEXT) is None
+    )
+    assert parse_session_line(_line([_node("a", name="bad\x00name")]), CONTEXT) is None

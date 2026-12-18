@@ -45,11 +45,9 @@ from kitaru.api_models.v1.session_node import (
     NodeLink,
     NodeStatus,
     NodeType,
-    SessionIngestBatchRequest,
     SessionIngestOutcome,
     SessionIngestRequest,
     SessionIngestResult,
-    SessionNodeBatchRequest,
     SessionNodeCreateRequest,
 )
 from kitaru.api_models.v1.task import (
@@ -61,10 +59,21 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
-from kitaru.task.session_blob import (
-    BLOB_CHUNK_MAX_NODES,
-    BLOB_CHUNK_MAX_SESSIONS,
-    load_session_blob,
+from kitaru.task.session_bulk import (
+    BULK_CHUNK_MAX_BYTES,
+    BULK_CHUNK_MAX_NODES,
+    BULK_CHUNK_MAX_SESSIONS,
+    BULK_MAX_SINGLE_SESSION_BYTES,
+    NODE_BATCH_SIZE,
+    SESSION_BATCH_MAX_NODES,
+    SESSION_BATCH_SIZE,
+    compress_bulk_lines,
+    ingest_node_batches,
+    ingest_session_batch,
+    ingest_sessions_individually,
+    send_bulk_chunk,
+    serialize_bulk_line,
+    split_session_batches,
 )
 from kitaru.task.task_io import get_required_env, write_task_result
 
@@ -92,9 +101,6 @@ __all__ = [
     "stream_bounded",
 ]
 
-NODE_BATCH_SIZE = 200
-SESSION_BATCH_SIZE = 25
-SESSION_BATCH_MAX_NODES = 2000
 MAX_RATE_LIMIT_RETRIES = 10
 
 T = TypeVar("T")
@@ -574,94 +580,11 @@ async def _post_ingest(
         raise
 
 
-async def _ingest_session_batch(
-    client: KitaruAPIClient, requests: list[SessionIngestRequest]
-) -> list[SessionIngestResult] | None:
-    """Create several sessions and all their initial nodes in one request.
-
-    Args:
-        client: API client.
-        requests: Sessions with their complete initial nodes.
-
-    Raises:
-        APIError: The request failed for a reason other than a server without
-            the batch endpoint.
-
-    Returns:
-        Result per session in request order, None when the server has no
-        batch endpoint.
-    """
-    try:
-        response = await client.sessions.ingest_batch(
-            SessionIngestBatchRequest(sessions=requests)
-        )
-    except APIError as exc:
-        if exc.status_code == httpx.codes.METHOD_NOT_ALLOWED or (
-            exc.status_code == httpx.codes.NOT_FOUND and exc.detail == "Not Found"
-        ):
-            return None
-        raise
-    return response.results
-
-
-def _split_batches(
-    requests: list[SessionIngestRequest],
-) -> Iterator[list[SessionIngestRequest]]:
-    """Split sessions into groups bounded by session and node count.
-
-    Args:
-        requests: Sessions with their complete initial nodes.
-
-    Yields:
-        Requests that fit one batch endpoint call.
-    """
-    batch: list[SessionIngestRequest] = []
-    nodes = 0
-    for request in requests:
-        batch.append(request)
-        nodes += len(request.nodes)
-        if len(batch) >= SESSION_BATCH_SIZE or nodes >= SESSION_BATCH_MAX_NODES:
-            yield batch
-            batch = []
-            nodes = 0
-    if batch:
-        yield batch
-
-
-async def _ingest_sessions_individually(
-    client: KitaruAPIClient, requests: list[SessionIngestRequest]
-) -> list[SessionIngestResult]:
-    """Create sessions one request each, reporting failures as results."""
-    results: list[SessionIngestResult] = []
-    for request in requests:
-        try:
-            session = await _post_ingest(client, request)
-        except APIError as exc:
-            results.append(
-                SessionIngestResult(outcome=SessionIngestOutcome.FAILED, error=str(exc))
-            )
-            continue
-        if session is None:
-            results.append(SessionIngestResult(outcome=SessionIngestOutcome.DUPLICATE))
-        else:
-            results.append(
-                SessionIngestResult(
-                    outcome=SessionIngestOutcome.CREATED, session_id=session.id
-                )
-            )
-    return results
-
-
 async def _ingest_nodes(
     client: KitaruAPIClient, session_id: uuid.UUID, nodes: list[ImportedNode]
 ) -> None:
     """Flatten imported nodes and ingest them into a session in batches."""
-    requests = flatten_nodes(nodes)
-    for start in range(0, len(requests), NODE_BATCH_SIZE):
-        batch = requests[start : start + NODE_BATCH_SIZE]
-        await client.sessions.ingest_nodes(
-            session_id, SessionNodeBatchRequest(nodes=batch)
-        )
+    await ingest_node_batches(client, session_id, flatten_nodes(nodes))
 
 
 def _resolve_importer(details: ImportTaskDetails) -> tuple[Parser, Fetcher | None]:
@@ -757,12 +680,27 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     limit_reached = False
     failures: list[ImportFailure] = []
     line = 0
-    # Entries keep the line order of failures, a parse failure carries no request.
-    pending: list[tuple[int, ImportedItem, SessionIngestRequest | None]] = []
+    # Entries keep the line order of failures; a parse failure carries no request.
+    pending: list[
+        tuple[int, ImportedItem, SessionIngestRequest | None, str | None]
+    ] = []
     pending_ids: set[str] = set()
     pending_nodes = 0
-    blob_supported = True
+    pending_bytes = 0
+    bulk_supported = True
+    bulk_probed = False
     batch_supported = True
+    # At most one bulk HTTP request runs in flight while the worker parses and
+    # compresses the next chunk, preserving session order and avoiding agent
+    # lock contention.
+    in_flight: (
+        tuple[
+            list[tuple[int, ImportedItem, SessionIngestRequest | None, str | None]],
+            set[str],
+            asyncio.Task[tuple[list[SessionIngestResult] | None, bool]],
+        ]
+        | None
+    ) = None
 
     def _record_failure(failure: ImportFailure) -> None:
         nonlocal failed
@@ -780,10 +718,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         )
 
     def _is_chunk_full() -> bool:
-        if blob_supported:
+        if bulk_supported:
             return (
-                len(pending) >= BLOB_CHUNK_MAX_SESSIONS
-                or pending_nodes >= BLOB_CHUNK_MAX_NODES
+                len(pending) >= BULK_CHUNK_MAX_SESSIONS
+                or pending_nodes >= BULK_CHUNK_MAX_NODES
+                or pending_bytes >= BULK_CHUNK_MAX_BYTES
             )
         return (
             len(pending) >= SESSION_BATCH_SIZE
@@ -795,11 +734,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     ) -> list[SessionIngestResult]:
         nonlocal batch_supported
         results: list[SessionIngestResult] = []
-        for batch in _split_batches(requests):
+        for batch in split_session_batches(requests):
             batch_results: list[SessionIngestResult] | None = None
             if batch_supported:
                 try:
-                    batch_results = await _ingest_session_batch(client, batch)
+                    batch_results = await ingest_session_batch(client, batch)
                 except APIError:
                     # Retried one session at a time below, so a rejected batch
                     # still reports each session on its own.
@@ -807,36 +746,19 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                 else:
                     batch_supported = batch_results is not None
             if batch_results is None:
-                batch_results = await _ingest_sessions_individually(client, batch)
+                batch_results = await ingest_sessions_individually(client, batch)
             results.extend(batch_results)
         return results
 
-    async def _flush() -> None:
-        nonlocal created, skipped, pending_nodes, blob_supported
-        entries = list(pending)
-        pending.clear()
-        pending_ids.clear()
-        pending_nodes = 0
-        requests = [request for _, _, request in entries if request is not None]
-        results: list[SessionIngestResult] | None = None
-        if requests and blob_supported:
-            try:
-                results = await load_session_blob(
-                    client,
-                    [
-                        (entry_line, request)
-                        for entry_line, _, request in entries
-                        if request is not None
-                    ],
-                )
-            except APIError:
-                results = await _ingest_sessions_individually(client, requests)
-            else:
-                blob_supported = results is not None
-        if results is None:
-            results = await _ingest_in_batches(requests)
+    def _apply_results(
+        entries: list[
+            tuple[int, ImportedItem, SessionIngestRequest | None, str | None]
+        ],
+        results: list[SessionIngestResult],
+    ) -> None:
+        nonlocal created, skipped
         result_iterator = iter(results)
-        for entry_line, entry, request in entries:
+        for entry_line, entry, request, _ in entries:
             if request is None:
                 assert isinstance(entry, ImportFailure)
                 _record_failure(entry)
@@ -858,6 +780,72 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                 created += 1
                 session_ids[entry.external_id] = result.session_id
 
+    async def _send_bulk_task(
+        compressed: bytes,
+    ) -> tuple[list[SessionIngestResult] | None, bool]:
+        try:
+            results = await send_bulk_chunk(client, compressed)
+        except APIError:
+            return None, True
+        return results, results is not None
+
+    async def _drain_in_flight() -> None:
+        nonlocal in_flight, bulk_supported, bulk_probed
+        if in_flight is None:
+            return
+        entries, _, task = in_flight
+        in_flight = None
+        results, still_supported = await task
+        if not still_supported:
+            bulk_supported = False
+        elif results is not None:
+            bulk_probed = True
+        if results is None:
+            requests = [request for _, _, request, _ in entries if request is not None]
+            results = await _ingest_in_batches(requests)
+        _apply_results(entries, results)
+
+    async def _flush(*, overlap: bool = False) -> None:
+        nonlocal in_flight, pending_nodes, pending_bytes
+        if not pending:
+            if not overlap:
+                await _drain_in_flight()
+            return
+        entries = list(pending)
+        entry_ids = set(pending_ids)
+        pending.clear()
+        pending_ids.clear()
+        pending_nodes = 0
+        pending_bytes = 0
+        requests = [request for _, _, request, _ in entries if request is not None]
+        if not requests:
+            await _drain_in_flight()
+            _apply_results(entries, [])
+            return
+        if bulk_supported:
+            bulk_lines = [
+                serialized
+                if serialized is not None
+                else serialize_bulk_line(entry_line, request)
+                for entry_line, _, request, serialized in entries
+                if request is not None
+            ]
+            # Compress in a worker thread while any previous chunk runs on the
+            # server, then wait for that chunk before launching this one.
+            compressed = await asyncio.to_thread(compress_bulk_lines, bulk_lines)
+            await _drain_in_flight()
+            if bulk_supported:
+                task = asyncio.create_task(_send_bulk_task(compressed))
+                in_flight = (entries, entry_ids, task)
+                if overlap and bulk_probed:
+                    await asyncio.sleep(0)
+                else:
+                    await _drain_in_flight()
+                return
+        await _drain_in_flight()
+        results = await _ingest_in_batches(requests)
+        _apply_results(entries, results)
+
     try:
         # Close the generators explicitly on an early stop so a fetcher
         # cancels its in-flight requests before the result is written.
@@ -868,29 +856,43 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                 ) as items:
                     async for item in items:
                         line += 1
+                        if in_flight is not None and line % 64 == 0:
+                            await asyncio.sleep(0)
                         if isinstance(item, ImportFailure):
-                            pending.append((line, item, None))
+                            pending.append((line, item, None, None))
                             if _is_chunk_full():
-                                await _flush()
+                                await _flush(overlap=True)
                             continue
-                        # Pending sessions may still turn out to be duplicates
-                        # or failures, so the limit is only judged on stored ones.
-                        if (
-                            details.max_sessions is not None
-                            and created + len(pending_ids) >= details.max_sessions
-                        ):
-                            await _flush()
-                            if created >= details.max_sessions:
-                                limit_reached = True
-                                break
+                        # Pending and in-flight sessions may still turn out to
+                        # be duplicates or failures, so the limit is only
+                        # judged on stored ones.
+                        if details.max_sessions is not None:
+                            in_flight_count = (
+                                len(in_flight[1]) if in_flight is not None else 0
+                            )
+                            if (
+                                created + in_flight_count + len(pending_ids)
+                                >= details.max_sessions
+                            ):
+                                await _drain_in_flight()
+                                if created >= details.max_sessions:
+                                    limit_reached = True
+                                    break
+                                if created + len(pending_ids) >= details.max_sessions:
+                                    await _flush(overlap=False)
+                                    if created >= details.max_sessions:
+                                        limit_reached = True
+                                        break
                         # A session this run already created takes the
                         # nodes of a repeated item instead of being created
                         # again.
+                        if in_flight is not None and item.external_id in in_flight[1]:
+                            await _drain_in_flight()
                         if item.external_id in pending_ids:
-                            await _flush()
+                            await _flush(overlap=False)
                         session_id = session_ids.get(item.external_id)
                         if session_id is not None:
-                            await _flush()
+                            await _flush(overlap=False)
                             try:
                                 await _ingest_nodes(client, session_id, item.nodes)
                             except APIError as exc:
@@ -921,23 +923,53 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                                         error=str(exc),
                                     ),
                                     None,
+                                    None,
                                 )
                             )
                             if _is_chunk_full():
-                                await _flush()
+                                await _flush(overlap=True)
                             continue
-                        pending.append((line, item, request))
+                        serialized_line: str | None = None
+                        if bulk_supported:
+                            serialized_line = serialize_bulk_line(line, request)
+                            line_bytes = len(serialized_line.encode("utf-8"))
+                            if line_bytes > BULK_MAX_SINGLE_SESSION_BYTES:
+                                # Route a single oversized session directly so
+                                # valid large traces do not hit the bulk cap.
+                                await _flush(overlap=False)
+                                single_results = await ingest_sessions_individually(
+                                    client, [request]
+                                )
+                                _apply_results(
+                                    [(line, item, request, None)], single_results
+                                )
+                                continue
+                            if (
+                                pending
+                                and pending_bytes + line_bytes + 1
+                                > BULK_CHUNK_MAX_BYTES
+                            ):
+                                await _flush(overlap=True)
+                            pending_bytes += line_bytes + 1
+                        pending.append((line, item, request, serialized_line))
                         pending_ids.add(item.external_id)
                         pending_nodes += len(request.nodes)
                         if _is_chunk_full():
-                            await _flush()
+                            await _flush(overlap=True)
                 if limit_reached:
                     break
-        await _flush()
+        await _flush(overlap=False)
     except SessionImportError as exc:
-        await _flush()
+        await _flush(overlap=False)
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
         write_task_result(_stats())
         raise
+    finally:
+        if in_flight is not None:
+            _, _, task = in_flight
+            in_flight = None
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     write_task_result(_stats())

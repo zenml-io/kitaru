@@ -265,8 +265,26 @@ class SessionRepository(Protocol):
         """
         ...
 
+    async def find_existing_source_ids(
+        self, agent_id: uuid.UUID, pairs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Return the ``(imported_from, external_id)`` pairs already stored.
+
+        Args:
+            agent_id: Agent whose sessions are checked.
+            pairs: Non-null ``(imported_from, external_id)`` pairs to look up.
+
+        Returns:
+            Subset of ``pairs`` already present for ``agent_id``.
+        """
+        ...
+
     async def copy_rows(
-        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+        self,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        *,
+        assume_unique: bool = False,
     ) -> set[uuid.UUID]:
         """Persist new sessions from column values in bulk, skipping duplicates.
 
@@ -274,6 +292,8 @@ class SessionRepository(Protocol):
             columns: Column names, covering every column of the table.
             rows: Column values per session, in column order, JSON columns as
                 serialized text.
+            assume_unique: Whether the caller already filtered out duplicate
+                source identities under the agent counter lock.
 
         Returns:
             Ids of the stored sessions, a session whose imported_from and

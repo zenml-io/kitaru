@@ -44,16 +44,23 @@ from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.agent_version_resolution import resolve_agent_id
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.application.services.session_ingestion_service import (
+    _BATCH_LEVEL_ERRORS,
     SessionIngestionService,
+    _is_retryable_db_error,
 )
-from kitaru.server.application.session_blob_lines import MAX_LINE_BYTES
+from kitaru.server.application.session_bulk_lines import (
+    MAX_COMPRESSED_BYTES,
+    decode_bulk_lines,
+)
 from kitaru.server.application.session_bulk_rows import (
     NODE_COLUMNS,
     SESSION_ADAPTER_VERSION_INDEX,
     SESSION_COLUMNS,
     SESSION_ENDED_AT_INDEX,
+    SESSION_EXTERNAL_ID_INDEX,
     SESSION_FRAMEWORK_INDEX,
     SESSION_ID_INDEX,
+    SESSION_IMPORTED_FROM_INDEX,
     SESSION_NUMBER_INDEX,
     SESSION_ORIGIN_INDEX,
     SESSION_OWNER_ID_INDEX,
@@ -61,8 +68,10 @@ from kitaru.server.application.session_bulk_rows import (
     SESSION_STATUS_INDEX,
     BulkParseContext,
     ParsedSession,
+    PreparedOffload,
     parse_session_line,
 )
+from kitaru.server.domain.session import BulkIngestPayloadTooLarge
 from kitaru.server.domain.task import ImportTask, TaskAccessDenied
 
 logger = logging.getLogger(__name__)
@@ -110,9 +119,49 @@ class SessionBulkIngestService:
         self._transaction_scope = transaction_scope
         self._analytics = analytics
 
+    async def ingest_payload(
+        self,
+        data: bytes,
+        *,
+        gzipped: bool,
+        decode: Callable[[bytes], SessionIngest],
+        actor: TaskAuthContext,
+    ) -> list[SessionIngestResult]:
+        """Validate the caller, decode a bulk payload, and ingest its sessions.
+
+        Enforces the compressed payload cap and validates the running import
+        task before decompressing any bytes, then ingests the entire chunk in
+        the caller's single request transaction.
+
+        Args:
+            data: Raw or gzipped NDJSON request body.
+            gzipped: Whether ``data`` is gzip compressed.
+            decode: Validating decoder of one line.
+            actor: Caller context.
+
+        Raises:
+            BulkIngestPayloadTooLarge: Request exceeds compressed,
+                decompressed, or line-count caps.
+            InvalidBulkIngestPayload: Gzip stream is corrupt or truncated.
+
+        Returns:
+            Results in line order.
+        """
+        if len(data) > MAX_COMPRESSED_BYTES:
+            raise BulkIngestPayloadTooLarge(
+                f"exceeds {MAX_COMPRESSED_BYTES} compressed bytes"
+            )
+        context = await self._load_context(actor)
+        lines, parsed = await asyncio.to_thread(
+            _decode_and_parse, data, gzipped, context
+        )
+        if not lines:
+            return []
+        return await self._ingest_parsed(lines, parsed, context, decode, actor)
+
     async def ingest_lines(
         self,
-        lines: Sequence[bytes | None],
+        lines: Sequence[bytes],
         decode: Callable[[bytes], SessionIngest],
         actor: TaskAuthContext,
     ) -> list[SessionIngestResult]:
@@ -123,7 +172,7 @@ class SessionBulkIngestService:
         validating ingestion path, so one bad line only fails itself.
 
         Args:
-            lines: Lines of a normalized blob, None for a line over the size cap.
+            lines: Lines of a normalized bulk payload.
             decode: Validating decoder of one line.
             actor: Caller context.
 
@@ -131,7 +180,20 @@ class SessionBulkIngestService:
             Results in line order.
         """
         context = await self._load_context(actor)
+        if not lines:
+            return []
         parsed = await asyncio.to_thread(_parse_lines, lines, context)
+        return await self._ingest_parsed(lines, parsed, context, decode, actor)
+
+    async def _ingest_parsed(
+        self,
+        lines: Sequence[bytes],
+        parsed: Sequence[ParsedSession | None],
+        context: BulkParseContext,
+        decode: Callable[[bytes], SessionIngest],
+        actor: TaskAuthContext,
+    ) -> list[SessionIngestResult]:
+        """Persist consecutive direct and validating runs in line order."""
         results: list[SessionIngestResult] = []
         start = 0
         while start < len(lines):
@@ -178,10 +240,9 @@ class SessionBulkIngestService:
             Shared values.
         """
         principal = actor.principal
-        if not isinstance(await self._tasks.get(principal.task_id), ImportTask):
-            raise TaskAccessDenied(principal.task_id)
         task = await self._tasks.get(principal.task_id, shared=True)
-        assert isinstance(task, ImportTask)
+        if not isinstance(task, ImportTask):
+            raise TaskAccessDenied(principal.task_id)
         task.check_running()
         task.check_attempt(principal.attempt)
         import_ = await self._imports.get(task.import_id)
@@ -216,7 +277,11 @@ class SessionBulkIngestService:
         try:
             async with self._transaction_scope.savepoint():
                 return await self.create_sessions(parsed, context)
-        except Exception:
+        except _BATCH_LEVEL_ERRORS:
+            raise
+        except Exception as exc:
+            if _is_retryable_db_error(exc):
+                raise
             logger.warning(
                 "Bulk row load failed, using the validating path", exc_info=True
             )
@@ -224,7 +289,7 @@ class SessionBulkIngestService:
 
     async def _ingest_validated(
         self,
-        lines: Sequence[bytes | None],
+        lines: Sequence[bytes],
         decode: Callable[[bytes], SessionIngest],
         actor: TaskAuthContext,
     ) -> list[SessionIngestResult]:
@@ -282,6 +347,11 @@ class SessionBulkIngestService:
     ) -> list[SessionIngestResult]:
         """Create sessions and their initial nodes from prebuilt rows.
 
+        Offloads session payloads before taking the agent counter lock, then
+        deduplicates against stored source identities under that lock so
+        duplicates leave no session-number gaps and sessions copy straight
+        into the table without a staging table.
+
         Args:
             parsed: Rows of the sessions to create.
             context: Values the sessions share.
@@ -289,35 +359,62 @@ class SessionBulkIngestService:
         Returns:
             Results in session order.
         """
-        last = await self._repository.allocate_session_numbers(
-            context.agent_id, len(parsed)
-        )
-        first = last - len(parsed) + 1
-        for index, item in enumerate(parsed):
-            item.session[SESSION_NUMBER_INDEX] = first + index
-
         session_offloads = [
-            (item.session, index, text)
+            (item.session, index, offload)
             for item in parsed
-            for index, text in item.session_offloads
+            for index, offload in item.session_offloads
         ]
         await self._offload(session_offloads, context.owner_id)
-        created_ids = await self._repository.copy_rows(
-            SESSION_COLUMNS, [item.session for item in parsed]
+
+        # Acquire the agent counter row lock first so duplicate checks and
+        # session-number assignment are atomic against concurrent writers.
+        current_number = await self._repository.allocate_session_numbers(
+            context.agent_id, 0
         )
-        created = [
-            item for item in parsed if item.session[SESSION_ID_INDEX] in created_ids
+        source_pairs = [
+            (imported_from, external_id)
+            for item in parsed
+            if (imported_from := item.session[SESSION_IMPORTED_FROM_INDEX]) is not None
+            and (external_id := item.session[SESSION_EXTERNAL_ID_INDEX]) is not None
         ]
-
-        await self._offload(
-            [offload for item in created for offload in item.node_offloads],
-            context.owner_id,
+        existing = await self._repository.find_existing_source_ids(
+            context.agent_id, source_pairs
         )
-        await self._nodes.insert_rows(
-            NODE_COLUMNS, [row for item in created for row in item.nodes]
-        )
+        seen: set[tuple[str, str]] = set()
+        created: list[ParsedSession] = []
+        created_ids: set[uuid.UUID] = set()
+        for item in parsed:
+            imported_from = item.session[SESSION_IMPORTED_FROM_INDEX]
+            external_id = item.session[SESSION_EXTERNAL_ID_INDEX]
+            if imported_from is not None and external_id is not None:
+                pair = (imported_from, external_id)
+                if pair in existing or pair in seen:
+                    continue
+                seen.add(pair)
+            created.append(item)
+            created_ids.add(item.session[SESSION_ID_INDEX])
 
-        self._track_created(created)
+        if created:
+            last = await self._repository.allocate_session_numbers(
+                context.agent_id, len(created)
+            )
+            first = last - len(created) + 1
+            for index, item in enumerate(created):
+                item.session[SESSION_NUMBER_INDEX] = first + index
+            await self._repository.copy_rows(
+                SESSION_COLUMNS,
+                [item.session for item in created],
+                assume_unique=True,
+            )
+            await self._offload(
+                [offload for item in created for offload in item.node_offloads],
+                context.owner_id,
+            )
+            await self._nodes.insert_rows(
+                NODE_COLUMNS, [row for item in created for row in item.nodes]
+            )
+            self._track_created(created)
+        _ = current_number
         return [
             SessionIngestResult(session_id=item.session[SESSION_ID_INDEX])
             if item.session[SESSION_ID_INDEX] in created_ids
@@ -326,16 +423,18 @@ class SessionBulkIngestService:
         ]
 
     async def _offload(
-        self, offloads: list[tuple[list[Any], int, str]], owner_id: uuid.UUID
+        self,
+        offloads: list[tuple[list[Any], int, PreparedOffload]],
+        owner_id: uuid.UUID,
     ) -> None:
-        """Offload payload texts and set the blob ref next to each of them.
+        """Offload prepared JSON payloads and set the blob ref next to each.
 
         Args:
-            offloads: Row, text column index, and payload text per payload.
+            offloads: Row, text column index, and prepared ``(bytes, sha256)``.
             owner_id: Owner stamped on newly created blob registry rows.
         """
-        blob_ids = await self._payload_store.offload_json_texts(
-            [text for _, _, text in offloads], owner_id
+        blob_ids = await self._payload_store.offload_prepared_json(
+            [prepared for _, _, prepared in offloads], owner_id
         )
         for (row, index, _), blob_id in zip(offloads, blob_ids, strict=True):
             row[index + 1] = blob_id
@@ -370,30 +469,36 @@ class SessionBulkIngestService:
             )
 
 
+def _decode_and_parse(
+    data: bytes, gzipped: bool, context: BulkParseContext
+) -> tuple[list[bytes], list[ParsedSession | None]]:
+    """Decompress lines and parse direct-path rows in one thread hop."""
+    lines = decode_bulk_lines(data, gzipped=gzipped)
+    return lines, _parse_lines(lines, context)
+
+
 def _parse_lines(
-    lines: Sequence[bytes | None], context: BulkParseContext
+    lines: Sequence[bytes], context: BulkParseContext
 ) -> list[ParsedSession | None]:
     """Build the rows of lines, None for a line the direct path does not handle.
 
     Args:
-        lines: Lines of a normalized blob.
+        lines: Lines of a normalized bulk payload.
         context: Shared load values.
 
     Returns:
         Rows per line.
     """
-    return [
-        None if line is None else parse_session_line(line, context) for line in lines
-    ]
+    return [parse_session_line(line, context) for line in lines]
 
 
 def _decode_lines(
-    lines: Sequence[bytes | None], decode: Callable[[bytes], SessionIngest]
+    lines: Sequence[bytes], decode: Callable[[bytes], SessionIngest]
 ) -> list[SessionIngest | SessionIngestResult]:
     """Decode lines, a line that fails to decode becomes a failed result.
 
     Args:
-        lines: Lines of a normalized blob.
+        lines: Lines of a normalized bulk payload.
         decode: Validating decoder of one line.
 
     Returns:
@@ -401,11 +506,6 @@ def _decode_lines(
     """
     decoded: list[SessionIngest | SessionIngestResult] = []
     for line in lines:
-        if line is None:
-            decoded.append(
-                SessionIngestResult(error=f"Line exceeds {MAX_LINE_BYTES} bytes")
-            )
-            continue
         try:
             decoded.append(decode(line))
         except ValueError as exc:

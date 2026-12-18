@@ -10645,23 +10645,6 @@
         "title": "SessionIngestBatchResponse",
         "type": "object"
       },
-      "SessionIngestBlobRequest": {
-        "additionalProperties": false,
-        "description": "Session ingest blob request.",
-        "properties": {
-          "blob_id": {
-            "description": "Blob of newline-delimited session ingest blob items.",
-            "format": "uuid",
-            "title": "Blob Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "blob_id"
-        ],
-        "title": "SessionIngestBlobRequest",
-        "type": "object"
-      },
       "SessionIngestOutcome": {
         "description": "Outcome of one session in an ingest batch.",
         "enum": [
@@ -28419,10 +28402,10 @@
         ]
       }
     },
-    "/api/v1/sessions/ingest/blob": {
+    "/api/v1/sessions/ingest/bulk": {
       "post": {
-        "description": "Create the sessions of a normalized blob with all their initial nodes.\n\nEach session is created atomically with its nodes, and a failing session\ndoes not affect the others. The blob is deleted once it is loaded. Clients\nobserve HTTP 201 with a result per blob line, in line order, 403 when the\ncaller is not an import task or the blob belongs to another account, 404\nwhen the blob does not exist, and 422 when the blob content cannot be\ndecoded.\n\nArgs:\n    request: Incoming request.\n    body: Blob naming the sessions to create.\n    blob_service: Blob service.\n    actor: Caller context.\n\nReturns:\n    Result per session.",
-        "operationId": "ingest_session_blob_api_v1_sessions_ingest_blob_post",
+        "description": "Create sessions from a normalized NDJSON payload in one transaction.\n\nEach session is created atomically with its nodes, and a failing session\ndoes not affect the others. Clients observe HTTP 201 with a result per\nline, in line order, 403 when the caller is not an import task, 409 when\nthe import task is not running or its attempt is fenced, 413 when the\npayload exceeds compressed, decompressed, or line-count caps, and 422\nwhen the payload cannot be decoded.\n\nArgs:\n    request: Incoming request carrying raw or gzipped NDJSON lines.\n    service: Bulk session ingest service sharing the request transaction.\n    actor: Caller context.\n\nReturns:\n    Result per session.",
+        "operationId": "ingest_session_bulk_api_v1_sessions_ingest_bulk_post",
         "parameters": [
           {
             "in": "header",
@@ -28443,9 +28426,15 @@
         ],
         "requestBody": {
           "content": {
-            "application/json": {
+            "application/gzip": {
               "schema": {
-                "$ref": "#/components/schemas/SessionIngestBlobRequest"
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "application/x-ndjson": {
+              "schema": {
+                "type": "string"
               }
             }
           },
@@ -28492,7 +28481,7 @@
             },
             "description": "Forbidden"
           },
-          "404": {
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -28500,7 +28489,17 @@
                 }
               }
             },
-            "description": "Not Found"
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -28523,7 +28522,7 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Ingest Session Blob",
+        "summary": "Ingest Session Bulk",
         "tags": [
           "sessions"
         ]

@@ -43,6 +43,12 @@ from kitaru.server.domain.tag import (
     TagNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support.bulk_rows import (
+    follows_start_cursor as _follows_start_cursor,
+)
+from kitaru_test_support.bulk_rows import (
+    parse_start_cursor as _parse_start_cursor,
+)
 from kitaru_test_support.bulk_rows import session_from_row
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
@@ -270,43 +276,6 @@ async def create_tag(
 
 _PG_INT32_MIN = -(2**31)
 _PG_INT32_MAX = 2**31 - 1
-
-
-def _parse_start_cursor(payload: str) -> tuple[datetime | None, uuid.UUID]:
-    """Parse a ``started_at|id`` cursor payload."""
-    started_at, separator, row_id = payload.rpartition("|")
-    if not separator:
-        raise ValidationError("Invalid cursor")
-    try:
-        last_started_at = datetime.fromisoformat(started_at) if started_at else None
-        last_id = uuid.UUID(row_id)
-    except ValueError as exc:
-        raise ValidationError("Invalid cursor") from exc
-    if last_started_at is not None and (
-        last_started_at.tzinfo is None or last_started_at.utcoffset() is None
-    ):
-        raise ValidationError("Invalid cursor")
-    return last_started_at, last_id
-
-
-def _follows_start_cursor(
-    started_at: datetime | None,
-    row_id: uuid.UUID,
-    last_started_at: datetime | None,
-    last_id: uuid.UUID,
-    *,
-    descending: bool,
-) -> bool:
-    """Return whether a row follows the cursor under NULLS LAST start ordering."""
-    if last_started_at is None:
-        if started_at is not None:
-            return False
-        return row_id < last_id if descending else row_id > last_id
-    if started_at is None:
-        return True
-    if descending:
-        return (started_at, row_id) < (last_started_at, last_id)
-    return (started_at, row_id) > (last_started_at, last_id)
 
 
 def _parse_int_cursor(payload: str) -> tuple[int, uuid.UUID]:
@@ -538,10 +507,29 @@ class FakeSessionRepository:
             created.add(session.id)
         return created
 
+    async def find_existing_source_ids(
+        self, agent_id: uuid.UUID, pairs: Sequence[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Return ``(imported_from, external_id)`` pairs already stored."""
+        wanted = set(pairs)
+        return {
+            (session.imported_from, session.external_id)
+            for session in self._sessions.values()
+            if session.agent_id == agent_id
+            and session.imported_from is not None
+            and session.external_id is not None
+            and (session.imported_from, session.external_id) in wanted
+        }
+
     async def copy_rows(
-        self, columns: Sequence[str], rows: Sequence[Sequence[Any]]
+        self,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        *,
+        assume_unique: bool = False,
     ) -> set[uuid.UUID]:
         """Persist new sessions from column values, skipping duplicates."""
+        _ = assume_unique
         sessions = [session_from_row(columns, row) for row in rows]
         return await self.create_many(sorted(sessions, key=lambda item: item.number))
 

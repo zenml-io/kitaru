@@ -59,7 +59,7 @@ EXPECTED_IDEMPOTENT_ROUTES = {
     ("POST", "/api/v1/sessions"),
     ("POST", "/api/v1/sessions/ingest"),
     ("POST", "/api/v1/sessions/ingest/batch"),
-    ("POST", "/api/v1/sessions/ingest/blob"),
+    ("POST", "/api/v1/sessions/ingest/bulk"),
     ("POST", "/api/v1/replays"),
     ("POST", "/api/v1/evaluations"),
     ("POST", "/api/v1/analyses"),
