@@ -60,8 +60,11 @@ class DatabaseBlobDataStore:
         if not data_by_sha256:
             return
         statement = insert(BlobContentORM).on_conflict_do_nothing()
+        # Insert in hash order, since two multi-row inserts taking the same
+        # unique keys in different orders can deadlock.
         rows = [
-            {"sha256": sha256, "data": data} for sha256, data in data_by_sha256.items()
+            {"sha256": sha256, "data": data}
+            for sha256, data in sorted(data_by_sha256.items())
         ]
         for start in range(0, len(rows), _PUT_MANY_CHUNK_SIZE):
             await self._session.execute(

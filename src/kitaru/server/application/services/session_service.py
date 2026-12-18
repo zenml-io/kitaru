@@ -312,13 +312,17 @@ class SessionService:
         if len(agent_ids) != 1:
             raise SessionBatchAgentMismatch()
         agent_id = next(iter(agent_ids))
-        # Build and offload payloads before locking the agent counter row so
-        # blob storage I/O does not hold the agent lock.
+        # Lock the agent counter row before offloading payloads so every
+        # session writer acquires locks in the same order (agent -> blob).
+        last = await self._repository.allocate_session_numbers(agent_id, len(commands))
+        first = last - len(commands) + 1
         sessions = [
             self._build_session(
-                command, actor, agent_id, version_id, 1, task_id, import_
+                command, actor, agent_id, version_id, first + index, task_id, import_
             )
-            for command, (_, version_id) in zip(commands, resolved, strict=True)
+            for index, (command, (_, version_id)) in enumerate(
+                zip(commands, resolved, strict=True)
+            )
         ]
         await self._payload_store.offload(
             [
@@ -329,10 +333,6 @@ class SessionService:
             ],
             actor.account.id,
         )
-        last = await self._repository.allocate_session_numbers(agent_id, len(commands))
-        first = last - len(commands) + 1
-        for index, session in enumerate(sessions):
-            session.number = first + index
         created_ids = await self._repository.create_many(sessions)
         created: list[Session | None] = []
         for session in sessions:

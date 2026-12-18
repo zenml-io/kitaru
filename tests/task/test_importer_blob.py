@@ -140,7 +140,7 @@ class _ImportRun:
         self.node_ingests: list[tuple[uuid.UUID, int]] = []
         self.created_ids: dict[str, uuid.UUID] = {}
         self.bulk_supported = True
-        self.bulk_failing = False
+        self.bulk_error_status: int | None = None
 
         async def get_spec(requested_task_id: uuid.UUID) -> TaskSpecResponse:
             return spec
@@ -155,8 +155,8 @@ class _ImportRun:
                 if line
             ]
             self.bulk_loads.append(items)
-            if self.bulk_failing:
-                raise APIError(httpx.codes.INTERNAL_SERVER_ERROR, "boom")
+            if self.bulk_error_status is not None:
+                raise APIError(self.bulk_error_status, "rejected")
             if not self.bulk_supported:
                 raise APIError(httpx.codes.NOT_FOUND, "Not Found")
             return SessionIngestBatchResponse(
@@ -291,18 +291,44 @@ async def test_run_falls_back_to_batch_endpoint_without_bulk_endpoint(
     assert stats.created == 80
 
 
-async def test_run_falls_back_to_batch_when_bulk_chunk_fails(
+async def test_run_falls_back_to_batch_when_bulk_chunk_rejected(
     new_run: Callable[..., _ImportRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fall back to batch ingest (not singles) when a bulk request fails."""
+    """Fall back to batch ingest when a bulk chunk is rejected pre-commit (413/422)."""
     monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 3)
     import_run = new_run(_sessions("a", "b", "c", "d", "e"))
-    import_run.bulk_failing = True
+    import_run.bulk_error_status = httpx.codes.REQUEST_ENTITY_TOO_LARGE
     stats = await import_run.run()
     assert [len(entries) for entries in import_run.bulk_loads] == [3, 2]
     assert import_run.batches == [3, 2]
     assert import_run.singles == []
     assert stats.created == 5
+
+
+@pytest.mark.parametrize(
+    "status_code",
+    [
+        httpx.codes.INTERNAL_SERVER_ERROR,
+        httpx.codes.BAD_GATEWAY,
+        httpx.codes.CONFLICT,
+        httpx.codes.FORBIDDEN,
+    ],
+)
+async def test_run_propagates_bulk_server_and_fenced_errors_without_fallback(
+    new_run: Callable[..., _ImportRun],
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    """Do not re-post to /ingest/batch on 5xx or task/auth errors."""
+    monkeypatch.setattr("kitaru.task.importer.BULK_CHUNK_MAX_SESSIONS", 3)
+    import_run = new_run(_sessions("a", "b", "c", "d", "e"))
+    import_run.bulk_error_status = status_code
+    with pytest.raises(APIError) as caught:
+        await import_run.run()
+    assert caught.value.status_code == status_code
+    assert len(import_run.bulk_loads) == 1
+    assert import_run.batches == []
+    assert import_run.singles == []
 
 
 async def test_run_routes_oversized_single_session_directly(
@@ -374,3 +400,19 @@ async def test_run_adds_the_nodes_of_a_repeated_external_id_to_its_session(
     assert [len(entries) for entries in import_run.bulk_loads] == [2, 1]
     assert import_run.node_ingests == [(import_run.created_ids["a"], 1)]
     assert (stats.created, stats.skipped, stats.failed) == (3, 1, 0)
+
+
+async def test_run_preserves_repeated_external_id_nodes_at_max_sessions(
+    new_run: Callable[..., _ImportRun],
+) -> None:
+    """Append repeat nodes to the last allowed session before stopping."""
+    import_run = new_run(_sessions("a", "a", "b", nodes=1), max_sessions=1)
+    stats = await import_run.run()
+    assert [len(entries) for entries in import_run.bulk_loads] == [1]
+    assert import_run.node_ingests == [(import_run.created_ids["a"], 1)]
+    assert (stats.created, stats.skipped, stats.failed, stats.limit_reached) == (
+        1,
+        1,
+        0,
+        True,
+    )

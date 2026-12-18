@@ -294,12 +294,12 @@ async def test_importer_flow_records_nonduplicate_ingestion_error(
     async def reject(request: SessionIngestRequest) -> None:
         raise APIError(status, "backend unavailable")
 
-    async def reject_batch(request: SessionIngestBatchRequest) -> None:
-        raise APIError(status, "backend unavailable")
+    async def missing_batch(request: SessionIngestBatchRequest) -> None:
+        raise APIError(httpx.codes.NOT_FOUND, "Not Found")
 
     monkeypatch.setattr(task_app.client.tasks, "get_spec", get_spec)
     monkeypatch.setattr(task_app.client.sessions, "ingest", reject)
-    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", reject_batch)
+    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", missing_batch)
 
     await run(task_app.client, str(task_id))
 
@@ -310,6 +310,64 @@ async def test_importer_flow_records_nonduplicate_ingestion_error(
             line=1, external_id="session-1", error=f"{status}: backend unavailable"
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "status", [httpx.codes.CONFLICT, httpx.codes.SERVICE_UNAVAILABLE]
+)
+async def test_importer_flow_propagates_fatal_batch_errors_without_single_fallback(
+    task_app: TaskAppFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    """Propagate 409/5xx batch errors instead of re-posting sessions individually."""
+    task_id = uuid.uuid4()
+    spec = TaskSpecResponse(
+        task_id=task_id,
+        kind=TaskKind.IMPORTER,
+        timeout_seconds=30,
+        env={},
+        secret_env={},
+        details=ImportTaskDetails(
+            plugin=ScriptPluginSpec(
+                entrypoint="parse", blob_id=uuid.uuid4(), sha256="x"
+            ),
+            source=BlobImportSourceSpec(blob_id=uuid.uuid4(), sha256="x"),
+            agent_id=task_app.agent.id,
+            provider="acme",
+            params={},
+        ),
+    )
+    plugin_path = tmp_path / "importer.py"
+    plugin_path.write_text(_SINGLE_SESSION_PARSER_SCRIPT)
+    payload_path = tmp_path / "payload.json"
+    payload_path.write_text("{}")
+    result_path = tmp_path / "result.json"
+    monkeypatch.setenv("KITARU_TASK_PLUGIN_PATH", str(plugin_path))
+    monkeypatch.setenv("KITARU_TASK_PAYLOAD_PATH", str(payload_path))
+    monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
+    singles: list[str] = []
+
+    async def get_spec(requested_task_id: uuid.UUID) -> TaskSpecResponse:
+        assert requested_task_id == task_id
+        return spec
+
+    async def reject_batch(request: SessionIngestBatchRequest) -> None:
+        raise APIError(status, "backend unavailable")
+
+    async def record_single(request: SessionIngestRequest) -> None:
+        singles.append(request.session.external_id or "")
+
+    monkeypatch.setattr(task_app.client.tasks, "get_spec", get_spec)
+    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", reject_batch)
+    monkeypatch.setattr(task_app.client.sessions, "ingest", record_single)
+
+    with pytest.raises(APIError) as caught:
+        await run(task_app.client, str(task_id))
+
+    assert caught.value.status_code == status
+    assert singles == []
 
 
 async def test_importer_flow_falls_back_when_the_server_has_no_batch_endpoint(

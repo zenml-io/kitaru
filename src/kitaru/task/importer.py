@@ -106,6 +106,13 @@ MAX_RATE_LIMIT_RETRIES = 10
 T = TypeVar("T")
 
 _LABEL = "Importer"
+_FALLBACK_STATUS_CODES = frozenset(
+    {
+        httpx.codes.BAD_REQUEST,
+        httpx.codes.REQUEST_ENTITY_TOO_LARGE,
+        httpx.codes.UNPROCESSABLE_ENTITY,
+    }
+)
 
 
 class SessionImportError(Exception):
@@ -739,9 +746,13 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             if batch_supported:
                 try:
                     batch_results = await ingest_session_batch(client, batch)
-                except APIError:
-                    # Retried one session at a time below, so a rejected batch
-                    # still reports each session on its own.
+                except APIError as exc:
+                    if exc.status_code not in _FALLBACK_STATUS_CODES:
+                        raise
+                    # Pre-commit payload/validation rejections retry one session
+                    # at a time so each session reports on its own without
+                    # re-posting committed chunks on 5xx or amplifying fatal
+                    # task/auth errors.
                     batch_results = None
                 else:
                     batch_supported = batch_results is not None
@@ -785,7 +796,9 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     ) -> tuple[list[SessionIngestResult] | None, bool]:
         try:
             results = await send_bulk_chunk(client, compressed)
-        except APIError:
+        except APIError as exc:
+            if exc.status_code not in _FALLBACK_STATUS_CODES:
+                raise
             return None, True
         return results, results is not None
 
@@ -863,29 +876,10 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                             if _is_chunk_full():
                                 await _flush(overlap=True)
                             continue
-                        # Pending and in-flight sessions may still turn out to
-                        # be duplicates or failures, so the limit is only
-                        # judged on stored ones.
-                        if details.max_sessions is not None:
-                            in_flight_count = (
-                                len(in_flight[1]) if in_flight is not None else 0
-                            )
-                            if (
-                                created + in_flight_count + len(pending_ids)
-                                >= details.max_sessions
-                            ):
-                                await _drain_in_flight()
-                                if created >= details.max_sessions:
-                                    limit_reached = True
-                                    break
-                                if created + len(pending_ids) >= details.max_sessions:
-                                    await _flush(overlap=False)
-                                    if created >= details.max_sessions:
-                                        limit_reached = True
-                                        break
                         # A session this run already created takes the
                         # nodes of a repeated item instead of being created
-                        # again.
+                        # again; check this before max_sessions so follow-up
+                        # lines for the last allowed session are not dropped.
                         if in_flight is not None and item.external_id in in_flight[1]:
                             await _drain_in_flight()
                         if item.external_id in pending_ids:
@@ -906,6 +900,26 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                                 continue
                             skipped += 1
                             continue
+                        # Pending and in-flight sessions may still turn out to
+                        # be duplicates or failures, so the limit is only
+                        # judged on stored ones.
+                        if details.max_sessions is not None:
+                            in_flight_count = (
+                                len(in_flight[1]) if in_flight is not None else 0
+                            )
+                            if (
+                                created + in_flight_count + len(pending_ids)
+                                >= details.max_sessions
+                            ):
+                                await _drain_in_flight()
+                                if created >= details.max_sessions:
+                                    limit_reached = True
+                                    break
+                                if created + len(pending_ids) >= details.max_sessions:
+                                    await _flush(overlap=False)
+                                    if created >= details.max_sessions:
+                                        limit_reached = True
+                                        break
                         try:
                             request = SessionIngestRequest(
                                 session=session_request(

@@ -126,11 +126,11 @@ _BufferedMessage = _BufferedTrack | _BufferedIdentify | _BufferedAlias
 
 @dataclass
 class _AnalyticsBuffer:
-    """Messages and a workspace queued on a session until it commits."""
+    """Messages and workspace updates queued on a session until it commits."""
 
     client: AnalyticsClient
     messages: list[tuple[int, _BufferedMessage]] = field(default_factory=list)
-    workspace: tuple[int, WorkspaceIdentity] | None = None
+    workspaces: list[tuple[int, WorkspaceIdentity]] = field(default_factory=list)
 
 
 class ServerAnalytics:
@@ -220,7 +220,7 @@ class ServerAnalytics:
         """
         if not self._client.enabled:
             return
-        self._get_buffer().workspace = (self._savepoint_depth(), workspace)
+        self._get_buffer().workspaces.append((self._savepoint_depth(), workspace))
 
     def _savepoint_depth(self) -> int:
         """Return the current nested savepoint depth on the request session.
@@ -258,15 +258,15 @@ def flush_analytics_buffer(session: Session) -> None:
         buffer.messages = [
             (min(msg_depth, parent_depth), msg) for msg_depth, msg in buffer.messages
         ]
-        if buffer.workspace is not None:
-            ws_depth, ws = buffer.workspace
-            buffer.workspace = (min(ws_depth, parent_depth), ws)
+        buffer.workspaces = [
+            (min(ws_depth, parent_depth), ws) for ws_depth, ws in buffer.workspaces
+        ]
         return
     buffer = session.info.pop(_BUFFER_KEY, None)
     if buffer is None:
         return
-    if buffer.workspace is not None:
-        buffer.client.update_context(buffer.workspace[1].model_dump())
+    if buffer.workspaces:
+        buffer.client.update_context(buffer.workspaces[-1][1].model_dump())
     for _, message in buffer.messages:
         if isinstance(message, _BufferedTrack):
             buffer.client.track(message.user_id, message.event, message.properties)
@@ -290,7 +290,8 @@ def discard_analytics_buffer(session: Session) -> None:
         buffer.messages = [
             (msg_depth, msg) for msg_depth, msg in buffer.messages if msg_depth < depth
         ]
-        if buffer.workspace is not None and buffer.workspace[0] >= depth:
-            buffer.workspace = None
+        buffer.workspaces = [
+            (ws_depth, ws) for ws_depth, ws in buffer.workspaces if ws_depth < depth
+        ]
         return
     session.info.pop(_BUFFER_KEY, None)

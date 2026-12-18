@@ -347,10 +347,11 @@ class SessionBulkIngestService:
     ) -> list[SessionIngestResult]:
         """Create sessions and their initial nodes from prebuilt rows.
 
-        Offloads session payloads before taking the agent counter lock, then
-        deduplicates against stored source identities under that lock so
-        duplicates leave no session-number gaps and sessions copy straight
-        into the table without a staging table.
+        Acquires the agent counter lock first so deduplication, session-number
+        assignment, and payload offload follow one lock order (`agent` then
+        `blob`) with all other session writers, duplicates leave no
+        session-number gaps or orphan blobs, and sessions copy straight into
+        the table without a staging table.
 
         Args:
             parsed: Rows of the sessions to create.
@@ -359,15 +360,9 @@ class SessionBulkIngestService:
         Returns:
             Results in session order.
         """
-        session_offloads = [
-            (item.session, index, offload)
-            for item in parsed
-            for index, offload in item.session_offloads
-        ]
-        await self._offload(session_offloads, context.owner_id)
-
-        # Acquire the agent counter row lock first so duplicate checks and
-        # session-number assignment are atomic against concurrent writers.
+        # Acquire the agent counter row lock first so duplicate checks,
+        # session-number assignment, and payload offload share one lock order
+        # (agent -> blob) across all concurrent writers.
         current_number = await self._repository.allocate_session_numbers(
             context.agent_id, 0
         )
@@ -401,14 +396,22 @@ class SessionBulkIngestService:
             first = last - len(created) + 1
             for index, item in enumerate(created):
                 item.session[SESSION_NUMBER_INDEX] = first + index
+            # Offload both session and node payloads for created sessions in
+            # one round trip after acquiring the agent lock, avoiding both
+            # agent/blob AB/BA deadlocks and orphan blobs for skipped duplicates.
+            offloads: list[tuple[list[Any], int, PreparedOffload]] = [
+                (item.session, index, offload)
+                for item in created
+                for index, offload in item.session_offloads
+            ]
+            offloads.extend(
+                offload for item in created for offload in item.node_offloads
+            )
+            await self._offload(offloads, context.owner_id)
             await self._repository.copy_rows(
                 SESSION_COLUMNS,
                 [item.session for item in created],
                 assume_unique=True,
-            )
-            await self._offload(
-                [offload for item in created for offload in item.node_offloads],
-                context.owner_id,
             )
             await self._nodes.insert_rows(
                 NODE_COLUMNS, [row for item in created for row in item.nodes]

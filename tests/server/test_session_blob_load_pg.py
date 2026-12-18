@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """End-to-end PostgreSQL tests for the bulk session ingest endpoint."""
 
+import asyncio
 import gzip
 import json
 import uuid
@@ -627,3 +628,26 @@ async def test_load_offloads_large_payloads_to_s3(
         )
         assert full["session"]["inputs"] == "session input " * 10
         assert full["nodes"][0]["inputs"] == {"question": "node input " * 10}
+
+
+async def test_concurrent_bulk_loads_with_shared_session_and_node_payloads(
+    load_app: LoadApp,
+) -> None:
+    """Offload after locking the agent so shared session/node hashes never deadlock."""
+    shared = {"question": "shared payload across session and node " * 10}
+    first_line = _session_line(1, "concurrent-1", inputs="first-session " * 10)
+    first_line["nodes"][0]["inputs"] = shared
+    second_line = _session_line(1, "concurrent-2", inputs=shared)
+    second_line["nodes"][0]["inputs"] = "second-node " * 10
+
+    first_resp, second_resp = await asyncio.wait_for(
+        asyncio.gather(
+            _load(load_app, [first_line]),
+            _load(load_app, [second_line]),
+        ),
+        timeout=10,
+    )
+    assert _outcomes(first_resp) == ["created"]
+    assert _outcomes(second_resp) == ["created"]
+    sessions = await _list_sessions(load_app.client)
+    assert sorted(session["number"] for session in sessions) == [1, 2]
