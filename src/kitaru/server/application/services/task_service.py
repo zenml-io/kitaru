@@ -41,7 +41,6 @@ from kitaru.server.application.models.task import (
     TaskPolicy,
     TaskUpdate,
 )
-from kitaru.server.application.services.resource_access import check_task_attempt
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.base import NotFoundError, ValidationError
@@ -370,6 +369,10 @@ class TaskService:
         Raises:
             TaskAccessDenied: The caller's task token names a different task.
             TaskNotFound: No task has this id.
+            TaskNotInFlight: A task principal's task is neither claimed nor
+                running.
+            TaskAttemptMismatch: A task principal's token is fenced by an
+                attempt the task has moved past.
             IncompatiblePluginVersion: The task names a built-in plugin
                 version this server cannot run.
 
@@ -380,8 +383,10 @@ class TaskService:
             actor.principal.task_id != task_id
         ):
             raise TaskAccessDenied(task_id)
-        await check_task_attempt(actor, self._repository)
         task = await self._repository.get(task_id)
+        if isinstance(actor.principal, TaskPrincipal):
+            task.check_in_flight()
+            task.check_attempt(actor.principal.attempt)
         return await self._spec_builder.build_spec(task)
 
     async def update_task(
