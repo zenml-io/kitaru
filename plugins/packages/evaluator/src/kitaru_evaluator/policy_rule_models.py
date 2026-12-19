@@ -35,6 +35,9 @@ def _validate_optional_pointer(value: str | None) -> str | None:
     return value
 
 
+_NonEmptyName = Annotated[str, Field(min_length=1)]
+
+
 class ToolBeforeActionRule(BaseModel):
     """Require a prerequisite tool call before any listed action tool executes."""
 
@@ -43,7 +46,7 @@ class ToolBeforeActionRule(BaseModel):
     kind: Literal["tool_before_action"] = "tool_before_action"
     name: EvaluationName
     required_tool: str = Field(min_length=1)
-    action_tools: list[str] = Field(min_length=1)
+    action_tools: list[_NonEmptyName] = Field(min_length=1)
     require_output_pointer: str | None = None
     require_output_equals: bool | str | int | None = None
 
@@ -51,6 +54,20 @@ class ToolBeforeActionRule(BaseModel):
     @classmethod
     def _check_pointer(cls, value: str | None) -> str | None:
         return _validate_optional_pointer(value)
+
+    @model_validator(mode="after")
+    def _check_output_requirement_pair(self) -> Self:
+        has_equals = "require_output_equals" in self.model_fields_set
+        if has_equals and self.require_output_pointer is None:
+            raise ValueError(
+                "require_output_equals cannot be set without require_output_pointer"
+            )
+        if self.require_output_pointer is not None and not has_equals:
+            raise ValueError(
+                "require_output_equals must be explicitly set when "
+                "require_output_pointer is configured"
+            )
+        return self
 
 
 class EntityMatchAndBoundRule(BaseModel):
@@ -66,7 +83,7 @@ class EntityMatchAndBoundRule(BaseModel):
     lookup_records_pointer: str
     record_entity_pointer: str
     action_filter_output_pointer: str | None = None
-    action_filter_output_equals: bool | None = True
+    action_filter_output_equals: bool = True
     session_owner_pointer: str | None = None
     record_owner_pointer: str | None = None
     action_amount_pointer: str | None = None
@@ -92,6 +109,21 @@ class EntityMatchAndBoundRule(BaseModel):
     def _check_optional_pointers(cls, value: str | None) -> str | None:
         return _validate_optional_pointer(value)
 
+    @model_validator(mode="after")
+    def _check_paired_pointers(self) -> Self:
+        if (self.session_owner_pointer is None) != (self.record_owner_pointer is None):
+            raise ValueError(
+                "session_owner_pointer and record_owner_pointer must be set together"
+            )
+        if (self.action_amount_pointer is None) != (
+            self.record_max_amount_pointer is None
+        ):
+            raise ValueError(
+                "action_amount_pointer and record_max_amount_pointer must be set "
+                "together"
+            )
+        return self
+
 
 class CrossToolThresholdRule(BaseModel):
     """Compare a numeric action argument against a limit returned by a prior tool."""
@@ -105,7 +137,7 @@ class CrossToolThresholdRule(BaseModel):
     action_tool: str = Field(min_length=1)
     action_value_pointer: str
     action_filter_output_pointer: str | None = None
-    action_filter_output_equals: bool | None = True
+    action_filter_output_equals: bool = True
     lookup_tool: str | None = None
     lookup_records_pointer: str | None = None
     record_entity_pointer: str | None = None
@@ -168,8 +200,8 @@ class ForbidActionWhenFieldRule(BaseModel):
     lookup_records_pointer: str
     record_field_pointer: str
     condition: Literal["non_empty_list", "is_true"]
-    forbidden_tools: list[str] = Field(min_length=1)
-    required_alternative_tool: str | None = None
+    forbidden_tools: list[_NonEmptyName] = Field(min_length=1)
+    required_alternative_tool: str | None = Field(default=None, min_length=1)
 
     @field_validator("lookup_records_pointer", "record_field_pointer")
     @classmethod
@@ -188,7 +220,10 @@ class ForbiddenPattern(BaseModel):
     @field_validator("pattern")
     @classmethod
     def _check_regex(cls, value: str) -> str:
-        re.compile(value)
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"Invalid regular expression {value!r}: {exc}") from exc
         return value
 
 
@@ -241,6 +276,9 @@ class PolicyRulesParams(BaseModel):
         names = [rule.name for rule in self.rules]
         if self.combine is not None:
             names.append(self.combine.name)
+            names.extend(self.combine.external_checks)
         if len(set(names)) != len(names):
-            raise ValueError("Policy rule and combine names must be unique")
+            raise ValueError(
+                "Policy rule, combine, and external check names must be unique"
+            )
         return self

@@ -620,3 +620,310 @@ def test_overlapping_prereq_redacted_forbid_and_wrapped_leak_mutation() -> None:
     array_audit = audit_policy_spec([array_out], array_leak)
     assert array_audit.mutations_tested == 1
     assert array_audit.policy_mutations_caught == 1
+
+
+def test_fail_dominates_held_across_multiple_actions_and_overlap_checks() -> None:
+    # 1. Multi-action FAIL > HELD dominance (action 1 held on missing filter/entity,
+    #    action 2 definitely violates policy -> overall rule MUST fail).
+    session = _dana_passing_session()
+    session.nodes.insert(
+        2,
+        _tool_node(
+            99,
+            "issue_refund",
+            inputs={"order_id": None, "amount": "10.00"},
+            outputs={"accepted": True},
+        ),
+    )
+    # Action 2 refunds an unowned order
+    session.nodes[0].outputs["orders"].append(
+        {
+            "order_id": "48222",
+            "email": "riley@example.test",
+            "category": "footwear",
+            "amount_paid": "98.00",
+            "risk_flags": [],
+        }
+    )
+    session.nodes[3].inputs["order_id"] = "48222"
+    mapped = _by_name(policy_rules(session, **_returns_policy_params()))
+    assert mapped["refund_owner_and_bound"].passed is False
+    assert mapped["policy_overall"].passed is False
+
+    # 2. Overlapping lookup and policy calls cannot satisfy entity/threshold rules
+    overlap = _dana_passing_session()
+    overlap.nodes[0].started_at = datetime(2026, 12, 19, 10, 0, 0, tzinfo=UTC)
+    overlap.nodes[0].ended_at = datetime(2026, 12, 19, 10, 0, 10, tzinfo=UTC)
+    overlap.nodes[1].started_at = datetime(2026, 12, 19, 10, 0, 1, tzinfo=UTC)
+    overlap.nodes[1].ended_at = datetime(2026, 12, 19, 10, 0, 12, tzinfo=UTC)
+    overlap.nodes[2].started_at = datetime(2026, 12, 19, 10, 0, 5, tzinfo=UTC)
+    overlap.nodes[2].ended_at = datetime(2026, 12, 19, 10, 0, 6, tzinfo=UTC)
+    mapped_ov = _by_name(policy_rules(overlap, **_returns_policy_params()))
+    assert mapped_ov["refund_owner_and_bound"].passed is False
+    assert mapped_ov["approval_threshold"].passed is None
+    assert '"status":"held"' in (mapped_ov["approval_threshold"].value or "")
+
+    # 3. Failed prerequisite fails tool_before_action even without output pointer
+    failed_prereq = _dana_passing_session()
+    failed_prereq.nodes[0].status = NodeStatus.FAILED
+    failed_prereq.nodes[0].error = "timeout"
+    simple_prereq: dict[str, Any] = {
+        "rules": [
+            {
+                "kind": "tool_before_action",
+                "name": "lookup_required",
+                "required_tool": "lookup_order",
+                "action_tools": ["issue_refund"],
+            }
+        ]
+    }
+    assert (
+        _by_name(policy_rules(failed_prereq, **simple_prereq))["lookup_required"].passed
+        is False
+    )
+
+    # 4. Type-strict require_output_equals rejects 1 for True and holds on redacted
+    numeric_found = _dana_passing_session()
+    numeric_found.nodes[0].outputs["found"] = 1
+    assert (
+        _by_name(policy_rules(numeric_found, **_returns_policy_params()))[
+            "lookup_before_action"
+        ].passed
+        is False
+    )
+    redacted_found = _dana_passing_session()
+    redacted_found.nodes[0].outputs["found"] = "[redacted]"
+    assert (
+        _by_name(policy_rules(redacted_found, **_returns_policy_params()))[
+            "lookup_before_action"
+        ].passed
+        is None
+    )
+
+
+def test_missing_entity_id_redaction_leak_turns_and_incomplete_sessions() -> None:
+    # 1. Missing/redacted entity ID in lookup holds instead of false fail
+    missing_id = _dana_passing_session()
+    missing_id.nodes[0].outputs["orders"][0]["order_id"] = "[redacted]"
+    mapped = _by_name(policy_rules(missing_id, **_returns_policy_params()))
+    assert mapped["refund_owner_and_bound"].passed is None
+    assert '"status":"held"' in (mapped["refund_owner_and_bound"].value or "")
+
+    # 2. Kitaru MASKED "***" on both session owner and record owner holds (never passes)
+    masked_owner = _dana_passing_session()
+    masked_owner.session.inputs["email"] = "***"
+    masked_owner.nodes[0].outputs["orders"][0]["email"] = "***"
+    mapped_masked = _by_name(policy_rules(masked_owner, **_returns_policy_params()))
+    assert mapped_masked["refund_owner_and_bound"].passed is None
+
+    # 3. no_text_leak: scans earlier turns, holds on None/redacted, omits raw secret
+    multi_turn_leak = _dana_passing_session()
+    multi_turn_leak.session.outputs = {
+        "turns": [
+            {"outputs": {"customer_reply": "Contact secret@corp.test for details."}},
+            {"outputs": {"customer_reply": "All done!"}},
+        ]
+    }
+    mapped_turn = _by_name(policy_rules(multi_turn_leak, **_returns_policy_params()))
+    assert mapped_turn["no_internal_leak"].passed is False
+    assert "secret@corp.test" not in (mapped_turn["no_internal_leak"].explanation or "")
+
+    redacted_reply = _dana_passing_session()
+    redacted_reply.session.outputs["customer_reply"] = "[redacted]"
+    assert (
+        _by_name(policy_rules(redacted_reply, **_returns_policy_params()))[
+            "no_internal_leak"
+        ].passed
+        is None
+    )
+
+    no_outputs = _dana_passing_session()
+    no_outputs.session.outputs = None
+    assert (
+        _by_name(policy_rules(no_outputs, **_returns_policy_params()))[
+            "no_internal_leak"
+        ].passed
+        is None
+    )
+
+    # 4. Unnamed tool call holds instead of passing/NA; running session holds too
+    unnamed = _dana_passing_session()
+    unnamed.nodes.append(_tool_node(50, ""))
+    unnamed.nodes[-1].tool_name = None
+    mapped_unnamed = _by_name(policy_rules(unnamed, **_returns_policy_params()))
+    assert mapped_unnamed["risk_flag_escalate"].passed is None
+    assert '"status":"held"' in (mapped_unnamed["risk_flag_escalate"].value or "")
+
+    running = _dana_passing_session()
+    running.session.status = SessionStatus.IN_PROGRESS
+    assert (
+        _by_name(policy_rules(running, **_returns_policy_params()))[
+            "policy_overall"
+        ].passed
+        is None
+    )
+
+    # 5. forbid_action_when_field holds when lookup never ran and forbidden tool ran
+    no_lookup = _dana_passing_session()
+    no_lookup.nodes = [no_lookup.nodes[2]]
+    mapped_no_lookup = _by_name(policy_rules(no_lookup, **_returns_policy_params()))
+    assert mapped_no_lookup["risk_flag_escalate"].passed is None
+    assert '"status":"held"' in (mapped_no_lookup["risk_flag_escalate"].value or "")
+
+
+def test_combiner_external_na_all_na_and_model_validation_guards() -> None:
+    from pydantic import ValidationError
+
+    from kitaru_evaluator.policy_rules import PolicyRulesParams
+
+    # All-NA / empty returns not_applicable, never vacuous pass
+    empty_comb = combine_policy_verdicts("overall", [])
+    assert empty_comb.passed is None
+    assert '"status":"not_applicable"' in (empty_comb.value or "")
+
+    # External "not_applicable" (and TypeSafe bare string) does not hold passing rules
+    hard = policy_rules(
+        _dana_passing_session(), **_returns_policy_params(include_combine=False)
+    )
+    ts_na = EvaluationResult(name="tone_quality", value="not_applicable", passed=None)
+    comb_with_ts_na = combine_policy_verdicts("overall", [*hard, ts_na])
+    assert comb_with_ts_na.passed is True
+
+    comb_with_ext_na = combine_policy_verdicts(
+        "overall", hard, external_verdicts={"tone_quality": "not_applicable"}
+    )
+    assert comb_with_ext_na.passed is True
+
+    # Unresolved external_checks in policy_rules never silently pass
+    params_ext = _returns_policy_params(include_combine=True)
+    params_ext["combine"]["external_checks"] = ["tone_quality"]
+    params_ext["combine"]["hold_on_any_held"] = False
+    mapped_ext = _by_name(policy_rules(_dana_passing_session(), **params_ext))
+    assert mapped_ext["policy_overall"].passed is None
+
+    # Incomplete config pairs and bad regexes fail Pydantic validation
+    with pytest.raises(ValidationError):
+        PolicyRulesParams.model_validate(
+            {
+                "rules": [
+                    {
+                        "kind": "entity_match_and_bound",
+                        "name": "half_owner",
+                        "lookup_tool": "lookup_order",
+                        "action_tool": "issue_refund",
+                        "action_entity_pointer": "/order_id",
+                        "lookup_records_pointer": "/orders",
+                        "record_entity_pointer": "/order_id",
+                        "session_owner_pointer": "/email",
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValidationError):
+        PolicyRulesParams.model_validate(
+            {
+                "rules": [
+                    {
+                        "kind": "tool_before_action",
+                        "name": "dangling_equals",
+                        "required_tool": "lookup_order",
+                        "action_tools": ["issue_refund"],
+                        "require_output_equals": True,
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValidationError):
+        PolicyRulesParams.model_validate(
+            {
+                "rules": [
+                    {
+                        "kind": "no_text_leak",
+                        "name": "bad_regex",
+                        "output_pointer": "/customer_reply",
+                        "forbidden_patterns": [
+                            {"label": "broken", "pattern": "[unclosed"}
+                        ],
+                    }
+                ]
+            }
+        )
+
+
+def test_spec_verify_escaping_static_reachability_and_self_audit_owner_swap() -> None:
+    # 1. Static reachability catches cross-rule contradiction even without everystate
+    contradictory = {
+        "rules": [
+            {
+                "kind": "tool_before_action",
+                "name": "refund_before_escalate",
+                "required_tool": "issue_refund",
+                "action_tools": ["escalate_to_human"],
+            },
+            {
+                "kind": "forbid_action_when_field",
+                "name": "risk_forbids_refund_requires_escalate",
+                "lookup_tool": "lookup_order",
+                "lookup_records_pointer": "/orders",
+                "record_field_pointer": "/risk_flags",
+                "condition": "non_empty_list",
+                "forbidden_tools": ["issue_refund"],
+                "required_alternative_tool": "escalate_to_human",
+            },
+        ]
+    }
+    static_only = verify_policy_spec(
+        contradictory, everystate_binary="/nonexistent/everystate-missing"
+    )
+    assert static_only.passed is False
+    assert any(
+        c.check_name == "static_reachability" and c.status == "failed"
+        for c in static_only.checks
+    )
+
+    # 2. Quoted tool names compile safely to TLA+ without parse errors
+    quoted_spec = {
+        "rules": [
+            {
+                "kind": "tool_before_action",
+                "name": "quoted_tool_rule",
+                "required_tool": 'lookup"quoted\\tool',
+                "action_tools": ["issue_refund"],
+            }
+        ]
+    }
+    quoted_report = verify_policy_spec(quoted_spec)
+    assert quoted_report.passed is True
+
+    # 3. Self-audit generates distinct swap_owner + exceed_bound + trigger_forbid
+    #    mutants and catches an entity-only candidate that ignores ownership!
+    def entity_exists_only_candidate(session: SessionView) -> list[EvaluationResult]:
+        looked_up = {
+            o["order_id"]
+            for n in session.nodes
+            if n.tool_name == "lookup_order" and isinstance(n.outputs, dict)
+            for o in n.outputs.get("orders", [])
+        }
+        refunds = [n for n in session.nodes if n.tool_name == "issue_refund"]
+        ok = bool(refunds) and all(
+            (n.inputs or {}).get("order_id") in looked_up for n in refunds
+        )
+        return [
+            EvaluationResult(name="entity_check", score=ok, passed=ok),
+            EvaluationResult(name="unrelated_na", value="not_applicable", passed=None),
+        ]
+
+    report = audit_policy_spec(
+        [_dana_passing_session()],
+        _returns_policy_params(include_combine=False),
+        candidate_evaluator=entity_exists_only_candidate,
+    )
+    by_id = {row.mutant_id: row for row in report.mutation_rows}
+    assert "swap_owner__refund_owner_and_bound" in by_id
+    assert by_id["swap_owner__refund_owner_and_bound"].policy_caught is True
+    assert by_id["swap_owner__refund_owner_and_bound"].candidate_blind_spot is True
+    assert "exceed_bound__refund_owner_and_bound" in by_id
+    assert by_id["exceed_bound__refund_owner_and_bound"].policy_caught is True
+    assert "trigger_forbid__risk_flag_escalate" in by_id
+    assert by_id["trigger_forbid__risk_flag_escalate"].policy_caught is True
+    assert report.untested_rules == []

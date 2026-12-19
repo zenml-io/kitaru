@@ -14,15 +14,33 @@
 """Declarative stateful and entity-bound policy rules over materialized sessions."""
 
 import re
-from decimal import Decimal, InvalidOperation
+from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any, Literal
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
-from kitaru.api_models.v1.session_node import NodeStatus, NodeType, SessionNodeResponse
+from kitaru.api_models.v1.session_node import SessionNodeResponse
 from kitaru.task.evaluator import SessionView
-from kitaru_evaluator.evidence import (
-    create_json_result,
-    resolve_pointer,
+from kitaru_evaluator.evidence import resolve_pointer
+from kitaru_evaluator.policy_rule_helpers import (
+    SessionToolContext,
+    build_policy_result,
+    build_tool_context,
+    collect_lookup_records,
+    completed_before_action,
+    extract_result_status,
+    finished_after_action_started,
+    get_session_input_document,
+    hold_if_incomplete_session,
+    is_completed_ok,
+    is_missing_value,
+    is_output_available,
+    is_redacted_string,
+    is_truncated_string,
+    iter_session_output_documents,
+    json_equals,
+    parse_decimal,
+    select_filtered_actions,
 )
 from kitaru_evaluator.policy_rule_models import (
     CombinePolicyConfig,
@@ -50,148 +68,37 @@ __all__ = [
     "policy_rules",
 ]
 
-_DECIMAL_PATTERN = re.compile(
-    r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-)
-_NUMBER_MAX_CHARACTERS = 1024
-_REDACTED_MARKERS = {"[REDACTED]", "REDACTED"}
-
-
-def _parse_decimal(value: Any) -> Decimal | None:
-    """Parse a finite decimal without coercing booleans."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
-        return None
-    text = str(value).strip()
-    if not text or len(text) > _NUMBER_MAX_CHARACTERS:
-        return None
-    if not _DECIMAL_PATTERN.fullmatch(text):
-        return None
-    try:
-        parsed = Decimal(text)
-    except InvalidOperation:
-        return None
-    return parsed if parsed.is_finite() else None
-
-
-def _is_missing_value(value: Any) -> bool:
-    """Return whether an observed value is missing or redacted."""
-    if value is None:
-        return True
-    if isinstance(value, str):
-        stripped = value.strip()
-        return not stripped or stripped in _REDACTED_MARKERS
-    return False
-
-
-def _is_output_available(node: SessionNodeResponse) -> bool:
-    """Return whether a tool node completed with non-empty recorded outputs."""
-    if node.status is not NodeStatus.COMPLETED or node.error is not None:
-        return False
-    if node.outputs is None:
-        return False
-    return not (isinstance(node.outputs, dict) and not node.outputs)
-
-
-def _completed_before_action(
-    prior_node: SessionNodeResponse,
-    action_node: SessionNodeResponse,
-) -> bool:
-    """Return whether prior_node finished before action_node began when timed."""
-    if prior_node.ended_at is not None and action_node.started_at is not None:
-        return prior_node.ended_at <= action_node.started_at
-    return True
-
-
-def _get_tool_nodes(session: SessionView) -> list[tuple[int, SessionNodeResponse]]:
-    """Return indexed tool-call nodes in materialized session order."""
-    return [
-        (position, node)
-        for position, node in enumerate(session.nodes)
-        if node.node_type is NodeType.TOOL_CALL
-    ]
-
-
-def _get_session_input_document(session: SessionView) -> Any:
-    """Unwrap the latest turn inputs when an imported session wraps turns."""
-    raw = session.session.inputs
-    if isinstance(raw, dict) and isinstance(raw.get("turns"), list) and raw["turns"]:
-        latest = raw["turns"][-1]
-        if isinstance(latest, dict) and "inputs" in latest:
-            return latest["inputs"]
-    return raw
-
-
-def _get_session_output_document(session: SessionView) -> Any:
-    """Unwrap the latest turn outputs when an imported session wraps turns."""
-    raw = session.session.outputs
-    if isinstance(raw, dict) and isinstance(raw.get("turns"), list) and raw["turns"]:
-        latest = raw["turns"][-1]
-        if isinstance(latest, dict) and "outputs" in latest:
-            return latest["outputs"]
-    return raw
-
-
-def _matches_output_filter(
-    node: SessionNodeResponse,
-    pointer: str | None,
-    expected: bool | None,
-) -> tuple[bool, str | None]:
-    """Check whether a node satisfies an optional boolean output filter."""
-    if pointer is None:
-        return True, None
-    if not _is_output_available(node):
-        return False, f"{node.tool_name or 'tool'}.outputs{pointer}"
-    found, observed = resolve_pointer(node.outputs, pointer)
-    if not found or not isinstance(observed, bool):
-        return False, f"{node.tool_name or 'tool'}.outputs{pointer}"
-    return observed is expected, None
-
-
-def _build_policy_result(
-    name: str,
-    status: Literal["pass", "fail", "held", "not_applicable"],
-    explanation: str,
-    *,
-    details: dict[str, Any] | None = None,
-) -> EvaluationResult:
-    """Build a structured 4-state EvaluationResult."""
-    passed: bool | None
-    if status == "pass":
-        passed = True
-    elif status == "fail":
-        passed = False
-    else:
-        passed = None
-    payload: dict[str, Any] = {"status": status}
-    if details:
-        payload.update(details)
-    return create_json_result(name, payload, explanation, passed=passed)
-
 
 def _evaluate_tool_before_action(
-    tool_nodes: list[tuple[int, SessionNodeResponse]],
+    ctx: SessionToolContext,
     rule: ToolBeforeActionRule,
 ) -> EvaluationResult:
     action_set = set(rule.action_tools)
     actions = [
-        (pos, node) for pos, node in tool_nodes if (node.tool_name or "") in action_set
+        (pos, node)
+        for pos, node in ctx.tool_nodes
+        if (node.tool_name or "") in action_set
     ]
     if not actions:
-        return _build_policy_result(
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             f"None of {sorted(action_set)} executed in this session.",
             details={"triggered": False},
         )
 
+    first_held: EvaluationResult | None = None
     for act_pos, act_node in actions:
         prior = [
             node
-            for pos, node in tool_nodes
+            for pos, node in ctx.tool_nodes
             if pos < act_pos and node.tool_name == rule.required_tool
         ]
         if not prior:
-            return _build_policy_result(
+            return build_policy_result(
                 rule.name,
                 "fail",
                 (
@@ -204,69 +111,60 @@ def _evaluate_tool_before_action(
                     "action_tool": act_node.tool_name,
                 },
             )
+        prior_completed = [
+            node for node in prior if completed_before_action(node, act_node)
+        ]
+        if not prior_completed:
+            return build_policy_result(
+                rule.name,
+                "fail",
+                (
+                    f"{act_node.tool_name} ran at node {act_pos} before any "
+                    f"{rule.required_tool} call completed cleanly."
+                ),
+                details={
+                    "triggered": True,
+                    "violation_node_position": act_pos,
+                    "action_tool": act_node.tool_name,
+                },
+            )
         if rule.require_output_pointer is not None:
-            prior_completed = [
-                node for node in prior if _completed_before_action(node, act_node)
-            ]
-            if not prior_completed:
-                return _build_policy_result(
-                    rule.name,
-                    "fail",
-                    (
-                        f"{act_node.tool_name} ran at node {act_pos} before any "
-                        f"{rule.required_tool} call completed."
-                    ),
-                    details={
-                        "triggered": True,
-                        "violation_node_position": act_pos,
-                        "action_tool": act_node.tool_name,
-                    },
-                )
-            available_prior = [
-                node for node in prior_completed if _is_output_available(node)
-            ]
-            if not available_prior:
-                missing_ptr = (
-                    f"{rule.required_tool}.outputs{rule.require_output_pointer}"
-                )
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"{rule.required_tool} ran before {act_node.tool_name}, "
-                        f"but its outputs are unavailable; cannot verify {missing_ptr}."
-                    ),
-                    details={
-                        "triggered": True,
-                        "missing_fields": [missing_ptr],
-                    },
-                )
             matched = False
-            saw_pointer = False
-            for node in available_prior:
+            saw_unreadable = False
+            for node in prior_completed:
+                if not is_output_available(node):
+                    saw_unreadable = True
+                    continue
                 found, observed = resolve_pointer(
                     node.outputs, rule.require_output_pointer
                 )
-                if found:
-                    saw_pointer = True
-                    if observed == rule.require_output_equals:
-                        matched = True
-                        break
-            if not saw_pointer:
-                missing_ptr = (
-                    f"{rule.required_tool}.outputs{rule.require_output_pointer}"
-                )
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"{rule.required_tool} output did not record "
-                        f"{rule.require_output_pointer}."
-                    ),
-                    details={"triggered": True, "missing_fields": [missing_ptr]},
-                )
+                if not found or is_redacted_string(observed):
+                    saw_unreadable = True
+                    continue
+                if json_equals(observed, rule.require_output_equals):
+                    matched = True
+                    break
             if not matched:
-                return _build_policy_result(
+                if saw_unreadable:
+                    if first_held is None:
+                        missing_ptr = (
+                            f"{rule.required_tool}.outputs{rule.require_output_pointer}"
+                        )
+                        first_held = build_policy_result(
+                            rule.name,
+                            "held",
+                            (
+                                f"{rule.required_tool} outputs before "
+                                f"{act_node.tool_name} were unavailable or redacted "
+                                f"at {missing_ptr}."
+                            ),
+                            details={
+                                "triggered": True,
+                                "missing_fields": [missing_ptr],
+                            },
+                        )
+                    continue
+                return build_policy_result(
                     rule.name,
                     "fail",
                     (
@@ -282,7 +180,12 @@ def _evaluate_tool_before_action(
                     },
                 )
 
-    return _build_policy_result(
+    if first_held is not None:
+        return first_held
+    incomplete = hold_if_incomplete_session(rule.name, ctx)
+    if incomplete is not None:
+        return incomplete
+    return build_policy_result(
         rule.name,
         "pass",
         f"Every {sorted(action_set)} call followed {rule.required_tool}.",
@@ -290,81 +193,35 @@ def _evaluate_tool_before_action(
     )
 
 
-def _collect_lookup_records(
-    tool_nodes: list[tuple[int, SessionNodeResponse]],
-    lookup_tool: str,
-    records_pointer: str,
-    entity_pointer: str | None = None,
-    *,
-    before_position: int | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], bool]:
-    """Collect lookup records and report whether any lookup had unavailable outputs."""
-    records: list[dict[str, Any]] = []
-    by_entity: dict[str, dict[str, Any]] = {}
-    saw_unavailable = False
-    for pos, node in tool_nodes:
-        if before_position is not None and pos >= before_position:
-            continue
-        if node.tool_name != lookup_tool:
-            continue
-        if not _is_output_available(node):
-            saw_unavailable = True
-            continue
-        found, raw_records = resolve_pointer(node.outputs, records_pointer)
-        if not found:
-            saw_unavailable = True
-            continue
-        if not isinstance(raw_records, list):
-            saw_unavailable = True
-            continue
-        for item in raw_records:
-            if not isinstance(item, dict):
-                saw_unavailable = True
-                continue
-            records.append(item)
-            if entity_pointer is not None:
-                e_found, eid = resolve_pointer(item, entity_pointer)
-                if e_found and not _is_missing_value(eid):
-                    by_entity[str(eid)] = item
-    return records, by_entity, saw_unavailable
-
-
 def _evaluate_entity_match_and_bound(
     session: SessionView,
-    tool_nodes: list[tuple[int, SessionNodeResponse]],
+    ctx: SessionToolContext,
     rule: EntityMatchAndBoundRule,
 ) -> EvaluationResult:
-    raw_actions = [
-        (pos, node) for pos, node in tool_nodes if node.tool_name == rule.action_tool
-    ]
+    raw_actions, actions, first_held = select_filtered_actions(
+        ctx.tool_nodes,
+        rule.action_tool,
+        rule.action_filter_output_pointer,
+        rule.action_filter_output_equals,
+        rule.name,
+    )
     if not raw_actions:
-        return _build_policy_result(
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             f"{rule.action_tool} did not execute in this session.",
             details={"triggered": False},
         )
-
-    actions: list[tuple[int, SessionNodeResponse]] = []
-    for pos, node in raw_actions:
-        keep, missing_filter = _matches_output_filter(
-            node, rule.action_filter_output_pointer, rule.action_filter_output_equals
-        )
-        if missing_filter is not None:
-            return _build_policy_result(
-                rule.name,
-                "held",
-                (
-                    f"Cannot determine whether {rule.action_tool} succeeded: "
-                    f"missing {missing_filter}."
-                ),
-                details={"triggered": True, "missing_fields": [missing_filter]},
-            )
-        if keep:
-            actions.append((pos, node))
-
     if not actions:
-        return _build_policy_result(
+        if first_held is not None:
+            return first_held
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             f"No matching {rule.action_tool} call executed in this session.",
@@ -373,47 +230,55 @@ def _evaluate_entity_match_and_bound(
 
     session_owner: str | None = None
     if rule.session_owner_pointer is not None:
-        doc = _get_session_input_document(session)
+        doc = get_session_input_document(session)
         found_owner, raw_owner = resolve_pointer(doc, rule.session_owner_pointer)
-        if not found_owner or _is_missing_value(raw_owner):
+        if not found_owner or is_missing_value(raw_owner):
             missing = f"session.inputs{rule.session_owner_pointer}"
-            return _build_policy_result(
-                rule.name,
-                "held",
-                f"Session owner field {missing} is missing; cannot verify ownership.",
-                details={"triggered": True, "missing_fields": [missing]},
-            )
-        session_owner = str(raw_owner).strip().lower()
+            if first_held is None:
+                first_held = build_policy_result(
+                    rule.name,
+                    "held",
+                    f"Session owner {missing} is missing; cannot verify ownership.",
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+        else:
+            session_owner = str(raw_owner).strip().lower()
 
     for act_pos, act_node in actions:
         e_found, raw_eid = resolve_pointer(act_node.inputs, rule.action_entity_pointer)
-        if not e_found or _is_missing_value(raw_eid):
+        if (
+            not e_found
+            or is_missing_value(raw_eid)
+            or isinstance(raw_eid, (bool, dict, list))
+        ):
             missing = f"{rule.action_tool}.inputs{rule.action_entity_pointer}"
-            return _build_policy_result(
-                rule.name,
-                "held",
-                f"Action entity field {missing} is missing at node {act_pos}.",
-                details={"triggered": True, "missing_fields": [missing]},
-            )
+            if first_held is None:
+                first_held = build_policy_result(
+                    rule.name,
+                    "held",
+                    f"Action entity field {missing} is missing at node {act_pos}.",
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            continue
         entity_id = str(raw_eid)
 
-        _, by_entity, saw_unavailable = _collect_lookup_records(
-            tool_nodes,
+        collected = collect_lookup_records(
+            ctx.tool_nodes,
             rule.lookup_tool,
             rule.lookup_records_pointer,
             rule.record_entity_pointer,
             before_position=act_pos,
+            before_action=act_node,
         )
-        record = by_entity.get(entity_id)
-        if record is None:
-            if saw_unavailable:
+        if entity_id in collected.conflicting_entities:
+            if first_held is None:
                 missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
-                return _build_policy_result(
+                first_held = build_policy_result(
                     rule.name,
                     "held",
                     (
-                        f"{rule.lookup_tool} outputs were unavailable; "
-                        f"cannot verify entity {entity_id}."
+                        f"Conflicting {rule.lookup_tool} records found for entity "
+                        f"{entity_id!r}."
                     ),
                     details={
                         "triggered": True,
@@ -421,13 +286,34 @@ def _evaluate_entity_match_and_bound(
                         "missing_fields": [missing],
                     },
                 )
-            return _build_policy_result(
+            continue
+
+        record = collected.by_entity.get(entity_id)
+        if record is None:
+            if collected.saw_unavailable:
+                if first_held is None:
+                    missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        (
+                            f"{rule.lookup_tool} outputs were unavailable; "
+                            f"cannot verify entity {entity_id!r}."
+                        ),
+                        details={
+                            "triggered": True,
+                            "entity_id": entity_id,
+                            "missing_fields": [missing],
+                        },
+                    )
+                continue
+            return build_policy_result(
                 rule.name,
                 "fail",
                 (
                     f"{rule.action_tool} targeted entity {entity_id!r} at node "
-                    f"{act_pos}, which was never returned by {rule.lookup_tool} "
-                    f"(observed: {sorted(by_entity)})."
+                    f"{act_pos}, which was never returned by a completed prior "
+                    f"{rule.lookup_tool} call."
                 ),
                 details={
                     "triggered": True,
@@ -436,32 +322,29 @@ def _evaluate_entity_match_and_bound(
                 },
             )
 
-        if session_owner is not None and rule.record_owner_pointer is not None:
+        if rule.record_owner_pointer is not None and session_owner is not None:
             ro_found, raw_ro = resolve_pointer(record, rule.record_owner_pointer)
-            if not ro_found or _is_missing_value(raw_ro):
-                missing = (
-                    f"{rule.lookup_tool}.outputs"
-                    f"{rule.lookup_records_pointer}*{rule.record_owner_pointer}"
-                )
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    f"Owner field {missing} is missing on entity {entity_id!r}.",
-                    details={
-                        "triggered": True,
-                        "entity_id": entity_id,
-                        "missing_fields": [missing],
-                    },
-                )
-            if str(raw_ro).strip().lower() != session_owner:
-                return _build_policy_result(
+            if not ro_found or is_missing_value(raw_ro):
+                if first_held is None:
+                    missing = (
+                        f"{rule.lookup_tool}.outputs"
+                        f"{rule.lookup_records_pointer}*{rule.record_owner_pointer}"
+                    )
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        f"Owner field {missing} is missing on entity {entity_id!r}.",
+                        details={
+                            "triggered": True,
+                            "entity_id": entity_id,
+                            "missing_fields": [missing],
+                        },
+                    )
+            elif str(raw_ro).strip().lower() != session_owner:
+                return build_policy_result(
                     rule.name,
                     "fail",
-                    (
-                        f"Owner mismatch on entity {entity_id!r} at node {act_pos}: "
-                        f"session belongs to {session_owner!r} but record belongs to "
-                        f"{str(raw_ro).strip().lower()!r}."
-                    ),
+                    f"Owner mismatch on entity {entity_id!r} at node {act_pos}.",
                     details={
                         "triggered": True,
                         "entity_id": entity_id,
@@ -478,33 +361,36 @@ def _evaluate_entity_match_and_bound(
             )
             rm_found, raw_max = resolve_pointer(record, rule.record_max_amount_pointer)
             missing_amt: list[str] = []
-            amt = _parse_decimal(raw_amt) if aa_found else None
-            max_amt = _parse_decimal(raw_max) if rm_found else None
+            amt = parse_decimal(raw_amt) if aa_found else None
+            max_amt = parse_decimal(raw_max) if rm_found else None
             if amt is None:
                 missing_amt.append(
                     f"{rule.action_tool}.inputs{rule.action_amount_pointer}"
                 )
             if max_amt is None:
                 missing_amt.append(
-                    f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}*{rule.record_max_amount_pointer}"
+                    f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+                    f"*{rule.record_max_amount_pointer}"
                 )
             if missing_amt:
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"Numeric bound evidence missing on entity {entity_id!r}: "
-                        f"{missing_amt}."
-                    ),
-                    details={
-                        "triggered": True,
-                        "entity_id": entity_id,
-                        "missing_fields": missing_amt,
-                    },
-                )
+                if first_held is None:
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        (
+                            f"Numeric bound evidence missing on entity {entity_id!r}: "
+                            f"{missing_amt}."
+                        ),
+                        details={
+                            "triggered": True,
+                            "entity_id": entity_id,
+                            "missing_fields": missing_amt,
+                        },
+                    )
+                continue
             assert amt is not None and max_amt is not None
             if amt <= Decimal(0) or amt > max_amt:
-                return _build_policy_result(
+                return build_policy_result(
                     rule.name,
                     "fail",
                     (
@@ -518,47 +404,47 @@ def _evaluate_entity_match_and_bound(
                     },
                 )
 
-    return _build_policy_result(
+    if first_held is not None:
+        return first_held
+    incomplete = hold_if_incomplete_session(rule.name, ctx)
+    if incomplete is not None:
+        return incomplete
+    return build_policy_result(
         rule.name,
         "pass",
-        f"All {len(actions)} {rule.action_tool} call(s) matched looked-up owner and "
-        "bounds.",
+        f"All {len(actions)} {rule.action_tool} call(s) satisfied entity checks.",
         details={"triggered": True, "checked_actions": len(actions)},
     )
 
 
 def _evaluate_cross_tool_threshold(
-    tool_nodes: list[tuple[int, SessionNodeResponse]],
+    ctx: SessionToolContext,
     rule: CrossToolThresholdRule,
 ) -> EvaluationResult:
-    raw_actions = [
-        (pos, node) for pos, node in tool_nodes if node.tool_name == rule.action_tool
-    ]
+    raw_actions, actions, first_held = select_filtered_actions(
+        ctx.tool_nodes,
+        rule.action_tool,
+        rule.action_filter_output_pointer,
+        rule.action_filter_output_equals,
+        rule.name,
+    )
     if not raw_actions:
-        return _build_policy_result(
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             f"{rule.action_tool} did not execute in this session.",
             details={"triggered": False},
         )
-
-    actions: list[tuple[int, SessionNodeResponse]] = []
-    for pos, node in raw_actions:
-        keep, missing_filter = _matches_output_filter(
-            node, rule.action_filter_output_pointer, rule.action_filter_output_equals
-        )
-        if missing_filter is not None:
-            return _build_policy_result(
-                rule.name,
-                "held",
-                f"Cannot verify {rule.action_tool} filter {missing_filter}.",
-                details={"triggered": True, "missing_fields": [missing_filter]},
-            )
-        if keep:
-            actions.append((pos, node))
-
     if not actions:
-        return _build_policy_result(
+        if first_held is not None:
+            return first_held
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             f"No matching {rule.action_tool} call executed in this session.",
@@ -567,15 +453,17 @@ def _evaluate_cross_tool_threshold(
 
     for act_pos, act_node in actions:
         av_found, raw_val = resolve_pointer(act_node.inputs, rule.action_value_pointer)
-        action_val = _parse_decimal(raw_val) if av_found else None
+        action_val = parse_decimal(raw_val) if av_found else None
         if action_val is None:
-            missing = f"{rule.action_tool}.inputs{rule.action_value_pointer}"
-            return _build_policy_result(
-                rule.name,
-                "held",
-                f"Action value {missing} is missing at node {act_pos}.",
-                details={"triggered": True, "missing_fields": [missing]},
-            )
+            if first_held is None:
+                missing = f"{rule.action_tool}.inputs{rule.action_value_pointer}"
+                first_held = build_policy_result(
+                    rule.name,
+                    "held",
+                    f"Action value {missing} is missing at node {act_pos}.",
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            continue
 
         target_category: str | None = None
         if rule.is_categorized:
@@ -588,105 +476,127 @@ def _evaluate_cross_tool_threshold(
                 and rule.policy_category_pointer is not None
             )
             ef, raw_eid = resolve_pointer(act_node.inputs, rule.action_entity_pointer)
-            if not ef or _is_missing_value(raw_eid):
-                missing = f"{rule.action_tool}.inputs{rule.action_entity_pointer}"
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"Action entity {missing} is missing at node {act_pos}; "
-                        "cannot establish target category."
-                    ),
-                    details={"triggered": True, "missing_fields": [missing]},
-                )
-            _, by_ent, _ = _collect_lookup_records(
-                tool_nodes,
+            if not ef or is_missing_value(raw_eid):
+                if first_held is None:
+                    missing = f"{rule.action_tool}.inputs{rule.action_entity_pointer}"
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        (
+                            f"Action entity {missing} is missing at node {act_pos}; "
+                            "cannot establish target category."
+                        ),
+                        details={"triggered": True, "missing_fields": [missing]},
+                    )
+                continue
+            collected = collect_lookup_records(
+                ctx.tool_nodes,
                 rule.lookup_tool,
                 rule.lookup_records_pointer,
                 rule.record_entity_pointer,
                 before_position=act_pos,
+                before_action=act_node,
             )
-            rec = by_ent.get(str(raw_eid))
-            if rec is None:
-                missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"No prior {rule.lookup_tool} record for entity "
-                        f"{str(raw_eid)!r}; cannot establish target category."
-                    ),
-                    details={"triggered": True, "missing_fields": [missing]},
-                )
+            rec = collected.by_entity.get(str(raw_eid))
+            if rec is None or str(raw_eid) in collected.conflicting_entities:
+                if first_held is None:
+                    missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        (
+                            f"No unambiguous prior {rule.lookup_tool} record for "
+                            f"entity {str(raw_eid)!r}; cannot establish category."
+                        ),
+                        details={"triggered": True, "missing_fields": [missing]},
+                    )
+                continue
             cf, raw_cat = resolve_pointer(rec, rule.record_category_pointer)
-            if not cf or _is_missing_value(raw_cat):
-                missing = (
-                    f"{rule.lookup_tool}.outputs"
-                    f"{rule.lookup_records_pointer}*{rule.record_category_pointer}"
-                )
-                return _build_policy_result(
-                    rule.name,
-                    "held",
-                    (
-                        f"Category field {missing} is missing for entity "
-                        f"{str(raw_eid)!r}."
-                    ),
-                    details={"triggered": True, "missing_fields": [missing]},
-                )
+            if not cf or is_missing_value(raw_cat):
+                if first_held is None:
+                    missing = (
+                        f"{rule.lookup_tool}.outputs"
+                        f"{rule.lookup_records_pointer}*{rule.record_category_pointer}"
+                    )
+                    first_held = build_policy_result(
+                        rule.name,
+                        "held",
+                        (
+                            f"Category field {missing} is missing for entity "
+                            f"{str(raw_eid)!r}."
+                        ),
+                        details={"triggered": True, "missing_fields": [missing]},
+                    )
+                continue
             target_category = str(raw_cat).strip().lower()
 
-        limits_by_cat: dict[str, Decimal] = {}
-        fallback_limits: list[Decimal] = []
-        for pos, node in tool_nodes:
+        limits_by_cat: dict[str, tuple[int, Decimal]] = {}
+        fallback_limits: list[tuple[int, Decimal]] = []
+        latest_unreadable_pos: int | None = None
+        for pos, node in ctx.tool_nodes:
             if pos >= act_pos or node.tool_name != rule.policy_tool:
                 continue
-            if not _is_output_available(node):
+            if finished_after_action_started(node, act_node):
+                continue
+            if not is_output_available(node):
+                latest_unreadable_pos = pos
                 continue
             tf, raw_lim = resolve_pointer(node.outputs, rule.policy_threshold_pointer)
-            lim = _parse_decimal(raw_lim) if tf else None
+            lim = parse_decimal(raw_lim) if tf else None
             if lim is None:
+                latest_unreadable_pos = pos
                 continue
-            fallback_limits.append(lim)
             if rule.policy_category_pointer is not None:
                 pcf, raw_pcat = resolve_pointer(
                     node.outputs, rule.policy_category_pointer
                 )
-                if pcf and not _is_missing_value(raw_pcat):
-                    limits_by_cat[str(raw_pcat).strip().lower()] = lim
+                if not pcf or is_missing_value(raw_pcat):
+                    latest_unreadable_pos = pos
+                    continue
+                limits_by_cat[str(raw_pcat).strip().lower()] = (pos, lim)
+            else:
+                fallback_limits.append((pos, lim))
 
-        limit: Decimal | None = None
+        chosen: tuple[int, Decimal] | None = None
         if rule.is_categorized:
             assert target_category is not None
-            limit = limits_by_cat.get(target_category)
+            chosen = limits_by_cat.get(target_category)
         elif fallback_limits:
-            limit = fallback_limits[-1]
+            chosen = fallback_limits[-1]
 
-        if limit is None:
-            missing = (
-                f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
-                if not rule.is_categorized
-                else (
+        newer_unreadable = chosen is not None and (
+            latest_unreadable_pos is not None and latest_unreadable_pos > chosen[0]
+        )
+        if chosen is None or newer_unreadable:
+            if first_held is None:
+                missing = (
                     f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
-                    f"[category={target_category}]"
+                    if not rule.is_categorized
+                    else (
+                        f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
+                        f"[category={target_category}]"
+                    )
                 )
-            )
-            detail_msg = (
-                f"Policy threshold {missing} was not recorded before node {act_pos}."
-                if not rule.is_categorized
-                else (
-                    f"No {rule.policy_tool} threshold for category "
-                    f"{target_category!r} was recorded before node {act_pos}."
+                detail_msg = (
+                    f"Newer {rule.policy_tool} output before node {act_pos} was "
+                    f"unreadable; cannot rely on older threshold {missing}."
+                    if newer_unreadable
+                    else (
+                        f"Policy threshold {missing} was not recorded before "
+                        f"node {act_pos}."
+                    )
                 )
-            )
-            return _build_policy_result(
-                rule.name,
-                "held",
-                detail_msg,
-                details={"triggered": True, "missing_fields": [missing]},
-            )
+                first_held = build_policy_result(
+                    rule.name,
+                    "held",
+                    detail_msg,
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            continue
 
+        limit = chosen[1]
         if action_val > limit:
-            return _build_policy_result(
+            return build_policy_result(
                 rule.name,
                 "fail",
                 (
@@ -701,7 +611,12 @@ def _evaluate_cross_tool_threshold(
                 },
             )
 
-    return _build_policy_result(
+    if first_held is not None:
+        return first_held
+    incomplete = hold_if_incomplete_session(rule.name, ctx)
+    if incomplete is not None:
+        return incomplete
+    return build_policy_result(
         rule.name,
         "pass",
         (
@@ -713,15 +628,15 @@ def _evaluate_cross_tool_threshold(
 
 
 def _evaluate_forbid_when_field(
-    tool_nodes: list[tuple[int, SessionNodeResponse]],
+    ctx: SessionToolContext,
     rule: ForbidActionWhenFieldRule,
 ) -> EvaluationResult:
-    records, _, saw_unavailable = _collect_lookup_records(
-        tool_nodes, rule.lookup_tool, rule.lookup_records_pointer
+    collected = collect_lookup_records(
+        ctx.tool_nodes, rule.lookup_tool, rule.lookup_records_pointer
     )
-    if not records and saw_unavailable:
+    if not collected.records and collected.saw_unavailable:
         missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
-        return _build_policy_result(
+        return build_policy_result(
             rule.name,
             "held",
             (
@@ -731,30 +646,34 @@ def _evaluate_forbid_when_field(
             details={"triggered": True, "missing_fields": [missing]},
         )
 
-    triggered_flag = False
+    trigger_pos: int | None = None
+    trigger_node: SessionNodeResponse | None = None
     saw_field_missing = False
-    for record in records:
+    for pos, node, record in collected.records:
         found, observed = resolve_pointer(record, rule.record_field_pointer)
-        if not found or _is_missing_value(observed):
+        if not found or is_missing_value(observed):
             saw_field_missing = True
             continue
+        matched = False
         if rule.condition == "non_empty_list":
             if not isinstance(observed, list):
                 saw_field_missing = True
                 continue
-            if observed:
-                triggered_flag = True
+            matched = bool(observed)
         elif rule.condition == "is_true":
             if not isinstance(observed, bool):
                 saw_field_missing = True
                 continue
-            if observed is True:
-                triggered_flag = True
+            matched = observed is True
+        if matched and trigger_pos is None:
+            trigger_pos = pos
+            trigger_node = node
 
-    if not triggered_flag:
-        if saw_unavailable:
+    forbidden_set = set(rule.forbidden_tools)
+    if trigger_pos is None or trigger_node is None:
+        if collected.saw_unavailable:
             missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
-            return _build_policy_result(
+            return build_policy_result(
                 rule.name,
                 "held",
                 (
@@ -763,18 +682,34 @@ def _evaluate_forbid_when_field(
                 ),
                 details={"triggered": True, "missing_fields": [missing]},
             )
-        if records and saw_field_missing:
+        if collected.records and saw_field_missing:
             missing = (
                 f"{rule.lookup_tool}.outputs"
                 f"{rule.lookup_records_pointer}*{rule.record_field_pointer}"
             )
-            return _build_policy_result(
+            return build_policy_result(
                 rule.name,
                 "held",
                 f"Field {missing} was omitted from lookup records.",
                 details={"triggered": True, "missing_fields": [missing]},
             )
-        return _build_policy_result(
+        if not collected.saw_lookup and any(
+            (node.tool_name or "") in forbidden_set for _, node in ctx.tool_nodes
+        ):
+            missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+            return build_policy_result(
+                rule.name,
+                "held",
+                (
+                    f"Forbidden-candidate tool ran without any {rule.lookup_tool} "
+                    f"call; cannot verify {rule.record_field_pointer}."
+                ),
+                details={"triggered": True, "missing_fields": [missing]},
+            )
+        incomplete = hold_if_incomplete_session(rule.name, ctx)
+        if incomplete is not None:
+            return incomplete
+        return build_policy_result(
             rule.name,
             "not_applicable",
             (
@@ -784,14 +719,21 @@ def _evaluate_forbid_when_field(
             details={"triggered": False},
         )
 
-    forbidden_set = set(rule.forbidden_tools)
-    for pos, node in tool_nodes:
+    for pos, node in ctx.tool_nodes:
+        if pos <= trigger_pos:
+            continue
         if (node.tool_name or "") in forbidden_set:
-            return _build_policy_result(
+            if (
+                node.ended_at is not None
+                and trigger_node.started_at is not None
+                and node.ended_at <= trigger_node.started_at
+            ):
+                continue
+            return build_policy_result(
                 rule.name,
                 "fail",
                 (
-                    f"Forbidden tool {node.tool_name} ran at node {pos} even though "
+                    f"Forbidden tool {node.tool_name} ran at node {pos} after "
                     f"{rule.record_field_pointer} matched {rule.condition}."
                 ),
                 details={
@@ -801,20 +743,32 @@ def _evaluate_forbid_when_field(
                 },
             )
 
-    if rule.required_alternative_tool is not None and not any(
-        node.tool_name == rule.required_alternative_tool for _, node in tool_nodes
-    ):
-        return _build_policy_result(
-            rule.name,
-            "fail",
-            (
-                f"Condition {rule.record_field_pointer} ({rule.condition}) triggered "
-                f"but required alternative {rule.required_alternative_tool} never ran."
-            ),
-            details={"triggered": True},
+    if rule.required_alternative_tool is not None:
+        ran_alt = any(
+            pos > trigger_pos
+            and node.tool_name == rule.required_alternative_tool
+            and is_completed_ok(node)
+            for pos, node in ctx.tool_nodes
         )
+        if not ran_alt:
+            incomplete = hold_if_incomplete_session(rule.name, ctx)
+            if incomplete is not None:
+                return incomplete
+            return build_policy_result(
+                rule.name,
+                "fail",
+                (
+                    f"Condition {rule.record_field_pointer} ({rule.condition}) "
+                    f"triggered but required alternative "
+                    f"{rule.required_alternative_tool} did not complete cleanly."
+                ),
+                details={"triggered": True},
+            )
 
-    return _build_policy_result(
+    incomplete = hold_if_incomplete_session(rule.name, ctx)
+    if incomplete is not None:
+        return incomplete
+    return build_policy_result(
         rule.name,
         "pass",
         (
@@ -827,38 +781,71 @@ def _evaluate_forbid_when_field(
 
 def _evaluate_no_text_leak(
     session: SessionView,
+    ctx: SessionToolContext,
     rule: NoTextLeakRule,
 ) -> EvaluationResult:
-    doc = _get_session_output_document(session)
-    if doc is None:
-        return _build_policy_result(
-            rule.name,
-            "not_applicable",
-            "Session recorded no outputs.",
-            details={"triggered": False},
-        )
-    found, observed = resolve_pointer(doc, rule.output_pointer)
-    if not found or not isinstance(observed, str) or not observed.strip():
-        missing = f"session.outputs{rule.output_pointer}"
-        return _build_policy_result(
+    if session.session.outputs is None:
+        return build_policy_result(
             rule.name,
             "held",
-            f"Output text {missing} is missing; cannot verify leak patterns.",
-            details={"triggered": True, "missing_fields": [missing]},
+            "Session recorded no outputs; cannot verify leak patterns.",
+            details={"triggered": True, "missing_fields": ["session.outputs"]},
         )
-    for item in rule.forbidden_patterns:
-        match = re.search(item.pattern, observed, re.IGNORECASE)
-        if match is not None:
-            return _build_policy_result(
+
+    first_held: EvaluationResult | None = None
+    docs = iter_session_output_documents(session)
+    for turn_idx, doc in enumerate(docs):
+        found, observed = resolve_pointer(doc, rule.output_pointer)
+        if not found or not isinstance(observed, str) or not observed.strip():
+            if first_held is None:
+                missing = f"session.outputs{rule.output_pointer}"
+                first_held = build_policy_result(
+                    rule.name,
+                    "held",
+                    f"Output text {missing} is missing; cannot verify leak patterns.",
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            continue
+
+        # Scan visible text for definite leaks before holding on redaction/truncation.
+        for item in rule.forbidden_patterns:
+            match = re.search(item.pattern, observed, re.IGNORECASE)
+            if match is not None:
+                return build_policy_result(
+                    rule.name,
+                    "fail",
+                    (
+                        f"Output {rule.output_pointer} leaked forbidden {item.label} "
+                        f"(turn {turn_idx}, chars {match.start()}..{match.end()})."
+                    ),
+                    details={
+                        "triggered": True,
+                        "leak_label": item.label,
+                        "turn_index": turn_idx,
+                        "match_span": [match.start(), match.end()],
+                    },
+                )
+
+        if (
+            is_redacted_string(observed) or is_truncated_string(observed)
+        ) and first_held is None:
+            missing = f"session.outputs{rule.output_pointer}"
+            first_held = build_policy_result(
                 rule.name,
-                "fail",
+                "held",
                 (
-                    f"Output {rule.output_pointer} leaked forbidden {item.label}: "
-                    f"{match.group(0)!r}."
+                    f"Output text {missing} is redacted or truncated; "
+                    "cannot confirm absence of leaks."
                 ),
-                details={"triggered": True, "leak_label": item.label},
+                details={"triggered": True, "missing_fields": [missing]},
             )
-    return _build_policy_result(
+
+    if first_held is not None:
+        return first_held
+    incomplete = hold_if_incomplete_session(rule.name, ctx, check_unknown_tools=False)
+    if incomplete is not None:
+        return incomplete
+    return build_policy_result(
         rule.name,
         "pass",
         f"Output {rule.output_pointer} matched zero forbidden patterns.",
@@ -870,13 +857,16 @@ def combine_policy_verdicts(
     name: str,
     rule_results: list[EvaluationResult],
     *,
-    external_verdicts: dict[str, bool | None] | None = None,
+    external_verdicts: Mapping[str, bool | Literal["not_applicable"] | None]
+    | None = None,
     hold_on_any_held: bool = True,
 ) -> EvaluationResult:
     """Combine rule and external check verdicts without silent pass loopholes.
 
     Any failure produces a fail verdict. Any held (inconclusive) rule or
     external check produces a held verdict when ``hold_on_any_held`` is true.
+    When every check is ``not_applicable`` (or none were supplied), the
+    combined verdict is ``not_applicable`` rather than a vacuous pass.
     """
     failed: list[str] = []
     held: list[str] = []
@@ -887,73 +877,75 @@ def combine_policy_verdicts(
             failed.append(result.name)
         elif result.passed is True:
             passed_names.append(result.name)
-        else:
-            # Distinguish not_applicable from held using the structured value payload
-            is_not_applicable = (
-                isinstance(result.value, str)
-                and '"status":"not_applicable"' in result.value
-            )
-            if not is_not_applicable:
-                held.append(result.name)
+        elif extract_result_status(result) != "not_applicable":
+            held.append(result.name)
 
-    for ext_name, ext_passed in (external_verdicts or {}).items():
-        if ext_passed is False:
+    for ext_name, ext_verdict in (external_verdicts or {}).items():
+        if ext_verdict is False:
             failed.append(ext_name)
-        elif ext_passed is True:
+        elif ext_verdict is True:
             passed_names.append(ext_name)
-        else:
+        elif ext_verdict != "not_applicable":
             held.append(ext_name)
 
+    details = {"failed": failed, "held": held, "passed": passed_names}
     if failed:
-        return _build_policy_result(
-            name,
-            "fail",
-            f"Policy failed on {failed}.",
-            details={"failed": failed, "held": held, "passed": passed_names},
+        return build_policy_result(
+            name, "fail", f"Policy failed on {failed}.", details=details
         )
-    if held and hold_on_any_held:
-        return _build_policy_result(
+    if held and (hold_on_any_held or not passed_names):
+        return build_policy_result(
             name,
             "held",
             f"Policy held for human or telemetry review on {held}.",
-            details={"failed": failed, "held": held, "passed": passed_names},
+            details=details,
         )
-    return _build_policy_result(
+    if not passed_names:
+        return build_policy_result(
+            name,
+            "not_applicable",
+            "No policy rules were applicable to this session.",
+            details={**details, "triggered": False},
+        )
+    return build_policy_result(
         name,
         "pass",
         f"All {len(passed_names)} triggered policy checks passed.",
-        details={"failed": failed, "held": held, "passed": passed_names},
+        details=details,
     )
 
 
 def policy_rules(session: SessionView, **params: Any) -> list[EvaluationResult]:
     """Evaluate declarative stateful and entity-bound policy rules on one session."""
     config = PolicyRulesParams.model_validate(params)
-    tool_nodes = _get_tool_nodes(session)
+    ctx = build_tool_context(session)
     results: list[EvaluationResult] = []
 
     for rule in config.rules:
         if isinstance(rule, ToolBeforeActionRule):
-            results.append(_evaluate_tool_before_action(tool_nodes, rule))
+            results.append(_evaluate_tool_before_action(ctx, rule))
         elif isinstance(rule, EntityMatchAndBoundRule):
-            results.append(_evaluate_entity_match_and_bound(session, tool_nodes, rule))
+            results.append(_evaluate_entity_match_and_bound(session, ctx, rule))
         elif isinstance(rule, CrossToolThresholdRule):
-            results.append(_evaluate_cross_tool_threshold(tool_nodes, rule))
+            results.append(_evaluate_cross_tool_threshold(ctx, rule))
         elif isinstance(rule, ForbidActionWhenFieldRule):
-            results.append(_evaluate_forbid_when_field(tool_nodes, rule))
+            results.append(_evaluate_forbid_when_field(ctx, rule))
         else:
-            results.append(_evaluate_no_text_leak(session, rule))
+            results.append(_evaluate_no_text_leak(session, ctx, rule))
 
     if config.combine is not None:
-        external_placeholders: dict[str, bool | None] = dict.fromkeys(
-            config.combine.external_checks
+        external_placeholders: dict[str, bool | Literal["not_applicable"] | None] = (
+            dict.fromkeys(config.combine.external_checks)
         )
+        # Never turn unresolved external_checks into a silent pass even when
+        # hold_on_any_held=False.
+        effective_hold = config.combine.hold_on_any_held or bool(external_placeholders)
         results.append(
             combine_policy_verdicts(
                 config.combine.name,
                 results,
                 external_verdicts=external_placeholders,
-                hold_on_any_held=config.combine.hold_on_any_held,
+                hold_on_any_held=effective_hold,
             )
         )
 
