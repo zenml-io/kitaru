@@ -21,9 +21,6 @@ from typesafe_sdk import BoxAnswer, ChoiceAnswer, NoulAnswer, ScoreAnswer
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru_typesafe_evaluator.params import ChoiceQuestion, NoulQuestion, ScoreQuestion
 
-# TypeSafe advises never acting on a choice whose confidence is under 0.5.
-CHOICE_MIN_CONFIDENCE = 0.5
-
 Answer = NoulAnswer | ChoiceAnswer | ScoreAnswer | BoxAnswer
 Question = NoulQuestion | ChoiceQuestion | ScoreQuestion
 
@@ -97,16 +94,24 @@ def build_result(
         )
     if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer):
         threshold = question.decisive_at
-        sure = round(answer.confidence, 9) >= threshold
+        sure = answer.confidence >= threshold
         passed = (
             answer.choice in question.pass_when if question.pass_when and sure else None
         )
-        explanation = f"{model} · confidence={answer.confidence:.2f}"
+        conf_str = f"{answer.confidence:.2f}"
+        thresh_str = f"{threshold:.2f}"
+        if question.pass_when and not sure and conf_str == thresh_str:
+            for digits in (4, 6, 12):
+                conf_str = f"{answer.confidence:.{digits}g}"
+                thresh_str = f"{threshold:.{digits}g}"
+                if conf_str != thresh_str:
+                    break
+            else:
+                conf_str = repr(answer.confidence)
+                thresh_str = repr(threshold)
+        explanation = f"{model} · confidence={conf_str}"
         if question.pass_when and not sure:
-            explanation = (
-                f"{explanation} · held: confidence={answer.confidence:.2f} "
-                f"is below {threshold:.2f}"
-            )
+            explanation = f"{explanation} · held: below {thresh_str}"
         return EvaluationResult(
             name=name,
             value=answer.choice,

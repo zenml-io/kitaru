@@ -23,8 +23,10 @@ from kitaru.api_models.v1.evaluation import EvaluationName
 # jev rejects more than 255 choice options and more than 10 score levels.
 MAX_CHOICE_OPTIONS = 255
 MAX_SCORE_LEVELS = 10
+# TypeSafe advises never acting on a choice whose confidence is under 0.5.
 DEFAULT_CHOICE_DECISIVE_AT = 0.5
 _INVALID_POINTER_ESCAPE = re.compile(r"~(?:[^01]|$)")
+_NonEmptyName = Annotated[str, Field(min_length=1)]
 
 
 def _validate_json_pointer(pointer: str) -> str:
@@ -91,7 +93,7 @@ class WhenCondition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    any_tool_called: list[str] = Field(default_factory=list)
+    any_tool_called: list[_NonEmptyName] = Field(default_factory=list)
     pointer_exists: list[str] = Field(default_factory=list)
     pointer_equals: dict[str, Any] = Field(default_factory=dict)
 
@@ -135,5 +137,9 @@ class JudgeParams(BaseModel):
     @classmethod
     def _validate_evidence_pointers(cls, value: list[str]) -> list[str]:
         for pointer in value:
+            if pointer == "":
+                raise ValueError(
+                    "require_evidence pointers must target a field and cannot be empty"
+                )
             _validate_json_pointer(pointer)
         return value

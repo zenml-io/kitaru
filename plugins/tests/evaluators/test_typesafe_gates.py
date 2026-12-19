@@ -203,7 +203,47 @@ def test_choice_decisive_at_routes_three_zones() -> None:
         "jev-1.16.0",
     )
     assert borderline_held.passed is None
-    assert "held: confidence=0.72 is below 0.85" in (borderline_held.explanation or "")
+    assert "held: below 0.85" in (borderline_held.explanation or "")
+
+    # Exact threshold passes; immediately below threshold holds (no 9-digit rounding)
+    exact_pass = build_result(
+        "tone",
+        question,
+        ChoiceAnswer(
+            choice="polite",
+            confidence=0.85,
+            probabilities={"polite": 0.85, "rude": 0.15},
+        ),
+        "jev-1.16.0",
+    )
+    assert exact_pass.passed is True
+
+    just_below = build_result(
+        "tone",
+        question,
+        ChoiceAnswer(
+            choice="polite",
+            confidence=0.8499999996,
+            probabilities={"polite": 0.8499999996, "rude": 0.1500000004},
+        ),
+        "jev-1.16.0",
+    )
+    assert just_below.passed is None
+    assert "0.85 · held: below 0.85" not in (just_below.explanation or "")
+
+    near_below = build_result(
+        "tone",
+        question,
+        ChoiceAnswer(
+            choice="polite",
+            confidence=0.849,
+            probabilities={"polite": 0.849, "rude": 0.151},
+        ),
+        "jev-1.16.0",
+    )
+    assert near_below.passed is None
+    assert "0.849" in (near_below.explanation or "")
+    assert "below 0.85" in (near_below.explanation or "")
 
 
 def test_invalid_json_pointers_rejected_in_params() -> None:
@@ -317,3 +357,151 @@ def test_when_checks_full_fields_while_include_narrows_state_and_validates_evide
             require_evidence=["/tool_calls"],
             questions=_tone_question(),
         )
+
+    # Unknown top-level field in require_evidence or when fails fast
+    with pytest.raises(ValueError, match="unknown field"):
+        judge_module.judge(
+            refund_session,
+            require_evidence=["/unknown_field/customer_reply"],
+            questions=_tone_question(),
+        )
+    with pytest.raises(ValueError, match="unknown field"):
+        judge_module.judge(
+            refund_session,
+            when={"pointer_equals": {"/unknown_field/action": "refund"}},
+            questions=_tone_question(),
+        )
+    with pytest.raises(ValidationError):
+        JudgeParams.model_validate(
+            {"require_evidence": [""], "questions": _tone_question()}
+        )
+
+
+def test_redacted_triggers_and_markers_hold_instead_of_skipping_or_passing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail_if_called() -> Any:
+        raise AssertionError("TypeSafe client must not be called")
+
+    monkeypatch.setattr(judge_module, "_build_client", _fail_if_called)
+
+    # Redacted trigger in when.pointer_equals holds as missing_evidence (not skipped)
+    for marker in (
+        "[redacted]",
+        "[REDACTED]",
+        "[Scrubbed]",
+        "[Scrubbed due to 'email']",
+        "***",
+    ):
+        session = _make_session(
+            outputs={"action": marker, "customer_reply": "Refund issued!"}
+        )
+        res = judge_module.judge(
+            session,
+            when={"pointer_equals": {"/final_answer/action": "refund"}},
+            require_evidence=["/final_answer/customer_reply"],
+            questions=_tone_question(),
+        )
+        assert res[0].passed is None
+        assert res[0].value == "missing_evidence"
+
+        # Same markers in require_evidence hold without calling jev
+        ev_session = _make_session(
+            outputs={"action": "refund", "customer_reply": marker}
+        )
+        ev_res = judge_module.judge(
+            ev_session,
+            require_evidence=["/final_answer/customer_reply"],
+            questions=_tone_question(),
+        )
+        assert ev_res[0].passed is None
+        assert ev_res[0].value == "missing_evidence"
+
+    # Missing pointer listed in both when and require_evidence holds (never drops out)
+    missing_both = _make_session(outputs={"customer_reply": "Refund issued!"})
+    both_res = judge_module.judge(
+        missing_both,
+        when={"pointer_equals": {"/final_answer/action": "refund"}},
+        require_evidence=["/final_answer/action"],
+        questions=_tone_question(),
+    )
+    assert both_res[0].value == "missing_evidence"
+
+    # Container whose leaves are all redacted/null holds as missing_evidence
+    all_redacted_container = _make_session(
+        outputs={"customer_reply": "[redacted]", "note": None}
+    )
+    container_res = judge_module.judge(
+        all_redacted_container,
+        require_evidence=["/final_answer"],
+        questions=_tone_question(),
+    )
+    assert container_res[0].value == "missing_evidence"
+
+    # Oversized array index pointer does not raise ValueError
+    huge_index = "/" + "/".join(["tool_calls", "9" * 5000, "result"])
+    indexed = _make_session(
+        tool_calls=[("issue_refund", {"amount": "10"}, {"ok": True})],
+        outputs={"customer_reply": "Done."},
+    )
+    huge_ev = judge_module.judge(
+        indexed,
+        require_evidence=[huge_index],
+        questions=_tone_question(),
+    )
+    assert huge_ev[0].value == "missing_evidence"
+
+
+def test_narrow_evaluation_skips_unneeded_field_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ExplodingObject:
+        def __str__(self) -> str:
+            raise AssertionError("Unselected model_messages must not be serialized")
+
+    llm_node = SessionNodeResponse(
+        id=uuid.UUID(int=99),
+        session_id=SESSION_ID,
+        external_id="llm-1",
+        node_type=NodeType.LLM_CALL,
+        name="llm",
+        status=NodeStatus.COMPLETED,
+        inputs={"bad": _ExplodingObject()},
+        outputs={"ok": True},
+        links=[],
+        metadata={},
+    )
+    session = _make_session(
+        outputs={"customer_reply": "Thanks!", "zero": 0, "ok": False}
+    )
+    session.nodes.append(llm_node)
+
+    class _FakeResponse:
+        def __init__(self) -> None:
+            self.model = "jev-1.16.0"
+            self.answers = {
+                "tone": ChoiceAnswer(
+                    choice="polite",
+                    confidence=0.95,
+                    probabilities={"polite": 0.95, "rude": 0.05},
+                )
+            }
+
+    class _FakeClient:
+        def __enter__(self) -> "_FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def system_one(self, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse()
+
+    monkeypatch.setattr(judge_module, "_build_client", lambda: _FakeClient())
+    res = judge_module.judge(
+        session,
+        include=["final_answer"],
+        require_evidence=["/final_answer/zero", "/final_answer/ok"],
+        questions=_tone_question(),
+    )
+    assert res[0].passed is True

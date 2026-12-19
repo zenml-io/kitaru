@@ -66,14 +66,21 @@ def judge(session: SessionView, **params: Any) -> list[EvaluationResult]:
     """Ask jev the configured questions about one session."""
     config = JudgeParams.model_validate(params)
     check_params_against_view(config)
-    all_fields = build_view_fields(session)
+    all_fields = build_view_fields(session, config)
     state = select_state_fields(all_fields, config)
     if config.when is not None:
-        matched, skip_reason = matches_when_condition(all_fields, config.when)
-        if not matched:
+        outcome, reason = matches_when_condition(
+            all_fields, config.when, required_evidence=config.require_evidence
+        )
+        if outcome == "missing_evidence":
+            return build_held_results(
+                config.questions,
+                f"Held before calling jev: {reason}.",
+            )
+        if outcome == "not_applicable":
             return build_skipped_results(
                 config.questions,
-                f"Skipped before calling jev: {skip_reason}.",
+                f"Skipped before calling jev: {reason}.",
             )
     if config.require_evidence:
         missing_pointers = find_missing_evidence(state, config.require_evidence)
