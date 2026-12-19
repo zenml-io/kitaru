@@ -76,6 +76,7 @@ API_EXTRA = "api"
 # units in release/release-units.toml; the worker cannot read that source file.
 _FIRST_PARTY_KITARU_PACKAGES = frozenset(
     {
+        "kitaru-atif-importer",
         "kitaru-braintrust-importer",
         "kitaru-claude-agent-sdk",
         "kitaru-elevenlabs-importer",

@@ -28,12 +28,12 @@ from kitaru.task.importer import ImportedSession, flatten_nodes
 
 from .fuzz_strategies import (
     IMPORTERS,
+    adversarial_json_value,
     encode_records,
     garbage_bytes,
     importer_params,
     invalid_params,
     mutate_mastra_structure,
-    mutated_seed_lines,
     records_for,
 )
 
@@ -54,7 +54,7 @@ def _assert_contract(name: str, content: bytes, params: dict[str, Any]) -> None:
     module = IMPORTERS[name]
     try:
         items = list(module.parse(content, params))
-    except module.InvalidImport:
+    except getattr(module, "InvalidImport", ()):
         return
     for item in items:
         assert isinstance(item, (ImportedSession, ImportFailure)), type(item)
@@ -91,7 +91,45 @@ def test_parse_contract_on_invalid_params(name: str, data: st.DataObject) -> Non
     _assert_contract(name, encode_records(name, records), params)
 
 
-@given(content=mutated_seed_lines(), params=importer_params("langfuse"))
+_LANGFUSE_SEED_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "examples/python/pydantic_ai_ticket_resolver/traces/langfuse-traces.jsonl"
+)
+_LANGFUSE_SEED_LINES = [
+    line for line in _LANGFUSE_SEED_PATH.read_bytes().splitlines() if line.strip()
+]
+
+
+@st.composite
+def _mutated_langfuse_seed_lines(draw: st.DrawFn) -> bytes:
+    """Take a slice of the real Langfuse export and apply one mutation."""
+    start = draw(st.integers(0, max(0, len(_LANGFUSE_SEED_LINES) - 1)))
+    lines = list(_LANGFUSE_SEED_LINES[start : start + draw(st.integers(1, 40))])
+    index = draw(st.integers(0, len(lines) - 1))
+    mutation = draw(
+        st.sampled_from(
+            ["drop_key", "replace_value", "duplicate", "truncate", "shuffle"]
+        )
+    )
+    if mutation == "truncate":
+        lines[index] = lines[index][: draw(st.integers(0, len(lines[index])))]
+    elif mutation == "duplicate":
+        lines.insert(index, lines[index])
+    elif mutation == "shuffle":
+        lines = draw(st.permutations(lines))
+    else:
+        record = json.loads(lines[index])
+        if record:
+            key = draw(st.sampled_from(sorted(record)))
+            if mutation == "drop_key":
+                del record[key]
+            else:
+                record[key] = draw(adversarial_json_value(3))
+        lines[index] = json.dumps(record).encode()
+    return b"\n".join(lines)
+
+
+@given(content=_mutated_langfuse_seed_lines(), params=importer_params("langfuse"))
 def test_langfuse_contract_on_mutated_seed(
     content: bytes, params: dict[str, Any]
 ) -> None:
@@ -104,7 +142,7 @@ def _parse_outcomes(
     module = IMPORTERS[name]
     try:
         items = list(module.parse(content, params))
-    except module.InvalidImport:
+    except getattr(module, "InvalidImport", ()):
         return None
     return (
         sorted(
