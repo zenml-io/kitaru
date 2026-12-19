@@ -122,7 +122,6 @@ def compile_protocol_tla(config: PolicyRulesParams) -> tuple[str, str]:
         {
             *(r.required_tool for r in prereq_rules),
             *(t for r in prereq_rules for t in r.action_tools),
-            *(r.lookup_tool for r in forbid_rules),
             *(t for r in forbid_rules for t in r.forbidden_tools),
             *(
                 r.required_alternative_tool
@@ -135,65 +134,123 @@ def compile_protocol_tla(config: PolicyRulesParams) -> tuple[str, str]:
         all_tools = ["noop"]
 
     tools_set = ", ".join(f'"{t}"' for t in all_tools)
+    forbid_count = len(forbid_rules)
 
-    # Build guard predicates per action tool
     action_guards: list[str] = []
+    prereq_invariants: list[str] = []
     for p_rule in prereq_rules:
         for act in p_rule.action_tools:
             action_guards.append(
                 f'  /\\ (t = "{act}" => "{p_rule.required_tool}" \\in seen)'
             )
-    for f_rule in forbid_rules:
+            prereq_invariants.append(
+                f'  /\\ ("{act}" \\in seen => "{p_rule.required_tool}" \\in seen)'
+            )
+
+    forbid_invariants: list[str] = []
+    finish_obligations: list[str] = []
+    for idx, f_rule in enumerate(forbid_rules, start=1):
         for forb in f_rule.forbidden_tools:
-            action_guards.append(f'  /\\ (t = "{forb}" => ~forbidTriggered)')
+            action_guards.append(f'  /\\ (forbidActive[{idx}] => t /= "{forb}")')
+            forbid_invariants.append(
+                f'  /\\ (forbidActive[{idx}] => ~("{forb}" \\in seen))'
+            )
+        if f_rule.required_alternative_tool is not None:
+            alt = f_rule.required_alternative_tool
+            finish_obligations.append(
+                f'  /\\ (forbidActive[{idx}] => "{alt}" \\in seen)'
+            )
 
     guard_block = "\n".join(action_guards) if action_guards else "  /\\ TRUE"
+    prereq_inv_block = (
+        "\n".join(prereq_invariants) if prereq_invariants else "  /\\ TRUE"
+    )
+    forbid_inv_block = (
+        "\n".join(forbid_invariants) if forbid_invariants else "  /\\ TRUE"
+    )
+    finish_guard_block = (
+        "\n".join(finish_obligations) if finish_obligations else "  /\\ TRUE"
+    )
+    alt_inv_expr = (
+        " /\\ ".join(
+            f'(forbidActive[{idx}] => "{f_rule.required_alternative_tool}" \\in seen)'
+            for idx, f_rule in enumerate(forbid_rules, start=1)
+            if f_rule.required_alternative_tool is not None
+        )
+        or "TRUE"
+    )
+
+    if forbid_count > 0:
+        forbid_idx_def = f"ForbidIdx == 1..{forbid_count}\n"
+        forbid_init = "  /\\ forbidActive \\in [ForbidIdx -> BOOLEAN]\n"
+        forbid_type = "  /\\ forbidActive \\in [ForbidIdx -> BOOLEAN]\n"
+        variables_decl = "VARIABLES seen, forbidActive, finished"
+        unchanged_exec = "  /\\ UNCHANGED <<forbidActive, finished>>"
+        unchanged_finish = "  /\\ UNCHANGED <<seen, forbidActive>>"
+        unchanged_done = "  /\\ UNCHANGED <<seen, forbidActive, finished>>"
+    else:
+        forbid_idx_def = ""
+        forbid_init = ""
+        forbid_type = ""
+        variables_decl = "VARIABLES seen, finished"
+        unchanged_exec = "  /\\ UNCHANGED <<finished>>"
+        unchanged_finish = "  /\\ UNCHANGED <<seen>>"
+        unchanged_done = "  /\\ UNCHANGED <<seen, finished>>"
 
     tla = f"""---- MODULE PolicyProtocol ----
 EXTENDS Naturals, FiniteSets
 
-VARIABLES seen, forbidTriggered, actionViolated, steps
+{variables_decl}
 
 Tools == {{{tools_set}}}
-
+{forbid_idx_def}
 Init ==
   /\\ seen = {{}}
-  /\\ forbidTriggered = FALSE
-  /\\ actionViolated = FALSE
-  /\\ steps = 0
-
-TriggerForbid ==
-  /\\ ~forbidTriggered
-  /\\ forbidTriggered' = TRUE
-  /\\ UNCHANGED <<seen, actionViolated>>
-  /\\ steps' = steps + 1
+{forbid_init}  /\\ finished = FALSE
 
 ExecuteTool(t) ==
+  /\\ ~finished
   /\\ t \\in Tools
+  /\\ t \\notin seen
 {guard_block}
   /\\ seen' = seen \\cup {{t}}
-  /\\ UNCHANGED <<forbidTriggered, actionViolated>>
-  /\\ steps' = steps + 1
+{unchanged_exec}
+
+Finish ==
+  /\\ ~finished
+{finish_guard_block}
+  /\\ finished' = TRUE
+{unchanged_finish}
+
+Done ==
+  /\\ finished
+{unchanged_done}
 
 Next ==
-  \\/ TriggerForbid
-  \\/ \\E t \\in Tools : ExecuteTool(t)
-
-StepBound == steps <= 5
+  \\/ (\\E t \\in Tools : ExecuteTool(t))
+  \\/ Finish
+  \\/ Done
 
 TypeOK ==
   /\\ seen \\subseteq Tools
-  /\\ forbidTriggered \\in BOOLEAN
-  /\\ actionViolated \\in BOOLEAN
+{forbid_type}  /\\ finished \\in BOOLEAN
 
-SafetyInvariant == ~actionViolated
+PrereqsSatisfied ==
+{prereq_inv_block}
+
+ForbiddenExcluded ==
+{forbid_inv_block}
+
+AlternativesSatisfiedOnFinish ==
+  finished => ({alt_inv_expr})
 ====
 """
     cfg = """INIT Init
 NEXT Next
-CONSTRAINT StepBound
 INVARIANT TypeOK
-INVARIANT SafetyInvariant
+INVARIANT PrereqsSatisfied
+INVARIANT ForbiddenExcluded
+INVARIANT AlternativesSatisfiedOnFinish
 """
     return tla, cfg
 
@@ -378,9 +435,11 @@ def verify_policy_spec(
             check_name="everystate_protocol",
             status="passed" if proto_ok else "failed",
             detail=(
-                "everystate proved protocol invariants across bounded tool sequences."
+                "everystate proved protocol invariants and obligation reachability "
+                "across all guarded tool sequences."
                 if proto_ok
-                else "everystate found a protocol invariant violation."
+                else "everystate found a protocol invariant violation or unreachable "
+                "required alternative (deadlock)."
             ),
             tla_spec=proto_tla,
             counterexample=None if proto_ok else proto_out[:1200],

@@ -15,18 +15,40 @@
 
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from kitaru.api_models.v1.evaluation import EvaluationName, EvaluationResult
+from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
 from kitaru_evaluator.evidence import (
     create_json_result,
-    decode_pointer_parts,
     resolve_pointer,
 )
+from kitaru_evaluator.policy_rule_models import (
+    CombinePolicyConfig,
+    CrossToolThresholdRule,
+    EntityMatchAndBoundRule,
+    ForbidActionWhenFieldRule,
+    ForbiddenPattern,
+    NoTextLeakRule,
+    PolicyRule,
+    PolicyRulesParams,
+    ToolBeforeActionRule,
+)
+
+__all__ = [
+    "CombinePolicyConfig",
+    "CrossToolThresholdRule",
+    "EntityMatchAndBoundRule",
+    "ForbidActionWhenFieldRule",
+    "ForbiddenPattern",
+    "NoTextLeakRule",
+    "PolicyRule",
+    "PolicyRulesParams",
+    "ToolBeforeActionRule",
+    "combine_policy_verdicts",
+    "policy_rules",
+]
 
 _DECIMAL_PATTERN = re.compile(
     r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
@@ -68,19 +90,6 @@ def _is_output_available(node: SessionNodeResponse) -> bool:
     if node.outputs is None:
         return False
     return not (isinstance(node.outputs, dict) and not node.outputs)
-
-
-def _validate_pointer(value: str) -> str:
-    """Validate an RFC 6901 JSON Pointer string."""
-    decode_pointer_parts(value)
-    return value
-
-
-def _validate_optional_pointer(value: str | None) -> str | None:
-    """Validate an optional RFC 6901 JSON Pointer string."""
-    if value is not None:
-        decode_pointer_parts(value)
-    return value
 
 
 def _get_tool_nodes(session: SessionView) -> list[tuple[int, SessionNodeResponse]]:
@@ -126,191 +135,6 @@ def _matches_output_filter(
     if not found or not isinstance(observed, bool):
         return False, f"{node.tool_name or 'tool'}.outputs{pointer}"
     return observed is expected, None
-
-
-class ToolBeforeActionRule(BaseModel):
-    """Require a prerequisite tool call before any listed action tool executes."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    kind: Literal["tool_before_action"] = "tool_before_action"
-    name: EvaluationName
-    required_tool: str = Field(min_length=1)
-    action_tools: list[str] = Field(min_length=1)
-    require_output_pointer: str | None = None
-    require_output_equals: bool | str | int | None = None
-
-    @field_validator("require_output_pointer")
-    @classmethod
-    def _check_pointer(cls, value: str | None) -> str | None:
-        return _validate_optional_pointer(value)
-
-
-class EntityMatchAndBoundRule(BaseModel):
-    """Verify an action tool's entity matches a prior lookup owner and upper bound."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    kind: Literal["entity_match_and_bound"] = "entity_match_and_bound"
-    name: EvaluationName
-    lookup_tool: str = Field(min_length=1)
-    action_tool: str = Field(min_length=1)
-    action_entity_pointer: str
-    lookup_records_pointer: str
-    record_entity_pointer: str
-    action_filter_output_pointer: str | None = None
-    action_filter_output_equals: bool | None = True
-    session_owner_pointer: str | None = None
-    record_owner_pointer: str | None = None
-    action_amount_pointer: str | None = None
-    record_max_amount_pointer: str | None = None
-
-    @field_validator(
-        "action_entity_pointer",
-        "lookup_records_pointer",
-        "record_entity_pointer",
-    )
-    @classmethod
-    def _check_required_pointers(cls, value: str) -> str:
-        return _validate_pointer(value)
-
-    @field_validator(
-        "action_filter_output_pointer",
-        "session_owner_pointer",
-        "record_owner_pointer",
-        "action_amount_pointer",
-        "record_max_amount_pointer",
-    )
-    @classmethod
-    def _check_optional_pointers(cls, value: str | None) -> str | None:
-        return _validate_optional_pointer(value)
-
-
-class CrossToolThresholdRule(BaseModel):
-    """Compare a numeric action argument against a limit returned by a prior tool."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    kind: Literal["cross_tool_threshold"] = "cross_tool_threshold"
-    name: EvaluationName
-    policy_tool: str = Field(min_length=1)
-    policy_threshold_pointer: str
-    action_tool: str = Field(min_length=1)
-    action_value_pointer: str
-    action_filter_output_pointer: str | None = None
-    action_filter_output_equals: bool | None = True
-    lookup_tool: str | None = None
-    lookup_records_pointer: str | None = None
-    record_entity_pointer: str | None = None
-    action_entity_pointer: str | None = None
-    record_category_pointer: str | None = None
-    policy_category_pointer: str | None = None
-
-    @field_validator("policy_threshold_pointer", "action_value_pointer")
-    @classmethod
-    def _check_required_pointers(cls, value: str) -> str:
-        return _validate_pointer(value)
-
-    @field_validator(
-        "action_filter_output_pointer",
-        "lookup_records_pointer",
-        "record_entity_pointer",
-        "action_entity_pointer",
-        "record_category_pointer",
-        "policy_category_pointer",
-    )
-    @classmethod
-    def _check_optional_pointers(cls, value: str | None) -> str | None:
-        return _validate_optional_pointer(value)
-
-
-class ForbidActionWhenFieldRule(BaseModel):
-    """Forbid listed actions when a prior lookup record matches a condition."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    kind: Literal["forbid_action_when_field"] = "forbid_action_when_field"
-    name: EvaluationName
-    lookup_tool: str = Field(min_length=1)
-    lookup_records_pointer: str
-    record_field_pointer: str
-    condition: Literal["non_empty_list", "is_true"]
-    forbidden_tools: list[str] = Field(min_length=1)
-    required_alternative_tool: str | None = None
-
-    @field_validator("lookup_records_pointer", "record_field_pointer")
-    @classmethod
-    def _check_required_pointers(cls, value: str) -> str:
-        return _validate_pointer(value)
-
-
-class ForbiddenPattern(BaseModel):
-    """Named regular expression prohibited in output text."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    label: str = Field(min_length=1)
-    pattern: str = Field(min_length=1)
-
-    @field_validator("pattern")
-    @classmethod
-    def _check_regex(cls, value: str) -> str:
-        re.compile(value)
-        return value
-
-
-class NoTextLeakRule(BaseModel):
-    """Prohibit configured regex patterns inside a recorded session output string."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    kind: Literal["no_text_leak"] = "no_text_leak"
-    name: EvaluationName
-    output_pointer: str
-    forbidden_patterns: list[ForbiddenPattern] = Field(min_length=1)
-
-    @field_validator("output_pointer")
-    @classmethod
-    def _check_pointer(cls, value: str) -> str:
-        return _validate_pointer(value)
-
-
-PolicyRule = Annotated[
-    ToolBeforeActionRule
-    | EntityMatchAndBoundRule
-    | CrossToolThresholdRule
-    | ForbidActionWhenFieldRule
-    | NoTextLeakRule,
-    Field(discriminator="kind"),
-]
-
-
-class CombinePolicyConfig(BaseModel):
-    """Aggregate verdict configuration over all rules in a policy spec."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    name: EvaluationName = "policy_overall"
-    external_checks: list[EvaluationName] = Field(default_factory=list)
-    hold_on_any_held: bool = True
-
-
-class PolicyRulesParams(BaseModel):
-    """Parameters accepted by the declarative policy_rules evaluator."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    rules: list[PolicyRule] = Field(min_length=1)
-    combine: CombinePolicyConfig | None = None
-
-    @model_validator(mode="after")
-    def _check_unique_names(self) -> Self:
-        names = [rule.name for rule in self.rules]
-        if self.combine is not None:
-            names.append(self.combine.name)
-        if len(set(names)) != len(names):
-            raise ValueError("Policy rule and combine names must be unique")
-        return self
 
 
 def _build_policy_result(
@@ -723,27 +547,62 @@ def _evaluate_cross_tool_threshold(
             )
 
         target_category: str | None = None
-        if (
-            rule.lookup_tool is not None
-            and rule.lookup_records_pointer is not None
-            and rule.record_entity_pointer is not None
-            and rule.action_entity_pointer is not None
-            and rule.record_category_pointer is not None
-        ):
+        if rule.is_categorized:
+            assert (
+                rule.lookup_tool is not None
+                and rule.lookup_records_pointer is not None
+                and rule.record_entity_pointer is not None
+                and rule.action_entity_pointer is not None
+                and rule.record_category_pointer is not None
+                and rule.policy_category_pointer is not None
+            )
             ef, raw_eid = resolve_pointer(act_node.inputs, rule.action_entity_pointer)
-            if ef and not _is_missing_value(raw_eid):
-                _, by_ent, _ = _collect_lookup_records(
-                    tool_nodes,
-                    rule.lookup_tool,
-                    rule.lookup_records_pointer,
-                    rule.record_entity_pointer,
-                    before_position=act_pos,
+            if not ef or _is_missing_value(raw_eid):
+                missing = f"{rule.action_tool}.inputs{rule.action_entity_pointer}"
+                return _build_policy_result(
+                    rule.name,
+                    "held",
+                    (
+                        f"Action entity {missing} is missing at node {act_pos}; "
+                        "cannot establish target category."
+                    ),
+                    details={"triggered": True, "missing_fields": [missing]},
                 )
-                rec = by_ent.get(str(raw_eid))
-                if rec is not None:
-                    cf, raw_cat = resolve_pointer(rec, rule.record_category_pointer)
-                    if cf and not _is_missing_value(raw_cat):
-                        target_category = str(raw_cat).strip().lower()
+            _, by_ent, _ = _collect_lookup_records(
+                tool_nodes,
+                rule.lookup_tool,
+                rule.lookup_records_pointer,
+                rule.record_entity_pointer,
+                before_position=act_pos,
+            )
+            rec = by_ent.get(str(raw_eid))
+            if rec is None:
+                missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+                return _build_policy_result(
+                    rule.name,
+                    "held",
+                    (
+                        f"No prior {rule.lookup_tool} record for entity "
+                        f"{str(raw_eid)!r}; cannot establish target category."
+                    ),
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            cf, raw_cat = resolve_pointer(rec, rule.record_category_pointer)
+            if not cf or _is_missing_value(raw_cat):
+                missing = (
+                    f"{rule.lookup_tool}.outputs"
+                    f"{rule.lookup_records_pointer}*{rule.record_category_pointer}"
+                )
+                return _build_policy_result(
+                    rule.name,
+                    "held",
+                    (
+                        f"Category field {missing} is missing for entity "
+                        f"{str(raw_eid)!r}."
+                    ),
+                    details={"triggered": True, "missing_fields": [missing]},
+                )
+            target_category = str(raw_cat).strip().lower()
 
         limits_by_cat: dict[str, Decimal] = {}
         fallback_limits: list[Decimal] = []
@@ -765,19 +624,33 @@ def _evaluate_cross_tool_threshold(
                     limits_by_cat[str(raw_pcat).strip().lower()] = lim
 
         limit: Decimal | None = None
-        if target_category is not None and target_category in limits_by_cat:
-            limit = limits_by_cat[target_category]
-        elif len(fallback_limits) == 1:
-            limit = fallback_limits[0]
-        elif target_category is None and fallback_limits:
+        if rule.is_categorized:
+            assert target_category is not None
+            limit = limits_by_cat.get(target_category)
+        elif fallback_limits:
             limit = fallback_limits[-1]
 
         if limit is None:
-            missing = f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
+            missing = (
+                f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
+                if not rule.is_categorized
+                else (
+                    f"{rule.policy_tool}.outputs{rule.policy_threshold_pointer}"
+                    f"[category={target_category}]"
+                )
+            )
+            detail_msg = (
+                f"Policy threshold {missing} was not recorded before node {act_pos}."
+                if not rule.is_categorized
+                else (
+                    f"No {rule.policy_tool} threshold for category "
+                    f"{target_category!r} was recorded before node {act_pos}."
+                )
+            )
             return _build_policy_result(
                 rule.name,
                 "held",
-                f"Policy threshold {missing} was not recorded before node {act_pos}.",
+                detail_msg,
                 details={"triggered": True, "missing_fields": [missing]},
             )
 
@@ -842,6 +715,17 @@ def _evaluate_forbid_when_field(
             triggered_flag = True
 
     if not triggered_flag:
+        if saw_unavailable:
+            missing = f"{rule.lookup_tool}.outputs{rule.lookup_records_pointer}"
+            return _build_policy_result(
+                rule.name,
+                "held",
+                (
+                    f"One or more {rule.lookup_tool} outputs were unavailable; "
+                    f"cannot rule out {rule.record_field_pointer}."
+                ),
+                details={"triggered": True, "missing_fields": [missing]},
+            )
         if records and saw_field_missing:
             missing = (
                 f"{rule.lookup_tool}.outputs"

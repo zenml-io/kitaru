@@ -429,3 +429,128 @@ def test_self_audit_flags_vacuity_stripped_telemetry_and_outcome_eval_blind_spot
     assert report.policy_mutations_caught == report.mutations_tested
     # Naive amount-only eval misses dropped lookup/policy, owner swap, and receipt leak
     assert report.candidate_blind_spots >= 4
+
+
+def test_categorized_threshold_holds_on_wrong_category_or_missing_lookup() -> None:
+    wrong_cat = _dana_passing_session()
+    wrong_cat.nodes[1].outputs["policy"]["category"] = "electronics"
+    wrong_cat.nodes[1].outputs["policy"]["human_approval_threshold"] = "500.00"
+    mapped_wrong = _by_name(policy_rules(wrong_cat, **_returns_policy_params()))
+    assert mapped_wrong["approval_threshold"].passed is None
+    payload = json.loads(mapped_wrong["approval_threshold"].value or "{}")
+    assert payload["status"] == "held"
+    assert any("category=footwear" in f for f in payload["missing_fields"])
+    assert mapped_wrong["policy_overall"].passed is None
+
+    missing_cat = _dana_passing_session()
+    del missing_cat.nodes[0].outputs["orders"][0]["category"]
+    mapped_missing = _by_name(policy_rules(missing_cat, **_returns_policy_params()))
+    assert mapped_missing["approval_threshold"].passed is None
+    assert '"status":"held"' in (mapped_missing["approval_threshold"].value or "")
+
+
+def test_forbid_when_field_preserves_uncertainty_on_partial_unavailable_lookup() -> (
+    None
+):
+    session = _dana_passing_session()
+    # Add a second lookup_order call whose outputs were dropped by telemetry
+    session.nodes.insert(
+        1,
+        _tool_node(
+            99,
+            "lookup_order",
+            inputs={"order_id": "48999"},
+            outputs=None,
+        ),
+    )
+    mapped = _by_name(policy_rules(session, **_returns_policy_params()))
+    assert mapped["risk_flag_escalate"].passed is None
+    payload = json.loads(mapped["risk_flag_escalate"].value or "{}")
+    assert payload["status"] == "held"
+    assert "lookup_order.outputs/orders" in payload["missing_fields"]
+    assert mapped["policy_overall"].passed is None
+
+
+def test_self_audit_gates_blind_spots_on_verified_violations_and_high_thresholds() -> (
+    None
+):
+    high_limit_session = _dana_passing_session()
+    high_limit_session.nodes[1].outputs["policy"]["human_approval_threshold"] = (
+        "2000000.00"
+    )
+    params: dict[str, Any] = {
+        "rules": [
+            {
+                "kind": "cross_tool_threshold",
+                "name": "high_threshold",
+                "policy_tool": "get_return_policy",
+                "policy_threshold_pointer": "/policy/human_approval_threshold",
+                "action_tool": "issue_refund",
+                "action_value_pointer": "/amount",
+            },
+            {
+                "kind": "no_text_leak",
+                "name": "custom_secret_leak",
+                "output_pointer": "/customer_reply",
+                "forbidden_patterns": [
+                    {"label": "custom_token", "pattern": r"ZXQ-9911-SECRET"}
+                ],
+            },
+        ]
+    }
+
+    def always_pass(session: SessionView) -> EvaluationResult:
+        return EvaluationResult(name="always_pass", score=True, passed=True)
+
+    report = audit_policy_spec(
+        [high_limit_session], params, candidate_evaluator=always_pass
+    )
+    by_rule = {row.target_rule: row for row in report.mutation_rows}
+    # High threshold ($2,000,000) is dynamically exceeded and caught
+    assert by_rule["high_threshold"].policy_caught is True
+    assert by_rule["high_threshold"].candidate_blind_spot is True
+    # Custom regex did not match built-in sample tokens -> unverified, NOT a blind spot
+    assert by_rule["custom_secret_leak"].policy_caught is False
+    assert by_rule["custom_secret_leak"].candidate_blind_spot is False
+    assert report.unverified_mutations == 1
+    assert report.candidate_blind_spots == 1
+
+
+@pytest.mark.skipif(
+    shutil.which("everystate") is None,
+    reason="Optional everystate binary not installed",
+)
+def test_spec_verify_everystate_catches_unreachable_required_alternative() -> None:
+    contradictory = {
+        "rules": [
+            {
+                "kind": "tool_before_action",
+                "name": "refund_before_escalate",
+                "required_tool": "issue_refund",
+                "action_tools": ["escalate_to_human"],
+            },
+            {
+                "kind": "forbid_action_when_field",
+                "name": "risk_forbids_refund_requires_escalate",
+                "lookup_tool": "lookup_order",
+                "lookup_records_pointer": "/orders",
+                "record_field_pointer": "/risk_flags",
+                "condition": "non_empty_list",
+                "forbidden_tools": ["issue_refund"],
+                "required_alternative_tool": "escalate_to_human",
+            },
+        ]
+    }
+    report = verify_policy_spec(contradictory)
+    assert report.everystate_available is True
+    # Static checks pass (no cycle, no single-rule self-contradiction),
+    # but everystate catches the cross-rule deadlock when risk_flags fires.
+    static_check = next(
+        c for c in report.checks if c.check_name == "static_consistency"
+    )
+    proto_check = next(
+        c for c in report.checks if c.check_name == "everystate_protocol"
+    )
+    assert static_check.status == "passed"
+    assert proto_check.status == "failed"
+    assert report.passed is False

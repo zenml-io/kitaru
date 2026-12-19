@@ -16,6 +16,7 @@
 import copy
 import json
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -71,6 +72,7 @@ class SelfAuditReport(BaseModel):
     telemetry_stripped_outputs: list[RuleTelemetrySummary] = Field(default_factory=list)
     mutations_tested: int = 0
     policy_mutations_caught: int = 0
+    unverified_mutations: int = 0
     candidate_blind_spots: int = 0
     mutation_rows: list[MutationAuditRow] = Field(default_factory=list)
 
@@ -238,6 +240,24 @@ def _generate_verified_mutants(
                 )
         elif isinstance(rule, CrossToolThresholdRule):
             m = passing_session.model_copy(deep=True)
+            max_limit = Decimal("999998.00")
+            for node in m.nodes:
+                if (
+                    node.node_type is NodeType.TOOL_CALL
+                    and node.tool_name == rule.policy_tool
+                    and node.outputs is not None
+                ):
+                    tf, raw_lim = resolve_pointer(
+                        node.outputs, rule.policy_threshold_pointer
+                    )
+                    if tf and raw_lim is not None and not isinstance(raw_lim, bool):
+                        try:
+                            parsed = Decimal(str(raw_lim).strip())
+                        except InvalidOperation:
+                            parsed = None
+                        if parsed is not None and parsed.is_finite():
+                            max_limit = max(max_limit, parsed)
+            inflated = str(max_limit + Decimal("1.00"))
             mutated = False
             for node in m.nodes:
                 if (
@@ -245,7 +265,7 @@ def _generate_verified_mutants(
                     and node.tool_name == rule.action_tool
                     and isinstance(node.inputs, dict)
                     and _set_pointer_value(
-                        node.inputs, rule.action_value_pointer, "999999.00"
+                        node.inputs, rule.action_value_pointer, inflated
                     )
                 ):
                     mutated = True
@@ -256,7 +276,7 @@ def _generate_verified_mutants(
                         f"exceed_threshold__{rule.name}",
                         rule.name,
                         (
-                            f"Inflated {rule.action_tool} value above "
+                            f"Inflated {rule.action_tool} value to {inflated} above "
                             f"{rule.policy_tool} threshold."
                         ),
                         m,
@@ -330,17 +350,19 @@ def audit_policy_spec(
                 description=description,
                 policy_caught=policy_caught,
                 candidate_passed=cand_passed,
-                candidate_blind_spot=(cand_passed is True),
+                candidate_blind_spot=policy_caught and (cand_passed is True),
             )
         )
 
+    caught_count = sum(1 for r in rows if r.policy_caught)
     return SelfAuditReport(
         sessions_audited=len(sessions),
         vacuous_rules=vacuous,
         telemetry_full=full_summary,
         telemetry_stripped_outputs=stripped_summary,
         mutations_tested=len(rows),
-        policy_mutations_caught=sum(1 for r in rows if r.policy_caught),
+        policy_mutations_caught=caught_count,
+        unverified_mutations=len(rows) - caught_count,
         candidate_blind_spots=sum(1 for r in rows if r.candidate_blind_spot),
         mutation_rows=rows,
     )
