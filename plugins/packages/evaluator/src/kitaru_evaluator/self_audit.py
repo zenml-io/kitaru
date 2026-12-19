@@ -98,8 +98,18 @@ def _clone_with_stripped_tool_outputs(session: SessionView) -> SessionView:
     return cloned
 
 
+def _parse_array_index(part: str, length: int) -> int | None:
+    """Parse an RFC 6901 array index token within bounds."""
+    if not part.isascii() or not part.isdigit():
+        return None
+    if part != "0" and part.startswith("0"):
+        return None
+    idx = int(part)
+    return idx if idx < length else None
+
+
 def _set_pointer_value(document: Any, pointer: str, new_value: Any) -> bool:
-    """Mutate a nested JSON object at an RFC 6901 pointer in place."""
+    """Mutate a nested JSON object or array at an RFC 6901 pointer in place."""
     parts = decode_pointer_parts(pointer)
     if not parts:
         return False
@@ -107,11 +117,22 @@ def _set_pointer_value(document: Any, pointer: str, new_value: Any) -> bool:
     for part in parts[:-1]:
         if isinstance(current, dict) and part in current:
             current = current[part]
+        elif isinstance(current, list):
+            idx = _parse_array_index(part, len(current))
+            if idx is None:
+                return False
+            current = current[idx]
         else:
             return False
-    if isinstance(current, dict) and parts[-1] in current:
-        current[parts[-1]] = new_value
+    last = parts[-1]
+    if isinstance(current, dict) and last in current:
+        current[last] = new_value
         return True
+    if isinstance(current, list):
+        idx = _parse_array_index(last, len(current))
+        if idx is not None:
+            current[idx] = new_value
+            return True
     return False
 
 

@@ -315,9 +315,11 @@ def _collect_lookup_records(
             saw_unavailable = True
             continue
         if not isinstance(raw_records, list):
+            saw_unavailable = True
             continue
         for item in raw_records:
             if not isinstance(item, dict):
+                saw_unavailable = True
                 continue
             records.append(item)
             if entity_pointer is not None:

@@ -594,3 +594,29 @@ def test_overlapping_prereq_redacted_forbid_and_wrapped_leak_mutation() -> None:
     audit = audit_policy_spec([wrapped], leak_only)
     assert audit.mutations_tested == 1
     assert audit.policy_mutations_caught == 1
+
+    # 4. Null/redacted orders collection holds forbid_when_field instead of N/A
+    null_orders = _dana_passing_session()
+    null_orders.nodes[0].outputs["orders"] = "[REDACTED]"
+    mapped_null = _by_name(policy_rules(null_orders, **_returns_policy_params()))
+    assert mapped_null["risk_flag_escalate"].passed is None
+    assert '"status":"held"' in (mapped_null["risk_flag_escalate"].value or "")
+
+    # 5. Array-index pointer mutation works in self-audit
+    array_out = _dana_passing_session()
+    array_out.session.outputs = {"messages": [{"text": "Safe customer reply."}]}
+    array_leak: dict[str, Any] = {
+        "rules": [
+            {
+                "kind": "no_text_leak",
+                "name": "array_msg_leak",
+                "output_pointer": "/messages/0/text",
+                "forbidden_patterns": [
+                    {"label": "email_address", "pattern": r"[\w.+-]+@[\w.-]+\.\w+"}
+                ],
+            }
+        ]
+    }
+    array_audit = audit_policy_spec([array_out], array_leak)
+    assert array_audit.mutations_tested == 1
+    assert array_audit.policy_mutations_caught == 1
