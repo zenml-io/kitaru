@@ -421,6 +421,32 @@ def test_deep_parent_action_chain_exceeding_max_depth_fails_fast() -> None:
     assert "nesting exceeds" in items[0].error
 
 
+def test_subagent_chain_beyond_python_recursion_limit_does_not_crash() -> None:
+    """Iterative depth resolution rejects chains > MAX_DEPTH without RecursionError."""
+    chain_len = 1200
+    # Name descendants lexicographically before ancestors (s-0000 -> s-0001 -> ...).
+    records = [
+        _meta(),
+        _traj("unrelated"),
+        _step("unrelated", 1, content=[{"type": "text", "text": "ok"}]),
+    ]
+    records.append(_traj(f"s-{chain_len:04d}"))
+    for i in range(chain_len - 1, -1, -1):
+        records.append(
+            _traj(
+                f"s-{i:04d}",
+                parent_trajectory_id=f"s-{i + 1:04d}",
+                parent_reason="subagent",
+            )
+        )
+    items = list(parse(_ndjson(records), {}))
+    sessions = [item for item in items if isinstance(item, ImportedSession)]
+    failures = [item for item in items if isinstance(item, ImportFailure)]
+    assert {s.external_id for s in sessions} == {"unrelated", f"s-{chain_len:04d}"}
+    assert len(failures) == chain_len - 32
+    assert any("nesting exceeds" in f.error for f in failures)
+
+
 def test_session_record_after_trajectory_is_rejected() -> None:
     """A session record arriving after a trajectory with that session_id fails."""
     records = [

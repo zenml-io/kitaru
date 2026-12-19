@@ -102,42 +102,54 @@ def _propagate_invalid_subagent_parents(
     # Memoize depth to root non-subagent or external parent; -1 means invalid parent.
     depths: dict[str, int] = {}
 
-    def resolve_depth(tid: str) -> int:
-        if tid in depths:
-            return depths[tid]
-        buf = buffers[tid]
-        if buf.error is not None:
-            depths[tid] = -1
-            return -1
-        if buf.trajectory.get("parent_reason") != "subagent":
-            depths[tid] = 0
-            return 0
-        parent_id = buf.trajectory.get("parent_trajectory_id")
-        if parent_id is None or parent_id not in buffers:
-            # Standalone subagent whose parent is external to this file.
-            depths[tid] = 0
-            return 0
-        parent_depth = resolve_depth(parent_id)
-        if parent_depth < 0:
-            buf.error = (
-                buf.line,
-                f"parent trajectory '{parent_id}' is invalid",
-            )
-            depths[tid] = -1
-            return -1
-        depth = parent_depth + 1
-        if depth > MAX_DEPTH:
-            buf.error = (
-                buf.line,
-                f"subagent trajectory nesting exceeds {MAX_DEPTH} levels",
-            )
-            depths[tid] = -1
-            return -1
-        depths[tid] = depth
-        return depth
+    for start_id in sorted(buffers):
+        if start_id in depths:
+            continue
+        trail: list[str] = []
+        cursor: str | None = start_id
+        base_depth = 0
+        invalid_parent = False
+        while cursor is not None:
+            if cursor in depths:
+                base_depth = depths[cursor]
+                invalid_parent = base_depth < 0
+                break
+            buf = buffers[cursor]
+            if buf.error is not None:
+                depths[cursor] = -1
+                invalid_parent = True
+                break
+            if buf.trajectory.get("parent_reason") != "subagent":
+                depths[cursor] = 0
+                base_depth = 0
+                break
+            parent_id = buf.trajectory.get("parent_trajectory_id")
+            if parent_id is None or parent_id not in buffers:
+                # Standalone subagent whose parent is external to this file.
+                depths[cursor] = 0
+                base_depth = 0
+                break
+            trail.append(cursor)
+            cursor = parent_id
 
-    for tid in sorted(buffers):
-        resolve_depth(tid)
+        current_depth = base_depth
+        for node_id in reversed(trail):
+            buf = buffers[node_id]
+            parent_id = buf.trajectory.get("parent_trajectory_id")
+            if invalid_parent:
+                buf.error = (buf.line, f"parent trajectory '{parent_id}' is invalid")
+                depths[node_id] = -1
+                continue
+            current_depth += 1
+            if current_depth > MAX_DEPTH:
+                buf.error = (
+                    buf.line,
+                    f"subagent trajectory nesting exceeds {MAX_DEPTH} levels",
+                )
+                depths[node_id] = -1
+                invalid_parent = True
+                continue
+            depths[node_id] = current_depth
 
 
 def _validate_trajectory_steps_and_lineage(
