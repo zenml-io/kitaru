@@ -26,7 +26,10 @@ from kitaru_typesafe_evaluator.params import (
     JudgeParams,
     NoulQuestion,
     ScoreQuestion,
+    WhenCondition,
 )
+
+_REDACTED_MARKERS = {"[REDACTED]", "REDACTED"}
 
 _OUTCOME_FIELDS = ("request", "tool_calls", "final_answer")
 # Questions name these fields in backticks, so renaming one silently degrades
@@ -94,8 +97,8 @@ def _to_json_safe(value: Any) -> str:
     return value.isoformat() if isinstance(value, date) else str(value)
 
 
-def build_state(session: SessionView, params: JudgeParams) -> dict[str, Any]:
-    """Build the JSON state for the chosen view, narrowed by include."""
+def build_view_fields(session: SessionView) -> dict[str, Any]:
+    """Build the full JSON-safe dictionary of all session view fields."""
     nodes = _sort_nodes(session.nodes)
     llm_calls = [n for n in nodes if n.node_type is NodeType.LLM_CALL]
     fields: dict[str, Any] = {
@@ -117,10 +120,19 @@ def build_state(session: SessionView, params: JudgeParams) -> dict[str, Any]:
             for n in llm_calls
         ],
     }
-    keep = params.include or VIEW_FIELDS[params.state]
-    state = {name: fields[name] for name in VIEW_FIELDS[params.state] if name in keep}
     # Recorded payloads can hold datetimes and decimals the SDK cannot serialize.
-    return json.loads(json.dumps(state, default=_to_json_safe))
+    return json.loads(json.dumps(fields, default=_to_json_safe))
+
+
+def select_state_fields(fields: dict[str, Any], params: JudgeParams) -> dict[str, Any]:
+    """Filter full view fields down to the view and include list sent to jev."""
+    keep = params.include or VIEW_FIELDS[params.state]
+    return {name: fields[name] for name in VIEW_FIELDS[params.state] if name in keep}
+
+
+def build_state(session: SessionView, params: JudgeParams) -> dict[str, Any]:
+    """Build the JSON state for the chosen view, narrowed by include."""
+    return select_state_fields(build_view_fields(session), params)
 
 
 def _get_question_texts(
@@ -160,3 +172,71 @@ def check_params_against_view(params: JudgeParams) -> None:
                         f"Question '{question_id}' refers to `{field}`, which is "
                         f"not sent to jev; {hint}."
                     )
+    for pointer in params.require_evidence:
+        if not pointer:
+            continue
+        top_field = pointer[1:].split("/", 1)[0].replace("~1", "/").replace("~0", "~")
+        if top_field in known and top_field not in sent:
+            hint = (
+                "use the 'full' view"
+                if top_field not in view_fields
+                else "add it to include"
+            )
+            raise ValueError(
+                f"require_evidence pointer '{pointer}' targets `{top_field}`, "
+                f"which is not sent to jev; {hint}."
+            )
+
+
+def _is_missing_evidence(value: Any) -> bool:
+    """Return whether an observed JSON value is empty, null, or redacted."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        stripped = value.strip()
+        return not stripped or stripped in _REDACTED_MARKERS
+    if isinstance(value, (list, dict)):
+        return len(value) == 0
+    return False
+
+
+def find_missing_evidence(state: dict[str, Any], pointers: list[str]) -> list[str]:
+    """Return required JSON pointers that are missing, empty, or redacted in state."""
+    missing: list[str] = []
+    for pointer in pointers:
+        found, value = resolve_json_pointer(state, pointer)
+        if not found or _is_missing_evidence(value):
+            missing.append(pointer)
+    return missing
+
+
+def matches_when_condition(
+    state: dict[str, Any], condition: WhenCondition
+) -> tuple[bool, str | None]:
+    """Evaluate a deterministic precondition over the built state before calling jev."""
+    if condition.any_tool_called:
+        calls = state.get("tool_calls")
+        observed_tools = {
+            str(item.get("tool"))
+            for item in (calls if isinstance(calls, list) else [])
+            if isinstance(item, dict) and item.get("tool")
+        }
+        if not observed_tools.intersection(condition.any_tool_called):
+            return (
+                False,
+                f"none of required trigger tools {condition.any_tool_called} ran",
+            )
+
+    for pointer in condition.pointer_exists:
+        found, value = resolve_json_pointer(state, pointer)
+        if not found or _is_missing_evidence(value):
+            return False, f"trigger pointer {pointer} is missing or empty"
+
+    for pointer, expected in condition.pointer_equals.items():
+        found, value = resolve_json_pointer(state, pointer)
+        if not found or (isinstance(value, bool) != isinstance(expected, bool)):
+            return False, f"trigger pointer {pointer} != {expected!r}"
+        if value != expected:
+            return False, f"trigger pointer {pointer} != {expected!r}"
+
+    return True, None

@@ -96,16 +96,23 @@ def build_result(
             explanation=f"{model} · {_explain_noul(question, answer.noul, passed)}",
         )
     if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer):
-        sure = answer.confidence >= CHOICE_MIN_CONFIDENCE
+        threshold = question.decisive_at
+        sure = round(answer.confidence, 9) >= threshold
         passed = (
             answer.choice in question.pass_when if question.pass_when and sure else None
         )
+        explanation = f"{model} · confidence={answer.confidence:.2f}"
+        if question.pass_when and not sure:
+            explanation = (
+                f"{explanation} · held: confidence={answer.confidence:.2f} "
+                f"is below {threshold:.2f}"
+            )
         return EvaluationResult(
             name=name,
             value=answer.choice,
             score=answer.confidence,
             passed=passed,
-            explanation=f"{model} · confidence={answer.confidence:.2f}",
+            explanation=explanation,
         )
     if isinstance(question, ScoreQuestion) and isinstance(answer, ScoreAnswer):
         return EvaluationResult(
@@ -127,5 +134,25 @@ def build_unavailable_results(
     """Build one unavailable result per question."""
     return [
         EvaluationResult(name=name, value="unavailable", explanation=reason)
+        for name in names
+    ]
+
+
+def build_held_results(names: Iterable[str], reason: str) -> list[EvaluationResult]:
+    """Build one held missing-evidence result per question."""
+    return [
+        EvaluationResult(
+            name=name, value="missing_evidence", passed=None, explanation=reason
+        )
+        for name in names
+    ]
+
+
+def build_skipped_results(names: Iterable[str], reason: str) -> list[EvaluationResult]:
+    """Build one skipped not-applicable result per question."""
+    return [
+        EvaluationResult(
+            name=name, value="not_applicable", passed=None, explanation=reason
+        )
         for name in names
     ]

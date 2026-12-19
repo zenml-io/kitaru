@@ -28,8 +28,19 @@ from typesafe_sdk.constants import API_KEY_ENV
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.task.evaluator import SessionView
 from kitaru_typesafe_evaluator.params import JudgeParams
-from kitaru_typesafe_evaluator.results import build_result, build_unavailable_results
-from kitaru_typesafe_evaluator.state import build_state, check_params_against_view
+from kitaru_typesafe_evaluator.results import (
+    build_held_results,
+    build_result,
+    build_skipped_results,
+    build_unavailable_results,
+)
+from kitaru_typesafe_evaluator.state import (
+    build_view_fields,
+    check_params_against_view,
+    find_missing_evidence,
+    matches_when_condition,
+    select_state_fields,
+)
 
 _TOO_LARGE = "max_tokens_exceeded"
 _KEY_HELP = (
@@ -55,7 +66,23 @@ def judge(session: SessionView, **params: Any) -> list[EvaluationResult]:
     """Ask jev the configured questions about one session."""
     config = JudgeParams.model_validate(params)
     check_params_against_view(config)
-    state = build_state(session, config)
+    all_fields = build_view_fields(session)
+    state = select_state_fields(all_fields, config)
+    if config.when is not None:
+        matched, skip_reason = matches_when_condition(all_fields, config.when)
+        if not matched:
+            return build_skipped_results(
+                config.questions,
+                f"Skipped before calling jev: {skip_reason}.",
+            )
+    if config.require_evidence:
+        missing_pointers = find_missing_evidence(state, config.require_evidence)
+        if missing_pointers:
+            return build_held_results(
+                config.questions,
+                "Held before calling jev: required evidence missing or redacted at "
+                f"{missing_pointers}.",
+            )
     # to_wire() dumps a validated pydantic model, so its dict shape always
     # matches one of the SDK's question TypedDicts; the cast just tells ty.
     questions = cast(
