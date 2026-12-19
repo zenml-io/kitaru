@@ -278,6 +278,40 @@ def test_zero_call_agent_step_has_no_invented_model_usage() -> None:
     assert step.reasoning_selectors == []
 
 
+@pytest.mark.parametrize("count", [0, 3])
+def test_metrics_llm_call_count_controls_model_node_classification(count: int) -> None:
+    """Read llm_call_count from metrics when the top-level step field is omitted."""
+    source = _trajectory()
+    step_data = source["steps"][2]
+    step_data.pop("llm_call_count")
+    if count == 0:
+        step_data.pop("reasoning_content")
+        step_data["metrics"] = {"llm_call_count": 0}
+    else:
+        step_data["metrics"]["llm_call_count"] = count
+    session = _parse_session(source)
+    step = next(
+        node for node in flatten_nodes(session.nodes) if node.name == "agent step 3"
+    )
+
+    assert step.node_type is NodeType.SPAN
+    assert "llm_call_count" not in step.metadata.get("normalization", {})
+    if count == 0:
+        assert step.model is None
+
+
+def test_conflicting_step_and_metrics_llm_call_count_fails_record() -> None:
+    """Reject contradictory llm_call_count values on step and step.metrics."""
+    source = _trajectory()
+    source["steps"][2]["llm_call_count"] = 1
+    source["steps"][2]["metrics"]["llm_call_count"] = 2
+    items = list(parse(json.dumps(source).encode(), {}))
+
+    assert len(items) == 1
+    assert isinstance(items[0], ImportFailure)
+    assert "llm_call_count" in items[0].error
+
+
 def test_absent_call_count_records_model_step_convention() -> None:
     """Older sources retain the importer convention as visible provenance."""
     source = _trajectory()

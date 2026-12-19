@@ -94,8 +94,10 @@ def test_cli_removes_partial_output_before_retry(tmp_path: Path) -> None:
     output = tmp_path / "bundle.json"
     real_fdopen = os.fdopen
 
-    def fail_write(descriptor: int, mode: str) -> None:
+    def fail_write(descriptor: int, mode: str) -> object:
         stream = real_fdopen(descriptor, mode)
+        if mode != "wb":
+            return stream
         stream.write(b'{"partial":')
         stream.close()
         raise OSError("disk full")
@@ -105,3 +107,119 @@ def test_cli_removes_partial_output_before_retry(tmp_path: Path) -> None:
     assert not output.exists()
     assert main([str(tmp_path), "--output", str(output)]) == 0
     assert len(json.loads(output.read_bytes())["trajectories"]) == 1
+
+
+def test_fails_when_harbor_subtree_cannot_be_scanned(tmp_path: Path) -> None:
+    """Abort collection instead of writing a partial bundle on directory scan errors."""
+    _write_trial(tmp_path, "readable")
+
+    def failing_walk(
+        top: Path, *, followlinks: bool = False, onerror: object = None
+    ) -> object:
+        assert callable(onerror)
+        onerror(PermissionError(13, "Permission denied", str(tmp_path / "locked")))
+        return iter([])
+
+    with (
+        patch("kitaru_atif_importer.harbor.os.walk", side_effect=failing_walk),
+        pytest.raises(ValueError, match="Cannot scan Harbor directory"),
+    ):
+        collect_trajectories(tmp_path)
+
+
+def test_collects_v2_atif_jsonl_and_prefers_v2_over_legacy_json(tmp_path: Path) -> None:
+    """Collect ATIF v2.0 .atif.jsonl files and round-trip them through parse()."""
+    from kitaru.task.importer import ImportedSession
+    from kitaru_atif_importer import parse
+
+    trial = _write_trial(tmp_path, "v2-trial")
+    v2_lines = [
+        {
+            "type": "meta",
+            "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"},
+        },
+        {
+            "type": "trajectory",
+            "trajectory_id": "traj-v2",
+            "trajectory": {"agent": {"name": "codex-cli"}, "status": "completed"},
+        },
+        {
+            "type": "step",
+            "trajectory_id": "traj-v2",
+            "step": {
+                "step_id": 1,
+                "source": "agent",
+                "content": [{"type": "text", "text": "Fixed."}],
+            },
+        },
+    ]
+    (trial / "agent" / "trajectory.atif.jsonl").write_text(
+        "\n".join(json.dumps(line) for line in v2_lines) + "\n"
+    )
+    envelope = collect_trajectories(tmp_path)
+    assert len(envelope["trajectories"]) == 1
+    entry = envelope["trajectories"][0]
+    assert entry["source_id"] == "v2-trial/agent/trajectory.atif.jsonl"
+    assert "records" in entry
+    assert "trajectory" not in entry
+
+    items = list(parse(json.dumps(envelope).encode("utf-8"), {}))
+    assert len(items) == 1
+    assert isinstance(items[0], ImportedSession)
+    assert items[0].external_id == '["v2-trial/agent/trajectory.atif.jsonl","traj-v2"]'
+    assert items[0].framework == "harbor"
+
+
+def test_rejects_unconsolidated_event_streams_and_non_regular_files(
+    tmp_path: Path,
+) -> None:
+    """Harbor collector fails clearly on .atif-e.jsonl streams and named pipes."""
+    event_dir = tmp_path / "events-only" / "trial" / "agent"
+    event_dir.mkdir(parents=True)
+    (event_dir / "run.atif-e.jsonl").write_text('{"type":"event"}\n')
+    with pytest.raises(ValueError, match="consolidate"):
+        collect_trajectories(tmp_path / "events-only")
+
+    if hasattr(os, "mkfifo"):
+        fifo_root = tmp_path / "fifo-job"
+        fifo_agent = fifo_root / "trial" / "agent"
+        fifo_agent.mkdir(parents=True)
+        os.mkfifo(fifo_agent / "trajectory.json")
+        with pytest.raises(ValueError, match="non-regular"):
+            collect_trajectories(fifo_root)
+
+
+def test_collects_when_pointed_directly_at_agent_dir_with_unicode_separators(
+    tmp_path: Path,
+) -> None:
+    """Pointing at trial/agent skips external result.json and preserves U+2028."""
+    trial = _write_trial(tmp_path, "direct-trial")
+    (trial / "agent" / "trajectory.json").unlink()
+    tricky = "hello\u2028world"
+    lines = [
+        {
+            "type": "meta",
+            "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"},
+        },
+        {
+            "type": "trajectory",
+            "trajectory_id": "t1",
+            "trajectory": {"agent": {"name": "a"}},
+        },
+        {
+            "type": "step",
+            "trajectory_id": "t1",
+            "step": {
+                "step_id": 1,
+                "source": "agent",
+                "content": [{"type": "text", "text": tricky}],
+            },
+        },
+    ]
+    (trial / "agent" / "run.atif.jsonl").write_text(
+        "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n",
+        encoding="utf-8",
+    )
+    envelope = collect_trajectories(trial / "agent")
+    assert len(envelope["trajectories"]) == 1
+    assert envelope["trajectories"][0]["harbor_result"] == {}

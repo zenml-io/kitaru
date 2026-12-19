@@ -4,8 +4,8 @@
 
 ### Added
 
-- Import ATIF trajectories and Harbor rollout results through the Kitaru importer contract.
+- Import ATIF v2.0 consolidated NDJSON trajectories (`.atif.jsonl`), ATIF v1.0–v1.8 JSON trajectories, and Harbor rollout outputs (v1 and v2) through the Kitaru importer contract.
 
 ### Release context
 
-- This distribution is released independently and registered manually. It requires Kitaru 0.27.0 or later for reasoning selectors and external node IDs.
+- This distribution is released independently and registered manually. It requires Kitaru 0.27.7 or later for reasoning selectors, cache-write token usage, and external node IDs.
