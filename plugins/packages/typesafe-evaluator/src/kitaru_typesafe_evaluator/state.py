@@ -210,6 +210,21 @@ def find_missing_evidence(state: dict[str, Any], pointers: list[str]) -> list[st
     return missing
 
 
+def _json_equals(observed: Any, expected: Any) -> bool:
+    """Compare decoded JSON values without treating bool as int."""
+    if isinstance(observed, bool) or isinstance(expected, bool):
+        return type(observed) is type(expected) and observed == expected
+    if isinstance(observed, dict) and isinstance(expected, dict):
+        return observed.keys() == expected.keys() and all(
+            _json_equals(observed[k], expected[k]) for k in expected
+        )
+    if isinstance(observed, list) and isinstance(expected, list):
+        return len(observed) == len(expected) and all(
+            _json_equals(a, b) for a, b in zip(observed, expected, strict=True)
+        )
+    return bool(observed == expected)
+
+
 def matches_when_condition(
     state: dict[str, Any], condition: WhenCondition
 ) -> tuple[bool, str | None]:
@@ -234,9 +249,7 @@ def matches_when_condition(
 
     for pointer, expected in condition.pointer_equals.items():
         found, value = resolve_json_pointer(state, pointer)
-        if not found or (isinstance(value, bool) != isinstance(expected, bool)):
-            return False, f"trigger pointer {pointer} != {expected!r}"
-        if value != expected:
+        if not found or not _json_equals(value, expected):
             return False, f"trigger pointer {pointer} != {expected!r}"
 
     return True, None

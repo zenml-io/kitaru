@@ -284,7 +284,7 @@ def test_when_checks_full_fields_while_include_narrows_state_and_validates_evide
         }
     ]
 
-    # bool != int guard in pointer_equals
+    # bool != int guard in pointer_equals (both scalar and nested dicts/lists)
     skipped = judge_module.judge(
         refund_session,
         include=["final_answer"],
@@ -292,6 +292,22 @@ def test_when_checks_full_fields_while_include_narrows_state_and_validates_evide
         questions=_tone_question(),
     )
     assert skipped[0].value == "not_applicable"
+
+    nested_skipped = judge_module.judge(
+        refund_session,
+        include=["final_answer"],
+        when={
+            "pointer_equals": {
+                "/final_answer": {
+                    "action": "refund",
+                    "customer_reply": "Refund issued!",
+                    "count": True,
+                }
+            }
+        },
+        questions=_tone_question(),
+    )
+    assert nested_skipped[0].value == "not_applicable"
 
     # require_evidence referencing excluded field fails fast
     with pytest.raises(ValueError, match="require_evidence"):
