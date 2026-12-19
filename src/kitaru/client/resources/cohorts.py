@@ -29,6 +29,10 @@ from kitaru.api_models.v1.cohort_version import (
     CohortVersionListParams,
     CohortVersionResponse,
 )
+from kitaru.client.references import (
+    resolve_named_resource,
+    resolve_versioned_reference,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -87,6 +91,28 @@ class CohortsResource:
         """
         response = await self._client.request("GET", f"/api/v1/cohorts/{cohort_id}")
         return CohortResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> CohortResponse:
+        """Resolve a cohort by id or exact name.
+
+        Args:
+            reference: Cohort UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No cohort matches the UUID or exact name.
+            AmbiguousReferenceError: More than one cohort has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Cohort",
+            params_type=CohortListParams,
+        )
 
     async def list(
         self,
@@ -238,3 +264,31 @@ class CohortsResource:
             lambda page_params: self.list_versions(cohort_id, page_params),
         ):
             yield item
+
+    async def resolve_version(
+        self, reference: uuid.UUID | str
+    ) -> CohortVersionResponse:
+        """Resolve a cohort version by version UUID or ``PARENT@VERSION``.
+
+        Args:
+            reference: Cohort version UUID, ``PARENT@N``, or ``PARENT@latest``,
+                where ``PARENT`` is a cohort UUID or exact name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The cohort or version was not found.
+            AmbiguousReferenceError: Multiple cohorts or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort version.
+        """
+        return await resolve_versioned_reference(
+            reference,
+            label="Cohort",
+            get_version=self._client.cohort_versions.get,
+            resolve_parent=self.resolve,
+            iter_versions=lambda cohort_id: self.iter_versions(
+                cohort_id, CohortVersionListParams(size=1000)
+            ),
+        )

@@ -3,14 +3,19 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import yaml
+from xdist.plugin import pytest_cmdline_main as xdist_cmdline_main
+from xdist.scheduler.load import LoadScheduling
+from xdist.workermanage import WorkerController
 
 REPO_ROOT = Path(__file__).parents[2]
 
@@ -230,6 +235,75 @@ def test_mcp_jobs_run_in_parallel_without_watchdog_stack_dumps() -> None:
         job["recipe"]: job.get("pytest-addopts")
         for job in workflow["jobs"]["fuzz"]["strategy"]["matrix"]["include"]
     }
-    assert addopts["fuzz-mcp-boundary"] == addopts["fuzz-mcp-redaction"] == "-n 4"
+    assert (
+        addopts["fuzz-mcp-boundary"]
+        == addopts["fuzz-mcp-redaction"]
+        == "-n 4 --maxschedchunk=1"
+    )
     # Its watchdog stack dump segfaulted the nightly MCP jobs (issues #1400, #1401).
     assert "faulthandler_timeout" not in (REPO_ROOT / "Justfile").read_text()
+
+
+def test_mcp_redaction_xdist_options_spread_slow_mcp_tests_across_all_workers() -> None:
+    """Ensure xdist does not batch almost all slow MCP tests onto one worker."""
+    workflow = _load_workflow()
+    redaction_job = next(
+        job
+        for job in workflow["jobs"]["fuzz"]["strategy"]["matrix"]["include"]
+        if job["recipe"] == "fuzz-mcp-redaction"
+    )
+    config = pytest.Config.fromdictargs(
+        {},
+        [
+            "--assert=plain",
+            "--noconftest",
+            "-p",
+            "no:capture",
+            "-p",
+            "no:legacypath",
+            "-o",
+            "pythonpath=",
+            *shlex.split(redaction_job["pytest-addopts"]),
+        ],
+    )
+    xdist_cmdline_main(config)
+    assert config.option.dist == "load"
+    worker_count = len(config.option.tx)
+    assert worker_count == 4
+
+    class _StubWorker:
+        def __init__(self, worker_id: str) -> None:
+            self.gateway = SimpleNamespace(id=worker_id)
+            self.sent: list[list[int]] = []
+            self.shutting_down = False
+
+        def send_runtest_some(self, indices: list[int]) -> None:
+            self.sent.append(list(indices))
+
+        def shutdown(self) -> None:
+            self.shutting_down = True
+
+    scheduler = LoadScheduling(config)
+    # Mirror fuzz-mcp-redaction: 22 slow MCP tests followed by 278 fast CLI tests.
+    mcp_test_count = 22
+    collection = [f"mcp::{i}" for i in range(mcp_test_count)] + [
+        f"cli::{i}" for i in range(278)
+    ]
+    workers = [_StubWorker(f"gw{i}") for i in range(worker_count)]
+    for worker in workers:
+        node = cast(WorkerController, worker)
+        scheduler.add_node(node)
+        scheduler.add_node_collection(node, collection)
+
+    scheduler.schedule()
+
+    initial_mcp_per_worker = [
+        sum(1 for idx in worker.sent[0] if idx < mcp_test_count) for worker in workers
+    ]
+    assert initial_mcp_per_worker == [2, 2, 2, 2]
+
+    scheduler.mark_test_complete(
+        cast(WorkerController, workers[0]), workers[0].sent[0][0], duration=10.0
+    )
+    assert len(workers[0].sent) == 2
+    assert len(workers[0].sent[1]) == 1

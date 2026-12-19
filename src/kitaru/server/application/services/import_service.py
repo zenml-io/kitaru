@@ -52,6 +52,7 @@ from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.imports import Import
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import PluginKind
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import ImportTask, Task
 
 
@@ -122,6 +123,8 @@ class ImportService:
             AgentVersionNotFound: No agent version has this id.
             AgentVersionAgentMismatch: The agent version belongs to another
                 agent.
+            IncompatiblePluginVersion: The importer, or an attached evaluator
+                or analyzer, is a built-in version this server cannot run.
             ValidationError: An evaluator config is scoped to another agent,
                 or two evaluator or analyzer configs resolve to the same
                 plugin version.
@@ -135,6 +138,7 @@ class ImportService:
         plugin_version = await resolve_plugin_version(
             plugin, command.version, self._plugins
         )
+        check_plugin_version_runnable(plugin, plugin_version)
         if command.fetch_query is not None:
             payload_blob_id = None
         else:

@@ -6,6 +6,7 @@
 """Shared asset registration, upload, and exact-resolution helpers."""
 
 import ast
+import inspect
 import json
 import re
 import shlex
@@ -14,7 +15,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
@@ -23,15 +24,18 @@ from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest
 from kitaru.api_models.v1.analyzer import (
     AnalyzerCreateRequest,
+    AnalyzerUpdateRequest,
     AnalyzerVersionCreateRequest,
 )
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
 )
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
+    ImporterUpdateRequest,
     ImporterVersionCreateRequest,
 )
 from kitaru.api_models.v1.plugin import (
@@ -71,6 +75,20 @@ from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
 from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
+from kitaru.client.exceptions import (
+    AmbiguousReferenceError,
+    InvalidReferenceError,
+    ReferenceNotFoundError,
+)
+from kitaru.client.references import (
+    parse_version_reference as parse_sdk_version_reference,
+)
+from kitaru.client.references import (
+    resolve_plugin_version as resolve_sdk_plugin_version,
+)
+from kitaru.client.references import (
+    resolve_version_by_number,
+)
 
 _MAX_REQUIREMENT_LENGTH = 255
 _RESERVED_PLUGIN_NAMESPACE_PREFIX = "kitaru/"
@@ -86,6 +104,7 @@ class ScriptSource:
     path: Path
     content: bytes
     entrypoint: str
+    description: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +145,13 @@ def page_result(page: Page[Any], *, size: int) -> CommandResult:
     )
 
 
-async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
+async def resolve_asset(
+    resource: Any,
+    reference: str,
+    label: str,
+    *,
+    agent_id: uuid.UUID | None = None,
+) -> Any:
     """Resolve one parent through the shared bounded reference helper."""
     try:
         kind = ParentKind(label.lower())
@@ -135,7 +160,9 @@ async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
             "internal_error", f"Unsupported asset kind {label!r}."
         ) from error
     try:
-        return await resolve_parent_resource(resource, kind, reference)
+        return await resolve_parent_resource(
+            resource, kind, reference, agent_id=agent_id
+        )
     except ReferenceResolutionError as error:
         raise CLIError(
             error.code,
@@ -144,50 +171,37 @@ async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
         ) from error
 
 
-def parse_version_reference(reference: str, label: str) -> tuple[str, int | str]:
+def parse_version_reference(
+    reference: str, label: str
+) -> tuple[str, int | Literal["latest"]]:
     """Parse ``PARENT@VERSION`` with optional ``latest`` reads."""
-    parent, separator, version = reference.rpartition("@")
-    if not separator or not parent or not version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version reference must be PARENT@VERSION.",
-        )
-    if version == "latest":
-        return parent, version
     try:
-        number = int(version)
-    except ValueError as error:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a positive integer or 'latest'.",
-        ) from error
-    if number < 1 or str(number) != version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a canonical positive integer or 'latest'.",
-        )
-    return parent, number
+        return parse_sdk_version_reference(reference, label)
+    except InvalidReferenceError as error:
+        raise CLIError("invalid_arguments", str(error)) from error
 
 
 async def get_agent_version(client: Any, reference: str) -> tuple[Any, Any]:
     """Resolve an agent and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, "Agent")
     agent = await resolve_asset(client.agents, parent_reference, "Agent")
-    version = agent.latest_version if requested == "latest" else requested
-    matches = [
-        item
-        async for item in client.agents.iter_versions(agent.id)
-        if item.version == version
-    ]
-    if not matches:
-        raise CLIError("not_found", f"Agent {agent.name!r} has no version {version}.")
-    if len(matches) > 1:
+    target = agent.latest_version if requested == "latest" else requested
+    try:
+        version = await resolve_version_by_number(
+            agent,
+            target,
+            client.agents.iter_versions,
+            label="Agent",
+        )
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
+    except AmbiguousReferenceError as error:
         raise CLIError(
             "conflict",
-            f"Agent {agent.name!r} has multiple records for version {version}.",
-            details={"ids": [str(item.id) for item in matches]},
-        )
-    return agent, matches[0]
+            str(error),
+            details={"ids": [str(item_id) for item_id in error.ids]},
+        ) from error
+    return agent, version
 
 
 async def get_plugin_version(
@@ -196,8 +210,15 @@ async def get_plugin_version(
     """Resolve an importer/evaluator and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, label)
     parent = await resolve_asset(resource, parent_reference, label)
-    version = parent.latest_version if requested == "latest" else requested
-    item = await resource.get_version(parent.id, version)
+    try:
+        item = await resolve_sdk_plugin_version(
+            parent,
+            requested,
+            resource.get_version,
+            label=label,
+        )
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
     return parent, item
 
 
@@ -260,7 +281,12 @@ def validate_script_source(path: Path, entrypoint: str) -> ScriptSource:
             "invalid_arguments",
             f"Script {str(path)!r} has no top-level attribute {entrypoint!r}.",
         )
-    return ScriptSource(path=path, content=content, entrypoint=entrypoint)
+    return ScriptSource(
+        path=path,
+        content=content,
+        entrypoint=entrypoint,
+        description=_extract_script_description(tree),
+    )
 
 
 def validate_package_source(requirement: str, entrypoint: str) -> PackageSource:
@@ -627,20 +653,13 @@ async def register_plugin_version(
     reference: str,
     source: PluginSourceInput,
     display_version: str | None,
+    description: str | None = None,
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
     resource = get_plugin_resource(client, kind)
     parent = await resolve_asset(resource, reference, kind.title())
-    if isinstance(parent.name, str) and parent.name.startswith(
-        _RESERVED_PLUGIN_NAMESPACE_PREFIX
-    ):
-        raise CLIError(
-            "forbidden",
-            f"{parent.name} is a built-in {kind} and is read-only. "
-            f"Register your own {kind} under a new name with "
-            f"`kitaru {kind} register`.",
-        )
+    reject_builtin_plugin(parent, kind)
     plugin_source, blob = await upload_plugin_source(client, source)
     request_type = _plugin_version_request_type(kind)
     try:
@@ -660,6 +679,35 @@ async def register_plugin_version(
             hint="The blob is stored and may be reused; no version was created.",
             parent_created=False,
         ) from error
+    if description is not None:
+        update_request = get_plugin_update_request_type(kind)(description=description)
+        try:
+            parent = await resource.update(parent.id, update_request)
+        except Exception as error:
+            details: dict[str, Any] = {
+                "asset_type": kind,
+                "parent": {"id": str(parent.id)},
+                "version": {
+                    "completed": True,
+                    "id": str(version.id),
+                    "version": version.version,
+                },
+                "parent_update": {"completed": False},
+                "cause": str(error),
+            }
+            if blob is not None:
+                details["blob"] = {"completed": True, "id": str(blob.id)}
+            raise CLIError(
+                "partial_failure",
+                f"Created {kind} version {version.version} but failed to update "
+                "the parent description.",
+                details=details,
+                hint=(
+                    f"Version {version.version} exists. Retry the description update "
+                    f"with `kitaru {kind} update {shlex.quote(str(parent.id))} "
+                    "--description ...`."
+                ),
+            ) from error
     return await build_registration_result(kind, resource, parent, version, blob=blob)
 
 
@@ -675,7 +723,9 @@ def plugin_parent_request(
 ) -> ImporterCreateRequest | EvaluatorCreateRequest | AnalyzerCreateRequest:
     """Build one kind-specific plugin parent request."""
     if agent_id is not None and kind != "evaluator":
-        raise CLIError("invalid_arguments", "--agent-id is only valid for evaluators.")
+        raise CLIError(
+            "invalid_arguments", "--agent/--agent-id is only valid for evaluators."
+        )
     kwargs: dict[str, Any] = {
         "name": name,
         "description": description,
@@ -709,6 +759,66 @@ def load_spec_document(path: Path, label: str = "Spec") -> dict[str, Any]:
             "invalid_arguments", f"{label} must contain one mapping document."
         )
     return data
+
+
+def _extract_script_description(tree: ast.Module) -> str | None:
+    """Extract a static DESCRIPTION string or module docstring from an AST."""
+    description_attr: str | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "DESCRIPTION"
+                for target in node.targets
+            ):
+                description_attr = _extract_string_constant(node.value)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "DESCRIPTION"
+            and node.value is not None
+        ):
+            description_attr = _extract_string_constant(node.value)
+    if description_attr is not None:
+        return description_attr
+    docstring = ast.get_docstring(tree, clean=True)
+    if docstring is None:
+        return None
+    cleaned = docstring.strip()
+    return cleaned or None
+
+
+def _extract_string_constant(node: ast.expr) -> str | None:
+    """Return a cleaned nonblank string when an AST node is a string literal."""
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return None
+    cleaned = inspect.cleandoc(node.value).strip()
+    return cleaned or None
+
+
+def reject_builtin_plugin(parent: Any, kind: str) -> None:
+    """Raise a forbidden CLI error when targeting a built-in kitaru/ plugin."""
+    if isinstance(parent.name, str) and parent.name.startswith(
+        _RESERVED_PLUGIN_NAMESPACE_PREFIX
+    ):
+        raise CLIError(
+            "forbidden",
+            f"{parent.name} is a built-in {kind} and is read-only. "
+            f"Register your own {kind} under a new name with "
+            f"`kitaru {kind} register`.",
+        )
+
+
+def get_plugin_update_request_type(
+    kind: str,
+) -> type[ImporterUpdateRequest | EvaluatorUpdateRequest | AnalyzerUpdateRequest]:
+    """Return the update request type for one plugin kind."""
+    if kind == "importer":
+        return ImporterUpdateRequest
+    if kind == "evaluator":
+        return EvaluatorUpdateRequest
+    if kind == "analyzer":
+        return AnalyzerUpdateRequest
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
 def _top_level_names(tree: ast.Module) -> set[str]:

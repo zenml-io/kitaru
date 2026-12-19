@@ -694,3 +694,44 @@ async def test_env_refuses_on_write_exactly_what_reads_mask(
 
     assert bool(created) is not credential
     assert _structured(result)["data"]["env"][name] == ("***" if credential else "4096")
+
+
+async def test_connection_read_does_not_leak_response_validation_errors() -> None:
+    """Response ValidationErrors and HTTP 404s bypass local reference mapping."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from kitaru.client.exceptions import NotFoundError
+    from kitaru.mcp.references import resolve_connection
+
+    secret_value = "sk-unredacted-upstream-secret"
+
+    async def bad_get(_connection_id: uuid.UUID) -> Any:
+        ConnectionResponse.model_validate({"env": {"API_KEY": secret_value}})
+
+    async def missing_get(_connection_id: uuid.UUID) -> Any:
+        raise NotFoundError(404, "upstream missing")
+
+    with pytest.raises(PydanticValidationError):
+        await resolve_connection(
+            cast(Any, SimpleNamespace(connections=SimpleNamespace(get=bad_get))),
+            str(uuid.uuid4()),
+        )
+
+    with pytest.raises(NotFoundError, match="upstream missing"):
+        await resolve_connection(
+            cast(Any, SimpleNamespace(connections=SimpleNamespace(get=missing_get))),
+            str(uuid.uuid4()),
+        )
+
+    server, context = build_server_context(
+        SimpleNamespace(connections=SimpleNamespace(get=bad_get)),
+        mode=CapabilityMode.READ_ONLY,
+    )
+    result = await server.call_tool(
+        "kitaru_connection_read",
+        {"request": {"operation": "get", "reference": str(uuid.uuid4())}},
+        context,
+    )
+    payload = _structured(result)
+    assert payload["error"]["code"] == "internal_error"
+    assert secret_value not in json.dumps(payload)

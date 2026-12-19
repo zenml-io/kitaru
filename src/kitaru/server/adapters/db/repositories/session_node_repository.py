@@ -47,6 +47,11 @@ PAYLOAD_COLUMNS = (
 
 # Tool lookups read result and fidelity attributes, but never arguments.
 TOOL_LOOKUP_DEFERRED_COLUMNS = (SessionNodeORM.inputs,)
+# Candidate scans for ignore_args rehash inputs and load the winner's result later.
+TOOL_LOOKUP_CANDIDATE_DEFERRED_COLUMNS = (
+    SessionNodeORM.outputs,
+    SessionNodeORM.attributes,
+)
 
 
 class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
@@ -328,6 +333,93 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
             )
             .offset(occurrence)
             .limit(1)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        exclude = {column.key for column in TOOL_LOOKUP_DEFERRED_COLUMNS}
+        return row.to_domain(exclude=exclude) if row is not None else None
+
+    async def list_finished_tool_calls_in_session(
+        self,
+        session_id: uuid.UUID,
+        tool_name: str,
+        *,
+        offset: int = 0,
+        limit: int = 100,
+        completed_only: bool = False,
+        newest_first: bool = False,
+    ) -> list[SessionNode]:
+        """Read a page of finished calls of one tool for input rehashing.
+
+        Only completed (and failed, unless ``completed_only`` is set) calls
+        with a cache key are returned. ``outputs`` and ``attributes`` payloads
+        are deferred so candidate scanning reads inputs only.
+
+        Args:
+            session_id: Id of the session to search.
+            tool_name: Tool whose calls to list.
+            offset: Zero-based row offset within the ordered candidates.
+            limit: Maximum number of candidate rows to return.
+            completed_only: Whether to restrict results to completed calls.
+            newest_first: Whether to order newest-first instead of position order.
+
+        Returns:
+            Candidate nodes with ``inputs`` populated and ``outputs`` /
+            ``attributes`` omitted.
+        """
+        status_filter = (
+            SessionNodeORM.status == NodeStatus.COMPLETED.value
+            if completed_only
+            else SessionNodeORM.status.in_(FINISHED_NODE_STATUSES)
+        )
+        ordering = (
+            (
+                SessionNodeORM.started_at.desc().nulls_first(),
+                SessionNodeORM.id.desc(),
+            )
+            if newest_first
+            else (
+                SessionNodeORM.started_at.asc().nulls_last(),
+                SessionNodeORM.id.asc(),
+            )
+        )
+        statement = (
+            select(SessionNodeORM)
+            .where(
+                SessionNodeORM.session_id == session_id,
+                SessionNodeORM.tool_name == tool_name,
+                SessionNodeORM.cache_key.is_not(None),
+                status_filter,
+            )
+            .options(
+                *(defer(column) for column in TOOL_LOOKUP_CANDIDATE_DEFERRED_COLUMNS)
+            )
+            .order_by(*ordering)
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = (await self._session.scalars(statement)).all()
+        exclude = {column.key for column in TOOL_LOOKUP_CANDIDATE_DEFERRED_COLUMNS}
+        return [row.to_domain(exclude=exclude) for row in rows]
+
+    async def get_tool_lookup_node(
+        self, session_id: uuid.UUID, node_id: uuid.UUID
+    ) -> SessionNode | None:
+        """Load one matched tool-call node with its lookup payloads.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the matched node.
+
+        Returns:
+            Matched node, or ``None`` if absent.
+        """
+        statement = (
+            select(SessionNodeORM)
+            .where(
+                SessionNodeORM.session_id == session_id,
+                SessionNodeORM.id == node_id,
+            )
+            .options(*(defer(column) for column in TOOL_LOOKUP_DEFERRED_COLUMNS))
         )
         row = (await self._session.scalars(statement)).one_or_none()
         exclude = {column.key for column in TOOL_LOOKUP_DEFERRED_COLUMNS}

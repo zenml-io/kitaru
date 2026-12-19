@@ -257,6 +257,148 @@ async def test_get_agent_by_id(
     assert loaded == created
 
 
+async def test_get_agent_by_uuid_string_uses_direct_get() -> None:
+    """Resolve a UUID string through direct get instead of a name list query."""
+    api_client, client = _mock_client()
+    agent = _agent_response(name="assistant")
+    api_client.agents.get = AsyncMock(return_value=agent)
+    api_client.agents.list = AsyncMock()
+
+    loaded = await client.get_agent(str(agent.id))
+
+    assert loaded == agent
+    api_client.agents.get.assert_awaited_once_with(agent.id)
+    api_client.agents.list.assert_not_awaited()
+
+
+async def test_get_experiment_by_uuid_string_uses_direct_get() -> None:
+    """Resolve an experiment UUID string through direct get."""
+    api_client, client = _mock_client()
+    experiment = _experiment_response(name="regression")
+    api_client.experiments.get = AsyncMock(return_value=experiment)
+    api_client.experiments.list = AsyncMock()
+
+    loaded = await client.get_experiment(str(experiment.id))
+
+    assert loaded == experiment
+    api_client.experiments.get.assert_awaited_once_with(experiment.id)
+    api_client.experiments.list.assert_not_awaited()
+
+
+async def test_get_cohort_and_versions_resolve_references() -> None:
+    """Delegate cohort and version lookups on KitaruClient to resource resolvers."""
+    from kitaru.api_models.v1.cohort import CohortResponse
+    from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+
+    api_client, client = _mock_client()
+    now = datetime.now(UTC)
+    agent = _agent_response(name="assistant")
+    agent_version = _agent_version_response(agent_id=agent.id, version=2)
+    cohort = CohortResponse(
+        id=uuid.uuid4(),
+        owner_id=uuid.uuid4(),
+        created=now,
+        updated=now,
+        name="smoke",
+        description=None,
+        agent_id=agent.id,
+        metadata={},
+        latest_version=1,
+    )
+    cohort_version = CohortVersionResponse(
+        id=uuid.uuid4(),
+        owner_id=cohort.owner_id,
+        created=now,
+        updated=now,
+        cohort_id=cohort.id,
+        version=1,
+        display_version=None,
+        session_count=3,
+    )
+
+    api_client.agents.resolve_version = AsyncMock(return_value=agent_version)
+    api_client.cohorts.resolve = AsyncMock(return_value=cohort)
+    api_client.cohorts.resolve_version = AsyncMock(return_value=cohort_version)
+
+    assert await client.get_agent_version("assistant@latest") == agent_version
+    assert await client.get_cohort("smoke") == cohort
+    assert await client.get_cohort_version("smoke@latest") == cohort_version
+
+
+async def test_replay_resolves_agent_version_reference() -> None:
+    """Accept an agent version @latest reference when starting a replay."""
+    api_client, client = _mock_client()
+    session_id = uuid.uuid4()
+    agent_version = _agent_version_response(version=3)
+    pending = _replay_response(status=ReplayStatus.PENDING)
+    api_client.agents.resolve_version = AsyncMock(return_value=agent_version)
+    api_client.replays.create = AsyncMock(return_value=pending)
+
+    result = await client.replay(
+        session_id,
+        evaluators=[EvaluatorConfig(evaluator="accuracy")],
+        agent_version_id="assistant@latest",
+        wait=False,
+    )
+
+    assert result is pending
+    api_client.agents.resolve_version.assert_awaited_once_with("assistant@latest")
+    assert api_client.replays.create.await_args is not None
+    created_request = api_client.replays.create.await_args.args[0]
+    assert created_request.agent_version_id == agent_version.id
+
+
+async def test_run_experiment_resolves_version_references() -> None:
+    """Resolve experiment name and @latest cohort and agent version references."""
+    from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+
+    api_client, client = _mock_client()
+    now = datetime.now(UTC)
+    experiment = _experiment_response(name="regression")
+    agent_version = _agent_version_response(version=4)
+    cohort_version = CohortVersionResponse(
+        id=uuid.uuid4(),
+        owner_id=experiment.owner_id,
+        created=now,
+        updated=now,
+        cohort_id=uuid.uuid4(),
+        version=2,
+        display_version=None,
+        session_count=5,
+    )
+    completed = _experiment_run_response(
+        experiment_id=experiment.id,
+        cohort_version_id=cohort_version.id,
+        agent_version_id=agent_version.id,
+        status=ExperimentRunStatus.COMPLETED,
+    )
+    api_client.experiments.list = AsyncMock(
+        return_value=Page(items=[experiment], next_cursor=None)
+    )
+    api_client.cohorts.resolve_version = AsyncMock(return_value=cohort_version)
+    api_client.agents.resolve_version = AsyncMock(return_value=agent_version)
+    api_client.experiments.start_run = AsyncMock(return_value=completed)
+
+    result = await client.run_experiment(
+        "regression",
+        cohort_version_id="smoke@latest",
+        agent_version_id="assistant@latest",
+        wait=False,
+    )
+
+    assert result is completed
+    api_client.cohorts.resolve_version.assert_awaited_once_with("smoke@latest")
+    api_client.agents.resolve_version.assert_awaited_once_with("assistant@latest")
+    api_client.experiments.start_run.assert_awaited_once_with(
+        experiment.id,
+        ExperimentRunCreateRequest(
+            cohort_version_id=cohort_version.id,
+            agent_version_id=agent_version.id,
+            baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
+        ),
+    )
+
+
 async def test_register_agent_creates_parent_and_initial_version() -> None:
     """Build both requests and return both created records."""
     api_client, client = _mock_client()

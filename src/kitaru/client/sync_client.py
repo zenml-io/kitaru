@@ -26,6 +26,8 @@ from kitaru.api_models.v1.agent_version import (
     AgentVersionResponse,
     RunSpec,
 )
+from kitaru.api_models.v1.cohort import CohortResponse
+from kitaru.api_models.v1.cohort_version import CohortVersionResponse
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.experiment_run import ExperimentRunResponse
 from kitaru.api_models.v1.plugin import EvaluatorConfig
@@ -126,18 +128,78 @@ class KitaruSyncClient:
         self.close()
 
     def get_agent(self, agent: uuid.UUID | str) -> AgentResponse:
-        """Get an agent by id or name.
+        """Get an agent by id or exact name.
 
         Args:
-            agent: Id or name of the agent.
+            agent: Id (UUID or UUID string) or exact name of the agent.
 
         Raises:
-            APIError: The request failed, including 404 for a missing agent.
+            ValueError: The string reference is blank.
+            NotFoundError: No agent matches the id or name.
+            AmbiguousReferenceError: More than one agent has the exact name.
+            APIError: The request failed.
 
         Returns:
             Stored agent.
         """
         return self._run(self._client.get_agent(agent))
+
+    def get_agent_version(self, agent_version: uuid.UUID | str) -> AgentVersionResponse:
+        """Get an agent version by id or ``PARENT@VERSION`` reference.
+
+        Args:
+            agent_version: Agent version UUID, ``PARENT@N``, or
+                ``PARENT@latest``, where ``PARENT`` is an agent id or exact
+                name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The agent or version was not found.
+            AmbiguousReferenceError: Multiple agents or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored agent version.
+        """
+        return self._run(self._client.get_agent_version(agent_version))
+
+    def get_cohort(self, cohort: uuid.UUID | str) -> CohortResponse:
+        """Get a cohort by id or exact name.
+
+        Args:
+            cohort: Id (UUID or UUID string) or exact name of the cohort.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No cohort matches the id or name.
+            AmbiguousReferenceError: More than one cohort has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort.
+        """
+        return self._run(self._client.get_cohort(cohort))
+
+    def get_cohort_version(
+        self, cohort_version: uuid.UUID | str
+    ) -> CohortVersionResponse:
+        """Get a cohort version by id or ``PARENT@VERSION`` reference.
+
+        Args:
+            cohort_version: Cohort version UUID, ``PARENT@N``, or
+                ``PARENT@latest``, where ``PARENT`` is a cohort id or exact
+                name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The cohort or version was not found.
+            AmbiguousReferenceError: Multiple cohorts or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort version.
+        """
+        return self._run(self._client.get_cohort_version(cohort_version))
 
     def register_agent(
         self,
@@ -280,7 +342,7 @@ class KitaruSyncClient:
         self,
         session_id: uuid.UUID,
         evaluators: list[EvaluatorConfig],
-        agent_version_id: uuid.UUID | None = None,
+        agent_version_id: uuid.UUID | str | None = None,
         override: ReplayOverride | None = None,
         tool_policy: ToolPolicy | None = None,
         baseline_evaluation_mode: BaselineEvaluationMode = (
@@ -294,7 +356,8 @@ class KitaruSyncClient:
         Args:
             session_id: Id of the session to replay.
             evaluators: Evaluators run against the result session.
-            agent_version_id: Agent version to replay with, the session's
+            agent_version_id: Agent version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference to replay with, or the session's
                 recorded version when unset.
             override: Override to apply.
             tool_policy: Tool policy to apply.
@@ -303,6 +366,7 @@ class KitaruSyncClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
+            ValueError: An agent version reference is blank or malformed.
             APIError: The request failed, including 404 for a missing session
                 or agent version.
             TimeoutError: The replay did not finish within the timeout.
@@ -364,14 +428,18 @@ class KitaruSyncClient:
         )
 
     def get_experiment(self, experiment: uuid.UUID | str) -> ExperimentResponse:
-        """Get an experiment by id or name.
+        """Get an experiment by id or exact name.
 
         Args:
-            experiment: Id or name of the experiment.
+            experiment: Id (UUID or UUID string) or exact name of the
+                experiment.
 
         Raises:
-            APIError: The request failed, including 404 for a missing
-                experiment.
+            ValueError: The string reference is blank.
+            NotFoundError: No experiment matches the id or name.
+            AmbiguousReferenceError: More than one experiment has the exact
+                name.
+            APIError: The request failed.
 
         Returns:
             Stored experiment.
@@ -389,8 +457,8 @@ class KitaruSyncClient:
     def run_experiment(
         self,
         experiment: uuid.UUID | str,
-        cohort_version_id: uuid.UUID,
-        agent_version_id: uuid.UUID,
+        cohort_version_id: uuid.UUID | str,
+        agent_version_id: uuid.UUID | str,
         baseline_evaluation_mode: BaselineEvaluationMode = (
             BaselineEvaluationMode.IF_MISSING
         ),
@@ -400,14 +468,17 @@ class KitaruSyncClient:
         """Start an experiment run and optionally wait for it to finish.
 
         Args:
-            experiment: Id or name of the experiment.
-            cohort_version_id: Cohort version whose sessions are replayed.
-            agent_version_id: Agent version to replay with.
+            experiment: Id or exact name of the experiment.
+            cohort_version_id: Cohort version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference whose sessions are replayed.
+            agent_version_id: Agent version UUID or ``PARENT@VERSION`` /
+                ``PARENT@latest`` reference to replay with.
             baseline_evaluation_mode: How to score each baseline session.
             wait: Whether to wait for the run to reach a terminal status.
             timeout: Seconds to wait before giving up.
 
         Raises:
+            ValueError: A reference is blank or malformed.
             APIError: The request failed, including 404 for a missing
                 experiment, cohort version, or agent version.
             TimeoutError: The run did not finish within the timeout.

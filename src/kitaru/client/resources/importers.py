@@ -27,6 +27,11 @@ from kitaru.api_models.v1.importer import (
     ImporterVersionResponse,
     ImporterVersionUpdateRequest,
 )
+from kitaru.client.references import (
+    parse_version_reference,
+    resolve_named_resource,
+    resolve_plugin_version,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -83,6 +88,28 @@ class ImportersResource:
         """
         response = await self._client.request("GET", f"/api/v1/importers/{importer_id}")
         return ImporterResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> ImporterResponse:
+        """Resolve an importer by id or exact name.
+
+        Args:
+            reference: Importer UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No importer matches the UUID or exact name.
+            AmbiguousReferenceError: More than one importer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored importer.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Importer",
+            params_type=ImporterListParams,
+        )
 
     async def list(
         self, params: ImporterListParams | None = None
@@ -251,6 +278,28 @@ class ImportersResource:
             "GET", f"/api/v1/importers/{importer_id}/versions/{version}"
         )
         return ImporterVersionResponse.model_validate(response.json())
+
+    async def resolve_version(self, reference: str) -> ImporterVersionResponse:
+        """Resolve an importer version by ``PARENT@VERSION`` or ``PARENT@latest``.
+
+        Args:
+            reference: Version reference where ``PARENT`` is an importer UUID
+                or exact name.
+
+        Raises:
+            ValueError: The reference is malformed.
+            NotFoundError: The importer or version was not found.
+            AmbiguousReferenceError: More than one importer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored importer version.
+        """
+        parent_reference, requested = parse_version_reference(reference, "Importer")
+        parent = await self.resolve(parent_reference)
+        return await resolve_plugin_version(
+            parent, requested, self.get_version, label="Importer"
+        )
 
     async def update_version(
         self,

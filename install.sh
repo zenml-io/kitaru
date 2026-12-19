@@ -20,7 +20,10 @@
 #      Kitaru MCP server with Claude Code, Codex, Cursor, and Windsurf when
 #      found (printing the JSON for everything else). Re-run `kitaru setup`
 #      after installing a new coding agent. Kitaru releases before `setup`
-#      existed get the same steps done by this script instead.
+#      existed get the same steps done by this script instead. That setup
+#      run also sends one anonymous install event (two random ids, the Kitaru
+#      version, the runtime environment, and project or user);
+#      KITARU_DISABLE_CLIENT_ANALYTICS=1 turns it off.
 #   4. Stops there and prints the two ways to get a server: local in Docker or Podman
 #      (`kitaru login --local`) or the managed cloud (`kitaru login`). Login
 #      is a decision, so the script does not make it for you.
@@ -87,6 +90,9 @@ Environment equivalents: KITARU_VERSION, KITARU_PRE=1, KITARU_SERVER,
 KITARU_SCOPE=project|global, KITARU_SKIP_SKILLS=1, KITARU_SKIP_MCP=1,
 KITARU_NO_MODIFY_PATH=1, KITARU_QUIET=1, KITARU_VERBOSE=1,
 KITARU_PYTHON (default 3.12), NO_COLOR.
+
+The installer reports one anonymous install event unless analytics are turned
+off. Set KITARU_DISABLE_CLIENT_ANALYTICS=1 to turn that off.
 USAGE
 }
 
@@ -185,7 +191,14 @@ ensure_path() {
 }
 UV_BIN_DIR="${UV_INSTALL_DIR:-${CARGO_DIST_FORCE_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}}}}}"
 UV_BIN_DIR="${UV_BIN_DIR:-$HOME/.local/bin}"
-if [ "$UV_BIN_DIR" = "${CARGO_HOME:-$HOME/.cargo}" ]; then UV_BIN_DIR="$UV_BIN_DIR/bin"; fi
+UV_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    UV_BIN_DIR="$(cygpath -u "$UV_BIN_DIR" 2>/dev/null || echo "$UV_BIN_DIR")"
+    UV_CARGO_HOME="$(cygpath -u "$UV_CARGO_HOME" 2>/dev/null || echo "$UV_CARGO_HOME")"
+    ;;
+esac
+if [ "$UV_BIN_DIR" = "$UV_CARGO_HOME" ]; then UV_BIN_DIR="$UV_BIN_DIR/bin"; fi
 for candidate in "$UV_BIN_DIR" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
   if [ -x "$candidate/uv" ] && "$candidate/uv" --version >/dev/null 2>&1; then
     ensure_path "$candidate"
@@ -202,21 +215,50 @@ uv_version_of() { "$1" --version 2>/dev/null | awk '{print $2}'; }
 
 install_uv() {
   step "Installing uv (Python package manager, from astral.sh)"
-  # Download to a file first: `quiet` closes stdin, so piping into `sh -s`
-  # would hand the installer an empty script.
-  UV_INSTALLER="$(mktemp)"
-  trap 'rm -f "$UV_INSTALLER"' EXIT
-  fetch_to_stdout https://astral.sh/uv/install.sh >"$UV_INSTALLER" \
-    || die "Could not download the uv installer from https://astral.sh/uv/install.sh"
   if [ "$KITARU_NO_MODIFY_PATH" = "1" ]; then
     export UV_NO_MODIFY_PATH=1
   fi
-  quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$UV_BIN_DIR" sh "$UV_INSTALLER" --quiet \
-    || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
-  rm -f "$UV_INSTALLER"; trap - EXIT
+  local ps_bin="" candidate_ps="" uv_installer_win="" uv_bin_win=""
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      # Git Bash on Windows often lacks `unzip`, which astral.sh/uv/install.sh
+      # requires for Windows .zip archives; use Astral's PowerShell installer
+      # (built-in Expand-Archive) when PowerShell is available.
+      for candidate_ps in pwsh powershell.exe powershell; do
+        if command -v "$candidate_ps" >/dev/null 2>&1; then
+          ps_bin="$candidate_ps"
+          break
+        fi
+      done
+      ;;
+  esac
+  if [ -n "$ps_bin" ]; then
+    UV_INSTALLER_DIR="$(mktemp -d)"
+    UV_INSTALLER="$UV_INSTALLER_DIR/install.ps1"
+    trap 'rm -rf "$UV_INSTALLER_DIR"' EXIT
+    fetch_to_stdout https://astral.sh/uv/install.ps1 >"$UV_INSTALLER" \
+      || die "Could not download the uv installer from https://astral.sh/uv/install.ps1"
+    uv_installer_win="$(cygpath -w "$UV_INSTALLER")"
+    uv_bin_win="$(cygpath -w "$UV_BIN_DIR")"
+    quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$uv_bin_win" \
+      "$ps_bin" -NoProfile -ExecutionPolicy Bypass -File "$uv_installer_win" \
+      || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
+    rm -rf "$UV_INSTALLER_DIR"; trap - EXIT
+  else
+    # Download to a file first: `quiet` closes stdin, so piping into `sh -s`
+    # would hand the installer an empty script.
+    UV_INSTALLER="$(mktemp)"
+    trap 'rm -f "$UV_INSTALLER"' EXIT
+    fetch_to_stdout https://astral.sh/uv/install.sh >"$UV_INSTALLER" \
+      || die "Could not download the uv installer from https://astral.sh/uv/install.sh"
+    quiet env PATH="$ORIG_PATH" UV_INSTALL_DIR="$UV_BIN_DIR" sh "$UV_INSTALLER" --quiet \
+      || die "uv install failed. Install it from https://docs.astral.sh/uv/ and re-run."
+    rm -f "$UV_INSTALLER"; trap - EXIT
+  fi
   # Use the binary we just installed by absolute path, and put its directory
   # in front so an older uv earlier on PATH (or bash's hashed path) can't win.
   UV="$UV_BIN_DIR/uv"
+  if [ ! -x "$UV" ] && [ -x "$UV.exe" ]; then UV="$UV.exe"; fi
   export PATH="$UV_BIN_DIR:$PATH"; hash -r
   [ -x "$UV" ] || die "uv installed but $UV is missing. Install it from https://docs.astral.sh/uv/ and re-run."
   version_ge "$(uv_version_of "$UV")" "$KITARU_MIN_UV" \
@@ -506,6 +548,13 @@ elif "$KITARU_BIN" schema setup >/dev/null 2>&1; then
   KITARU_HELP="$("$KITARU_BIN" --help 2>/dev/null || true)"
   case "$KITARU_HELP" in *--output*) SETUP_SERVER_ARGS+=(--output text) ;; esac
   [ -n "$KITARU_SERVER" ] && SETUP_SERVER_ARGS+=(--server "$KITARU_SERVER")
+  # Marks this setup run as an install, so the CLI sends one anonymous install
+  # event. The CLI sends nothing when either opt-out variable is set.
+  export KITARU_INSTALL_METHOD=script
+  analytics_disabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return 0 ;; esac; return 1; }
+  if ! analytics_disabled "${KITARU_DISABLE_CLIENT_ANALYTICS:-}" && ! analytics_disabled "${DO_NOT_TRACK:-}"; then
+    printf '  %s\n' "Kitaru reports this install anonymously unless analytics are turned off. Set KITARU_DISABLE_CLIENT_ANALYTICS=1 to turn that off." >&2
+  fi
   if [ "$KITARU_QUIET" = "1" ]; then
     quiet "$KITARU_BIN" "${SETUP_SERVER_ARGS[@]:+${SETUP_SERVER_ARGS[@]}}" setup "${SETUP_ARGS[@]}" || warn "kitaru setup failed; run it again later: $KITARU_BIN setup"
   else

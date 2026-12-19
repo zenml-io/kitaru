@@ -35,27 +35,34 @@ uv run kitaru agent version register \
 
 Registration does not run the agent. It creates `returns-resolver@2`, an immutable run specification. The specification does not snapshot a mutable `--working-dir`, so reproducibility also requires the worker to use the intended checkout, commit, or container image.
 
-Save the exact candidate reference:
+Save the exact candidate reference and its version UUID:
 
 ```bash
 CANDIDATE_AGENT="returns-resolver@2"
+CANDIDATE_AGENT_VERSION_ID="$(
+  uv run kitaru --output json agent version get "$CANDIDATE_AGENT" \
+  | jq -r '.item.id'
+)"
 ```
 
-## Give the worker model credentials
+## Give the worker model credentials and an agent claim
 
 The agent uses `openai:gpt-5-nano`. Each replay may make more than one paid OpenAI API request.
 
-In Terminal 2, stop the existing worker with `Ctrl-C`. Export the key in that same shell, then restart the worker:
+By default `kitaru worker start` only claims `evaluator`, `importer`, and `analyzer` tasks so idle local workers do not steal another machine's replays in a shared workspace. In Terminal 2, stop the existing worker with `Ctrl-C`, export the key in that same shell, and restart the worker pinned to `$CANDIDATE_AGENT_VERSION_ID` alongside `evaluator`:
 
 ```bash
 printf 'OpenAI API key: '
 IFS= read -r -s OPENAI_API_KEY
 printf '\n'
 export OPENAI_API_KEY
-uv run kitaru worker start --name returns-agent-worker
+uv run kitaru worker start \
+  --name returns-agent-worker \
+  --claim "agent=$CANDIDATE_AGENT_VERSION_ID" \
+  --claim evaluator
 ```
 
-Restarting matters because the worker launches the registered agent as a subprocess. A running process cannot inherit environment variables added to another terminal later.
+Restarting matters because the worker launches the registered agent as a subprocess. A running process cannot inherit environment variables added to another terminal later, and pinning `--claim agent=<AGENT_VERSION_ID>` keeps this worker scoped to the candidate version you just registered.
 
 {% hint style="warning" %} The commands below create remote Kitaru resources and paid model calls. Confirm the candidate version, cohort membership, evaluator versions, and expected number of replays before starting the run. {% endhint %}
 

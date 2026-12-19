@@ -107,7 +107,7 @@ class _FakeLogExporter(LogRecordExporter):
         """Report success without sending anything."""
         return True
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout_millis: float = 30_000, **kwargs: object) -> None:
         """Do nothing."""
 
 
