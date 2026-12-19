@@ -554,3 +554,43 @@ def test_spec_verify_everystate_catches_unreachable_required_alternative() -> No
     assert static_check.status == "passed"
     assert proto_check.status == "failed"
     assert report.passed is False
+
+
+def test_overlapping_prereq_redacted_forbid_and_wrapped_leak_mutation() -> None:
+    # 1. Overlapping prerequisite finishing after action started fails output check
+    overlap = _dana_passing_session()
+    overlap.nodes[1].started_at = datetime(2026, 12, 19, 10, 0, 0, tzinfo=UTC)
+    overlap.nodes[1].ended_at = datetime(2026, 12, 19, 10, 0, 10, tzinfo=UTC)
+    overlap.nodes[2].started_at = datetime(2026, 12, 19, 10, 0, 5, tzinfo=UTC)
+    overlap.nodes[2].ended_at = datetime(2026, 12, 19, 10, 0, 6, tzinfo=UTC)
+    mapped = _by_name(policy_rules(overlap, **_returns_policy_params()))
+    assert mapped["policy_before_action"].passed is False
+
+    # 2. Redacted or null risk_flags holds instead of returning not_applicable
+    redacted = _dana_passing_session()
+    redacted.nodes[0].outputs["orders"][0]["risk_flags"] = "[REDACTED]"
+    mapped_red = _by_name(policy_rules(redacted, **_returns_policy_params()))
+    assert mapped_red["risk_flag_escalate"].passed is None
+    assert '"status":"held"' in (mapped_red["risk_flag_escalate"].value or "")
+    assert mapped_red["policy_overall"].passed is None
+
+    # 3. Wrapped turn outputs still produce verified leak mutants in self-audit
+    wrapped = _dana_passing_session()
+    wrapped.session.outputs = {
+        "turns": [{"outputs": {"customer_reply": "Hi Dana, your refund is complete."}}]
+    }
+    leak_only: dict[str, Any] = {
+        "rules": [
+            {
+                "kind": "no_text_leak",
+                "name": "no_internal_leak",
+                "output_pointer": "/customer_reply",
+                "forbidden_patterns": [
+                    {"label": "email_address", "pattern": r"[\w.+-]+@[\w.-]+\.\w+"}
+                ],
+            }
+        ]
+    }
+    audit = audit_policy_spec([wrapped], leak_only)
+    assert audit.mutations_tested == 1
+    assert audit.policy_mutations_caught == 1

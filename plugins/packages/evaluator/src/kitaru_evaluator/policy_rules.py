@@ -92,6 +92,16 @@ def _is_output_available(node: SessionNodeResponse) -> bool:
     return not (isinstance(node.outputs, dict) and not node.outputs)
 
 
+def _completed_before_action(
+    prior_node: SessionNodeResponse,
+    action_node: SessionNodeResponse,
+) -> bool:
+    """Return whether prior_node finished before action_node began when timed."""
+    if prior_node.ended_at is not None and action_node.started_at is not None:
+        return prior_node.ended_at <= action_node.started_at
+    return True
+
+
 def _get_tool_nodes(session: SessionView) -> list[tuple[int, SessionNodeResponse]]:
     """Return indexed tool-call nodes in materialized session order."""
     return [
@@ -195,7 +205,26 @@ def _evaluate_tool_before_action(
                 },
             )
         if rule.require_output_pointer is not None:
-            available_prior = [node for node in prior if _is_output_available(node)]
+            prior_completed = [
+                node for node in prior if _completed_before_action(node, act_node)
+            ]
+            if not prior_completed:
+                return _build_policy_result(
+                    rule.name,
+                    "fail",
+                    (
+                        f"{act_node.tool_name} ran at node {act_pos} before any "
+                        f"{rule.required_tool} call completed."
+                    ),
+                    details={
+                        "triggered": True,
+                        "violation_node_position": act_pos,
+                        "action_tool": act_node.tool_name,
+                    },
+                )
+            available_prior = [
+                node for node in prior_completed if _is_output_available(node)
+            ]
             if not available_prior:
                 missing_ptr = (
                     f"{rule.required_tool}.outputs{rule.require_output_pointer}"
@@ -704,15 +733,21 @@ def _evaluate_forbid_when_field(
     saw_field_missing = False
     for record in records:
         found, observed = resolve_pointer(record, rule.record_field_pointer)
-        if not found:
+        if not found or _is_missing_value(observed):
             saw_field_missing = True
             continue
-        if (
-            rule.condition == "non_empty_list"
-            and isinstance(observed, list)
-            and observed
-        ) or (rule.condition == "is_true" and observed is True):
-            triggered_flag = True
+        if rule.condition == "non_empty_list":
+            if not isinstance(observed, list):
+                saw_field_missing = True
+                continue
+            if observed:
+                triggered_flag = True
+        elif rule.condition == "is_true":
+            if not isinstance(observed, bool):
+                saw_field_missing = True
+                continue
+            if observed is True:
+                triggered_flag = True
 
     if not triggered_flag:
         if saw_unavailable:

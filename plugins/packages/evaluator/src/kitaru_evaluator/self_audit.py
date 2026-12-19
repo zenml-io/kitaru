@@ -285,13 +285,22 @@ def _generate_verified_mutants(
         elif isinstance(rule, NoTextLeakRule):
             m = passing_session.model_copy(deep=True)
             out_doc = copy.deepcopy(m.session.outputs)
-            found, existing = resolve_pointer(out_doc, rule.output_pointer)
+            target_doc = out_doc
+            if (
+                isinstance(out_doc, dict)
+                and isinstance(out_doc.get("turns"), list)
+                and out_doc["turns"]
+                and isinstance(out_doc["turns"][-1], dict)
+                and "outputs" in out_doc["turns"][-1]
+            ):
+                target_doc = out_doc["turns"][-1]["outputs"]
+            found, existing = resolve_pointer(target_doc, rule.output_pointer)
             if found and isinstance(existing, str):
                 sample_leak = (
                     "mock-refund-99999 leak@example.test account_takeover_review"
                 )
                 if _set_pointer_value(
-                    out_doc, rule.output_pointer, f"{existing} ({sample_leak})"
+                    target_doc, rule.output_pointer, f"{existing} ({sample_leak})"
                 ):
                     m.session.outputs = out_doc
                     mutants.append(
