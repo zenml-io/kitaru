@@ -39,6 +39,9 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
     SQLApiKeyRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.calibration_auto_run_repository import (
+    SQLCalibrationAutoRunRepository,
+)
 from kitaru.server.adapters.db.repositories.calibration_root_cause_repository import (
     SQLCalibrationRootCauseRepository,
 )
@@ -128,6 +131,9 @@ from kitaru.server.application.services.agent_version_service import (
 from kitaru.server.application.services.annotation_service import AnnotationService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.calibration_auto_run_service import (
+    CalibrationAutoRunService,
+)
 from kitaru.server.application.services.calibration_root_cause_service import (
     CalibrationRootCauseService,
 )
@@ -665,6 +671,29 @@ def get_calibration_root_cause_service(
         repository=SQLCalibrationRootCauseRepository(session),
         run_repository=SQLCalibrationRunRepository(session),
         plugin_repository=SQLPluginRepository(session),
+    )
+
+
+def get_calibration_auto_run_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationAutoRunService:
+    """Return a calibration auto run service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration auto run service bound to the SQL repositories.
+    """
+    runs = SQLCalibrationRunRepository(session)
+    plugins = SQLPluginRepository(session)
+    return CalibrationAutoRunService(
+        repository=SQLCalibrationAutoRunRepository(session),
+        calibration_run_repository=runs,
+        calibration_run_service=CalibrationRunService(
+            repository=runs, plugin_repository=plugins
+        ),
+        plugin_repository=plugins,
     )
 
 
