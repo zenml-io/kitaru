@@ -118,6 +118,8 @@ async def test_finish_scores_the_best_version_so_far_on_test(
 
     step = (await client.post(f"{path}/next")).json()
     assert (step["action"], step["reason"]) == ("stop", "finished_by_user")
-    assert (await client.post(f"{path}/finish")).status_code == 409
+    again = await client.post(f"{path}/finish")
+    assert again.status_code == 200, again.text
+    assert again.json()["test"]["run_id"] == finished["test"]["run_id"]
     missing = await client.post(f"{base}/{uuid.uuid4()}/finish")
     assert missing.status_code == 404

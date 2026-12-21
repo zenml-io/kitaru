@@ -185,9 +185,7 @@ async def test_get_calibration_withholds_test_set_summaries() -> None:
     envelope = success_result(RegistryReadResult, to_json_data(data))
     calibration = envelope.model_dump(mode="json")["data"]["calibration"]
     assert [item["split"] for item in calibration["splits"]] == ["train"]
-    assert [item["split"] for item in calibration["versions"][0]["splits"]] == [
-        "train"
-    ]
+    assert [item["split"] for item in calibration["versions"][0]["splits"]] == ["train"]
     assert calibration["test_results_withheld"] is True
 
 

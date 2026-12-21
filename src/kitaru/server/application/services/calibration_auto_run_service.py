@@ -463,10 +463,11 @@ class CalibrationAutoRunService:
         Raises:
             CalibrationAutoRunNotFound: The evaluator has no auto run with
                 this id.
-            InvalidCalibrationAutoRunState: The auto run stopped.
+            InvalidCalibrationAutoRunState: A stop rule stopped the auto run.
 
         Returns:
-            Stopped auto run, still without its test run.
+            Stopped auto run, without its test run unless it was finished
+            before.
         """
         _ = actor
         auto_run = await self._get_auto_run(evaluator_id, auto_run_id, exclusive=True)

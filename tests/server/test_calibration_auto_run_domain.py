@@ -154,6 +154,23 @@ def test_start_checks_count_the_baseline_run_labels() -> None:
     assert failed[0].actual == 1
 
 
+def test_best_version_needs_enough_labels_to_win() -> None:
+    """Keep 18 of 20 right over a round whose snapshot holds 1 label."""
+    auto_run = _auto_run((18, 5), target=0.95)
+    auto_run.record_round(
+        CalibrationAutoRunRound(
+            round=0,
+            version=2,
+            evaluator_version_id=uuid.uuid4(),
+            validation_matches=1,
+            validation_labels=1,
+            train_disagreements=5,
+        )
+    )
+    assert auto_run.best_version == 1
+    assert auto_run.decide().action is CalibrationAutoRunAction.CONTINUE
+
+
 def test_paused_run_answers_stop_and_keeps_running_state_on_resume() -> None:
     """Answer stop while paused, then continue after a resume."""
     auto_run = _auto_run((10, 5))
@@ -230,7 +247,7 @@ def test_generalizes_ignores_an_unreached_target() -> None:
 
 
 def test_finish_stops_a_running_or_paused_run() -> None:
-    """Stop by request with the best version so far, then refuse a second finish."""
+    """Stop by request with the best version so far; finishing again is a no-op."""
     auto_run = _auto_run((10, 5), (14, 5), (12, 5))
     auto_run.finish()
     assert auto_run.status is CalibrationAutoRunStatus.STOPPED
@@ -240,8 +257,13 @@ def test_finish_stops_a_running_or_paused_run() -> None:
     decision = auto_run.decide()
     assert decision.action is CalibrationAutoRunAction.STOP
     assert decision.reason is CalibrationAutoRunReason.FINISHED_BY_USER
+    auto_run.finish()
+    assert auto_run.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER
+
+    budget = _auto_run((10, 5), (12, 5), max_rounds=1)
+    budget.decide()
     with pytest.raises(InvalidCalibrationAutoRunState):
-        auto_run.finish()
+        budget.finish()
 
     paused = _auto_run((10, 5))
     paused.pause()

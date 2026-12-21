@@ -295,6 +295,22 @@ class CalibrationAutoRunRound(DomainModel):
             return None
         return self.validation_matches / self.validation_labels
 
+    def get_validation_agreement_floor(self) -> float:
+        """Compute the lower bound of the validation agreement's 95% range.
+
+        Returns:
+            Lower Wilson bound, 0 without labels.
+        """
+        # Rank by the lower bound rather than the agreement, because labels
+        # confirmed or removed during a run leave rounds with different
+        # label counts, and 1 of 1 right must not beat 18 of 20.
+        agreement = self.validation_agreement
+        if agreement is None:
+            return 0.0
+        interval = get_wilson_interval(agreement, self.validation_labels)
+        assert interval is not None
+        return interval[0]
+
 
 class CalibrationAutoRunDecision(DomainModel):
     """Instruction for the agent driving an auto run."""
@@ -337,18 +353,17 @@ class CalibrationAutoRun(DomainModel):
         return max(len(self.rounds) - 1, 0)
 
     def get_best_round(self) -> CalibrationAutoRunRound:
-        """Pick the round with the highest validation agreement.
+        """Pick the round whose validation agreement is surely the highest.
 
         Returns:
-            Best round, the one with more matches and then the earliest one
-            on a tie.
+            Best round by the lower bound of its validation agreement's 95%
+            range, the one with more matches and then the earliest one on a
+            tie.
         """
-        # Rank by agreement rather than matches, because labels confirmed
-        # during the run give later rounds more chances to match.
         return max(
             self.rounds,
             key=lambda item: (
-                item.validation_agreement or 0.0,
+                item.get_validation_agreement_floor(),
                 item.validation_matches,
                 -item.round,
             ),
@@ -507,9 +522,13 @@ class CalibrationAutoRun(DomainModel):
         The best version so far becomes the run's result, still to be
         scored on the test set and accepted by a person.
 
+        Finishing a run a person already finished changes nothing.
+
         Raises:
-            InvalidCalibrationAutoRunState: The run stopped.
+            InvalidCalibrationAutoRunState: The run stopped on a stop rule.
         """
+        if self.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER:
+            return
         if self.status is CalibrationAutoRunStatus.STOPPED:
             self._raise_state("be finished")
         self.status = CalibrationAutoRunStatus.STOPPED

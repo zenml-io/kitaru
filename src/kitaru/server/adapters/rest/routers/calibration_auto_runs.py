@@ -317,8 +317,8 @@ async def next_calibration_auto_run_step(
     from a version the run tested and be newer than all of them. Until both
     runs completed, the action is wait, naming whether they are missing,
     running, or failed. Then the stop rules run: target reached on
-    validation, two rounds without one more validation label right than the
-    best, fewer than 3 train disagreements left, or the round budget spent.
+    validation, two rounds without a surely higher validation agreement
+    than the best, fewer than 3 train disagreements left, or the round budget spent.
     A paused run answers stop. Otherwise the action is continue, with the
     round to write and the best version to draft it from. When a stop rule
     fires, the server starts scoring the best version on the test set
@@ -445,8 +445,9 @@ async def finish_calibration_auto_run(
     The run stops with stop reason finished_by_user, the round in progress
     is dropped, and the server starts scoring the best version on the test
     set, as when a stop rule fires. Nothing is accepted automatically.
+    Finishing a run a person already finished returns it unchanged.
     Clients observe HTTP 200 on success, 404 when the evaluator has no auto
-    run with this id, and 409 when it stopped.
+    run with this id, and 409 when a stop rule stopped it.
 
     Args:
         evaluator_id: Id of the evaluator.
