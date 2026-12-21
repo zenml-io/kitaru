@@ -36,6 +36,7 @@ from kitaru.cli import (  # noqa: F401
     evaluator_calibration_commands,
     evaluator_calibration_run_commands,
     evaluator_draft_commands,
+    evaluator_root_cause_commands,
     experiment_commands,
     investigation_commands,
     plugin_commands,

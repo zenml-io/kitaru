@@ -139,6 +139,11 @@ evaluator_calibration_runs_app = App(
     help="Read recorded calibration runs and the labels each one scored.",
     default_parameter=Parameter(negative=False),
 )
+evaluator_root_cause_app = App(
+    name="root-cause",
+    help="Group calibration disagreements by root cause and record draft changes.",
+    default_parameter=Parameter(negative=False),
+)
 analyzer_app = App(
     name="analyzer",
     help=GROUP_DESCRIPTIONS["analyzer"],
@@ -193,6 +198,7 @@ evaluator_app.command(evaluator_version_app, name="version")
 evaluator_app.command(evaluator_expectation_app, name="expectation")
 evaluator_app.command(evaluator_calibration_app, name="calibration")
 evaluator_calibration_app.command(evaluator_calibration_runs_app, name="runs")
+evaluator_app.command(evaluator_root_cause_app, name="root-cause")
 analyzer_app.command(analyzer_version_app, name="version")
 app.command(config_app, name="config")
 app.command(agent_app, name="agent")
