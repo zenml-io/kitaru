@@ -215,6 +215,47 @@
           "title": "RegistryGetCalibrationRequest",
           "type": "object"
         },
+        "RegistryGetCalibrationRunRequest": {
+          "additionalProperties": false,
+          "description": "One calibration run's results against the labels it copied.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "operation": {
+              "const": "get_calibration_run",
+              "title": "Operation",
+              "type": "string"
+            },
+            "run_id": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "run_id"
+          ],
+          "title": "RegistryGetCalibrationRunRequest",
+          "type": "object"
+        },
         "RegistryGetRequest": {
           "additionalProperties": false,
           "description": "Get a registry parent by UUID or exact case-sensitive name.",
@@ -327,6 +368,83 @@
             "worker_id"
           ],
           "title": "RegistryGetWorkerRequest",
+          "type": "object"
+        },
+        "RegistryListCalibrationRunsRequest": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's calibration runs, newest first.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_calibration_runs",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "train",
+                    "validation",
+                    "test"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Split"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListCalibrationRunsRequest",
           "type": "object"
         },
         "RegistryListExpectationsRequest": {
@@ -580,9 +698,11 @@
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
+              "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
+              "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
@@ -609,6 +729,12 @@
             },
             {
               "$ref": "#/$defs/RegistryListExpectationsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListCalibrationRunsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetCalibrationRunRequest"
             }
           ],
           "title": "Request"
@@ -1028,6 +1154,57 @@
             "calibration"
           ],
           "title": "CalibrationRead",
+          "type": "object"
+        },
+        "CalibrationRunPage": {
+          "additionalProperties": false,
+          "description": "One page of calibration runs.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "runs": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Runs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "runs",
+            "page"
+          ],
+          "title": "CalibrationRunPage",
+          "type": "object"
+        },
+        "CalibrationRunRead": {
+          "additionalProperties": false,
+          "description": "Calibration run with its results against the labels it copied.",
+          "properties": {
+            "calibration": {
+              "additionalProperties": true,
+              "title": "Calibration",
+              "type": "object"
+            },
+            "label_changes": {
+              "additionalProperties": true,
+              "title": "Label Changes",
+              "type": "object"
+            },
+            "run": {
+              "additionalProperties": true,
+              "title": "Run",
+              "type": "object"
+            }
+          },
+          "required": [
+            "run",
+            "calibration",
+            "label_changes"
+          ],
+          "title": "CalibrationRunRead",
           "type": "object"
         },
         "CohortResponse": {
@@ -3149,6 +3326,12 @@
             },
             {
               "$ref": "#/$defs/ExpectationPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunRead"
             },
             {
               "type": "null"
@@ -24774,6 +24957,194 @@
           "title": "BaselineEvaluationMode",
           "type": "string"
         },
+        "CalibrationLabelChangeCounts": {
+          "description": "Calibration label change counts.",
+          "properties": {
+            "added": {
+              "description": "Expected results only the run has.",
+              "title": "Added",
+              "type": "integer"
+            },
+            "changed": {
+              "description": "Expected results both runs have, edited.",
+              "title": "Changed",
+              "type": "integer"
+            },
+            "removed": {
+              "description": "Expected results only the previous run has.",
+              "title": "Removed",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "CalibrationLabelChangeCounts",
+          "type": "object"
+        },
+        "CalibrationRunResponse": {
+          "description": "Calibration run response.",
+          "properties": {
+            "compared_version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Version number the run's results compare against.",
+              "title": "Compared Version"
+            },
+            "created": {
+              "description": "Creation time.",
+              "format": "date-time",
+              "title": "Created",
+              "type": "string"
+            },
+            "evaluator_id": {
+              "description": "Evaluator the run calibrates.",
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "finished_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time the last job of the run ended.",
+              "title": "Finished At"
+            },
+            "id": {
+              "description": "Calibration run id.",
+              "format": "uuid",
+              "title": "Id",
+              "type": "string"
+            },
+            "job_ids": {
+              "description": "Jobs whose scores the run waits on, created or in flight.",
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": "Job Ids",
+              "type": "array"
+            },
+            "label_changes": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalibrationLabelChangeCounts"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Changes of the snapshot since the previous run."
+            },
+            "labels": {
+              "description": "Expected results in the run's snapshot.",
+              "title": "Labels",
+              "type": "integer"
+            },
+            "owner_id": {
+              "description": "Id of the owning account.",
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            },
+            "params_hash": {
+              "description": "Hash of the params the run scored with.",
+              "title": "Params Hash",
+              "type": "string"
+            },
+            "previous_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Run of the evaluator on the same set just before this one.",
+              "title": "Previous Run Id"
+            },
+            "split": {
+              "$ref": "#/$defs/ExpectationSplit",
+              "description": "Set the run scored."
+            },
+            "started_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time the first job of the run started.",
+              "title": "Started At"
+            },
+            "status": {
+              "$ref": "#/$defs/CalibrationRunStatus",
+              "description": "Status."
+            },
+            "updated": {
+              "description": "Last modification time.",
+              "format": "date-time",
+              "title": "Updated",
+              "type": "string"
+            },
+            "version": {
+              "description": "Calibrated version number.",
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "created",
+            "updated",
+            "owner_id",
+            "id",
+            "evaluator_id",
+            "version",
+            "split",
+            "params_hash",
+            "status",
+            "job_ids",
+            "labels"
+          ],
+          "title": "CalibrationRunResponse",
+          "type": "object"
+        },
+        "CalibrationRunStatus": {
+          "description": "Progress of a calibration run, derived from its jobs.",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "canceled"
+          ],
+          "title": "CalibrationRunStatus",
+          "type": "string"
+        },
         "CalibrationStartReceipt": {
           "additionalProperties": false,
           "description": "Queued calibration jobs.",
@@ -24876,6 +25247,18 @@
               },
               "title": "Jobs",
               "type": "array"
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalibrationRunResponse"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Calibration run holding the snapshot of expected results the scores are read against, None from servers without runs."
             }
           },
           "required": [
@@ -24884,6 +25267,16 @@
           ],
           "title": "EvaluatorCalibrationRunResponse",
           "type": "object"
+        },
+        "ExpectationSplit": {
+          "description": "Set an expectation belongs to.",
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ],
+          "title": "ExpectationSplit",
+          "type": "string"
         },
         "ExperimentRunProgress": {
           "description": "Experiment run progress.",

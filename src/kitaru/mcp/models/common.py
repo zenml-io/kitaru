@@ -146,11 +146,32 @@ class ExpectationPage(MCPModel):
     page: PageMetadata
 
 
+class CalibrationRunPage(MCPModel):
+    """One page of calibration runs."""
+
+    runs: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class CalibrationRunRead(MCPModel):
+    """Calibration run with its results against the labels it copied."""
+
+    run: dict[str, JsonValue]
+    calibration: dict[str, JsonValue]
+    label_changes: dict[str, JsonValue]
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
     data: (
-        RegistryItem | PageData[RegistryItem] | CalibrationRead | ExpectationPage | None
+        RegistryItem
+        | PageData[RegistryItem]
+        | CalibrationRead
+        | ExpectationPage
+        | CalibrationRunPage
+        | CalibrationRunRead
+        | None
     ) = None
 
 

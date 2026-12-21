@@ -1572,6 +1572,147 @@ export interface paths {
         patch: operations["update_evaluator_api_v1_evaluators__evaluator_id__patch"];
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Calibration Runs
+         * @description List the calibration runs of an evaluator, newest first by default.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator does not
+         *     exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         params: Calibration run list params.
+         *         service: Calibration run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Page of calibration runs.
+         */
+        get: operations["list_calibration_runs_api_v1_evaluators__evaluator_id__calibration_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Calibration Run
+         * @description Get a calibration run of an evaluator.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     calibration run with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         run_id: Id of the calibration run.
+         *         service: Calibration run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Calibration run.
+         */
+        get: operations["get_calibration_run_api_v1_evaluators__evaluator_id__calibration_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Calibration Run Calibration
+         * @description Compare a run's version with the expected results the run copied.
+         *
+         *     Every expectation the run copied at its start is paired with the
+         *     version's newest evaluation of the same session and name, and with the
+         *     compared version's, so labels edited after the run started leave the
+         *     result unchanged. The version's evaluations count up to the time the
+         *     run finished and the compared version's up to the time it started.
+         *     Rows cover the run's set, ordered regressions first, then other
+         *     mismatches, incomparable, unscored, and matching ones, and capped at
+         *     1000. Versions list the run's version and its compared version only.
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     calibration run with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         run_id: Id of the calibration run.
+         *         service: Calibration run service.
+         *         actor: Caller context.
+         *         name: Evaluation name, None covers every name.
+         *
+         *     Returns:
+         *         Evaluator calibration against the run's snapshot.
+         */
+        get: operations["get_calibration_run_calibration_api_v1_evaluators__evaluator_id__calibration_runs__run_id__calibration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/label-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Calibration Run Label Changes
+         * @description List how a run's expected results differ from the previous run's.
+         *
+         *     The previous run is the evaluator's run on the same set just before
+         *     this one, of any version. Expected results only one run copied are
+         *     added or removed, and ones whose score, label, verdict, or tolerance
+         *     differ are changed. Clients observe HTTP 200 on success, with no
+         *     changes for the first run, and 404 when the evaluator has no
+         *     calibration run with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         run_id: Id of the calibration run.
+         *         service: Calibration run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Label changes in expectation id order.
+         */
+        get: operations["list_calibration_run_label_changes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__label_changes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/drafts": {
         parameters: {
             query?: never;
@@ -1903,8 +2044,12 @@ export interface paths {
          *     version still queued or running are scored, as one job per agent and
          *     per batch of at most the evaluation pair cap. Only evaluations and
          *     scoring without params count. The response also lists the earlier jobs
-         *     still scoring sessions of the set, which this run skips. A draft
-         *     version becomes tested, which locks its code. Clients observe HTTP 201
+         *     still scoring sessions of the set, which this run skips, and the
+         *     calibration run, which copies the set's confirmed expectations so its
+         *     results can be read later against the labels it scored. A call that
+         *     creates no jobs while the newest run of the version on the set is
+         *     unfinished returns that run instead of a new one. A draft version
+         *     becomes tested, which locks its code. Clients observe HTTP 201
          *     on success, with no created jobs when every expected session is scored
          *     or being scored, 404 when the evaluator, the version, or the connection
          *     does not exist, 409 when the version is still being written, and 422
@@ -1915,12 +2060,14 @@ export interface paths {
          *         version: Version number.
          *         service: Evaluator expectation service.
          *         job_service: Job service.
+         *         run_service: Calibration run service.
          *         actor: Caller context.
          *         body: Evaluator calibration create request, None scores the
          *             train set on the provider's default connection.
          *
          *     Returns:
-         *         Created jobs, per agent and batch, and the jobs still in flight.
+         *         Created jobs, per agent and batch, the jobs still in flight, and
+         *         the calibration run.
          */
         post: operations["calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post"];
         delete?: never;
@@ -5803,17 +5950,211 @@ export interface components {
          */
         CalibrationDifference: "better" | "worse" | "inconclusive" | "no_difference" | "needs_too_many_labels";
         /**
+         * CalibrationExpectedResult
+         * @description Expected result as one calibration run copied it.
+         */
+        CalibrationExpectedResult: {
+            /**
+             * Passed
+             * @description Expected verdict.
+             */
+            passed?: boolean | null;
+            /**
+             * Score
+             * @description Expected score.
+             */
+            score?: number | null;
+            /**
+             * Tolerance
+             * @description Allowed distance from the expected score.
+             */
+            tolerance?: number | null;
+            /**
+             * Value
+             * @description Expected label.
+             */
+            value?: string | null;
+        };
+        /**
          * CalibrationGap
          * @description Reason confirmed expectations are not yet enough to calibrate on.
          * @enum {string}
          */
         CalibrationGap: "too_few" | "no_held_out" | "one_outcome" | "incomparable";
         /**
+         * CalibrationLabelChangeCounts
+         * @description Calibration label change counts.
+         */
+        CalibrationLabelChangeCounts: {
+            /**
+             * Added
+             * @description Expected results only the run has.
+             */
+            added: number;
+            /**
+             * Changed
+             * @description Expected results both runs have, edited.
+             */
+            changed: number;
+            /**
+             * Removed
+             * @description Expected results only the previous run has.
+             */
+            removed: number;
+        };
+        /**
+         * CalibrationLabelChangeKind
+         * @description How an expected result differs between two calibration runs.
+         * @enum {string}
+         */
+        CalibrationLabelChangeKind: "added" | "removed" | "changed";
+        /**
+         * CalibrationLabelChangeResponse
+         * @description Calibration label change response.
+         */
+        CalibrationLabelChangeResponse: {
+            /** @description Expected result in this run. */
+            after?: components["schemas"]["CalibrationExpectedResult"] | null;
+            /** @description Expected result in the previous run. */
+            before?: components["schemas"]["CalibrationExpectedResult"] | null;
+            /**
+             * Expectation Id
+             * Format: uuid
+             * @description Evaluator expectation id.
+             */
+            expectation_id: string;
+            /** @description Kind of change. */
+            kind: components["schemas"]["CalibrationLabelChangeKind"];
+            /**
+             * Name
+             * @description Evaluation name.
+             */
+            name: string;
+            /**
+             * Session Id
+             * Format: uuid
+             * @description Session the expectation is for.
+             */
+            session_id: string;
+            /** @description Set. */
+            split: components["schemas"]["ExpectationSplit"];
+        };
+        /**
+         * CalibrationLabelChangesResponse
+         * @description Calibration label changes response.
+         */
+        CalibrationLabelChangesResponse: {
+            /**
+             * Changes
+             * @description Changed expected results in expectation id order.
+             */
+            changes: components["schemas"]["CalibrationLabelChangeResponse"][];
+            /**
+             * Previous Run Id
+             * @description Run the snapshot is compared with, None for the first run.
+             */
+            previous_run_id?: string | null;
+            /**
+             * Run Id
+             * Format: uuid
+             * @description Calibration run id.
+             */
+            run_id: string;
+        };
+        /**
          * CalibrationQuality
          * @description Band of an evaluator result's agreement on held-out expectations.
          * @enum {string}
          */
         CalibrationQuality: "poor" | "weak" | "good";
+        /**
+         * CalibrationRunResponse
+         * @description Calibration run response.
+         */
+        CalibrationRunResponse: {
+            /**
+             * Compared Version
+             * @description Version number the run's results compare against.
+             */
+            compared_version?: number | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator the run calibrates.
+             */
+            evaluator_id: string;
+            /**
+             * Finished At
+             * @description Time the last job of the run ended.
+             */
+            finished_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Calibration run id.
+             */
+            id: string;
+            /**
+             * Job Ids
+             * @description Jobs whose scores the run waits on, created or in flight.
+             */
+            job_ids: string[];
+            /** @description Changes of the snapshot since the previous run. */
+            label_changes?: components["schemas"]["CalibrationLabelChangeCounts"] | null;
+            /**
+             * Labels
+             * @description Expected results in the run's snapshot.
+             */
+            labels: number;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Params Hash
+             * @description Hash of the params the run scored with.
+             */
+            params_hash: string;
+            /**
+             * Previous Run Id
+             * @description Run of the evaluator on the same set just before this one.
+             */
+            previous_run_id?: string | null;
+            /** @description Set the run scored. */
+            split: components["schemas"]["ExpectationSplit"];
+            /**
+             * Started At
+             * @description Time the first job of the run started.
+             */
+            started_at?: string | null;
+            /** @description Status. */
+            status: components["schemas"]["CalibrationRunStatus"];
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+            /**
+             * Version
+             * @description Calibrated version number.
+             */
+            version: number;
+        };
+        /**
+         * CalibrationRunStatus
+         * @description Progress of a calibration run, derived from its jobs.
+         * @enum {string}
+         */
+        CalibrationRunStatus: "pending" | "running" | "completed" | "failed" | "canceled";
         /**
          * CalibrationState
          * @description How far an evaluator result's calibration has come.
@@ -7147,6 +7488,8 @@ export interface components {
              * @description Jobs created to score the set's unscored expected sessions.
              */
             jobs: components["schemas"]["JobResponse"][];
+            /** @description Calibration run holding the snapshot of expected results the scores are read against, None from servers without runs. */
+            run?: components["schemas"]["CalibrationRunResponse"] | null;
         };
         /**
          * EvaluatorCalibrationSplitSummary
@@ -10040,6 +10383,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["ApiKeyResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[CalibrationRunResponse] */
+        Page_CalibrationRunResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["CalibrationRunResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -18360,6 +18716,291 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluatorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_calibration_runs_api_v1_evaluators__evaluator_id__calibration_runs_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Version number. */
+                version?: number | null;
+                /** @description Set. */
+                split?: components["schemas"]["ExpectationSplit"] | null;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_CalibrationRunResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_calibration_run_api_v1_evaluators__evaluator_id__calibration_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_calibration_run_calibration_api_v1_evaluators__evaluator_id__calibration_runs__run_id__calibration_get: {
+        parameters: {
+            query?: {
+                /** @description Evaluation name, an omitted value covers every name. */
+                name?: string | null;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorCalibrationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_calibration_run_label_changes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__label_changes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationLabelChangesResponse"];
                 };
             };
             /** @description Unauthorized */

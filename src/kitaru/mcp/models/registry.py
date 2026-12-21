@@ -104,6 +104,24 @@ class RegistryListExpectationsRequest(PageOptions):
     name: str | None = Field(default=None, min_length=1)
 
 
+class RegistryListCalibrationRunsRequest(PageOptions):
+    """One page of an evaluator's calibration runs, newest first."""
+
+    operation: Literal["list_calibration_runs"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int | None = Field(default=None, ge=1)
+    split: Literal["train", "validation", "test"] | None = None
+
+
+class RegistryGetCalibrationRunRequest(MCPModel):
+    """One calibration run's results against the labels it copied."""
+
+    operation: Literal["get_calibration_run"]
+    evaluator_reference: str = Field(min_length=1)
+    run_id: uuid.UUID
+    name: str | None = Field(default=None, min_length=1)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -111,6 +129,8 @@ RegistryReadRequest = Annotated[
     | RegistryGetWorkerRequest
     | RegistryGetVersionRequest
     | RegistryGetCalibrationRequest
-    | RegistryListExpectationsRequest,
+    | RegistryListExpectationsRequest
+    | RegistryListCalibrationRunsRequest
+    | RegistryGetCalibrationRunRequest,
     Field(discriminator="operation"),
 ]

@@ -13,6 +13,7 @@ from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.cohort_version import CohortVersionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationRunListParams,
     EvaluatorExpectationListParams,
     ExpectationSplit,
 )
@@ -25,6 +26,8 @@ from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
     CalibrationRead,
+    CalibrationRunPage,
+    CalibrationRunRead,
     ExpectationPage,
     PageData,
     PageMetadata,
@@ -32,9 +35,11 @@ from kitaru.mcp.models.common import (
 )
 from kitaru.mcp.models.registry import (
     RegistryGetCalibrationRequest,
+    RegistryGetCalibrationRunRequest,
     RegistryGetRequest,
     RegistryGetVersionRequest,
     RegistryGetWorkerRequest,
+    RegistryListCalibrationRunsRequest,
     RegistryListExpectationsRequest,
     RegistryListRequest,
     RegistryListVersionsRequest,
@@ -58,6 +63,10 @@ async def handle_registry_read(
         return await _get_calibration(state, request)
     if isinstance(request, RegistryListExpectationsRequest):
         return await _list_expectations(state, request)
+    if isinstance(request, RegistryListCalibrationRunsRequest):
+        return await _list_calibration_runs(state, request)
+    if isinstance(request, RegistryGetCalibrationRunRequest):
+        return await _get_calibration_run(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -178,6 +187,67 @@ async def _get_calibration(
         dumped["rows"] = []
         dumped["rows_withheld"] = True
     return CalibrationRead(calibration=dumped)
+
+
+async def _list_calibration_runs(
+    state: MCPServerState, request: RegistryListCalibrationRunsRequest
+) -> CalibrationRunPage:
+    """List one page of an evaluator's calibration runs."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    page = await state.client.evaluators.list_calibration_runs(
+        evaluator.id,
+        CalibrationRunListParams(
+            size=request.size,
+            cursor=request.cursor,
+            sort=request.sort,
+            version=request.version,
+            split=ExpectationSplit(request.split) if request.split else None,
+        ),
+    )
+    return CalibrationRunPage(
+        runs=[item.model_dump(mode="json") for item in page.items],
+        page=PageMetadata(
+            size=request.size,
+            next_cursor=page.next_cursor,
+            has_more=page.next_cursor is not None,
+        ),
+    )
+
+
+async def _get_calibration_run(
+    state: MCPServerState, request: RegistryGetCalibrationRunRequest
+) -> CalibrationRunRead:
+    """Read one calibration run's results and label changes.
+
+    A test set run returns summaries and change counts only.
+    """
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    resource = state.client.evaluators
+    run = await resource.get_calibration_run(evaluator.id, request.run_id)
+    calibration = (
+        await resource.get_calibration_run_calibration(
+            evaluator.id, request.run_id, name=request.name
+        )
+    ).model_dump(mode="json")
+    changes = (
+        await resource.list_calibration_run_label_changes(evaluator.id, request.run_id)
+    ).model_dump(mode="json")
+    # Rows and label changes carry expected results, and an agent that reads
+    # the held-out labels can tune an evaluator to them.
+    if run.split is ExpectationSplit.TEST:
+        calibration["rows"] = []
+        calibration["rows_withheld"] = True
+        changes["changes"] = []
+        changes["changes_withheld"] = True
+    return CalibrationRunRead(
+        run=run.model_dump(mode="json"),
+        calibration=calibration,
+        label_changes=changes,
+    )
 
 
 async def _list_expectations(

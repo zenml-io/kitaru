@@ -410,11 +410,12 @@ class EvaluatorCalibrationRunResponse(ResponseModel):
             "version, whose sessions this run skipped."
         )
     )
-    run: CalibrationRunResponse = Field(
+    run: CalibrationRunResponse | None = Field(
+        default=None,
         description=(
             "Calibration run holding the snapshot of expected results the "
-            "scores are read against."
-        )
+            "scores are read against, None from servers without runs."
+        ),
     )
 
 

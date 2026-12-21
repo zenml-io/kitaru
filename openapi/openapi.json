@@ -1970,6 +1970,61 @@
         "title": "CalibrationDifference",
         "type": "string"
       },
+      "CalibrationExpectedResult": {
+        "description": "Expected result as one calibration run copied it.",
+        "properties": {
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected verdict.",
+            "title": "Passed"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected score.",
+            "title": "Score"
+          },
+          "tolerance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowed distance from the expected score.",
+            "title": "Tolerance"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected label.",
+            "title": "Value"
+          }
+        },
+        "title": "CalibrationExpectedResult",
+        "type": "object"
+      },
       "CalibrationGap": {
         "description": "Reason confirmed expectations are not yet enough to calibrate on.",
         "enum": [
@@ -1981,6 +2036,142 @@
         "title": "CalibrationGap",
         "type": "string"
       },
+      "CalibrationLabelChangeCounts": {
+        "description": "Calibration label change counts.",
+        "properties": {
+          "added": {
+            "description": "Expected results only the run has.",
+            "title": "Added",
+            "type": "integer"
+          },
+          "changed": {
+            "description": "Expected results both runs have, edited.",
+            "title": "Changed",
+            "type": "integer"
+          },
+          "removed": {
+            "description": "Expected results only the previous run has.",
+            "title": "Removed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "removed",
+          "changed"
+        ],
+        "title": "CalibrationLabelChangeCounts",
+        "type": "object"
+      },
+      "CalibrationLabelChangeKind": {
+        "description": "How an expected result differs between two calibration runs.",
+        "enum": [
+          "added",
+          "removed",
+          "changed"
+        ],
+        "title": "CalibrationLabelChangeKind",
+        "type": "string"
+      },
+      "CalibrationLabelChangeResponse": {
+        "description": "Calibration label change response.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationExpectedResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected result in this run."
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationExpectedResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected result in the previous run."
+          },
+          "expectation_id": {
+            "description": "Evaluator expectation id.",
+            "format": "uuid",
+            "title": "Expectation Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CalibrationLabelChangeKind",
+            "description": "Kind of change."
+          },
+          "name": {
+            "description": "Evaluation name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Session the expectation is for.",
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set."
+          }
+        },
+        "required": [
+          "expectation_id",
+          "session_id",
+          "name",
+          "split",
+          "kind"
+        ],
+        "title": "CalibrationLabelChangeResponse",
+        "type": "object"
+      },
+      "CalibrationLabelChangesResponse": {
+        "description": "Calibration label changes response.",
+        "properties": {
+          "changes": {
+            "description": "Changed expected results in expectation id order.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationLabelChangeResponse"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "previous_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run the snapshot is compared with, None for the first run.",
+            "title": "Previous Run Id"
+          },
+          "run_id": {
+            "description": "Calibration run id.",
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "changes"
+        ],
+        "title": "CalibrationLabelChangesResponse",
+        "type": "object"
+      },
       "CalibrationQuality": {
         "description": "Band of an evaluator result's agreement on held-out expectations.",
         "enum": [
@@ -1989,6 +2180,162 @@
           "good"
         ],
         "title": "CalibrationQuality",
+        "type": "string"
+      },
+      "CalibrationRunResponse": {
+        "description": "Calibration run response.",
+        "properties": {
+          "compared_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version number the run's results compare against.",
+            "title": "Compared Version"
+          },
+          "created": {
+            "description": "Creation time.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "evaluator_id": {
+            "description": "Evaluator the run calibrates.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time the last job of the run ended.",
+            "title": "Finished At"
+          },
+          "id": {
+            "description": "Calibration run id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "job_ids": {
+            "description": "Jobs whose scores the run waits on, created or in flight.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Job Ids",
+            "type": "array"
+          },
+          "label_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationLabelChangeCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Changes of the snapshot since the previous run."
+          },
+          "labels": {
+            "description": "Expected results in the run's snapshot.",
+            "title": "Labels",
+            "type": "integer"
+          },
+          "owner_id": {
+            "description": "Id of the owning account.",
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "params_hash": {
+            "description": "Hash of the params the run scored with.",
+            "title": "Params Hash",
+            "type": "string"
+          },
+          "previous_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run of the evaluator on the same set just before this one.",
+            "title": "Previous Run Id"
+          },
+          "split": {
+            "$ref": "#/components/schemas/ExpectationSplit",
+            "description": "Set the run scored."
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time the first job of the run started.",
+            "title": "Started At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CalibrationRunStatus",
+            "description": "Status."
+          },
+          "updated": {
+            "description": "Last modification time.",
+            "format": "date-time",
+            "title": "Updated",
+            "type": "string"
+          },
+          "version": {
+            "description": "Calibrated version number.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "owner_id",
+          "id",
+          "evaluator_id",
+          "version",
+          "split",
+          "params_hash",
+          "status",
+          "job_ids",
+          "labels"
+        ],
+        "title": "CalibrationRunResponse",
+        "type": "object"
+      },
+      "CalibrationRunStatus": {
+        "description": "Progress of a calibration run, derived from its jobs.",
+        "enum": [
+          "pending",
+          "running",
+          "completed",
+          "failed",
+          "canceled"
+        ],
+        "title": "CalibrationRunStatus",
         "type": "string"
       },
       "CalibrationState": {
@@ -4411,6 +4758,17 @@
             },
             "title": "Jobs",
             "type": "array"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationRunResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Calibration run holding the snapshot of expected results the scores are read against, None from servers without runs."
           }
         },
         "required": [
@@ -9999,6 +10357,36 @@
           "next_cursor"
         ],
         "title": "Page[ApiKeyResponse]",
+        "type": "object"
+      },
+      "Page_CalibrationRunResponse_": {
+        "properties": {
+          "items": {
+            "description": "Items on this page.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRunResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page, null on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[CalibrationRunResponse]",
         "type": "object"
       },
       "Page_CohortResponse_": {
@@ -23624,6 +24012,473 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs": {
+      "get": {
+        "description": "List the calibration runs of an evaluator, newest first by default.\n\nClients observe HTTP 200 on success and 404 when the evaluator does not\nexist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    params: Calibration run list params.\n    service: Calibration run service.\n    actor: Caller context.\n\nReturns:\n    Page of calibration runs.",
+        "operationId": "list_calibration_runs_api_v1_evaluators__evaluator_id__calibration_runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from the previous page.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page.",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort field and direction, as field:asc or field:desc.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "created:desc",
+              "description": "Sort field and direction, as field:asc or field:desc.",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Version number.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Version number.",
+              "title": "Version"
+            }
+          },
+          {
+            "description": "Set.",
+            "in": "query",
+            "name": "split",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set.",
+              "title": "Split"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_CalibrationRunResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Calibration Runs",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}": {
+      "get": {
+        "description": "Get a calibration run of an evaluator.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration run service.\n    actor: Caller context.\n\nReturns:\n    Calibration run.",
+        "operationId": "get_calibration_run_api_v1_evaluators__evaluator_id__calibration_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Calibration Run",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/calibration": {
+      "get": {
+        "description": "Compare a run's version with the expected results the run copied.\n\nEvery expectation the run copied at its start is paired with the\nversion's newest evaluation of the same session and name, and with the\ncompared version's, so labels edited after the run started leave the\nresult unchanged. The version's evaluations count up to the time the\nrun finished and the compared version's up to the time it started.\nRows cover the run's set, ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. Versions list the run's version and its compared version only.\nClients observe HTTP 200 on success and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration run service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n\nReturns:\n    Evaluator calibration against the run's snapshot.",
+        "operationId": "get_calibration_run_calibration_api_v1_evaluators__evaluator_id__calibration_runs__run_id__calibration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Evaluation name, an omitted value covers every name.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Evaluation name, an omitted value covers every name.",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorCalibrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Calibration Run Calibration",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/label-changes": {
+      "get": {
+        "description": "List how a run's expected results differ from the previous run's.\n\nThe previous run is the evaluator's run on the same set just before\nthis one, of any version. Expected results only one run copied are\nadded or removed, and ones whose score, label, verdict, or tolerance\ndiffer are changed. Clients observe HTTP 200 on success, with no\nchanges for the first run, and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration run service.\n    actor: Caller context.\n\nReturns:\n    Label changes in expectation id order.",
+        "operationId": "list_calibration_run_label_changes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__label_changes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationLabelChangesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Calibration Run Label Changes",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/drafts": {
       "post": {
         "description": "Start a draft of the next evaluator version from an existing version.\n\nThe draft takes the next version number at once, in the writing state,\nwith calibrated_from set to the base version. Its source and spec default\nto the base version's. Clients observe HTTP 201 on success, 403 when the\nevaluator is server-managed, 404 when the evaluator or the base version\ndoes not exist or a script source names an unknown blob, 409 when the\nbase version is itself still being written, and 422 on invalid input.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator draft create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created draft.",
@@ -24940,7 +25795,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
       "post": {
-        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Only evaluations and\nscoring without params count. The response also lists the earlier jobs\nstill scoring sessions of the set, which this run skips. A draft\nversion becomes tested, which locks its code. Clients observe HTTP 201\non success, with no created jobs when every expected session is scored\nor being scored, 404 when the evaluator, the version, or the connection\ndoes not exist, 409 when the version is still being written, and 422\nwhen the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch, and the jobs still in flight.",
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Only evaluations and\nscoring without params count. The response also lists the earlier jobs\nstill scoring sessions of the set, which this run skips, and the\ncalibration run, which copies the set's confirmed expectations so its\nresults can be read later against the labels it scored. A call that\ncreates no jobs while the newest run of the version on the set is\nunfinished returns that run instead of a new one. A draft version\nbecomes tested, which locks its code. Clients observe HTTP 201\non success, with no created jobs when every expected session is scored\nor being scored, 404 when the evaluator, the version, or the connection\ndoes not exist, 409 when the version is still being written, and 422\nwhen the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    run_service: Calibration run service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch, the jobs still in flight, and\n    the calibration run.",
         "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
         "parameters": [
           {

@@ -368,3 +368,88 @@ def test_list_expectations_requires_a_split() -> None:
                 "evaluator_reference": "returns-policy",
             }
         )
+
+
+def _get_run_client(split: str) -> tuple[Any, list[Any]]:
+    """Build a client serving one run on a set, recording list params."""
+    run_id = uuid.uuid4()
+    listed: list[Any] = []
+
+    async def list_evaluators(params: Any) -> Any:
+        return SimpleNamespace(
+            items=[SimpleNamespace(id=EVALUATOR_ID, name="returns-policy")],
+            next_cursor=None,
+        )
+
+    def dumped(value: dict[str, Any]) -> Any:
+        return SimpleNamespace(model_dump=lambda mode: value, split=None)
+
+    async def list_calibration_runs(evaluator_id: uuid.UUID, params: Any) -> Any:
+        listed.append(params)
+        return SimpleNamespace(items=[dumped({"id": str(run_id)})], next_cursor="n")
+
+    async def get_calibration_run(evaluator_id: uuid.UUID, run: uuid.UUID) -> Any:
+        return SimpleNamespace(
+            model_dump=lambda mode: {"id": str(run)}, split=ExpectationSplit(split)
+        )
+
+    async def get_calibration_run_calibration(*_: Any, **__: Any) -> Any:
+        return dumped({"rows": [{"expectation": {"passed": True}}]})
+
+    async def list_calibration_run_label_changes(*_: Any) -> Any:
+        return dumped({"changes": [{"kind": "changed"}]})
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(
+            list=list_evaluators,
+            list_calibration_runs=list_calibration_runs,
+            get_calibration_run=get_calibration_run,
+            get_calibration_run_calibration=get_calibration_run_calibration,
+            list_calibration_run_label_changes=list_calibration_run_label_changes,
+        )
+    )
+    return client, listed
+
+
+async def test_list_calibration_runs_reads_one_page() -> None:
+    """List an evaluator's runs filtered by version."""
+    client, listed = _get_run_client("train")
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "list_calibration_runs",
+            "evaluator_reference": "returns-policy",
+            "version": 2,
+            "size": 5,
+        }
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    assert (listed[0].version, listed[0].size) == (2, 5)
+    envelope = success_result(RegistryReadResult, to_json_data(data))
+    body = envelope.model_dump(mode="json")["data"]
+    assert len(body["runs"]) == 1
+    assert body["page"]["has_more"] is True
+
+
+@pytest.mark.parametrize(("split", "withheld"), [("train", False), ("test", True)])
+async def test_get_calibration_run_withholds_test_set_labels(
+    split: str, withheld: bool
+) -> None:
+    """Return a test set run's summaries but none of its expected results."""
+    client, _ = _get_run_client(split)
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "get_calibration_run",
+            "evaluator_reference": "returns-policy",
+            "run_id": str(uuid.uuid4()),
+        }
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    envelope = success_result(RegistryReadResult, to_json_data(data))
+    body = envelope.model_dump(mode="json")["data"]
+    assert (body["calibration"]["rows"] == []) is withheld
+    assert (body["label_changes"]["changes"] == []) is withheld
+    assert body["calibration"].get("rows_withheld", False) is withheld
