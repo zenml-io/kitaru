@@ -139,11 +139,12 @@ async def evaluator_auto_calibrate_start(
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Start an auto-calibration of an evaluator."""
-    request = CalibrationAutoRunCreateRequest(max_rounds=max_rounds)
+    fields: dict[str, object] = {"max_rounds": max_rounds}
     if version is not None:
-        request.version = version
+        fields["version"] = version
     if target is not None:
-        request.target_agreement = target
+        fields["target_agreement"] = target
+    request = CalibrationAutoRunCreateRequest.model_validate(fields)
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         auto_run = await client.calibration_auto_runs.start(

@@ -72,7 +72,7 @@ def root_cause_update_to_command(
         Update command carrying only the fields the request set.
     """
     return CalibrationRootCauseUpdate.model_validate(
-        {field: getattr(body, field) for field in body.model_fields_set}
+        body.model_dump(exclude_unset=True)
     )
 
 

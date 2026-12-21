@@ -81,3 +81,25 @@ async def test_auto_calibrate_commands(
     assert [item["id"] for item in listed["items"]] == [auto_run_id]
     finished = await _run([*command, "finish", "accuracy", auto_run_id], capsys)
     assert finished["item"]["stop_reason"] == "finished_by_user"
+
+
+def test_auto_calibrate_start_checks_the_target_locally(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Refuse a target above 1 before calling the server."""
+    code = app_module.main(
+        [
+            "evaluator",
+            "auto-calibrate",
+            "start",
+            "accuracy",
+            "--target",
+            "1.5",
+            "--output",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "invalid_arguments" in captured.out + captured.err
+    assert "target_agreement" in captured.out + captured.err
