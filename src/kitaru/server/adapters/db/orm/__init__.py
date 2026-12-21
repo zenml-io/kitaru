@@ -21,6 +21,10 @@ from kitaru.server.adapters.db.orm.annotation import AnnotationORM
 from kitaru.server.adapters.db.orm.api_key import ApiKeyORM
 from kitaru.server.adapters.db.orm.blob import BlobORM
 from kitaru.server.adapters.db.orm.blob_content import BlobContentORM
+from kitaru.server.adapters.db.orm.calibration_auto_run import (
+    CalibrationAutoRunORM,
+    CalibrationAutoRunRoundORM,
+)
 from kitaru.server.adapters.db.orm.calibration_root_cause import (
     CalibrationRootCauseAssignmentORM,
     CalibrationRootCauseORM,
@@ -76,6 +80,8 @@ __all__ = [
     "ApiKeyORM",
     "BlobContentORM",
     "BlobORM",
+    "CalibrationAutoRunORM",
+    "CalibrationAutoRunRoundORM",
     "CalibrationRootCauseAssignmentORM",
     "CalibrationRootCauseORM",
     "CalibrationRunJobORM",
