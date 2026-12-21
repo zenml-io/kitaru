@@ -691,7 +691,9 @@ def get_calibration_auto_run_service(
         repository=SQLCalibrationAutoRunRepository(session),
         calibration_run_repository=runs,
         calibration_run_service=CalibrationRunService(
-            repository=runs, plugin_repository=plugins
+            repository=runs,
+            plugin_repository=plugins,
+            root_cause_repository=SQLCalibrationRootCauseRepository(session),
         ),
         plugin_repository=plugins,
     )

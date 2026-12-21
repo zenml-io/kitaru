@@ -64,6 +64,9 @@ from kitaru.server.domain.plugin import PackagePluginSource, PluginKind, PluginV
 from kitaru.server.utils import hash_params
 from kitaru_test_support.accounts import override_idempotency
 from kitaru_test_support.blobs_plugins import FakePluginRepository, create_plugin
+from kitaru_test_support.calibration_root_causes import (
+    FakeCalibrationRootCauseRepository,
+)
 from kitaru_test_support.calibration_runs import FakeCalibrationRunRepository
 from kitaru_test_support.common import _paginate_fake, _renewed_timestamp
 from kitaru_test_support.evaluations import (
@@ -274,13 +277,17 @@ class CalibrationAutoRunHarness:
         self.runs = FakeCalibrationRunRepository(
             self.expectation_repository, self.evaluations, self.jobs
         )
+        self.root_causes = FakeCalibrationRootCauseRepository(self.runs)
         self.expectations = EvaluatorExpectationService(
             repository=self.expectation_repository,
             plugin_repository=self.plugins,
             session_repository=self.sessions,
+            root_cause_repository=self.root_causes,
         )
         self.run_service = CalibrationRunService(
-            repository=self.runs, plugin_repository=self.plugins
+            repository=self.runs,
+            plugin_repository=self.plugins,
+            root_cause_repository=self.root_causes,
         )
         self.auto_runs = FakeCalibrationAutoRunRepository(self.expectation_repository)
         self.service = CalibrationAutoRunService(

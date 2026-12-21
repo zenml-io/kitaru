@@ -29,6 +29,9 @@ from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.calibration_root_cause_repository import (
+    SQLCalibrationRootCauseRepository,
+)
 from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
     SQLEvaluatorExpectationRepository,
 )
@@ -118,6 +121,7 @@ def _get_expectation_service(
         SQLEvaluatorExpectationRepository(session),
         repository,
         SQLSessionRepository(session, engine),
+        SQLCalibrationRootCauseRepository(session),
     )
 
 
