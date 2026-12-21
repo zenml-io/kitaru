@@ -60,6 +60,7 @@ from kitaru.server.domain.plugin import (
 )
 from kitaru.server.utils import hash_params
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
     FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
@@ -91,13 +92,17 @@ class Harness:
         self.runs = FakeCalibrationRunRepository(
             self.expectation_repository, self.evaluations, self.jobs
         )
+        self.root_causes = FakeCalibrationRootCauseRepository(self.runs)
         self.expectations = EvaluatorExpectationService(
             repository=self.expectation_repository,
             plugin_repository=self.plugins,
             session_repository=self.sessions,
+            root_cause_repository=self.root_causes,
         )
         self.service = CalibrationRunService(
-            repository=self.runs, plugin_repository=self.plugins
+            repository=self.runs,
+            plugin_repository=self.plugins,
+            root_cause_repository=self.root_causes,
         )
 
     async def create_evaluator(self) -> uuid.UUID:

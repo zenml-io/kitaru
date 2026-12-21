@@ -17,12 +17,19 @@ import uuid
 from datetime import datetime
 
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+from kitaru.server.application.interfaces.calibration_root_cause_repository import (
+    CalibrationRootCauseRepository,
+)
 from kitaru.server.application.interfaces.calibration_run_repository import (
     CalibrationRunRepository,
 )
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
+from kitaru.server.application.services.calibration_root_cause_service import (
+    SplitAssignments,
+    load_calibration_assignments,
+)
 from kitaru.server.domain.calibration_comparison import (
     SplitPairs,
     SplitSummaries,
@@ -52,6 +59,7 @@ class CalibrationRunService:
         self,
         repository: CalibrationRunRepository,
         plugin_repository: PluginRepository,
+        root_cause_repository: CalibrationRootCauseRepository,
     ) -> None:
         """Initialize the service.
 
@@ -59,9 +67,12 @@ class CalibrationRunService:
             repository: Calibration run repository.
             plugin_repository: Plugin repository, to resolve the evaluator
                 and its versions.
+            root_cause_repository: Calibration root cause repository, to
+                group a run's disagreements by root cause.
         """
         self._repository = repository
         self._plugins = plugin_repository
+        self._root_causes = root_cause_repository
 
     async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
         """Load an evaluator by id.
@@ -280,7 +291,9 @@ class CalibrationRunService:
 
         Returns:
             Evaluator calibration of the run's set against its snapshot,
-            compared with the run's compared version.
+            compared with the run's compared version. Disagreements carry
+            the root causes assigned in this run and in the compared
+            version's newest run of the set before it.
         """
         run = await self.get_run(evaluator_id, run_id, actor=actor)
         evaluator = await self._get_evaluator(evaluator_id)
@@ -290,6 +303,7 @@ class CalibrationRunService:
         summaries = {run.version: summary}
         compared_version = run.compared_version
         compared_confirmed = None
+        compared_assignments: SplitAssignments = {}
         if compared_version is not None:
             compared = await self._plugins.get_version(evaluator_id, compared_version)
             (
@@ -297,6 +311,16 @@ class CalibrationRunService:
                 compared_confirmed,
                 summaries[compared_version],
             ) = await self._pair_snapshot(run, compared.id, run.created, name)
+            compared_assignments[
+                run.split
+            ] = await self._root_causes.list_version_assignments(
+                compared.id, run.split, run.id
+            )
+        assignments = await load_calibration_assignments(
+            self._root_causes,
+            {run.split: await self._root_causes.list_run_assignments(run.id)},
+            compared_assignments,
+        )
         return compare_calibration(
             evaluator.name,
             run.version,
@@ -307,6 +331,7 @@ class CalibrationRunService:
             compared_version,
             compared_confirmed,
             MAX_CALIBRATION_RUN_ROWS,
+            assignments,
         )
 
     async def list_label_changes(

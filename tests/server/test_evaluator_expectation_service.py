@@ -60,6 +60,8 @@ from kitaru.server.domain.plugin import (
 from kitaru.server.domain.session import SessionNotEvaluatable
 from kitaru.server.utils import hash_params
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
+    FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
     FakePluginRepository,
@@ -88,6 +90,9 @@ class Harness:
             repository=self.expectations,
             plugin_repository=self.plugins,
             session_repository=self.sessions,
+            root_cause_repository=FakeCalibrationRootCauseRepository(
+                FakeCalibrationRunRepository(self.expectations, self.evaluations)
+            ),
         )
 
     async def create_evaluator(self, agent_id: uuid.UUID | None = None) -> Plugin:

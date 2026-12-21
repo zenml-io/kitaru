@@ -19,6 +19,10 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.server.domain.calibration_root_cause import (
+    CalibrationAssignments,
+    RootCauseTally,
+)
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationChanges,
     CalibrationPair,
@@ -98,6 +102,7 @@ def compare_calibration(
     compared_version: int | None,
     compared_confirmed: SplitPairs | None,
     max_rows: int,
+    assignments: CalibrationAssignments,
 ) -> EvaluatorCalibration:
     """Compare a version's confirmed pairs with a second version's, per set.
 
@@ -114,10 +119,13 @@ def compare_calibration(
         compared_confirmed: Confirmed pairs of the compared version per set,
             None when nothing is compared.
         max_rows: Most rows to return.
+        assignments: Root causes assigned in the runs of both versions.
 
     Returns:
         Evaluator calibration with rows ordered regressions first, then
-        other mismatches, incomparable, unscored, and matching ones.
+        other mismatches, incomparable, unscored, and matching ones, which
+        keeps regressions first within each root cause too. Each set lists
+        its disagreements grouped by root cause.
     """
     compared = (
         {
@@ -132,6 +140,7 @@ def compare_calibration(
     rows = []
     for key in CALIBRATION_SPLITS:
         changes = CalibrationChanges() if compared_version is not None else None
+        tally = RootCauseTally(assignments, key)
         for pair in confirmed[key]:
             compared_pair = compared.get(pair.expectation.id)
             compared_agreement = (
@@ -144,9 +153,7 @@ def compare_calibration(
             )
             if changes is not None and change is not None:
                 changes.record(change)
-            if split is not None and split is not key:
-                continue
-            rows.append(
+            row = tally.record(
                 CalibrationRow(
                     expectation=pair.expectation,
                     evaluation=pair.evaluation,
@@ -158,6 +165,8 @@ def compare_calibration(
                     change=change,
                 )
             )
+            if split is None or split is key:
+                rows.append(row)
         splits.append(
             CalibrationSplitSummary(
                 split=key,
@@ -166,6 +175,8 @@ def compare_calibration(
                 if compared_version is not None
                 else None,
                 changes=changes,
+                root_causes=tally.summarize(),
+                unassigned_disagreements=tally.unassigned,
             )
         )
     rows.sort(key=_get_row_order)

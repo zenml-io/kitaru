@@ -862,6 +862,24 @@ class CalibrationChanges(DomainModel):
             self.newly_scored += 1
 
 
+class CalibrationRootCauseRef(DomainModel):
+    """Root cause a disagreement is assigned to."""
+
+    id: uuid.UUID
+    title: str
+
+
+class CalibrationRootCauseSummary(DomainModel):
+    """Disagreements of one set grouped under one root cause."""
+
+    id: uuid.UUID
+    title: str
+    disagreements: int = 0
+    compared_disagreements: int | None = None
+    fixed: int = 0
+    regressed: int = 0
+
+
 class CalibrationRow(DomainModel):
     """Evaluator expectation with the evaluations of the calibrated versions."""
 
@@ -871,6 +889,8 @@ class CalibrationRow(DomainModel):
     compared_evaluation: Evaluation | None = None
     compared_agreement: ExpectationAgreement | None = None
     change: ExpectationChange | None = None
+    root_cause: CalibrationRootCauseRef | None = None
+    compared_root_cause: CalibrationRootCauseRef | None = None
 
 
 # Agreement gaps up to this size are treated as no difference at all.
@@ -957,6 +977,8 @@ class CalibrationSplitSummary(DomainModel):
     summary: CalibrationSummary
     compared_summary: CalibrationSummary | None = None
     changes: CalibrationChanges | None = None
+    root_causes: list[CalibrationRootCauseSummary] = Field(default_factory=list)
+    unassigned_disagreements: int = 0
 
     def get_comparison(self) -> CalibrationComparison | None:
         """Compare the agreement with the compared version.

@@ -80,6 +80,7 @@ from kitaru.server.adapters.rest.routers import (
     investigations,
     jobs,
     replays,
+    root_causes,
     secrets,
     service_accounts,
     session_runs,
@@ -516,6 +517,12 @@ def create_app(settings: APISettings) -> FastAPI:
     )
     app.include_router(
         calibration_runs.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        root_causes.router,
         prefix="/api/v1/evaluators",
         tags=["evaluators"],
         responses=_COMMON_ERROR_RESPONSES,

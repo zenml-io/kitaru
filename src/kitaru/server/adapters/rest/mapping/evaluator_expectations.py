@@ -21,6 +21,8 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationLabelMetric,
     EvaluatorCalibrationResponse,
+    EvaluatorCalibrationRootCauseRef,
+    EvaluatorCalibrationRootCauseSummary,
     EvaluatorCalibrationRow,
     EvaluatorCalibrationSplitSummary,
     EvaluatorCalibrationSummary,
@@ -291,6 +293,18 @@ def _calibration_split_summary_to_response(
         else None,
         difference=comparison.difference if comparison is not None else None,
         labels_needed=comparison.labels_needed if comparison is not None else None,
+        root_causes=[
+            EvaluatorCalibrationRootCauseSummary(
+                id=entry.id,
+                title=entry.title,
+                disagreements=entry.disagreements,
+                compared_disagreements=entry.compared_disagreements,
+                fixed=entry.fixed,
+                regressed=entry.regressed,
+            )
+            for entry in item.root_causes
+        ],
+        unassigned_disagreements=item.unassigned_disagreements,
     )
 
 
@@ -363,6 +377,16 @@ def evaluator_calibration_to_response(
                 else None,
                 compared_agreement=row.compared_agreement,
                 change=row.change,
+                root_cause=EvaluatorCalibrationRootCauseRef(
+                    id=row.root_cause.id, title=row.root_cause.title
+                )
+                if row.root_cause is not None
+                else None,
+                compared_root_cause=EvaluatorCalibrationRootCauseRef(
+                    id=row.compared_root_cause.id, title=row.compared_root_cause.title
+                )
+                if row.compared_root_cause is not None
+                else None,
             )
             for row in calibration.rows
         ],

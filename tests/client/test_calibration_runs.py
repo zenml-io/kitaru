@@ -46,6 +46,7 @@ from kitaru.server.application.services.evaluator_expectation_service import (
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
     FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
@@ -65,14 +66,18 @@ async def test_calibration_run_round_trip() -> None:
     evaluations = FakeEvaluationRepository(plugins)
     sessions = FakeSessionRepository(evaluations=evaluations)
     expectation_repository = FakeEvaluatorExpectationRepository(sessions, evaluations)
+    run_repository = FakeCalibrationRunRepository(expectation_repository, evaluations)
+    root_causes = FakeCalibrationRootCauseRepository(run_repository)
     expectations = EvaluatorExpectationService(
         repository=expectation_repository,
         plugin_repository=plugins,
         session_repository=sessions,
+        root_cause_repository=root_causes,
     )
     runs = CalibrationRunService(
-        repository=FakeCalibrationRunRepository(expectation_repository, evaluations),
+        repository=run_repository,
         plugin_repository=plugins,
+        root_cause_repository=root_causes,
     )
     evaluator = await create_plugin(plugins, ACCOUNT.id, PluginKind.EVALUATOR, "acc")
     await plugins.create_version(

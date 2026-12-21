@@ -39,6 +39,9 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
     SQLApiKeyRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.calibration_root_cause_repository import (
+    SQLCalibrationRootCauseRepository,
+)
 from kitaru.server.adapters.db.repositories.calibration_run_repository import (
     SQLCalibrationRunRepository,
 )
@@ -125,6 +128,9 @@ from kitaru.server.application.services.agent_version_service import (
 from kitaru.server.application.services.annotation_service import AnnotationService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.calibration_root_cause_service import (
+    CalibrationRootCauseService,
+)
 from kitaru.server.application.services.calibration_run_service import (
     CalibrationRunService,
 )
@@ -622,6 +628,7 @@ def get_evaluator_expectation_service(
         repository=SQLEvaluatorExpectationRepository(session),
         plugin_repository=SQLPluginRepository(session),
         session_repository=SQLSessionRepository(session, engine),
+        root_cause_repository=SQLCalibrationRootCauseRepository(session),
     )
 
 
@@ -638,6 +645,25 @@ def get_calibration_run_service(
     """
     return CalibrationRunService(
         repository=SQLCalibrationRunRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+        root_cause_repository=SQLCalibrationRootCauseRepository(session),
+    )
+
+
+def get_calibration_root_cause_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationRootCauseService:
+    """Return a calibration root cause service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration root cause service bound to the SQL repositories.
+    """
+    return CalibrationRootCauseService(
+        repository=SQLCalibrationRootCauseRepository(session),
+        run_repository=SQLCalibrationRunRepository(session),
         plugin_repository=SQLPluginRepository(session),
     )
 

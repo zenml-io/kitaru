@@ -21,6 +21,9 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationStatus,
 )
 from kitaru.api_models.v1.evaluator_spec import EvaluatorSpecOrigin
+from kitaru.server.application.interfaces.calibration_root_cause_repository import (
+    CalibrationRootCauseRepository,
+)
 from kitaru.server.application.interfaces.evaluator_expectation_repository import (
     EvaluatorExpectationRepository,
 )
@@ -34,8 +37,13 @@ from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationUpdate,
 )
 from kitaru.server.application.models.plugin import PluginVersionFilter
+from kitaru.server.application.services.calibration_root_cause_service import (
+    SplitAssignments,
+    load_calibration_assignments,
+)
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.calibration_comparison import (
+    CALIBRATION_SPLITS,
     SplitPairs,
     SplitSummaries,
     compare_calibration,
@@ -115,6 +123,7 @@ class EvaluatorExpectationService:
         repository: EvaluatorExpectationRepository,
         plugin_repository: PluginRepository,
         session_repository: SessionRepository,
+        root_cause_repository: CalibrationRootCauseRepository,
     ) -> None:
         """Initialize the service.
 
@@ -124,10 +133,13 @@ class EvaluatorExpectationService:
                 and its versions.
             session_repository: Session repository, to validate the expected
                 session.
+            root_cause_repository: Calibration root cause repository, to
+                group disagreements by root cause.
         """
         self._repository = repository
         self._plugins = plugin_repository
         self._sessions = session_repository
+        self._root_causes = root_cause_repository
 
     async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
         """Load an evaluator by id.
@@ -551,6 +563,8 @@ class EvaluatorExpectationService:
         summaries cover every confirmed expectation of each set, including
         rows beyond the cap. Without a compared version, the newest earlier
         version that scored an expectation in any set is compared.
+        Disagreements carry the root causes assigned in each version's newest
+        calibration run of their set.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -576,7 +590,9 @@ class EvaluatorExpectationService:
         names: set[str] = set()
         confirmed: dict[int, SplitPairs] = {}
         summaries: dict[int, SplitSummaries] = {}
+        version_ids: dict[int, uuid.UUID] = {}
         for item in await self._list_versions(evaluator_id):
+            version_ids[item.version] = item.id
             pairs = await self._repository.list_calibration_pairs(evaluator_id, item.id)
             names.update(pair.expectation.name for pair in pairs)
             if name is not None:
@@ -594,6 +610,19 @@ class EvaluatorExpectationService:
                 ),
                 default=None,
             )
+        current: SplitAssignments = {}
+        compared: SplitAssignments = {}
+        for key in CALIBRATION_SPLITS:
+            current[key] = await self._root_causes.list_version_assignments(
+                version_ids[version], key, None
+            )
+            if compared_version is not None:
+                compared[key] = await self._root_causes.list_version_assignments(
+                    version_ids[compared_version], key, None
+                )
+        assignments = await load_calibration_assignments(
+            self._root_causes, current, compared
+        )
         return compare_calibration(
             evaluator.name,
             version,
@@ -604,4 +633,5 @@ class EvaluatorExpectationService:
             compared_version,
             confirmed[compared_version] if compared_version is not None else None,
             MAX_CALIBRATION_ROWS,
+            assignments,
         )

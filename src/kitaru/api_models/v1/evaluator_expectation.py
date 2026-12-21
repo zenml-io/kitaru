@@ -580,6 +580,34 @@ class EvaluatorCalibrationChanges(ResponseModel):
     )
 
 
+class EvaluatorCalibrationRootCauseRef(ResponseModel):
+    """Root cause a disagreement is assigned to."""
+
+    id: uuid.UUID = Field(description="Root cause id.")
+    title: str = Field(description="Title.")
+
+
+class EvaluatorCalibrationRootCauseSummary(ResponseModel):
+    """Disagreements of one set grouped under one root cause."""
+
+    id: uuid.UUID = Field(description="Root cause id.")
+    title: str = Field(description="Title.")
+    disagreements: int = Field(description="Disagreements assigned to it now.")
+    compared_disagreements: int | None = Field(
+        default=None,
+        description=(
+            "Disagreements assigned to it in the compared version's newest run "
+            "of the set."
+        ),
+    )
+    fixed: int = Field(
+        description="Its disagreements of the compared version that now match."
+    )
+    regressed: int = Field(
+        description="Matches of the compared version that now disagree under it."
+    )
+
+
 class EvaluatorCalibrationSplitSummary(ResponseModel):
     """Evaluator calibration split summary."""
 
@@ -607,6 +635,13 @@ class EvaluatorCalibrationSplitSummary(ResponseModel):
             "Expectations to add for the agreement intervals of both versions "
             "to separate, when the difference is inconclusive."
         ),
+    )
+    root_causes: list[EvaluatorCalibrationRootCauseSummary] = Field(
+        default_factory=list,
+        description="Root causes of the set's disagreements, largest group first.",
+    )
+    unassigned_disagreements: int = Field(
+        default=0, description="Disagreements of the set without a root cause."
     )
 
 
@@ -651,6 +686,16 @@ class EvaluatorCalibrationRow(ResponseModel):
     )
     change: ExpectationChange | None = Field(
         default=None, description="Change of the agreement since the compared version."
+    )
+    root_cause: EvaluatorCalibrationRootCauseRef | None = Field(
+        default=None,
+        description="Root cause of the disagreement in the version's run of the set.",
+    )
+    compared_root_cause: EvaluatorCalibrationRootCauseRef | None = Field(
+        default=None,
+        description=(
+            "Root cause of the disagreement in the compared version's run of the set."
+        ),
     )
 
 
