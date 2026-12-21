@@ -442,6 +442,8 @@ async def test_calibration_lists_unscored_expectations(
             "compared_evaluation": None,
             "compared_agreement": None,
             "change": None,
+            "root_cause": None,
+            "compared_root_cause": None,
         }
     ]
     assert body["truncated"] is False
