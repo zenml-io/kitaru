@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Allow genai-prices 0.2 and 0.3 so the adapter installs alongside PydanticAI 2.68 and later.
+- Allow genai-prices 0.2 through 0.4 so the adapter installs alongside PydanticAI 2.68 and later.
 
 ## 0.6.0 - 2026-12-10
 

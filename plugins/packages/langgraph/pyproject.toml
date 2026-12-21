@@ -23,7 +23,7 @@ classifiers = [
 ]
 keywords = ["ai-agents", "kitaru", "langgraph", "recording", "replay"]
 dependencies = [
-    "genai-prices>=0.1.1,<0.4",
+    "genai-prices>=0.1.1,<0.5",
     "kitaru>=0.30.0",
     "langchain>=1.6.0,<2",
     "langchain-core>=1.9.4,<2",
