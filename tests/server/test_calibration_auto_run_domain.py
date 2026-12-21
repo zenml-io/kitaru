@@ -126,6 +126,34 @@ def test_best_version_tie_keeps_the_earlier_round() -> None:
     assert auto_run.get_best_round().round == 1
 
 
+def test_best_version_ranks_by_agreement_when_label_counts_differ() -> None:
+    """Prefer 15 of 20 right over 16 of 30 right after labels were added."""
+    auto_run = _auto_run((15, 5))
+    auto_run.record_round(
+        CalibrationAutoRunRound(
+            round=0,
+            version=2,
+            evaluator_version_id=uuid.uuid4(),
+            validation_matches=16,
+            validation_labels=30,
+            train_disagreements=5,
+        )
+    )
+    assert auto_run.best_version == 1
+
+
+def test_start_checks_count_the_baseline_run_labels() -> None:
+    """Fail the label check when the baseline run scored too few labels."""
+    baseline = _round(1, 1)
+    baseline.validation_labels = 1
+    checks = check_auto_run_start(1, 20, 5, baseline, False)
+    failed = [check for check in checks if not check.passed]
+    assert [check.check for check in failed] == [
+        CalibrationAutoRunCheck.VALIDATION_LABELS
+    ]
+    assert failed[0].actual == 1
+
+
 def test_paused_run_answers_stop_and_keeps_running_state_on_resume() -> None:
     """Answer stop while paused, then continue after a resume."""
     auto_run = _auto_run((10, 5))

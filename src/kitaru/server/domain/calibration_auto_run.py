@@ -213,6 +213,10 @@ def check_auto_run_start(
     """
     calibrated = 2 if start_round is not None else 0
     disagreements = start_round.train_disagreements if start_round is not None else 0
+    # The baseline is judged on its own run's labels, so labels confirmed
+    # after that run only count once the start version is calibrated again.
+    if start_round is not None:
+        validation_labels = min(validation_labels, start_round.validation_labels)
     return [
         _build_check(
             CalibrationAutoRunCheck.START_VERSION_CALIBRATED,
@@ -225,7 +229,7 @@ def check_auto_run_start(
             MIN_VALIDATION_LABELS,
             validation_labels,
             f"needs at least {MIN_VALIDATION_LABELS} confirmed validation "
-            f"labels, has {validation_labels}",
+            f"labels in v{version}'s validation run, has {validation_labels}",
         ),
         _build_check(
             CalibrationAutoRunCheck.TRAIN_DISAGREEMENTS,
@@ -333,12 +337,22 @@ class CalibrationAutoRun(DomainModel):
         return max(len(self.rounds) - 1, 0)
 
     def get_best_round(self) -> CalibrationAutoRunRound:
-        """Pick the round with the most validation labels right.
+        """Pick the round with the highest validation agreement.
 
         Returns:
-            Best round, the earliest one on a tie.
+            Best round, the one with more matches and then the earliest one
+            on a tie.
         """
-        return max(self.rounds, key=lambda item: (item.validation_matches, -item.round))
+        # Rank by agreement rather than matches, because labels confirmed
+        # during the run give later rounds more chances to match.
+        return max(
+            self.rounds,
+            key=lambda item: (
+                item.validation_agreement or 0.0,
+                item.validation_matches,
+                -item.round,
+            ),
+        )
 
     def get_round(self, version: int) -> CalibrationAutoRunRound | None:
         """Find the round that tested a version.
