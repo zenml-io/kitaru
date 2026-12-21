@@ -116,7 +116,8 @@ class CalibrationAutoRunCreateRequest(RequestModel):
         gt=0,
         le=1,
         description="Validation agreement that stops the run early, as a "
-        "fraction; omitted runs until another stop rule fires.",
+        "fraction of all validation labels, unscored ones counting as misses; "
+        "omitted runs until another stop rule fires.",
     )
     connection_id: uuid.UUID | None = Field(
         default=None,
@@ -196,7 +197,9 @@ class CalibrationAutoRunRoundResponse(ResponseModel):
     )
     validation_labels: int = Field(description="Validation labels scored against.")
     validation_agreement: float | None = Field(
-        default=None, description="Validation matches over labels."
+        default=None,
+        description="Validation matches over all labels, unscored ones counting "
+        "as misses.",
     )
     train_disagreements: int = Field(description="Train labels the version got wrong.")
     best: bool = Field(description="Whether this is the best version so far.")
@@ -238,7 +241,8 @@ class CalibrationAutoRunResponse(OwnedResponseModel):
     status: CalibrationAutoRunStatus = Field(description="Status.")
     max_rounds: int = Field(description="Most new versions to write and test.")
     target_agreement: float | None = Field(
-        default=None, description="Validation agreement that stops the run early."
+        default=None,
+        description="Validation agreement over all labels that stops the run early.",
     )
     connection_id: uuid.UUID | None = Field(
         default=None, description="Credential connection for the final test."

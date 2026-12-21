@@ -6506,7 +6506,7 @@ export interface components {
             max_rounds: number;
             /**
              * Target Agreement
-             * @description Validation agreement that stops the run early, as a fraction; omitted runs until another stop rule fires.
+             * @description Validation agreement that stops the run early, as a fraction of all validation labels, unscored ones counting as misses; omitted runs until another stop rule fires.
              */
             target_agreement?: number | null;
             /**
@@ -6692,7 +6692,7 @@ export interface components {
             stop_reason?: components["schemas"]["CalibrationAutoRunStopReason"] | null;
             /**
              * Target Agreement
-             * @description Validation agreement that stops the run early.
+             * @description Validation agreement over all labels that stops the run early.
              */
             target_agreement?: number | null;
             /** @description Final test scoring once the run stopped. */
@@ -6741,7 +6741,7 @@ export interface components {
             train_run_id?: string | null;
             /**
              * Validation Agreement
-             * @description Validation matches over labels.
+             * @description Validation matches over all labels, unscored ones counting as misses.
              */
             validation_agreement?: number | null;
             /**

@@ -2054,7 +2054,7 @@
                 "type": "null"
               }
             ],
-            "description": "Validation agreement that stops the run early, as a fraction; omitted runs until another stop rule fires.",
+            "description": "Validation agreement that stops the run early, as a fraction of all validation labels, unscored ones counting as misses; omitted runs until another stop rule fires.",
             "title": "Target Agreement"
           },
           "version": {
@@ -2347,7 +2347,7 @@
                 "type": "null"
               }
             ],
-            "description": "Validation agreement that stops the run early.",
+            "description": "Validation agreement over all labels that stops the run early.",
             "title": "Target Agreement"
           },
           "test": {
@@ -2448,7 +2448,7 @@
                 "type": "null"
               }
             ],
-            "description": "Validation matches over labels.",
+            "description": "Validation matches over all labels, unscored ones counting as misses.",
             "title": "Validation Agreement"
           },
           "validation_labels": {
