@@ -443,7 +443,8 @@ class EvaluatorExpectationService:
             PluginNotFound: No evaluator has this id.
             PluginVersionNotFound: The evaluator has no version with this
                 number.
-            InvalidPluginVersionState: The version is still being written.
+            InvalidPluginVersionState: The version is still being written or
+                was discarded.
 
         Returns:
             Sessions holding a confirmed expectation of the evaluator in the
@@ -452,12 +453,21 @@ class EvaluatorExpectationService:
         """
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
-        evaluator_version = await self._plugins.get_version(
-            evaluator_id, version, exclusive=True
-        )
+        evaluator_version = await self._plugins.get_version(evaluator_id, version)
         if evaluator_version.is_editable():
-            evaluator_version.lock_for_calibration()
-            evaluator_version = await self._plugins.update_version(evaluator_version)
+            # Only an editable version can still change state or code, so only
+            # it needs the row lock, re-read under the lock in case an edit,
+            # discard, or other calibration committed first.
+            evaluator_version = await self._plugins.get_version(
+                evaluator_id, version, exclusive=True
+            )
+            if evaluator_version.is_editable():
+                evaluator_version.lock_for_calibration()
+                evaluator_version = await self._plugins.update_version(
+                    evaluator_version
+                )
+        # Refuse a discarded version; a locked one stays as it is.
+        evaluator_version.lock_for_calibration()
         # Lock before reading the backlog and hold the lock until the caller's
         # jobs commit, so a concurrent calibration sees them as in flight
         # instead of scoring the same sessions again.

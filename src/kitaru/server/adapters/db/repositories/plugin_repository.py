@@ -337,9 +337,11 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             PluginVersionORM.plugin_id == plugin_id, PluginVersionORM.version == version
         )
         if exclusive:
-            # Refresh a row already in the session so the lock's caller reads
-            # the state another transaction committed while it waited.
-            statement = statement.with_for_update().execution_options(
+            # FOR NO KEY UPDATE leaves evaluation inserts free to take the FOR
+            # KEY SHARE lock their foreign key needs. Refresh a row already in
+            # the session so the caller reads what another transaction
+            # committed while it waited.
+            statement = statement.with_for_update(key_share=True).execution_options(
                 populate_existing=True
             )
         row = await self._get_version_row(statement, plugin_id, version)
