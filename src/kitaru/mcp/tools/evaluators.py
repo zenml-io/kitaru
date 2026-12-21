@@ -23,8 +23,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationStatus,
 )
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
-from kitaru.api_models.v1.plugin import PluginSource, ScriptPluginSource
-from kitaru.mcp.errors import MCPToolError, map_exception
+from kitaru.mcp.errors import map_exception
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ExpectationWrite, RootCauseWrite
 from kitaru.mcp.models.evaluators import (
@@ -40,6 +39,7 @@ from kitaru.mcp.models.evaluators import (
     VersionChangesSet,
 )
 from kitaru.mcp.tools.auto_calibration import handle_auto_calibration_action
+from kitaru.mcp.tools.sources import check_script_blob
 
 
 async def handle_evaluators_manage(
@@ -102,7 +102,7 @@ async def handle_evaluators_manage(
         )
     if isinstance(request, EvaluatorVersionCreate):
         source = request.source
-        await _check_script_blob(state, source)
+        await check_script_blob(state, source)
         return await state.client.evaluators.create_version(
             request.evaluator_id,
             EvaluatorVersionCreateRequest(
@@ -127,17 +127,6 @@ async def handle_evaluators_manage(
     )
 
 
-async def _check_script_blob(
-    state: MCPServerState, source: PluginSource | None
-) -> None:
-    """Require a script source's blob to resolve to exactly the named blob."""
-    if not isinstance(source, ScriptPluginSource):
-        return
-    blob = await state.client.blobs.get(source.blob_id)
-    if blob.id != source.blob_id:
-        raise MCPToolError("conflict", "Script source resolved to a different blob.")
-
-
 async def _handle_draft_action(
     state: MCPServerState, request: EvaluatorDraftAction
 ) -> object:
@@ -155,7 +144,7 @@ async def _handle_draft_action(
         return await evaluators.reject_version(request.evaluator_id, request.version)
     if request.operation == "discard_version":
         return await evaluators.discard_version(request.evaluator_id, request.version)
-    await _check_script_blob(state, request.source)
+    await check_script_blob(state, request.source)
     fields: dict[str, object] = {}
     # An explicit null description clears it on update_draft.
     if "description" in request.model_fields_set:

@@ -140,6 +140,15 @@ class CalibrationScore(DomainModel):
         """
         return self.compared - self.matches
 
+    @property
+    def agreement(self) -> float | None:
+        """Share of labels the version got right, unscored ones as misses.
+
+        Returns:
+            Matches over labels, None without labels.
+        """
+        return self.matches / self.labels if self.labels else None
+
 
 class CalibrationAutoRunCheckResult(DomainModel):
     """Result of one start check."""
@@ -569,9 +578,9 @@ class CalibrationAutoRun(DomainModel):
             Generalization flag, None when the test or validation set of the
             best version has no labels.
         """
-        if not test.labels:
+        test_agreement = test.agreement
+        if test_agreement is None:
             return None
-        test_agreement = test.matches / test.labels
         if (
             self.stop_reason is CalibrationAutoRunStopReason.TARGET_REACHED
             and self.target_agreement is not None

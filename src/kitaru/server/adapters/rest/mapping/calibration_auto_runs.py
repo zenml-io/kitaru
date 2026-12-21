@@ -191,9 +191,7 @@ def calibration_auto_run_to_response(
             status=test.status,
             matches=score.matches if score is not None else None,
             labels=score.labels if score is not None else None,
-            agreement=score.matches / score.labels
-            if score is not None and score.labels
-            else None,
+            agreement=score.agreement if score is not None else None,
         )
         if test is not None
         else None,
