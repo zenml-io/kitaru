@@ -23,6 +23,8 @@ from kitaru.api_models.v1.evaluator_expectation import (
     CalibrationDifference,
     ExpectationAgreement,
     ExpectationChange,
+    ExpectationSource,
+    ExpectationSplit,
     ExpectationStatus,
 )
 from kitaru.server.domain.evaluation import Evaluation
@@ -137,6 +139,54 @@ def test_update_expected_validates_the_combination() -> None:
     assert updated.id == expectation.id
     with pytest.raises(InvalidEvaluatorExpectation):
         expectation.update_expected(score=None, value=None, passed=None, tolerance=None)
+
+
+@pytest.mark.parametrize(
+    ("split", "status", "hidden"),
+    [
+        (ExpectationSplit.TEST, ExpectationStatus.PROPOSED, True),
+        (ExpectationSplit.TEST, ExpectationStatus.CONFIRMED, False),
+        (ExpectationSplit.VALIDATION, ExpectationStatus.PROPOSED, False),
+        (ExpectationSplit.TRAIN, ExpectationStatus.PROPOSED, False),
+    ],
+)
+def test_proposal_hidden(
+    split: ExpectationSplit, status: ExpectationStatus, hidden: bool
+) -> None:
+    """Hide only proposals of the test set."""
+    expectation = _expectation(passed=True).model_copy(
+        update={"split": split, "status": status}
+    )
+    assert expectation.proposal_hidden is hidden
+
+
+def test_replace_hidden_proposal_keeps_nothing_of_the_proposal() -> None:
+    """Take every expected field and the note from the person, as its source."""
+    proposal = _expectation(score=0.2, passed=False, tolerance=0.1).model_copy(
+        update={
+            "note": "agent reasoning",
+            "split": ExpectationSplit.TEST,
+            "status": ExpectationStatus.PROPOSED,
+            "source": ExpectationSource.AGENT,
+        }
+    )
+    labeled = proposal.replace_hidden_proposal(
+        score=None, value=None, passed=True, tolerance=None, note=None
+    )
+    assert (labeled.score, labeled.passed, labeled.tolerance, labeled.note) == (
+        None,
+        True,
+        None,
+        None,
+    )
+    assert labeled.status is ExpectationStatus.CONFIRMED
+    assert labeled.source is ExpectationSource.HUMAN
+    assert labeled.id == proposal.id
+    assert not labeled.proposal_hidden
+    with pytest.raises(InvalidEvaluatorExpectation):
+        proposal.replace_hidden_proposal(
+            score=None, value=None, passed=None, tolerance=None, note="n"
+        )
 
 
 def test_summarize_calibration() -> None:

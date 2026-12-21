@@ -580,7 +580,8 @@ class EvaluatorsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                expectation.
+                expectation and 409 for a hidden test-set proposal the
+                request sets no expected result for.
 
         Returns:
             Updated evaluator expectation.
@@ -608,7 +609,7 @@ class EvaluatorsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                expectation.
+                expectation and 409 for a hidden test-set proposal.
 
         Returns:
             Confirmed evaluator expectations in request order.

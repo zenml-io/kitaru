@@ -484,11 +484,11 @@ async def test_confirm_proposed_expectations(
                 "passed": True,
                 "status": "proposed",
                 "source": "agent",
+                "split": "validation",
             },
         )
         assert response.status_code == 201
         assert response.json()["status"] == "proposed"
-        assert response.json()["split"] in ("train", "validation", "test")
         ids.append(response.json()["id"])
 
     filter_expression = {"field": "status", "op": "eq", "value": "proposed"}
@@ -506,6 +506,57 @@ async def test_confirm_proposed_expectations(
     assert response.status_code == 200
     assert [item["status"] for item in response.json()] == ["confirmed", "confirmed"]
     assert [item["source"] for item in response.json()] == ["agent", "agent"]
+
+
+async def test_test_proposal_is_hidden_until_labeled(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Withhold a test proposal, refuse to confirm it, and store a person's label."""
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base,
+        json={
+            "session_id": await _create_session(client, "assistant"),
+            "name": "accuracy",
+            "passed": False,
+            "note": "agent reasoning",
+            "status": "proposed",
+            "source": "agent",
+            "split": "test",
+        },
+    )
+    assert response.status_code == 201
+    expectation_id = response.json()["id"]
+    hidden = (await client.get(base)).json()["items"][0]
+    assert hidden["proposal_hidden"] is True
+    assert [hidden[field] for field in ("passed", "score", "value", "note")] == [
+        None,
+        None,
+        None,
+        None,
+    ]
+
+    response = await client.post(
+        f"{base}/confirm", json={"expectation_ids": [expectation_id]}
+    )
+    assert response.status_code == 409
+    response = await client.patch(
+        f"{base}/{expectation_id}", json={"status": "confirmed"}
+    )
+    assert response.status_code == 409
+
+    response = await client.patch(
+        f"{base}/{expectation_id}", json={"passed": True, "status": "confirmed"}
+    )
+    assert response.status_code == 200
+    labeled = (await client.get(base)).json()["items"][0]
+    assert labeled["proposal_hidden"] is False
+    assert [labeled[field] for field in ("passed", "note", "status", "source")] == [
+        True,
+        None,
+        "confirmed",
+        "human",
+    ]
 
 
 async def test_list_sessions_without_an_expectation_for_an_evaluator(

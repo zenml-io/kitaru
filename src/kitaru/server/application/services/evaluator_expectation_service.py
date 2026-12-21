@@ -52,6 +52,7 @@ from kitaru.server.domain.evaluator_expectation import (
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    HiddenProposalNotConfirmable,
     InvalidEvaluatorExpectation,
     get_expectation_change,
     summarize_calibration,
@@ -331,7 +332,10 @@ class EvaluatorExpectationService:
         """Partially update an expectation of an evaluator.
 
         Changing the expected result confirms the expectation unless the
-        command sets a status itself.
+        command sets a status itself. A hidden proposal, see
+        `EvaluatorExpectation.proposal_hidden`, is replaced as a whole by the
+        command's expected result and note, confirmed, and attributed to a
+        person, since nobody who updates it has seen it.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -344,6 +348,9 @@ class EvaluatorExpectationService:
                 with this id.
             InvalidEvaluatorExpectation: The resulting expected result is
                 incomplete.
+            HiddenProposalNotConfirmable: The expectation is a hidden
+                proposal and the command sets none of score, value, and
+                passed.
 
         Returns:
             Updated evaluator expectation.
@@ -355,6 +362,18 @@ class EvaluatorExpectationService:
             evaluator_id, expectation_id, exclusive=True
         )
         fields = command.model_fields_set
+        if expectation.proposal_hidden:
+            if not fields & {"score", "value", "passed"}:
+                raise HiddenProposalNotConfirmable(expectation_id)
+            return await self._repository.update(
+                expectation.replace_hidden_proposal(
+                    score=command.score,
+                    value=command.value,
+                    passed=command.passed,
+                    tolerance=command.tolerance,
+                    note=command.note,
+                )
+            )
         if fields & {"score", "value", "passed", "tolerance"}:
             expectation = expectation.update_expected(
                 score=command.score if "score" in fields else expectation.score,
@@ -386,6 +405,8 @@ class EvaluatorExpectationService:
         Raises:
             EvaluatorExpectationNotFound: The evaluator has no expectation
                 with one of the ids.
+            HiddenProposalNotConfirmable: One of the expectations is a hidden
+                proposal, see `EvaluatorExpectation.proposal_hidden`.
 
         Returns:
             Confirmed evaluator expectations in request order.
@@ -397,6 +418,8 @@ class EvaluatorExpectationService:
             expectation = await self._get_expectation(
                 evaluator_id, expectation_id, exclusive=True
             )
+            if expectation.proposal_hidden:
+                raise HiddenProposalNotConfirmable(expectation_id)
             expectation.update_status(ExpectationStatus.CONFIRMED)
             confirmed[expectation_id] = await self._repository.update(expectation)
         return [confirmed[expectation_id] for expectation_id in expectation_ids]

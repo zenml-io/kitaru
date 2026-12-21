@@ -83,6 +83,23 @@ class InvalidEvaluatorExpectation(ValidationError):
     """Raised when an evaluator expectation is invalid."""
 
 
+class HiddenProposalNotConfirmable(ConflictError):
+    """Raised when a hidden proposal would be confirmed without a person's label."""
+
+    def __init__(self, expectation_id: uuid.UUID) -> None:
+        """Initialize the error.
+
+        Args:
+            expectation_id: Id of the hidden proposal.
+        """
+        super().__init__(
+            f"Evaluator expectation {expectation_id} is a proposal on the test "
+            f"set, which stays hidden so people label test sessions on their "
+            f"own; update it with your own expected result instead of "
+            f"confirming it"
+        )
+
+
 class _Channel(StrEnum):
     """Channel an expectation and an evaluation are compared on."""
 
@@ -177,6 +194,59 @@ class EvaluatorExpectation(DomainModel):
                 "passed": passed,
                 "tolerance": tolerance,
                 "status": ExpectationStatus.CONFIRMED,
+            }
+        )
+
+    @property
+    def proposal_hidden(self) -> bool:
+        """Whether the expected result is a test-set proposal people must not see.
+
+        A person labels a test session without seeing the agent's proposal, so
+        the held-out agreement measures the evaluator against independent
+        judgment rather than against a proposal people accepted.
+        """
+        return (
+            self.split is ExpectationSplit.TEST
+            and self.status is ExpectationStatus.PROPOSED
+        )
+
+    def replace_hidden_proposal(
+        self,
+        score: float | None,
+        value: str | None,
+        passed: bool | None,
+        tolerance: float | None,
+        note: str | None,
+    ) -> Self:
+        """Build a confirmed copy carrying a person's label instead of the proposal.
+
+        Every expected field and the note come from the arguments, so nothing of
+        the hidden proposal survives, and the person becomes the source.
+
+        Args:
+            score: Expected score.
+            value: Expected label.
+            passed: Expected verdict.
+            tolerance: Allowed distance from the expected score.
+            note: Note.
+
+        Raises:
+            InvalidEvaluatorExpectation: None of score, value, and passed is
+                set, or tolerance is set without a score.
+
+        Returns:
+            Updated expectation.
+        """
+        return type(self).model_validate(
+            self.model_dump()
+            | {
+                "score": score,
+                "value": value,
+                "passed": passed,
+                "tolerance": tolerance,
+                "note": note,
+                "status": ExpectationStatus.CONFIRMED,
+                "source": ExpectationSource.HUMAN,
             }
         )
 

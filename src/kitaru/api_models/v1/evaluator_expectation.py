@@ -202,7 +202,11 @@ class EvaluatorExpectationConfirmRequest(RequestModel):
     """Evaluator expectation confirm request."""
 
     expectation_ids: list[uuid.UUID] = Field(
-        min_length=1, description="Expectations to confirm."
+        min_length=1,
+        description=(
+            "Expectations to confirm. A hidden proposal on the test set is "
+            "rejected and none is confirmed."
+        ),
     )
 
 
@@ -231,6 +235,16 @@ class EvaluatorExpectationResponse(OwnedResponseModel):
         description="Who wrote the expected result first."
     )
     split: ExpectationSplit = Field(description="Set.")
+    proposal_hidden: bool = Field(
+        default=False,
+        description=(
+            "Whether the expectation is a proposal on the test set, whose "
+            "score, value, passed, tolerance, and note are withheld so people "
+            "label the session on their own. Such a proposal cannot be "
+            "confirmed as is; an update carrying an expected result replaces "
+            "it."
+        ),
+    )
 
 
 class EvaluatorCalibrationCreateRequest(RequestModel):

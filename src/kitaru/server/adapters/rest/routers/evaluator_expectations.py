@@ -129,7 +129,9 @@ async def list_evaluator_expectations(
     )
 
 
-@router.post("/{evaluator_id}/expectations/confirm", responses=error_responses(404))
+@router.post(
+    "/{evaluator_id}/expectations/confirm", responses=error_responses(404, 409)
+)
 @idempotent
 async def confirm_evaluator_expectations(
     evaluator_id: uuid.UUID,
@@ -141,8 +143,9 @@ async def confirm_evaluator_expectations(
 ) -> list[EvaluatorExpectationResponse]:
     """Confirm expectations of an evaluator.
 
-    Clients observe HTTP 200 on success and 404 when the evaluator has no
-    expectation with one of the ids, in which case none is confirmed.
+    Clients observe HTTP 200 on success, 404 when the evaluator has no
+    expectation with one of the ids, and 409 when one of them is a hidden
+    proposal on the test set; none is confirmed on an error.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -160,7 +163,8 @@ async def confirm_evaluator_expectations(
 
 
 @router.patch(
-    "/{evaluator_id}/expectations/{expectation_id}", responses=error_responses(404)
+    "/{evaluator_id}/expectations/{expectation_id}",
+    responses=error_responses(404, 409),
 )
 async def update_evaluator_expectation(
     evaluator_id: uuid.UUID,
@@ -174,8 +178,11 @@ async def update_evaluator_expectation(
     """Update an expectation of an evaluator.
 
     Clients observe HTTP 200 on success, 404 when the evaluator has no
-    expectation with this id, and 422 when the resulting expected result is
-    incomplete.
+    expectation with this id, 409 when it is a hidden proposal on the test
+    set and the body carries none of score, value, and passed, and 422 when
+    the resulting expected result is incomplete. A body carrying an expected
+    result replaces a hidden proposal's expected result and note as a whole,
+    confirms it, and sets its source to human.
 
     Args:
         evaluator_id: Id of the evaluator.

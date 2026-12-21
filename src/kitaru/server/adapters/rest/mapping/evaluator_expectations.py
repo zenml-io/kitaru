@@ -126,6 +126,10 @@ def evaluator_expectation_to_response(
 ) -> EvaluatorExpectationResponse:
     """Convert an evaluator expectation entity to its response DTO.
 
+    A hidden proposal keeps its stored result but the response withholds its
+    expected fields and note, since each of them reveals what the agent
+    proposed.
+
     Args:
         expectation: Stored evaluator expectation.
 
@@ -134,6 +138,20 @@ def evaluator_expectation_to_response(
     """
     assert expectation.created is not None
     assert expectation.updated is not None
+    if expectation.proposal_hidden:
+        return EvaluatorExpectationResponse(
+            id=expectation.id,
+            owner_id=expectation.owner_id,
+            evaluator_id=expectation.evaluator_id,
+            session_id=expectation.session_id,
+            name=expectation.name,
+            status=expectation.status,
+            source=expectation.source,
+            split=expectation.split,
+            proposal_hidden=True,
+            created=expectation.created,
+            updated=expectation.updated,
+        )
     return EvaluatorExpectationResponse(
         id=expectation.id,
         owner_id=expectation.owner_id,
