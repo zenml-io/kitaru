@@ -45,6 +45,7 @@ from kitaru.client.resources.annotations import AnnotationsResource
 from kitaru.client.resources.api_keys import ApiKeysResource
 from kitaru.client.resources.auth import AuthResource
 from kitaru.client.resources.blobs import BlobsResource
+from kitaru.client.resources.calibration_auto_runs import CalibrationAutoRunsResource
 from kitaru.client.resources.cohort_versions import CohortVersionsResource
 from kitaru.client.resources.cohorts import CohortsResource
 from kitaru.client.resources.connections import ConnectionsResource
@@ -195,6 +196,7 @@ class KitaruAPIClient:
         self.api_keys = ApiKeysResource(self)
         self.auth = AuthResource(self)
         self.blobs = BlobsResource(self)
+        self.calibration_auto_runs = CalibrationAutoRunsResource(self)
         self.cohorts = CohortsResource(self)
         self.cohort_versions = CohortVersionsResource(self)
         self.connections = ConnectionsResource(self)

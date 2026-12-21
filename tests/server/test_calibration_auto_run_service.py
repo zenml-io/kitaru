@@ -24,29 +24,15 @@ from kitaru.api_models.v1.calibration_auto_run import (
     CalibrationAutoRunStatus,
     CalibrationAutoRunStopReason,
 )
-from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.job import JobKind
 from kitaru.api_models.v1.plugin import PluginVersionState
-from kitaru.api_models.v1.session import SessionStatus
-from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.calibration_auto_run import (
-    CalibrationAutoRunCreate,
     CalibrationAutoRunFilter,
-)
-from kitaru.server.application.models.evaluator_expectation import (
-    EvaluatorExpectationCreate,
 )
 from kitaru.server.application.services.calibration_auto_run_service import (
     CalibrationAutoRunService,
 )
-from kitaru.server.application.services.calibration_run_service import (
-    CalibrationRunService,
-)
-from kitaru.server.application.services.evaluator_expectation_service import (
-    EvaluatorExpectationService,
-)
-from kitaru.server.domain.account import Account
 from kitaru.server.domain.calibration_auto_run import (
     ActiveCalibrationAutoRun,
     CalibrationAutoRunChecksFailed,
@@ -54,167 +40,20 @@ from kitaru.server.domain.calibration_auto_run import (
     InvalidCalibrationAutoRunState,
     InvalidCalibrationAutoRunVersion,
 )
-from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.job import Job
-from kitaru.server.domain.plugin import PackagePluginSource, PluginKind, PluginVersion
-from kitaru.server.utils import hash_params
+from kitaru.server.domain.plugin import PackagePluginSource
 from kitaru_test_support import (
-    FakeCalibrationAutoRunRepository,
-    FakeCalibrationRunRepository,
-    FakeEvaluationRepository,
-    FakeEvaluatorExpectationRepository,
-    FakeJobRepository,
-    FakePluginRepository,
-    FakeSessionRepository,
-    create_plugin,
-    create_session,
+    AUTO_RUN_ACCOUNT,
+    AUTO_RUN_ACTOR,
+    CalibrationAutoRunHarness,
 )
 
-ACCOUNT = Account(id=uuid.uuid4(), name="ann")
-ACTOR = AuthContext(account=ACCOUNT)
+ACCOUNT = AUTO_RUN_ACCOUNT
+ACTOR = AUTO_RUN_ACTOR
 SOURCE = PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score")
 TRAIN = ExpectationSplit.TRAIN
 VALIDATION = ExpectationSplit.VALIDATION
-TEST = ExpectationSplit.TEST
-
-
-class Harness:
-    """Auto run service over fake repositories, with one evaluator's labels.
-
-    Every label expects a pass, so a version is right on a session exactly
-    when it scores a pass there.
-    """
-
-    def __init__(self) -> None:
-        """Wire the fakes and the services."""
-        self.plugins = FakePluginRepository()
-        self.evaluations = FakeEvaluationRepository(self.plugins)
-        self.sessions = FakeSessionRepository(evaluations=self.evaluations)
-        self.jobs = FakeJobRepository()
-        self.expectation_repository = FakeEvaluatorExpectationRepository(
-            self.sessions, self.evaluations
-        )
-        self.runs = FakeCalibrationRunRepository(
-            self.expectation_repository, self.evaluations, self.jobs
-        )
-        self.expectations = EvaluatorExpectationService(
-            repository=self.expectation_repository,
-            plugin_repository=self.plugins,
-            session_repository=self.sessions,
-        )
-        self.run_service = CalibrationRunService(
-            repository=self.runs, plugin_repository=self.plugins
-        )
-        self.auto_runs = FakeCalibrationAutoRunRepository(self.expectation_repository)
-        self.service = CalibrationAutoRunService(
-            repository=self.auto_runs,
-            calibration_run_repository=self.runs,
-            calibration_run_service=self.run_service,
-            plugin_repository=self.plugins,
-        )
-        self.evaluator_id = uuid.uuid4()
-        self.sessions_by_split: dict[ExpectationSplit, list[uuid.UUID]] = {}
-
-    async def setup(self, train: int = 10, validation: int = 20, test: int = 5) -> None:
-        """Store the evaluator and its confirmed labels per set."""
-        plugin = await create_plugin(
-            self.plugins, ACCOUNT.id, PluginKind.EVALUATOR, "accuracy"
-        )
-        self.evaluator_id = plugin.id
-        for split, count in ((TRAIN, train), (VALIDATION, validation), (TEST, test)):
-            self.sessions_by_split[split] = []
-            for _ in range(count):
-                session = await create_session(
-                    self.sessions,
-                    ACCOUNT.id,
-                    agent_id=uuid.uuid4(),
-                    status=SessionStatus.COMPLETED,
-                )
-                await self.expectations.create_expectation(
-                    self.evaluator_id,
-                    EvaluatorExpectationCreate(
-                        session_id=session.id, name="accuracy", passed=True, split=split
-                    ),
-                    ACTOR,
-                )
-                self.sessions_by_split[split].append(session.id)
-
-    async def score(
-        self, version: PluginVersion, split: ExpectationSplit, right: int
-    ) -> None:
-        """Score a set, right on the first sessions and wrong on the rest."""
-        evaluations = [
-            Evaluation(
-                owner_id=ACCOUNT.id,
-                evaluator_version_id=version.id,
-                session_id=session_id,
-                name="accuracy",
-                data_type=EvaluationResult(name="accuracy", score=True).data_type,
-                score=index < right,
-                evaluator_params={},
-                params_hash=hash_params({}),
-            )
-            for index, session_id in enumerate(self.sessions_by_split[split])
-        ]
-        await self.evaluations.create_task_evaluations(evaluations, None)
-
-    async def calibrate(self, version: int, split: ExpectationSplit) -> uuid.UUID:
-        """Record a finished calibration run of a version on a set."""
-        run = await self.run_service.start_run(
-            self.evaluator_id, version, split, [], [], ACTOR
-        )
-        return run.id
-
-    async def tested_version(
-        self,
-        calibrated_from: int | None,
-        train_wrong: int,
-        validation_right: int,
-        test_right: int = 0,
-        calibrate: bool = True,
-    ) -> PluginVersion:
-        """Store a version, score it, and calibrate it on train and validation."""
-        version = await self.plugins.create_version(
-            self.evaluator_id,
-            SOURCE,
-            None,
-            description=f"change from {calibrated_from}",
-            calibrated_from=calibrated_from,
-            state=PluginVersionState.ACCEPTED
-            if calibrated_from is None
-            else PluginVersionState.TESTED,
-        )
-        train = len(self.sessions_by_split[TRAIN])
-        await self.score(version, TRAIN, train - train_wrong)
-        await self.score(version, VALIDATION, validation_right)
-        await self.score(version, TEST, test_right)
-        if calibrate:
-            await self.calibrate(version.version, TRAIN)
-            await self.calibrate(version.version, VALIDATION)
-        return version
-
-    async def start(self, **fields: object) -> uuid.UUID:
-        """Start an auto run and return its id."""
-        auto_run = await self.service.start(
-            self.evaluator_id, CalibrationAutoRunCreate.model_validate(fields), ACTOR
-        )
-        return auto_run.id
-
-    async def next(self, auto_run_id: uuid.UUID, version: int | None = None):
-        """Take one step and return the instruction."""
-        _, decision = await self.service.advance(
-            self.evaluator_id, auto_run_id, version, ACTOR
-        )
-        return decision
-
-    async def finish_test(self, auto_run_id: uuid.UUID) -> None:
-        """Do what the route does once a step stopped the run."""
-        auto_run = await self.auto_runs.get(auto_run_id)
-        assert auto_run.needs_test_run()
-        run_id = await self.calibrate(auto_run.best_version, TEST)
-        await self.service.update_test_run_id(
-            self.evaluator_id, auto_run_id, run_id, ACTOR
-        )
+Harness = CalibrationAutoRunHarness
 
 
 @pytest.fixture

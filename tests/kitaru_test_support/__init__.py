@@ -41,6 +41,9 @@ from kitaru_test_support.blobs_plugins import (
     create_plugin,
 )
 from kitaru_test_support.calibration_auto_runs import (
+    AUTO_RUN_ACCOUNT,
+    AUTO_RUN_ACTOR,
+    CalibrationAutoRunHarness,
     FakeCalibrationAutoRunRepository,
 )
 from kitaru_test_support.calibration_root_causes import (
@@ -124,12 +127,15 @@ from kitaru_test_support.sessions import (
 )
 
 __all__ = [
+    "AUTO_RUN_ACCOUNT",
+    "AUTO_RUN_ACTOR",
     "DEFAULT_MAX_BLOB_SIZE_BYTES",
     "DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES",
     "OPEN_EVALUATOR_SPEC",
     "OPEN_EVALUATOR_SPEC_JSON",
     "UNSCOPED_WORKER_SCOPE",
     "BlobServiceFakes",
+    "CalibrationAutoRunHarness",
     "FakeAccountRepository",
     "FakeAgentRepository",
     "FakeAgentVersionRepository",

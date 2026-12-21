@@ -18,15 +18,7 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
-from test_calibration_auto_run_service import ACCOUNT, ACTOR, Harness
-
-from kitaru.server.adapters.rest.dependencies import (
-    authorize,
-    get_calibration_auto_run_service,
-)
-from kitaru.server.api.app import create_app
-from kitaru.server.api.config import APISettings
-from kitaru_test_support import override_idempotency
+from test_calibration_auto_run_service import Harness
 
 
 @pytest.fixture
@@ -40,18 +32,8 @@ async def harness() -> Harness:
 
 @pytest.fixture
 async def client(harness: Harness) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app with a fake-backed auto run service."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    app.dependency_overrides[get_calibration_auto_run_service] = lambda: harness.service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACCOUNT)
-    transport = httpx.ASGITransport(app=app)
+    """Provide an HTTP client for the app backed by the harness fakes."""
+    transport = httpx.ASGITransport(app=harness.build_app())
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
 
@@ -90,3 +72,21 @@ async def test_invalid_settings_are_rejected(
     base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
     assert (await client.post(base, json={"max_rounds": 0})).status_code == 422
     assert (await client.post(base, json={"target_agreement": 1.5})).status_code == 422
+
+
+async def test_stop_step_scores_the_best_version_on_test(
+    client: httpx.AsyncClient, harness: Harness
+) -> None:
+    """Start the test calibration of the best version when a rule stops the run."""
+    base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
+    created = (await client.post(base, json={"max_rounds": 1})).json()
+    await harness.tested_version(1, train_wrong=3, validation_right=12, test_right=5)
+    step = await client.post(f"{base}/{created['id']}/next", json={"version": 2})
+    assert step.status_code == 200, step.text
+    body = step.json()
+    assert (body["action"], body["reason"]) == ("stop", "budget")
+    auto_run = body["auto_run"]
+    assert auto_run["status"] == "completed"
+    assert auto_run["test"]["version"] == 2
+    assert auto_run["test"]["agreement"] == 1.0
+    assert auto_run["generalizes"] is None
