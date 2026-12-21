@@ -17,8 +17,6 @@ import random
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
-    ExpectationAgreement,
-    ExpectationChange,
     ExpectationSplit,
     ExpectationStatus,
 )
@@ -37,25 +35,22 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.calibration_comparison import (
+    SplitPairs,
+    SplitSummaries,
+    compare_calibration,
+    group_calibration_pairs,
+)
 from kitaru.server.domain.calibration_status import (
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
 )
 from kitaru.server.domain.evaluator_expectation import (
-    CalibrationChanges,
-    CalibrationPair,
-    CalibrationRow,
-    CalibrationSplitSummary,
-    CalibrationSummary,
-    CalibrationVersionSplitSummary,
-    CalibrationVersionSummary,
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
     HiddenProposalNotConfirmable,
     InvalidEvaluatorExpectation,
-    get_expectation_change,
-    summarize_calibration,
 )
 from kitaru.server.domain.plugin import (
     Plugin,
@@ -74,12 +69,6 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
     ExpectationSplit.TEST: 30,
 }
 
-
-CALIBRATION_SPLITS = (
-    ExpectationSplit.TRAIN,
-    ExpectationSplit.VALIDATION,
-    ExpectationSplit.TEST,
-)
 
 
 def _get_session_split(
@@ -117,27 +106,6 @@ def _get_session_split(
         list(DEFAULT_SPLIT_WEIGHTS),
         weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
     )[0]
-
-
-def _get_row_order(row: CalibrationRow) -> int:
-    """Rank a calibration row for display, most urgent first.
-
-    Args:
-        row: Calibration row.
-
-    Returns:
-        Rank, regressions before other mismatches, then incomparable,
-        unscored, and matching rows.
-    """
-    if row.change is ExpectationChange.REGRESSED:
-        return 0
-    if row.agreement is ExpectationAgreement.MISMATCH:
-        return 1
-    if row.agreement is ExpectationAgreement.INCOMPARABLE:
-        return 2
-    if row.agreement is None:
-        return 3
-    return 4
 
 
 class EvaluatorExpectationService:
@@ -607,27 +575,16 @@ class EvaluatorExpectationService:
         if compared_version is not None:
             await self._plugins.get_version(evaluator_id, compared_version)
         names: set[str] = set()
-        confirmed: dict[int, dict[ExpectationSplit, list[CalibrationPair]]] = {}
-        summaries: dict[int, dict[ExpectationSplit, CalibrationSummary]] = {}
+        confirmed: dict[int, SplitPairs] = {}
+        summaries: dict[int, SplitSummaries] = {}
         for item in await self._list_versions(evaluator_id):
             pairs = await self._repository.list_calibration_pairs(evaluator_id, item.id)
             names.update(pair.expectation.name for pair in pairs)
             if name is not None:
                 pairs = [pair for pair in pairs if pair.expectation.name == name]
-            by_split: dict[ExpectationSplit, list[CalibrationPair]] = {
-                key: [] for key in CALIBRATION_SPLITS
-            }
-            proposed = dict.fromkeys(CALIBRATION_SPLITS, 0)
-            for pair in pairs:
-                if pair.expectation.status is ExpectationStatus.CONFIRMED:
-                    by_split[pair.expectation.split].append(pair)
-                else:
-                    proposed[pair.expectation.split] += 1
-            confirmed[item.version] = by_split
-            summaries[item.version] = {
-                key: summarize_calibration(by_split[key], proposed[key])
-                for key in CALIBRATION_SPLITS
-            }
+            confirmed[item.version], summaries[item.version] = (
+                group_calibration_pairs(pairs)
+            )
         if compared_version is None:
             compared_version = max(
                 (
@@ -638,75 +595,14 @@ class EvaluatorExpectationService:
                 ),
                 default=None,
             )
-        compared = (
-            {
-                pair.expectation.id: pair
-                for pairs in confirmed[compared_version].values()
-                for pair in pairs
-            }
-            if compared_version is not None
-            else {}
-        )
-        splits = []
-        rows = []
-        for key in CALIBRATION_SPLITS:
-            changes = CalibrationChanges() if compared_version is not None else None
-            for pair in confirmed[version][key]:
-                compared_pair = compared.get(pair.expectation.id)
-                compared_agreement = (
-                    compared_pair.agreement if compared_pair is not None else None
-                )
-                change = (
-                    get_expectation_change(pair.agreement, compared_agreement)
-                    if changes is not None
-                    else None
-                )
-                if changes is not None and change is not None:
-                    changes.record(change)
-                if split is not None and split is not key:
-                    continue
-                rows.append(
-                    CalibrationRow(
-                        expectation=pair.expectation,
-                        evaluation=pair.evaluation,
-                        agreement=pair.agreement,
-                        compared_evaluation=compared_pair.evaluation
-                        if compared_pair is not None
-                        else None,
-                        compared_agreement=compared_agreement,
-                        change=change,
-                    )
-                )
-            splits.append(
-                CalibrationSplitSummary(
-                    split=key,
-                    summary=summaries[version][key],
-                    compared_summary=summaries[compared_version][key]
-                    if compared_version is not None
-                    else None,
-                    changes=changes,
-                )
-            )
-        rows.sort(key=_get_row_order)
-        return EvaluatorCalibration(
-            evaluator_name=evaluator.name,
-            version=version,
-            compared_version=compared_version,
-            split=split,
-            names=sorted(names),
-            splits=splits,
-            versions=[
-                CalibrationVersionSummary(
-                    version=number,
-                    splits=[
-                        CalibrationVersionSplitSummary(
-                            split=key, summary=by_split_summary[key]
-                        )
-                        for key in CALIBRATION_SPLITS
-                    ],
-                )
-                for number, by_split_summary in sorted(summaries.items())
-            ],
-            rows=rows[:MAX_CALIBRATION_ROWS],
-            truncated=len(rows) > MAX_CALIBRATION_ROWS,
+        return compare_calibration(
+            evaluator.name,
+            version,
+            split,
+            sorted(names),
+            confirmed[version],
+            summaries,
+            compared_version,
+            confirmed[compared_version] if compared_version is not None else None,
+            MAX_CALIBRATION_ROWS,
         )
