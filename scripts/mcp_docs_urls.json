@@ -41,6 +41,7 @@
   "guides/import-logfire-traces.md": "https://docs.zenml.io/kitaru/import-your-traces/import-logfire-traces",
   "guides/import-phoenix-traces.md": "https://docs.zenml.io/kitaru/import-your-traces/import-phoenix-traces",
   "guides/import-mlflow-traces.md": "https://docs.zenml.io/kitaru/import-your-traces/import-mlflow-traces",
+  "guides/import-atif-traces.md": "https://docs.zenml.io/kitaru/import-your-traces/import-atif-traces",
   "guides/importing-sessions.md": "https://docs.zenml.io/kitaru/import-your-traces/importing-sessions",
   "guides/custom-importer.md": "https://docs.zenml.io/kitaru/import-your-traces/custom-importer",
   "guides/provider-connections.md": "https://docs.zenml.io/kitaru/import-your-traces/provider-connections",
