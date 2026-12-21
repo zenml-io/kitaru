@@ -138,34 +138,22 @@ def evaluator_expectation_to_response(
     """
     assert expectation.created is not None
     assert expectation.updated is not None
-    if expectation.proposal_hidden:
-        return EvaluatorExpectationResponse(
-            id=expectation.id,
-            owner_id=expectation.owner_id,
-            evaluator_id=expectation.evaluator_id,
-            session_id=expectation.session_id,
-            name=expectation.name,
-            status=expectation.status,
-            source=expectation.source,
-            split=expectation.split,
-            proposal_hidden=True,
-            created=expectation.created,
-            updated=expectation.updated,
-        )
+    hidden = expectation.proposal_hidden
     return EvaluatorExpectationResponse(
         id=expectation.id,
         owner_id=expectation.owner_id,
         evaluator_id=expectation.evaluator_id,
         session_id=expectation.session_id,
         name=expectation.name,
-        score=expectation.score,
-        value=expectation.value,
-        passed=expectation.passed,
-        tolerance=expectation.tolerance,
-        note=expectation.note,
+        score=None if hidden else expectation.score,
+        value=None if hidden else expectation.value,
+        passed=None if hidden else expectation.passed,
+        tolerance=None if hidden else expectation.tolerance,
+        note=None if hidden else expectation.note,
         status=expectation.status,
         source=expectation.source,
         split=expectation.split,
+        proposal_hidden=hidden,
         created=expectation.created,
         updated=expectation.updated,
     )

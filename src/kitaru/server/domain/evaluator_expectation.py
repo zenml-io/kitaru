@@ -237,18 +237,12 @@ class EvaluatorExpectation(DomainModel):
         Returns:
             Updated expectation.
         """
-        return type(self).model_validate(
-            self.model_dump()
-            | {
-                "score": score,
-                "value": value,
-                "passed": passed,
-                "tolerance": tolerance,
-                "note": note,
-                "status": ExpectationStatus.CONFIRMED,
-                "source": ExpectationSource.HUMAN,
-            }
+        replacement = self.update_expected(
+            score=score, value=value, passed=passed, tolerance=tolerance
         )
+        replacement.update_note(note)
+        replacement.source = ExpectationSource.HUMAN
+        return replacement
 
     def update_note(self, note: str | None) -> None:
         """Set a new note.
