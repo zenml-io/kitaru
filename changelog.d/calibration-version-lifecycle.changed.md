@@ -1,0 +1,1 @@
+- Runs that name no evaluator version, and `EVALUATOR@latest` references, now use the evaluator's current version instead of its highest version number, so an unaccepted draft never runs by default. Registering a version still makes it current at once, and running a draft by number is refused until calibration locks it.

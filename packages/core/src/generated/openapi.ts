@@ -1572,6 +1572,42 @@ export interface paths {
         patch: operations["update_evaluator_api_v1_evaluators__evaluator_id__patch"];
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Evaluator Draft
+         * @description Start a draft of the next evaluator version from an existing version.
+         *
+         *     The draft takes the next version number at once, in the writing state,
+         *     with calibrated_from set to the base version. Its source and spec default
+         *     to the base version's. Clients observe HTTP 201 on success, 403 when the
+         *     evaluator is server-managed, 404 when the evaluator or the base version
+         *     does not exist or a script source names an unknown blob, 409 when the
+         *     base version is itself still being written, and 422 on invalid input.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         body: Evaluator draft create request.
+         *         service: Evaluator service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created draft.
+         */
+        post: operations["create_evaluator_draft_api_v1_evaluators__evaluator_id__drafts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/expectations": {
         parameters: {
             query?: never;
@@ -1785,11 +1821,14 @@ export interface paths {
         head?: never;
         /**
          * Update Evaluator Version
-         * @description Update an evaluator version's display version.
+         * @description Update an evaluator version.
          *
-         *     Clients observe HTTP 200 on success, 403 when the evaluator is
-         *     server-managed, and 404 when no version with this number exists for this
-         *     evaluator.
+         *     The display version and description change on any version. The source
+         *     and spec change only while the version is writing or draft. Clients
+         *     observe HTTP 200 on success, 403 when the evaluator is server-managed,
+         *     404 when no version with this number exists for this evaluator or a
+         *     script source names an unknown blob, 409 when the body changes the code
+         *     or spec of a version that has run, and 422 on invalid input.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1802,6 +1841,40 @@ export interface paths {
          *         Updated evaluator version.
          */
         patch: operations["update_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__patch"];
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Evaluator Version
+         * @description Accept an evaluator version and make it the evaluator's current version.
+         *
+         *     Accepts a tested, accepted, or rejected version. Clients observe HTTP
+         *     200 on success, 403 when the evaluator is server-managed, 404 when the
+         *     version does not exist, and 409 when the version is writing or draft and
+         *     has not run.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Accepted version.
+         */
+        post: operations["accept_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
@@ -1822,10 +1895,12 @@ export interface paths {
          *     version still queued or running are scored, as one job per agent and
          *     per batch of at most the evaluation pair cap. Only evaluations and
          *     scoring without params count. The response also lists the earlier jobs
-         *     still scoring sessions of the set, which this run skips. Clients observe
-         *     HTTP 201 on success, with no created jobs when every expected session
-         *     is scored or being scored, 404 when the evaluator, the version, or the
-         *     connection does not exist, and 422 when the body carries params.
+         *     still scoring sessions of the set, which this run skips. A draft
+         *     version becomes tested, which locks its code. Clients observe HTTP 201
+         *     on success, with no created jobs when every expected session is scored
+         *     or being scored, 404 when the evaluator, the version, or the connection
+         *     does not exist, 409 when the version is still being written, and 422
+         *     when the body carries params.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1884,6 +1959,74 @@ export interface paths {
         get: operations["get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Evaluator Version Ready
+         * @description Mark a draft being written as ready to run.
+         *
+         *     Moves writing to draft; a draft stays a draft. Clients observe HTTP 200
+         *     on success, 403 when the evaluator is server-managed, 404 when the
+         *     version does not exist, and 409 when the version has run or was decided
+         *     on.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Draft ready to run.
+         */
+        post: operations["mark_evaluator_version_ready_api_v1_evaluators__evaluator_id__versions__version__ready_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Evaluator Version
+         * @description Reject an evaluator version, or discard a draft.
+         *
+         *     The version keeps its number and stays in the history. Clients observe
+         *     HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
+         *     the version does not exist, and 409 when it is the evaluator's current
+         *     version.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Rejected version.
+         */
+        post: operations["reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3969,11 +4112,11 @@ export interface paths {
         };
         /**
          * List Evaluator Calibration Statuses
-         * @description Work out how far each evaluator's latest version is calibrated.
+         * @description Work out how far each evaluator's current version is calibrated.
          *
          *     A result needs at least 20 confirmed expectations, one outside the train
          *     set, and, for a verdict, both outcomes. Agreement is measured on the
-         *     test set when the latest version compared any of it, else on the
+         *     test set when the current version compared any of it, else on the
          *     validation set. A code result that never sets a verdict and returns
          *     only numbers or free text is not applicable until someone labels it. An
          *     evaluator takes the status of its least calibrated applicable result.
@@ -6970,7 +7113,7 @@ export interface components {
         };
         /**
          * EvaluatorCalibrationStatusResponse
-         * @description Calibration status of an evaluator's latest version.
+         * @description Calibration status of an evaluator's current version.
          */
         EvaluatorCalibrationStatusResponse: {
             /**
@@ -7245,7 +7388,7 @@ export interface components {
             };
             /**
              * Version
-             * @description Evaluator version, an omitted value resolves to latest.
+             * @description Evaluator version, an omitted value resolves to the current version.
              */
             version?: number | null;
         };
@@ -7293,6 +7436,34 @@ export interface components {
              * @description External service this evaluator calls.
              */
             provider?: string | null;
+        };
+        /**
+         * EvaluatorDraftCreateRequest
+         * @description Evaluator draft create request.
+         */
+        EvaluatorDraftCreateRequest: {
+            /**
+             * Calibrated From
+             * @description Version the draft starts from and improves on.
+             */
+            calibrated_from: number;
+            /**
+             * Description
+             * @description What changed in this version, as Markdown.
+             */
+            description?: string | null;
+            /**
+             * Display Version
+             * @description Human-readable designator.
+             */
+            display_version?: string | null;
+            /**
+             * Source
+             * @description Evaluator code to load, an omitted value copies the base's.
+             */
+            source?: (components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"]) | null;
+            /** @description Results the draft returns, an omitted value copies the base's. */
+            spec?: components["schemas"]["DeclaredEvaluatorSpec"] | null;
         };
         /**
          * EvaluatorExpectationConfirmRequest
@@ -7499,6 +7670,12 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Current Version
+             * @description Version runs use when none is named, 0 before the first accepted version.
+             * @default 0
+             */
+            current_version: number;
             /**
              * Description
              * @description Evaluator description.
@@ -7754,6 +7931,11 @@ export interface components {
             /** @description declared, or inferred from stored results. */
             spec_origin: components["schemas"]["EvaluatorSpecOrigin"];
             /**
+             * @description Lifecycle state.
+             * @default accepted
+             */
+            state: components["schemas"]["PluginVersionState"];
+            /**
              * Updated
              * Format: date-time
              * @description Last modification time.
@@ -7780,6 +7962,13 @@ export interface components {
              * @description New human-readable designator.
              */
             display_version?: string | null;
+            /**
+             * Source
+             * @description New evaluator code, only while the version is a draft.
+             */
+            source?: (components["schemas"]["ScriptPluginSource"] | components["schemas"]["PackagePluginSource"]) | null;
+            /** @description New declared results, only while the version is a draft. */
+            spec?: components["schemas"]["DeclaredEvaluatorSpec"] | null;
         };
         /**
          * EvidenceArtifact
@@ -10120,6 +10309,17 @@ export interface components {
              */
             type: "passthrough";
         };
+        /**
+         * PluginVersionState
+         * @description Lifecycle state of a plugin version.
+         *
+         *     Registered versions start ``accepted``. Only an evaluator draft passes
+         *     through the other states: ``writing`` while its author fills it in,
+         *     ``draft`` once it is ready to run and still editable, ``tested`` once a
+         *     calibration run locked it, then ``accepted`` or ``rejected``.
+         * @enum {string}
+         */
+        PluginVersionState: "writing" | "draft" | "tested" | "accepted" | "rejected";
         /**
          * RateArtifact
          * @description Single rate with optional confidence range, or an x-of-y share bar.
@@ -18121,6 +18321,97 @@ export interface operations {
             };
         };
     };
+    create_evaluator_draft_api_v1_evaluators__evaluator_id__drafts_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorDraftCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_get: {
         parameters: {
             query?: {
@@ -18775,6 +19066,92 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    accept_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18858,6 +19235,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18926,6 +19312,160 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    mark_evaluator_version_ready_api_v1_evaluators__evaluator_id__versions__version__ready_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

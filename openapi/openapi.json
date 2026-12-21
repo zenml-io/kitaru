@@ -4450,7 +4450,7 @@
         "type": "object"
       },
       "EvaluatorCalibrationStatusResponse": {
-        "description": "Calibration status of an evaluator's latest version.",
+        "description": "Calibration status of an evaluator's current version.",
         "properties": {
           "evaluator_id": {
             "description": "Id of the evaluator.",
@@ -4977,7 +4977,7 @@
                 "type": "null"
               }
             ],
-            "description": "Evaluator version, an omitted value resolves to latest.",
+            "description": "Evaluator version, an omitted value resolves to the current version.",
             "title": "Version"
           }
         },
@@ -5069,6 +5069,84 @@
           "name"
         ],
         "title": "EvaluatorCreateRequest",
+        "type": "object"
+      },
+      "EvaluatorDraftCreateRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator draft create request.",
+        "properties": {
+          "calibrated_from": {
+            "description": "Version the draft starts from and improves on.",
+            "minimum": 1.0,
+            "title": "Calibrated From",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed in this version, as Markdown.",
+            "title": "Description"
+          },
+          "display_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Human-readable designator.",
+            "title": "Display Version"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "package": "#/components/schemas/PackagePluginSource",
+                    "script": "#/components/schemas/ScriptPluginSource"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ScriptPluginSource"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PackagePluginSource"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Evaluator code to load, an omitted value copies the base's.",
+            "title": "Source"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeclaredEvaluatorSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Results the draft returns, an omitted value copies the base's."
+          }
+        },
+        "required": [
+          "calibrated_from"
+        ],
+        "title": "EvaluatorDraftCreateRequest",
         "type": "object"
       },
       "EvaluatorExpectationConfirmRequest": {
@@ -5454,6 +5532,12 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "current_version": {
+            "default": 0,
+            "description": "Version runs use when none is named, 0 before the first accepted version.",
+            "title": "Current Version",
+            "type": "integer"
           },
           "description": {
             "anyOf": [
@@ -5971,6 +6055,11 @@
             "$ref": "#/components/schemas/EvaluatorSpecOrigin",
             "description": "declared, or inferred from stored results."
           },
+          "state": {
+            "$ref": "#/components/schemas/PluginVersionState",
+            "default": "accepted",
+            "description": "Lifecycle state."
+          },
           "updated": {
             "description": "Last modification time.",
             "format": "date-time",
@@ -6025,6 +6114,43 @@
             ],
             "description": "New human-readable designator.",
             "title": "Display Version"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "package": "#/components/schemas/PackagePluginSource",
+                    "script": "#/components/schemas/ScriptPluginSource"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ScriptPluginSource"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PackagePluginSource"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New evaluator code, only while the version is a draft.",
+            "title": "Source"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeclaredEvaluatorSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New declared results, only while the version is a draft."
           }
         },
         "title": "EvaluatorVersionUpdateRequest",
@@ -10589,6 +10715,18 @@
         },
         "title": "PassthroughConfig",
         "type": "object"
+      },
+      "PluginVersionState": {
+        "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+        "enum": [
+          "writing",
+          "draft",
+          "tested",
+          "accepted",
+          "rejected"
+        ],
+        "title": "PluginVersionState",
+        "type": "string"
       },
       "RateArtifact": {
         "additionalProperties": false,
@@ -23406,6 +23544,136 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/drafts": {
+      "post": {
+        "description": "Start a draft of the next evaluator version from an existing version.\n\nThe draft takes the next version number at once, in the writing state,\nwith calibrated_from set to the base version. Its source and spec default\nto the base version's. Clients observe HTTP 201 on success, 403 when the\nevaluator is server-managed, 404 when the evaluator or the base version\ndoes not exist or a script source names an unknown blob, 409 when the\nbase version is itself still being written, and 422 on invalid input.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator draft create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created draft.",
+        "operationId": "create_evaluator_draft_api_v1_evaluators__evaluator_id__drafts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorDraftCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Evaluator Draft",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/expectations": {
       "get": {
         "description": "List the expectations of an evaluator.\n\nClients observe HTTP 200 on success, 404 when no evaluator has this id,\nand 422 on invalid pagination parameters.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Evaluator expectation service.\n    actor: Caller context.\n    params: Evaluator expectation list params.\n\nReturns:\n    Page of evaluator expectations.",
@@ -24335,7 +24603,7 @@
         ]
       },
       "patch": {
-        "description": "Update an evaluator version's display version.\n\nClients observe HTTP 200 on success, 403 when the evaluator is\nserver-managed, and 404 when no version with this number exists for this\nevaluator.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    body: Evaluator version update request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Updated evaluator version.",
+        "description": "Update an evaluator version.\n\nThe display version and description change on any version. The source\nand spec change only while the version is writing or draft. Clients\nobserve HTTP 200 on success, 403 when the evaluator is server-managed,\n404 when no version with this number exists for this evaluator or a\nscript source names an unknown blob, 409 when the body changes the code\nor spec of a version that has run, and 422 on invalid input.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    body: Evaluator version update request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Updated evaluator version.",
         "operationId": "update_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__patch",
         "parameters": [
           {
@@ -24411,6 +24679,16 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -24438,9 +24716,114 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept": {
+      "post": {
+        "description": "Accept an evaluator version and make it the evaluator's current version.\n\nAccepts a tested, accepted, or rejected version. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when the version is writing or draft and\nhas not run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Accepted version.",
+        "operationId": "accept_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Accept Evaluator Version",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate": {
       "post": {
-        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Only evaluations and\nscoring without params count. The response also lists the earlier jobs\nstill scoring sessions of the set, which this run skips. Clients observe\nHTTP 201 on success, with no created jobs when every expected session\nis scored or being scored, 404 when the evaluator, the version, or the\nconnection does not exist, and 422 when the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch, and the jobs still in flight.",
+        "description": "Score the expected sessions an evaluator version has not scored.\n\nSessions holding a confirmed expectation of the evaluator in the\nrequest's set, no evaluation of the version, and no scoring of the\nversion still queued or running are scored, as one job per agent and\nper batch of at most the evaluation pair cap. Only evaluations and\nscoring without params count. The response also lists the earlier jobs\nstill scoring sessions of the set, which this run skips. A draft\nversion becomes tested, which locks its code. Clients observe HTTP 201\non success, with no created jobs when every expected session is scored\nor being scored, 404 when the evaluator, the version, or the connection\ndoes not exist, 409 when the version is still being written, and 422\nwhen the body carries params.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    job_service: Job service.\n    actor: Caller context.\n    body: Evaluator calibration create request, None scores the\n        train set on the provider's default connection.\n\nReturns:\n    Created jobs, per agent and batch, and the jobs still in flight.",
         "operationId": "calibrate_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__calibrate_post",
         "parameters": [
           {
@@ -24548,6 +24931,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
@@ -24722,6 +25115,216 @@
           }
         },
         "summary": "Get Evaluator Version Calibration",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready": {
+      "post": {
+        "description": "Mark a draft being written as ready to run.\n\nMoves writing to draft; a draft stays a draft. Clients observe HTTP 200\non success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when the version has run or was decided\non.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Draft ready to run.",
+        "operationId": "mark_evaluator_version_ready_api_v1_evaluators__evaluator_id__versions__version__ready_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Mark Evaluator Version Ready",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject": {
+      "post": {
+        "description": "Reject an evaluator version, or discard a draft.\n\nThe version keeps its number and stays in the history. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when it is the evaluator's current\nversion.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Rejected version.",
+        "operationId": "reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Reject Evaluator Version",
         "tags": [
           "evaluators"
         ]
@@ -33045,7 +33648,7 @@
     },
     "/api/v1/ui/evaluators/calibration-status": {
       "get": {
-        "description": "Work out how far each evaluator's latest version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the latest version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the current version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
         "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
         "parameters": [
           {
