@@ -19,8 +19,7 @@ from typing import Any, Self
 
 from pydantic import Field, model_validator
 
-from kitaru.api_models.v1.base import FiniteFloat
-from kitaru.api_models.v1.evaluation import EvaluationDataType
+from kitaru.api_models.v1.evaluation import EvaluationDataType, EvaluationScore
 from kitaru.server.domain.base import (
     ConflictError,
     DomainModel,
@@ -85,7 +84,7 @@ class Evaluation(DomainModel):
     invocation_id: uuid.UUID | None = None
     name: EvaluationName
     data_type: EvaluationDataType
-    score: FiniteFloat | bool | None = None
+    score: EvaluationScore | None = None
     value: str | None = None
     explanation: str | None = None
     passed: bool | None = None

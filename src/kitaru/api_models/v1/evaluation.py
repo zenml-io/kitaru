@@ -18,7 +18,15 @@ import uuid
 from enum import StrEnum
 from typing import Annotated, Any, Self
 
-from pydantic import AfterValidator, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    SerializerFunctionWrapHandler,
+    WithJsonSchema,
+    WrapSerializer,
+    field_validator,
+    model_validator,
+)
 
 from kitaru.api_models.v1.base import (
     FiniteFloat,
@@ -59,6 +67,40 @@ def _validate_evaluation_name(value: str) -> str:
 EvaluationName = Annotated[str, AfterValidator(_validate_evaluation_name)]
 
 
+def _serialize_evaluation_score(
+    value: float | bool,
+    handler: SerializerFunctionWrapHandler,
+) -> Any:  # Return Any so Pydantic skips a float | bool return serializer on <=2.8.
+    """Serialize bool scores as JSON booleans across Pydantic 2.x versions.
+
+    Pydantic <= 2.8 walks ``float | bool`` union serializers in order and
+    matches ``bool`` (an ``int`` subclass) on the float branch, emitting
+    ``1.0`` or ``0.0`` instead of ``true`` or ``false``. The ``Any`` return
+    annotation is load-bearing: annotating ``float | bool`` makes Pydantic
+    re-serialize the return value through the same union serializer.
+
+    Args:
+        value: Validated score value.
+        handler: Default Pydantic wrap serializer handler.
+
+    Returns:
+        Boolean scores unchanged, or float scores delegated to ``handler``.
+    """
+    if isinstance(value, bool):
+        return value
+    return handler(value)
+
+
+EvaluationScore = Annotated[
+    FiniteFloat | bool,
+    WrapSerializer(_serialize_evaluation_score, when_used="json"),
+    WithJsonSchema(
+        {"anyOf": [{"type": "number"}, {"type": "boolean"}]},
+        mode="serialization",
+    ),
+]
+
+
 class EvaluationDataType(StrEnum):
     """Data type an evaluation result carries."""
 
@@ -72,7 +114,7 @@ class EvaluationResult(RequestModel):
     """Evaluation result."""
 
     name: EvaluationName = Field(description="Evaluation name.")
-    score: FiniteFloat | bool | None = Field(
+    score: EvaluationScore | None = Field(
         default=None, description="Numeric or boolean score."
     )
     value: str | None = Field(default=None, description="Label or string value.")
@@ -214,7 +256,7 @@ class EvaluationResponse(OwnedResponseModel):
     )
     name: str = Field(description="Evaluation name.")
     data_type: EvaluationDataType = Field(description="Data type of the result.")
-    score: FiniteFloat | bool | None = Field(
+    score: EvaluationScore | None = Field(
         default=None, description="Numeric or boolean score."
     )
     value: str | None = Field(default=None, description="Label or string value.")
