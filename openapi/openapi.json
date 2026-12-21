@@ -2182,6 +2182,300 @@
         "title": "CalibrationQuality",
         "type": "string"
       },
+      "CalibrationRootCauseAssignRequest": {
+        "additionalProperties": false,
+        "description": "Calibration root cause assign request.",
+        "properties": {
+          "replace": {
+            "default": false,
+            "description": "Remove every other assignment of the run first.",
+            "title": "Replace",
+            "type": "boolean"
+          },
+          "root_causes": {
+            "description": "Root causes with the disagreements to assign to them. An expectation already assigned in the run moves to the new root cause.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRootCauseGroup"
+            },
+            "maxItems": 1000,
+            "title": "Root Causes",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExpectationSource",
+            "default": "human",
+            "description": "Who wrote the root causes created by this request."
+          },
+          "unassign_expectation_ids": {
+            "description": "Expectations whose assignment in the run is removed.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Unassign Expectation Ids",
+            "type": "array"
+          }
+        },
+        "title": "CalibrationRootCauseAssignRequest",
+        "type": "object"
+      },
+      "CalibrationRootCauseAssignment": {
+        "description": "Disagreement of a calibration run assigned to a root cause.",
+        "properties": {
+          "expectation_id": {
+            "description": "Evaluator expectation id.",
+            "format": "uuid",
+            "title": "Expectation Id",
+            "type": "string"
+          },
+          "root_cause_id": {
+            "description": "Root cause id.",
+            "format": "uuid",
+            "title": "Root Cause Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectation_id",
+          "root_cause_id"
+        ],
+        "title": "CalibrationRootCauseAssignment",
+        "type": "object"
+      },
+      "CalibrationRootCauseAssignmentsResponse": {
+        "description": "Calibration root cause assignments response.",
+        "properties": {
+          "assignments": {
+            "description": "Assignments of the run in expectation id order.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRootCauseAssignment"
+            },
+            "title": "Assignments",
+            "type": "array"
+          },
+          "root_causes": {
+            "description": "Root causes the assignments name, in title order.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRootCauseResponse"
+            },
+            "title": "Root Causes",
+            "type": "array"
+          },
+          "run_id": {
+            "description": "Calibration run id.",
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "assignments",
+          "root_causes"
+        ],
+        "title": "CalibrationRootCauseAssignmentsResponse",
+        "type": "object"
+      },
+      "CalibrationRootCauseCreateRequest": {
+        "additionalProperties": false,
+        "description": "Calibration root cause create request.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longer explanation.",
+            "title": "Description"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExpectationSource",
+            "default": "human",
+            "description": "Who wrote the root cause."
+          },
+          "title": {
+            "description": "Short title, unique within the evaluator.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "CalibrationRootCauseCreateRequest",
+        "type": "object"
+      },
+      "CalibrationRootCauseGroup": {
+        "additionalProperties": false,
+        "description": "Disagreements of a calibration run to assign to one root cause.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longer explanation for a root cause created here.",
+            "title": "Description"
+          },
+          "expectation_ids": {
+            "description": "Disagreeing expectations of the run's snapshot.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Expectation Ids",
+            "type": "array"
+          },
+          "root_cause_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Existing root cause of the evaluator.",
+            "title": "Root Cause Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Title of the root cause when no id is given: an existing root cause with this title is reused, otherwise one is created.",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "expectation_ids"
+        ],
+        "title": "CalibrationRootCauseGroup",
+        "type": "object"
+      },
+      "CalibrationRootCauseResponse": {
+        "description": "Calibration root cause response.",
+        "properties": {
+          "created": {
+            "description": "Creation time.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longer explanation.",
+            "title": "Description"
+          },
+          "evaluator_id": {
+            "description": "Evaluator the root cause is for.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "id": {
+            "description": "Root cause id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_id": {
+            "description": "Id of the owning account.",
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExpectationSource",
+            "description": "Who wrote the root cause."
+          },
+          "title": {
+            "description": "Short title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "updated": {
+            "description": "Last modification time.",
+            "format": "date-time",
+            "title": "Updated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "owner_id",
+          "id",
+          "evaluator_id",
+          "title",
+          "source"
+        ],
+        "title": "CalibrationRootCauseResponse",
+        "type": "object"
+      },
+      "CalibrationRootCauseUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Calibration root cause update request.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longer explanation, null clears it.",
+            "title": "Description"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Short title, unique within the evaluator.",
+            "title": "Title"
+          }
+        },
+        "title": "CalibrationRootCauseUpdateRequest",
+        "type": "object"
+      },
       "CalibrationRunResponse": {
         "description": "Calibration run response.",
         "properties": {
@@ -4671,6 +4965,80 @@
         "title": "EvaluatorCalibrationResponse",
         "type": "object"
       },
+      "EvaluatorCalibrationRootCauseRef": {
+        "description": "Root cause a disagreement is assigned to.",
+        "properties": {
+          "id": {
+            "description": "Root cause id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "description": "Title.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "EvaluatorCalibrationRootCauseRef",
+        "type": "object"
+      },
+      "EvaluatorCalibrationRootCauseSummary": {
+        "description": "Disagreements of one set grouped under one root cause.",
+        "properties": {
+          "compared_disagreements": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Disagreements assigned to it in the compared version's newest run of the set.",
+            "title": "Compared Disagreements"
+          },
+          "disagreements": {
+            "description": "Disagreements assigned to it now.",
+            "title": "Disagreements",
+            "type": "integer"
+          },
+          "fixed": {
+            "description": "Its disagreements of the compared version that now match.",
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "id": {
+            "description": "Root cause id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "regressed": {
+            "description": "Matches of the compared version that now disagree under it.",
+            "title": "Regressed",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Title.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "disagreements",
+          "fixed",
+          "regressed"
+        ],
+        "title": "EvaluatorCalibrationRootCauseSummary",
+        "type": "object"
+      },
       "EvaluatorCalibrationRow": {
         "description": "Evaluator calibration row.",
         "properties": {
@@ -4718,6 +5086,17 @@
             ],
             "description": "Newest evaluation of the compared version for the session and name."
           },
+          "compared_root_cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationRootCauseRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root cause of the disagreement in the compared version's run of the set."
+          },
           "evaluation": {
             "anyOf": [
               {
@@ -4732,6 +5111,17 @@
           "expectation": {
             "$ref": "#/components/schemas/EvaluatorExpectationResponse",
             "description": "Expectation."
+          },
+          "root_cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluatorCalibrationRootCauseRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root cause of the disagreement in the version's run of the set."
           }
         },
         "required": [
@@ -4826,6 +5216,14 @@
             "description": "Expectations to add for the agreement intervals of both versions to separate, when the difference is inconclusive.",
             "title": "Labels Needed"
           },
+          "root_causes": {
+            "description": "Root causes of the set's disagreements, largest group first.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorCalibrationRootCauseSummary"
+            },
+            "title": "Root Causes",
+            "type": "array"
+          },
           "split": {
             "$ref": "#/components/schemas/ExpectationSplit",
             "description": "Set."
@@ -4833,6 +5231,12 @@
           "summary": {
             "$ref": "#/components/schemas/EvaluatorCalibrationSummary",
             "description": "Summary over every confirmed expectation of the set."
+          },
+          "unassigned_disagreements": {
+            "default": 0,
+            "description": "Disagreements of the set without a root cause.",
+            "title": "Unassigned Disagreements",
+            "type": "integer"
           }
         },
         "required": [
@@ -6330,6 +6734,144 @@
           }
         },
         "title": "EvaluatorVersionAcceptRequest",
+        "type": "object"
+      },
+      "EvaluatorVersionChangeItem": {
+        "additionalProperties": false,
+        "description": "Change line of an evaluator version for one root cause.",
+        "properties": {
+          "change": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One-line description of the change, null clears it.",
+            "title": "Change"
+          },
+          "root_cause_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Existing root cause of the evaluator.",
+            "title": "Root Cause Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Title of an existing root cause, when no id is given.",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "change"
+        ],
+        "title": "EvaluatorVersionChangeItem",
+        "type": "object"
+      },
+      "EvaluatorVersionChangeResponse": {
+        "description": "Evaluator version change response.",
+        "properties": {
+          "change": {
+            "description": "One-line description of the change.",
+            "title": "Change",
+            "type": "string"
+          },
+          "root_cause_id": {
+            "description": "Root cause the change addresses.",
+            "format": "uuid",
+            "title": "Root Cause Id",
+            "type": "string"
+          },
+          "root_cause_title": {
+            "description": "Title of the root cause.",
+            "title": "Root Cause Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root_cause_id",
+          "root_cause_title",
+          "change"
+        ],
+        "title": "EvaluatorVersionChangeResponse",
+        "type": "object"
+      },
+      "EvaluatorVersionChangesResponse": {
+        "description": "Evaluator version changes response.",
+        "properties": {
+          "changes": {
+            "description": "Change lines in root cause title order.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorVersionChangeResponse"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "editable": {
+            "description": "Whether the change lines may still change, until the version runs.",
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "evaluator_id": {
+            "description": "Evaluator id.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "version": {
+            "description": "Version number.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evaluator_id",
+          "version",
+          "editable",
+          "changes"
+        ],
+        "title": "EvaluatorVersionChangesResponse",
+        "type": "object"
+      },
+      "EvaluatorVersionChangesUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator version changes update request.",
+        "properties": {
+          "changes": {
+            "description": "Change lines to set or clear, one per root cause.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatorVersionChangeItem"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Changes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changes"
+        ],
+        "title": "EvaluatorVersionChangesUpdateRequest",
         "type": "object"
       },
       "EvaluatorVersionCreateRequest": {
@@ -10357,6 +10899,36 @@
           "next_cursor"
         ],
         "title": "Page[ApiKeyResponse]",
+        "type": "object"
+      },
+      "Page_CalibrationRootCauseResponse_": {
+        "properties": {
+          "items": {
+            "description": "Items on this page.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRootCauseResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page, null on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[CalibrationRootCauseResponse]",
         "type": "object"
       },
       "Page_CalibrationRunResponse_": {
@@ -24479,6 +25051,212 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/root-causes": {
+      "get": {
+        "description": "List the root causes a calibration run's disagreements are assigned to.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Assignments of the run with the root causes they name.",
+        "operationId": "list_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRootCauseAssignmentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Calibration Run Root Causes",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "post": {
+        "description": "Assign disagreements of a calibration run to root causes in one batch.\n\nEach group names an existing root cause by id, or by title, which\nreuses the evaluator's root cause with that title or creates one. An\nexpectation already assigned in the run moves to its new root cause.\nEvery assigned expectation must be in the run's snapshot and disagree\nwith the run's version there. The whole batch applies or none of it.\nClients observe HTTP 200 on success, 404 when the evaluator has no\ncalibration run or root cause with an id, 409 when an expectation is\nnot a disagreement of the run, and 422 when the run scored the test\nset, an expectation is not in its snapshot, or appears twice.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    body: Root cause assign request.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Assignments of the run after the change.",
+        "operationId": "assign_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationRootCauseAssignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRootCauseAssignmentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Assign Calibration Run Root Causes",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/drafts": {
       "post": {
         "description": "Start a draft of the next evaluator version from an existing version.\n\nThe draft takes the next version number at once, in the writing state,\nwith calibrated_from set to the base version. Its source and spec default\nto the base version's. Clients observe HTTP 201 on success, 403 when the\nevaluator is server-managed, 404 when the evaluator or the base version\ndoes not exist or a script source names an unknown blob, 409 when the\nbase version is itself still being written, and 422 on invalid input.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator draft create request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Created draft.",
@@ -25211,6 +25989,554 @@
           }
         },
         "summary": "Update Evaluator Expectation",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/root-causes": {
+      "get": {
+        "description": "List the root causes of an evaluator, newest first by default.\n\nClients observe HTTP 200 on success and 404 when the evaluator does not\nexist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    params: Root cause list params.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Page of root causes.",
+        "operationId": "list_root_causes_api_v1_evaluators__evaluator_id__root_causes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from the previous page.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page.",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort field and direction, as field:asc or field:desc.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "created:desc",
+              "description": "Sort field and direction, as field:asc or field:desc.",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_CalibrationRootCauseResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Root Causes",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "post": {
+        "description": "Create a root cause of an evaluator's disagreements.\n\nClients observe HTTP 201 on success, 404 when the evaluator does not\nexist, and 409 when the evaluator already has a root cause with the\ntitle.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Root cause create request.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Created root cause.",
+        "operationId": "create_root_cause_api_v1_evaluators__evaluator_id__root_causes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationRootCauseCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRootCauseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Root Cause",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/root-causes/{root_cause_id}": {
+      "delete": {
+        "description": "Delete a root cause with its assignments and draft change lines.\n\nClients observe HTTP 204 on success, 404 when the evaluator has no root\ncause with this id, and 409 when a version that has already run names\nit in a change line.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    root_cause_id: Id of the root cause.\n    service: Calibration root cause service.\n    actor: Caller context.",
+        "operationId": "delete_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "root_cause_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Root Cause Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete Root Cause",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "get": {
+        "description": "Get a root cause of an evaluator.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\nroot cause with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    root_cause_id: Id of the root cause.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Root cause.",
+        "operationId": "get_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "root_cause_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Root Cause Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRootCauseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Root Cause",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "patch": {
+        "description": "Rename a root cause or change its description.\n\nClients observe HTTP 200 on success, 404 when the evaluator has no root\ncause with this id, and 409 when another root cause of the evaluator\nhas the new title.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    root_cause_id: Id of the root cause.\n    body: Root cause update request.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Updated root cause.",
+        "operationId": "update_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "root_cause_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Root Cause Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationRootCauseUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRootCauseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Root Cause",
         "tags": [
           "evaluators"
         ]
@@ -26087,6 +27413,214 @@
           }
         },
         "summary": "Get Evaluator Version Calibration",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/changes": {
+      "get": {
+        "description": "List the one-line change a version made for each root cause.\n\nClients observe HTTP 200 on success and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Change lines of the version.",
+        "operationId": "list_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionChangesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Evaluator Version Changes",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "post": {
+        "description": "Set or clear a version's change line per root cause in one batch.\n\nChange lines can change only while the version is being written or is\nan unrun draft, and lock with its code once it runs. Clients observe\nHTTP 200 on success, 404 when the evaluator, the version, or a named\nroot cause does not exist, and 409 when the version has already run or\nwas decided on.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    body: Version changes update request.\n    service: Calibration root cause service.\n    actor: Caller context.\n\nReturns:\n    Change lines of the version after the change.",
+        "operationId": "update_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorVersionChangesUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionChangesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Evaluator Version Changes",
         "tags": [
           "evaluators"
         ]

@@ -1716,6 +1716,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/root-causes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Calibration Run Root Causes
+         * @description List the root causes a calibration run's disagreements are assigned to.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     calibration run with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         run_id: Id of the calibration run.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Assignments of the run with the root causes they name.
+         */
+        get: operations["list_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_get"];
+        put?: never;
+        /**
+         * Assign Calibration Run Root Causes
+         * @description Assign disagreements of a calibration run to root causes in one batch.
+         *
+         *     Each group names an existing root cause by id, or by title, which
+         *     reuses the evaluator's root cause with that title or creates one. An
+         *     expectation already assigned in the run moves to its new root cause.
+         *     Every assigned expectation must be in the run's snapshot and disagree
+         *     with the run's version there. The whole batch applies or none of it.
+         *     Clients observe HTTP 200 on success, 404 when the evaluator has no
+         *     calibration run or root cause with an id, 409 when an expectation is
+         *     not a disagreement of the run, and 422 when the run scored the test
+         *     set, an expectation is not in its snapshot, or appears twice.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         run_id: Id of the calibration run.
+         *         body: Root cause assign request.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Assignments of the run after the change.
+         */
+        post: operations["assign_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/drafts": {
         parameters: {
             query?: never;
@@ -1885,6 +1941,119 @@ export interface paths {
          *         Updated evaluator expectation.
          */
         patch: operations["update_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/root-causes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Root Causes
+         * @description List the root causes of an evaluator, newest first by default.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator does not
+         *     exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         params: Root cause list params.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Page of root causes.
+         */
+        get: operations["list_root_causes_api_v1_evaluators__evaluator_id__root_causes_get"];
+        put?: never;
+        /**
+         * Create Root Cause
+         * @description Create a root cause of an evaluator's disagreements.
+         *
+         *     Clients observe HTTP 201 on success, 404 when the evaluator does not
+         *     exist, and 409 when the evaluator already has a root cause with the
+         *     title.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         body: Root cause create request.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created root cause.
+         */
+        post: operations["create_root_cause_api_v1_evaluators__evaluator_id__root_causes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/root-causes/{root_cause_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Root Cause
+         * @description Get a root cause of an evaluator.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     root cause with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         root_cause_id: Id of the root cause.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Root cause.
+         */
+        get: operations["get_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Root Cause
+         * @description Delete a root cause with its assignments and draft change lines.
+         *
+         *     Clients observe HTTP 204 on success, 404 when the evaluator has no root
+         *     cause with this id, and 409 when a version that has already run names
+         *     it in a change line.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         root_cause_id: Id of the root cause.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Root Cause
+         * @description Rename a root cause or change its description.
+         *
+         *     Clients observe HTTP 200 on success, 404 when the evaluator has no root
+         *     cause with this id, and 409 when another root cause of the evaluator
+         *     has the new title.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         root_cause_id: Id of the root cause.
+         *         body: Root cause update request.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated root cause.
+         */
+        patch: operations["update_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__patch"];
         trace?: never;
     };
     "/api/v1/evaluators/{evaluator_id}/versions": {
@@ -2118,6 +2287,58 @@ export interface paths {
         get: operations["get_evaluator_version_calibration_api_v1_evaluators__evaluator_id__versions__version__calibration_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Evaluator Version Changes
+         * @description List the one-line change a version made for each root cause.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator or the
+         *     version does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Change lines of the version.
+         */
+        get: operations["list_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_get"];
+        put?: never;
+        /**
+         * Update Evaluator Version Changes
+         * @description Set or clear a version's change line per root cause in one batch.
+         *
+         *     Change lines can change only while the version is being written or is
+         *     an unrun draft, and lock with its code once it runs. Clients observe
+         *     HTTP 200 on success, 404 when the evaluator, the version, or a named
+         *     root cause does not exist, and 409 when the version has already run or
+         *     was decided on.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         body: Version changes update request.
+         *         service: Calibration root cause service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Change lines of the version after the change.
+         */
+        post: operations["update_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6072,6 +6293,184 @@ export interface components {
          */
         CalibrationQuality: "poor" | "weak" | "good";
         /**
+         * CalibrationRootCauseAssignRequest
+         * @description Calibration root cause assign request.
+         */
+        CalibrationRootCauseAssignRequest: {
+            /**
+             * Replace
+             * @description Remove every other assignment of the run first.
+             * @default false
+             */
+            replace: boolean;
+            /**
+             * Root Causes
+             * @description Root causes with the disagreements to assign to them. An expectation already assigned in the run moves to the new root cause.
+             */
+            root_causes?: components["schemas"]["CalibrationRootCauseGroup"][];
+            /**
+             * @description Who wrote the root causes created by this request.
+             * @default human
+             */
+            source: components["schemas"]["ExpectationSource"];
+            /**
+             * Unassign Expectation Ids
+             * @description Expectations whose assignment in the run is removed.
+             */
+            unassign_expectation_ids?: string[];
+        };
+        /**
+         * CalibrationRootCauseAssignment
+         * @description Disagreement of a calibration run assigned to a root cause.
+         */
+        CalibrationRootCauseAssignment: {
+            /**
+             * Expectation Id
+             * Format: uuid
+             * @description Evaluator expectation id.
+             */
+            expectation_id: string;
+            /**
+             * Root Cause Id
+             * Format: uuid
+             * @description Root cause id.
+             */
+            root_cause_id: string;
+        };
+        /**
+         * CalibrationRootCauseAssignmentsResponse
+         * @description Calibration root cause assignments response.
+         */
+        CalibrationRootCauseAssignmentsResponse: {
+            /**
+             * Assignments
+             * @description Assignments of the run in expectation id order.
+             */
+            assignments: components["schemas"]["CalibrationRootCauseAssignment"][];
+            /**
+             * Root Causes
+             * @description Root causes the assignments name, in title order.
+             */
+            root_causes: components["schemas"]["CalibrationRootCauseResponse"][];
+            /**
+             * Run Id
+             * Format: uuid
+             * @description Calibration run id.
+             */
+            run_id: string;
+        };
+        /**
+         * CalibrationRootCauseCreateRequest
+         * @description Calibration root cause create request.
+         */
+        CalibrationRootCauseCreateRequest: {
+            /**
+             * Description
+             * @description Longer explanation.
+             */
+            description?: string | null;
+            /**
+             * @description Who wrote the root cause.
+             * @default human
+             */
+            source: components["schemas"]["ExpectationSource"];
+            /**
+             * Title
+             * @description Short title, unique within the evaluator.
+             */
+            title: string;
+        };
+        /**
+         * CalibrationRootCauseGroup
+         * @description Disagreements of a calibration run to assign to one root cause.
+         */
+        CalibrationRootCauseGroup: {
+            /**
+             * Description
+             * @description Longer explanation for a root cause created here.
+             */
+            description?: string | null;
+            /**
+             * Expectation Ids
+             * @description Disagreeing expectations of the run's snapshot.
+             */
+            expectation_ids: string[];
+            /**
+             * Root Cause Id
+             * @description Existing root cause of the evaluator.
+             */
+            root_cause_id?: string | null;
+            /**
+             * Title
+             * @description Title of the root cause when no id is given: an existing root cause with this title is reused, otherwise one is created.
+             */
+            title?: string | null;
+        };
+        /**
+         * CalibrationRootCauseResponse
+         * @description Calibration root cause response.
+         */
+        CalibrationRootCauseResponse: {
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Description
+             * @description Longer explanation.
+             */
+            description?: string | null;
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator the root cause is for.
+             */
+            evaluator_id: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description Root cause id.
+             */
+            id: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /** @description Who wrote the root cause. */
+            source: components["schemas"]["ExpectationSource"];
+            /**
+             * Title
+             * @description Short title.
+             */
+            title: string;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * CalibrationRootCauseUpdateRequest
+         * @description Calibration root cause update request.
+         */
+        CalibrationRootCauseUpdateRequest: {
+            /**
+             * Description
+             * @description Longer explanation, null clears it.
+             */
+            description?: string | null;
+            /**
+             * Title
+             * @description Short title, unique within the evaluator.
+             */
+            title?: string | null;
+        };
+        /**
          * CalibrationRunResponse
          * @description Calibration run response.
          */
@@ -7460,6 +7859,60 @@ export interface components {
             versions: components["schemas"]["EvaluatorCalibrationVersionSummary"][];
         };
         /**
+         * EvaluatorCalibrationRootCauseRef
+         * @description Root cause a disagreement is assigned to.
+         */
+        EvaluatorCalibrationRootCauseRef: {
+            /**
+             * Id
+             * Format: uuid
+             * @description Root cause id.
+             */
+            id: string;
+            /**
+             * Title
+             * @description Title.
+             */
+            title: string;
+        };
+        /**
+         * EvaluatorCalibrationRootCauseSummary
+         * @description Disagreements of one set grouped under one root cause.
+         */
+        EvaluatorCalibrationRootCauseSummary: {
+            /**
+             * Compared Disagreements
+             * @description Disagreements assigned to it in the compared version's newest run of the set.
+             */
+            compared_disagreements?: number | null;
+            /**
+             * Disagreements
+             * @description Disagreements assigned to it now.
+             */
+            disagreements: number;
+            /**
+             * Fixed
+             * @description Its disagreements of the compared version that now match.
+             */
+            fixed: number;
+            /**
+             * Id
+             * Format: uuid
+             * @description Root cause id.
+             */
+            id: string;
+            /**
+             * Regressed
+             * @description Matches of the compared version that now disagree under it.
+             */
+            regressed: number;
+            /**
+             * Title
+             * @description Title.
+             */
+            title: string;
+        };
+        /**
          * EvaluatorCalibrationRow
          * @description Evaluator calibration row.
          */
@@ -7472,10 +7925,14 @@ export interface components {
             compared_agreement?: components["schemas"]["ExpectationAgreement"] | null;
             /** @description Newest evaluation of the compared version for the session and name. */
             compared_evaluation?: components["schemas"]["EvaluationResponse"] | null;
+            /** @description Root cause of the disagreement in the compared version's run of the set. */
+            compared_root_cause?: components["schemas"]["EvaluatorCalibrationRootCauseRef"] | null;
             /** @description Newest evaluation of the version for the session and name. */
             evaluation?: components["schemas"]["EvaluationResponse"] | null;
             /** @description Expectation. */
             expectation: components["schemas"]["EvaluatorExpectationResponse"];
+            /** @description Root cause of the disagreement in the version's run of the set. */
+            root_cause?: components["schemas"]["EvaluatorCalibrationRootCauseRef"] | null;
         };
         /**
          * EvaluatorCalibrationRunResponse
@@ -7511,10 +7968,21 @@ export interface components {
              * @description Expectations to add for the agreement intervals of both versions to separate, when the difference is inconclusive.
              */
             labels_needed?: number | null;
+            /**
+             * Root Causes
+             * @description Root causes of the set's disagreements, largest group first.
+             */
+            root_causes?: components["schemas"]["EvaluatorCalibrationRootCauseSummary"][];
             /** @description Set. */
             split: components["schemas"]["ExpectationSplit"];
             /** @description Summary over every confirmed expectation of the set. */
             summary: components["schemas"]["EvaluatorCalibrationSummary"];
+            /**
+             * Unassigned Disagreements
+             * @description Disagreements of the set without a root cause.
+             * @default 0
+             */
+            unassigned_disagreements: number;
         };
         /**
          * EvaluatorCalibrationStatusResponse
@@ -8285,6 +8753,87 @@ export interface components {
              * @default false
              */
             rollback: boolean;
+        };
+        /**
+         * EvaluatorVersionChangeItem
+         * @description Change line of an evaluator version for one root cause.
+         */
+        EvaluatorVersionChangeItem: {
+            /**
+             * Change
+             * @description One-line description of the change, null clears it.
+             */
+            change: string | null;
+            /**
+             * Root Cause Id
+             * @description Existing root cause of the evaluator.
+             */
+            root_cause_id?: string | null;
+            /**
+             * Title
+             * @description Title of an existing root cause, when no id is given.
+             */
+            title?: string | null;
+        };
+        /**
+         * EvaluatorVersionChangeResponse
+         * @description Evaluator version change response.
+         */
+        EvaluatorVersionChangeResponse: {
+            /**
+             * Change
+             * @description One-line description of the change.
+             */
+            change: string;
+            /**
+             * Root Cause Id
+             * Format: uuid
+             * @description Root cause the change addresses.
+             */
+            root_cause_id: string;
+            /**
+             * Root Cause Title
+             * @description Title of the root cause.
+             */
+            root_cause_title: string;
+        };
+        /**
+         * EvaluatorVersionChangesResponse
+         * @description Evaluator version changes response.
+         */
+        EvaluatorVersionChangesResponse: {
+            /**
+             * Changes
+             * @description Change lines in root cause title order.
+             */
+            changes: components["schemas"]["EvaluatorVersionChangeResponse"][];
+            /**
+             * Editable
+             * @description Whether the change lines may still change, until the version runs.
+             */
+            editable: boolean;
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator id.
+             */
+            evaluator_id: string;
+            /**
+             * Version
+             * @description Version number.
+             */
+            version: number;
+        };
+        /**
+         * EvaluatorVersionChangesUpdateRequest
+         * @description Evaluator version changes update request.
+         */
+        EvaluatorVersionChangesUpdateRequest: {
+            /**
+             * Changes
+             * @description Change lines to set or clear, one per root cause.
+             */
+            changes: components["schemas"]["EvaluatorVersionChangeItem"][];
         };
         /**
          * EvaluatorVersionCreateRequest
@@ -10387,6 +10936,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["ApiKeyResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[CalibrationRootCauseResponse] */
+        Page_CalibrationRootCauseResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["CalibrationRootCauseResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -19054,6 +19616,155 @@ export interface operations {
             };
         };
     };
+    list_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRootCauseAssignmentsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    assign_calibration_run_root_causes_api_v1_evaluators__evaluator_id__calibration_runs__run_id__root_causes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationRootCauseAssignRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRootCauseAssignmentsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     create_evaluator_draft_api_v1_evaluators__evaluator_id__drafts_post: {
         parameters: {
             query?: never;
@@ -19483,6 +20194,386 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluatorExpectationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_root_causes_api_v1_evaluators__evaluator_id__root_causes_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_CalibrationRootCauseResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_root_cause_api_v1_evaluators__evaluator_id__root_causes_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationRootCauseCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRootCauseResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                root_cause_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRootCauseResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                root_cause_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_root_cause_api_v1_evaluators__evaluator_id__root_causes__root_cause_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                root_cause_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationRootCauseUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationRootCauseResponse"];
                 };
             };
             /** @description Unauthorized */
@@ -20067,6 +21158,155 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionChangesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionChangesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionChangesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
