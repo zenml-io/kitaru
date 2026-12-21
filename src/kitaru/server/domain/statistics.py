@@ -7,13 +7,13 @@ Z_95 = 1.959963984540054
 
 
 def get_wilson_interval(
-    rate: float, total: float, z: float = Z_95
+    rate: float, total: int, z: float = Z_95
 ) -> tuple[float, float] | None:
     """Compute the Wilson score interval of a proportion.
 
     Args:
         rate: Observed proportion between 0 and 1.
-        total: Number of trials; fractional totals are allowed.
+        total: Number of trials.
         z: Standard normal quantile of the confidence level.
 
     Returns:
@@ -22,6 +22,11 @@ def get_wilson_interval(
     if total <= 0:
         return None
     z_squared = z * z
+    # Pin the bound at 0 or 1 exactly; the general formula leaves float error there.
+    if rate <= 0:
+        return 0.0, z_squared / (total + z_squared)
+    if rate >= 1:
+        return total / (total + z_squared), 1.0
     denominator = 1 + z_squared / total
     center = (rate + z_squared / (2 * total)) / denominator
     margin = (

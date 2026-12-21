@@ -5797,7 +5797,7 @@ export interface components {
          * @description How two evaluator versions' agreement compares on the same expectations.
          * @enum {string}
          */
-        CalibrationDifference: "better" | "worse" | "inconclusive" | "no_difference" | "too_small_to_matter";
+        CalibrationDifference: "better" | "worse" | "inconclusive" | "no_difference" | "needs_too_many_labels";
         /**
          * CalibrationGap
          * @description Reason confirmed expectations are not yet enough to calibrate on.
@@ -7153,7 +7153,7 @@ export interface components {
             changes?: components["schemas"]["EvaluatorCalibrationChanges"] | null;
             /** @description Summary of the compared version over the same expectations. */
             compared_summary?: components["schemas"]["EvaluatorCalibrationSummary"] | null;
-            /** @description Agreement compared with the compared version. */
+            /** @description Agreement compared with the compared version. needs_too_many_labels means separating the two would take more than 200 more labels. */
             difference?: components["schemas"]["CalibrationDifference"] | null;
             /**
              * Labels Needed

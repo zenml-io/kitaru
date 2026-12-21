@@ -363,7 +363,7 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
     )
     assert oldest.compared_version is None
     assert all(item.changes is None for item in oldest.splits)
-    assert all(item.comparison is None for item in oldest.splits)
+    assert all(item.get_comparison() is None for item in oldest.splits)
     assert all(row.change is None for row in oldest.rows)
 
 
@@ -692,13 +692,15 @@ async def test_get_calibration_summarizes_every_set(harness: Harness) -> None:
     assert test_set.changes.newly_scored == 0
     assert train_set.summary.agreement_low == pytest.approx(0.2065, abs=1e-4)
     assert train_set.summary.agreement_high == 1.0
-    assert train_set.comparison is not None
-    assert train_set.comparison.difference is CalibrationDifference.INCONCLUSIVE
-    assert train_set.comparison.labels_needed == 3
-    assert validation_set.comparison is not None
-    assert validation_set.comparison.difference is CalibrationDifference.INCONCLUSIVE
+    train_comparison = train_set.get_comparison()
+    assert train_comparison is not None
+    assert train_comparison.difference is CalibrationDifference.INCONCLUSIVE
+    assert train_comparison.labels_needed == 3
+    validation_comparison = validation_set.get_comparison()
+    assert validation_comparison is not None
+    assert validation_comparison.difference is CalibrationDifference.INCONCLUSIVE
     assert test_set.summary.agreement_low is None
-    assert test_set.comparison is None
+    assert test_set.get_comparison() is None
     assert {row.expectation.split for row in calibration.rows} == set(ExpectationSplit)
     assert len(calibration.rows) == 4
     assert [item.version for item in calibration.versions] == [1, 2]

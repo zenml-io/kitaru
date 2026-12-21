@@ -35,6 +35,7 @@ from kitaru.server.domain.evaluator_expectation import (
     get_expectation_change,
     summarize_calibration,
 )
+from kitaru.server.domain.statistics import get_wilson_interval
 
 OWNER_ID = uuid.uuid4()
 SESSION_ID = uuid.uuid4()
@@ -465,11 +466,17 @@ def test_update_expected_confirms() -> None:
 
 
 def _agreement(matches: int, compared: int) -> CalibrationSummary:
-    """Build a summary with only its agreement counts set."""
+    """Build a summary with only its agreement counts and interval set."""
+    agreement = matches / compared if compared else None
+    interval = (
+        get_wilson_interval(agreement, compared) if agreement is not None else None
+    )
     return CalibrationSummary(
         compared=compared,
         matches=matches,
-        agreement=matches / compared if compared else None,
+        agreement=agreement,
+        agreement_low=interval[0] if interval else None,
+        agreement_high=interval[1] if interval else None,
     )
 
 
@@ -481,7 +488,7 @@ def _agreement(matches: int, compared: int) -> CalibrationSummary:
         ((30, 40), (20, 40), CalibrationDifference.INCONCLUSIVE, 18),
         ((9, 9), (0, 9), CalibrationDifference.BETTER, None),
         ((60, 100), (80, 100), CalibrationDifference.WORSE, None),
-        ((8, 10), (7, 10), CalibrationDifference.TOO_SMALL_TO_MATTER, None),
+        ((8, 10), (7, 10), CalibrationDifference.NEEDS_TOO_MANY_LABELS, None),
         ((52, 100), (50, 100), CalibrationDifference.NO_DIFFERENCE, None),
         ((6, 9), (6, 9), CalibrationDifference.NO_DIFFERENCE, None),
     ],

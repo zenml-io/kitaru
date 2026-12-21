@@ -1965,7 +1965,7 @@
           "worse",
           "inconclusive",
           "no_difference",
-          "too_small_to_matter"
+          "needs_too_many_labels"
         ],
         "title": "CalibrationDifference",
         "type": "string"
@@ -4454,7 +4454,7 @@
                 "type": "null"
               }
             ],
-            "description": "Agreement compared with the compared version."
+            "description": "Agreement compared with the compared version. needs_too_many_labels means separating the two would take more than 200 more labels."
           },
           "labels_needed": {
             "anyOf": [

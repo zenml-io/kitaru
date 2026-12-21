@@ -846,12 +846,10 @@ def compare_agreement(
     # Round so a gap of exactly two points survives float error in the rates.
     if round(abs(gap), 9) <= NEGLIGIBLE_AGREEMENT_GAP:
         return CalibrationComparison(difference=CalibrationDifference.NO_DIFFERENCE)
-    interval = get_wilson_interval(summary.agreement, summary.compared)
-    compared_interval = get_wilson_interval(
-        compared_summary.agreement, compared_summary.compared
-    )
-    assert interval is not None
-    assert compared_interval is not None
+    interval = _get_interval(summary)
+    compared_interval = _get_interval(compared_summary)
+    if interval is None or compared_interval is None:
+        return None
     if not intervals_overlap(interval, compared_interval):
         return CalibrationComparison(
             difference=CalibrationDifference.BETTER
@@ -867,11 +865,25 @@ def compare_agreement(
     )
     if labels_needed is None:
         return CalibrationComparison(
-            difference=CalibrationDifference.TOO_SMALL_TO_MATTER
+            difference=CalibrationDifference.NEEDS_TOO_MANY_LABELS
         )
     return CalibrationComparison(
         difference=CalibrationDifference.INCONCLUSIVE, labels_needed=labels_needed
     )
+
+
+def _get_interval(summary: CalibrationSummary) -> tuple[float, float] | None:
+    """Read the stored Wilson interval of a summary.
+
+    Args:
+        summary: Summary to read.
+
+    Returns:
+        Lower and upper bound, None when the summary has none.
+    """
+    if summary.agreement_low is None or summary.agreement_high is None:
+        return None
+    return summary.agreement_low, summary.agreement_high
 
 
 class CalibrationSplitSummary(DomainModel):
@@ -882,9 +894,8 @@ class CalibrationSplitSummary(DomainModel):
     compared_summary: CalibrationSummary | None = None
     changes: CalibrationChanges | None = None
 
-    @property
-    def comparison(self) -> CalibrationComparison | None:
-        """Agreement compared with the compared version.
+    def get_comparison(self) -> CalibrationComparison | None:
+        """Compare the agreement with the compared version.
 
         Returns:
             Comparison, None without a compared version or when either

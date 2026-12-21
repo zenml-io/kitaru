@@ -129,7 +129,7 @@ class CalibrationDifference(StrEnum):
     WORSE = "worse"
     INCONCLUSIVE = "inconclusive"
     NO_DIFFERENCE = "no_difference"
-    TOO_SMALL_TO_MATTER = "too_small_to_matter"
+    NEEDS_TOO_MANY_LABELS = "needs_too_many_labels"
 
 
 class EvaluatorExpectationCreateRequest(RequestModel):
@@ -464,7 +464,11 @@ class EvaluatorCalibrationSplitSummary(ResponseModel):
         default=None, description="Agreement changes since the compared version."
     )
     difference: CalibrationDifference | None = Field(
-        default=None, description="Agreement compared with the compared version."
+        default=None,
+        description=(
+            "Agreement compared with the compared version. needs_too_many_labels"
+            " means separating the two would take more than 200 more labels."
+        ),
     )
     labels_needed: int | None = Field(
         default=None,

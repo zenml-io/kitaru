@@ -267,7 +267,7 @@ def _calibration_split_summary_to_response(
     Returns:
         Evaluator calibration split summary.
     """
-    comparison = item.comparison
+    comparison = item.get_comparison()
     return EvaluatorCalibrationSplitSummary(
         split=item.split,
         summary=_calibration_summary_to_response(item.summary),

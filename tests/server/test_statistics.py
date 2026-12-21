@@ -28,6 +28,17 @@ def test_wilson_interval_matches_known_values(
     assert interval == pytest.approx((low, high), abs=1e-4)
 
 
+@pytest.mark.parametrize(("rate", "total"), [(0.0, 3), (1.0, 10), (0.0, 7), (1.0, 13)])
+def test_wilson_interval_is_exact_at_the_ends(rate: float, total: int) -> None:
+    """Return exactly 0 or 1 for the bound an all-or-nothing rate touches."""
+    interval = get_wilson_interval(rate, total)
+    assert interval is not None
+    if rate == 0.0:
+        assert interval[0] == 0.0
+    else:
+        assert interval[1] == 1.0
+
+
 def test_wilson_interval_needs_trials() -> None:
     """Return no interval without trials."""
     assert get_wilson_interval(0.5, 0) is None
