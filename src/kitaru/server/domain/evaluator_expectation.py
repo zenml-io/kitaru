@@ -41,6 +41,10 @@ from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import EvaluationName
 from kitaru.server.domain.statistics import (
+    get_correlation,
+    get_kappa,
+    get_ranks,
+    get_scaled,
     get_trials_to_separate,
     get_wilson_interval,
     intervals_overlap,
@@ -437,81 +441,6 @@ def _get_finite(value: float | None) -> float | None:
     return value if value is not None and math.isfinite(value) else None
 
 
-def _get_scaled(values: list[float]) -> list[float] | None:
-    """Divide values by the largest magnitude among them.
-
-    Squaring the scaled values cannot overflow, unlike huge raw values.
-
-    Args:
-        values: Values.
-
-    Returns:
-        Values within [-1, 1], unchanged when all are zero, None when one
-        is not finite.
-    """
-    largest = max((abs(value) for value in values), default=0.0)
-    if not math.isfinite(largest):
-        return None
-    if largest == 0:
-        return list(values)
-    return [value / largest for value in values]
-
-
-def _get_correlation(expected: list[float], returned: list[float]) -> float | None:
-    """Compute the Pearson correlation of two series.
-
-    Args:
-        expected: Expected values.
-        returned: Returned values, one per expected value.
-
-    Returns:
-        Correlation, None with fewer than two points, no variance on a side,
-        or a value that is not finite.
-    """
-    if len(expected) < 2:
-        return None
-    # Correlation does not change with the scale of either series.
-    scaled_expected = _get_scaled(expected)
-    scaled_returned = _get_scaled(returned)
-    if scaled_expected is None or scaled_returned is None:
-        return None
-    expected_mean = sum(scaled_expected) / len(scaled_expected)
-    returned_mean = sum(scaled_returned) / len(scaled_returned)
-    covariance = sum(
-        (x - expected_mean) * (y - returned_mean)
-        for x, y in zip(scaled_expected, scaled_returned, strict=True)
-    )
-    expected_variance = sum((x - expected_mean) ** 2 for x in scaled_expected)
-    returned_variance = sum((y - returned_mean) ** 2 for y in scaled_returned)
-    if expected_variance == 0 or returned_variance == 0:
-        return None
-    correlation = covariance / (expected_variance * returned_variance) ** 0.5
-    # Rounding can push a perfect correlation just past one.
-    return max(-1.0, min(1.0, correlation))
-
-
-def _get_ranks(values: list[float]) -> list[float]:
-    """Rank values from one, giving tied values their mean rank.
-
-    Args:
-        values: Values.
-
-    Returns:
-        Rank of each value.
-    """
-    order = sorted(range(len(values)), key=lambda index: values[index])
-    ranks = [0.0] * len(values)
-    start = 0
-    while start < len(order):
-        end = start
-        while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
-            end += 1
-        for position in range(start, end + 1):
-            ranks[order[position]] = (start + end) / 2 + 1
-        start = end + 1
-    return ranks
-
-
 def _get_mean(values: list[float]) -> float | None:
     """Average values.
 
@@ -542,38 +471,6 @@ def _get_midpoint(low: float, high: float) -> float:
     """
     total = low + high
     return total / 2 if math.isfinite(total) else low / 2 + high / 2
-
-
-def _get_kappa(counts: dict[tuple[str, str], int]) -> float | None:
-    """Compute Cohen's kappa of expected and returned labels.
-
-    Args:
-        counts: Count per pair of expected and returned label.
-
-    Returns:
-        Kappa, None without counts or when chance agreement is certain.
-    """
-    total = sum(counts.values())
-    if not total:
-        return None
-    expected_totals: dict[str, int] = {}
-    returned_totals: dict[str, int] = {}
-    observed = 0
-    for (expected, returned), count in counts.items():
-        expected_totals[expected] = expected_totals.get(expected, 0) + count
-        returned_totals[returned] = returned_totals.get(returned, 0) + count
-        if expected == returned:
-            observed += count
-    chance = (
-        sum(
-            count * returned_totals.get(label, 0)
-            for label, count in expected_totals.items()
-        )
-        / total**2
-    )
-    if chance == 1:
-        return None
-    return (observed / total - chance) / (1 - chance)
 
 
 def _get_mcc(summary: CalibrationSummary) -> float | None:
@@ -621,7 +518,7 @@ def _summarize_verdicts(summary: CalibrationSummary) -> None:
         ) / 2
     if summary.pass_f1 is not None and summary.failure_f1 is not None:
         summary.verdict_macro_f1 = (summary.pass_f1 + summary.failure_f1) / 2
-    summary.verdict_kappa = _get_kappa(
+    summary.verdict_kappa = get_kappa(
         {
             ("pass", "pass"): summary.true_pass,
             ("pass", "fail"): summary.false_fail,
@@ -650,7 +547,7 @@ def _summarize_scores(
     summary.score_exact = distances.count(0)
     summary.score_mean_difference = _get_finite(_get_mean(differences))
     summary.score_mean_absolute_difference = _get_finite(_get_mean(distances))
-    scaled_distances = _get_scaled(distances)
+    scaled_distances = get_scaled(distances)
     if scaled_distances is not None:
         summary.score_root_mean_squared_difference = (
             distances[-1]
@@ -664,9 +561,9 @@ def _summarize_scores(
         else _get_midpoint(distances[middle - 1], distances[middle])
     )
     summary.score_max_absolute_difference = _get_finite(distances[-1])
-    summary.score_correlation = _get_correlation(expected, returned)
-    summary.score_rank_correlation = _get_correlation(
-        _get_ranks(expected), _get_ranks(returned)
+    summary.score_correlation = get_correlation(expected, returned)
+    summary.score_rank_correlation = get_correlation(
+        get_ranks(expected), get_ranks(returned)
     )
     # Equal expected scores leave R squared undefined, and once scaled their
     # mean can round away from them, leaving a tiny total instead of zero.
@@ -674,7 +571,7 @@ def _summarize_scores(
         return
     # R squared is a ratio of two sums of squares, so scaling both sides by
     # one factor keeps it and keeps huge values from overflowing.
-    scaled = _get_scaled([*expected, *differences])
+    scaled = get_scaled([*expected, *differences])
     if scaled is None:
         return
     scaled_expected, scaled_differences = (
@@ -738,7 +635,7 @@ def _summarize_labels(
     )
     if metrics:
         summary.label_macro_f1 = _get_mean([item.f1 or 0.0 for item in metrics])
-    summary.label_kappa = _get_kappa(labels)
+    summary.label_kappa = get_kappa(labels)
 
 
 def summarize_calibration(
