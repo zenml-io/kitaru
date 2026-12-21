@@ -27,7 +27,42 @@ for item in parse(Path("session.atif.jsonl").read_bytes(), {}):
 PY
 ```
 
-To test against a Kitaru server with an importer-capable worker, build a candidate wheel (see [plugin development](../../DEVELOPMENT.md)) and register `kitaru_atif_importer:parse` with an exact package requirement. A standalone `.atif.jsonl` file, standalone ATIF v1.x JSON file, or Harbor bundle JSON can be passed to `kitaru session import`.
+To test against a local Kitaru server and worker, build and validate a candidate wheel before registration:
+
+```bash
+uv run --no-sync python scripts/smoke_plugin_artifacts.py \
+  --package plugins/packages/atif-importer \
+  --candidate-dir /tmp/kitaru-atif-wheels
+```
+
+Start a worker that resolves the candidate wheel via `UV_FIND_LINKS`:
+
+```bash
+UV_FIND_LINKS=/tmp/kitaru-atif-wheels \
+  uv run --no-sync kitaru worker start \
+  --server http://localhost:8000 \
+  --name atif-import-worker \
+  --claim importer
+```
+
+In another terminal, register the exact candidate version and import a standalone `.atif.jsonl` file, standalone ATIF v1.x JSON file, or Harbor bundle JSON:
+
+```bash
+uv run --no-sync kitaru importer register atif-local \
+  --server http://localhost:8000 \
+  --provider atif \
+  --package kitaru-atif-importer==0.1.0 \
+  --entrypoint kitaru_atif_importer:parse \
+  --display-version 0.1.0
+
+uv run --no-sync kitaru session import session.atif.jsonl \
+  --server http://localhost:8000 \
+  --importer atif-local@latest \
+  --agent your-agent@latest \
+  --wait
+```
+
+Registration stores the package requirement and entrypoint, not wheel bytes. Register a new immutable importer version when the implementation changes. Because `kitaru-atif-importer` spans multiple modules, register it as a package rather than a single `--script` file. See [plugin development](../../DEVELOPMENT.md) for full candidate-server and clean-worker workflows.
 
 ## Payload contract
 
