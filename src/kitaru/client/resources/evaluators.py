@@ -317,8 +317,6 @@ class EvaluatorsResource:
         """
         parent_reference, requested = parse_version_reference(reference, "Evaluator")
         parent = await self.resolve(parent_reference)
-        if requested == "latest" and parent.current_version:
-            requested = parent.current_version
         return await resolve_plugin_version(
             parent, requested, self.get_version, label="Evaluator"
         )

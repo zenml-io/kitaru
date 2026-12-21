@@ -739,12 +739,13 @@ def test_cli_importer_version_register_rejects_calibrated_from(
 
 @pytest.mark.parametrize("command", ["evaluator.version.get", "evaluator.version.list"])
 def test_human_evaluator_version_renders_calibrated_from(command: str) -> None:
-    """Human evaluator version output shows the version it was calibrated from."""
+    """Human evaluator version output shows its state and calibration source."""
     version = {
         "id": str(uuid.uuid4()),
         "version": 3,
         "display_version": None,
         "calibrated_from": 2,
+        "state": "tested",
         "created": "2026-08-03T00:00:00Z",
         "updated": "2026-08-03T01:00:00Z",
     }
@@ -758,10 +759,12 @@ def test_human_evaluator_version_renders_calibrated_from(command: str) -> None:
 
     if command.endswith(".get"):
         assert re.search(r"Calibrated from\s+2\s", stdout)
+        assert re.search(r"State\s+tested\s", stdout)
     else:
         [row] = [line for line in stdout.splitlines() if line.startswith("│ 3")]
         assert "Calibrated from" in stdout
-        assert row.split("│")[3].strip() == "2"
+        assert row.split("│")[3].strip() == "tested"
+        assert row.split("│")[4].strip() == "2"
 
 
 _CALIBRATION_HINT = (
