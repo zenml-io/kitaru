@@ -5213,7 +5213,7 @@
         "description": "Evaluator expectation confirm request.",
         "properties": {
           "expectation_ids": {
-            "description": "Expectations to confirm.",
+            "description": "Expectations to confirm. A hidden proposal on the test set is rejected and none is confirmed.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -5389,6 +5389,12 @@
             ],
             "description": "Expected verdict.",
             "title": "Passed"
+          },
+          "proposal_hidden": {
+            "default": false,
+            "description": "Whether the expectation is a proposal on the test set, whose score, value, passed, tolerance, and note are withheld so people label the session on their own. Such a proposal cannot be confirmed as is; an update carrying an expected result replaces it.",
+            "title": "Proposal Hidden",
+            "type": "boolean"
           },
           "score": {
             "anyOf": [
@@ -24034,7 +24040,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/expectations/confirm": {
       "post": {
-        "description": "Confirm expectations of an evaluator.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\nexpectation with one of the ids, in which case none is confirmed.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation confirm request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Confirmed evaluator expectations in request order.",
+        "description": "Confirm expectations of an evaluator.\n\nClients observe HTTP 200 on success, 404 when the evaluator has no\nexpectation with one of the ids, and 409 when one of them is a hidden\nproposal on the test set; none is confirmed on an error.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Evaluator expectation confirm request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Confirmed evaluator expectations in request order.",
         "operationId": "confirm_evaluator_expectations_api_v1_evaluators__evaluator_id__expectations_confirm_post",
         "parameters": [
           {
@@ -24118,6 +24124,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
@@ -24233,7 +24249,7 @@
         ]
       },
       "patch": {
-        "description": "Update an expectation of an evaluator.\n\nClients observe HTTP 200 on success, 404 when the evaluator has no\nexpectation with this id, and 422 when the resulting expected result is\nincomplete.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    expectation_id: Id of the evaluator expectation.\n    body: Evaluator expectation update request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Updated evaluator expectation.",
+        "description": "Update an expectation of an evaluator.\n\nClients observe HTTP 200 on success, 404 when the evaluator has no\nexpectation with this id, 409 when it is a hidden proposal on the test\nset and the body carries none of score, value, and passed, and 422 when\nthe resulting expected result is incomplete. A body carrying an expected\nresult replaces a hidden proposal's expected result and note as a whole,\nconfirms it, and sets its source to human.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    expectation_id: Id of the evaluator expectation.\n    body: Evaluator expectation update request.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    Updated evaluator expectation.",
         "operationId": "update_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__patch",
         "parameters": [
           {
@@ -24307,6 +24323,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {

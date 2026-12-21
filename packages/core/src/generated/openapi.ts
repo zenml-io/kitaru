@@ -1673,8 +1673,9 @@ export interface paths {
          * Confirm Evaluator Expectations
          * @description Confirm expectations of an evaluator.
          *
-         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
-         *     expectation with one of the ids, in which case none is confirmed.
+         *     Clients observe HTTP 200 on success, 404 when the evaluator has no
+         *     expectation with one of the ids, and 409 when one of them is a hidden
+         *     proposal on the test set; none is confirmed on an error.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -1723,8 +1724,11 @@ export interface paths {
          * @description Update an expectation of an evaluator.
          *
          *     Clients observe HTTP 200 on success, 404 when the evaluator has no
-         *     expectation with this id, and 422 when the resulting expected result is
-         *     incomplete.
+         *     expectation with this id, 409 when it is a hidden proposal on the test
+         *     set and the body carries none of score, value, and passed, and 422 when
+         *     the resulting expected result is incomplete. A body carrying an expected
+         *     result replaces a hidden proposal's expected result and note as a whole,
+         *     confirms it, and sets its source to human.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -7536,7 +7540,7 @@ export interface components {
         EvaluatorExpectationConfirmRequest: {
             /**
              * Expectation Ids
-             * @description Expectations to confirm.
+             * @description Expectations to confirm. A hidden proposal on the test set is rejected and none is confirmed.
              */
             expectation_ids: string[];
         };
@@ -7638,6 +7642,12 @@ export interface components {
              * @description Expected verdict.
              */
             passed?: boolean | null;
+            /**
+             * Proposal Hidden
+             * @description Whether the expectation is a proposal on the test set, whose score, value, passed, tolerance, and note are withheld so people label the session on their own. Such a proposal cannot be confirmed as is; an update carrying an expected result replaces it.
+             * @default false
+             */
+            proposal_hidden: boolean;
             /**
              * Score
              * @description Expected score.
@@ -18710,6 +18720,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18841,6 +18860,15 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
