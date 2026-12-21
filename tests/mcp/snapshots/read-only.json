@@ -1239,7 +1239,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -1294,6 +1294,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -1693,6 +1699,11 @@
             "spec_origin": {
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
+            },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
             },
             "updated": {
               "description": "Last modification time.",
@@ -2285,6 +2296,18 @@
           },
           "title": "PassthroughConfig",
           "type": "object"
+        },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
         },
         "ReplayOverride": {
           "additionalProperties": false,
@@ -4072,7 +4095,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },

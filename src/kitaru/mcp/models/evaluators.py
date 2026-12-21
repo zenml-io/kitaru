@@ -73,6 +73,47 @@ class EvaluatorUpdate(MCPModel):
         return self
 
 
+SPEC_DESCRIPTION = (
+    'Results the version returns, as {"results": [...]}. Each result has '
+    "name (or name_pattern such as {question}), types (bool, float, str, "
+    "categorical), verdict (always, never, sometimes), method (code or "
+    "model), description, and optionally labels, min_score, max_score, "
+    "provider, model, required."
+)
+
+
+def _check_spec(value: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
+    """Validate a JSON spec object against the declared spec model."""
+    if value is not None:
+        DeclaredEvaluatorSpec.model_validate(value)
+    return value
+
+
+def _check_source(value: PluginSource | None) -> PluginSource | None:
+    """Require a package source to be one exact pin."""
+    if value is None or isinstance(value, ScriptPluginSource):
+        return value
+    if len(value.requirement) > 255:
+        raise ValueError("package requirement must be at most 255 characters")
+    try:
+        parsed = Requirement(value.requirement)
+    except InvalidRequirement as error:
+        raise ValueError("package requirement must be valid PEP 508") from error
+    specifiers = list(parsed.specifier)
+    pinned = (
+        parsed.url is None
+        and parsed.marker is None
+        and len(specifiers) == 1
+        and specifiers[0].operator == "=="
+        and "*" not in specifiers[0].version
+    )
+    if not pinned:
+        raise ValueError(
+            "package requirement must be exactly pinned with one == version"
+        )
+    return value
+
+
 class EvaluatorVersionCreate(MCPModel):
     """Create a version from an existing blob or exact package pin."""
 
@@ -81,15 +122,7 @@ class EvaluatorVersionCreate(MCPModel):
     source: PluginSource
     # A JSON object keeps the full spec schema out of the tool's discovery
     # payload; the validator below still checks it against DeclaredEvaluatorSpec.
-    spec: dict[str, JsonValue] = Field(
-        description=(
-            'Results the version returns, as {"results": [...]}. Each result has '
-            "name (or name_pattern such as {question}), types (bool, float, str, "
-            "categorical), verdict (always, never, sometimes), method (code or "
-            "model), description, and optionally labels, min_score, max_score, "
-            "provider, model, required."
-        )
-    )
+    spec: dict[str, JsonValue] = Field(description=SPEC_DESCRIPTION)
     display_version: str | None = None
     calibrated_from: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(
@@ -97,36 +130,42 @@ class EvaluatorVersionCreate(MCPModel):
         description=IDEMPOTENCY_KEY_DESCRIPTION,
     )
 
-    @field_validator("spec")
-    @classmethod
-    def _validate_spec(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        DeclaredEvaluatorSpec.model_validate(value)
-        return value
+    _validate_spec = field_validator("spec")(_check_spec)
+    _validate_source = field_validator("source")(_check_source)
 
-    @field_validator("source")
-    @classmethod
-    def _validate_source(cls, value: PluginSource) -> PluginSource:
-        if isinstance(value, ScriptPluginSource):
-            return value
-        if len(value.requirement) > 255:
-            raise ValueError("package requirement must be at most 255 characters")
-        try:
-            parsed = Requirement(value.requirement)
-        except InvalidRequirement as error:
-            raise ValueError("package requirement must be valid PEP 508") from error
-        specifiers = list(parsed.specifier)
-        pinned = (
-            parsed.url is None
-            and parsed.marker is None
-            and len(specifiers) == 1
-            and specifiers[0].operator == "=="
-            and "*" not in specifiers[0].version
-        )
-        if not pinned:
-            raise ValueError(
-                "package requirement must be exactly pinned with one == version"
-            )
-        return value
+
+class EvaluatorDraftAction(MCPModel):
+    """Write or decide on a draft version.
+
+    create_draft: start the next version from version, in writing state,
+    copying its source and spec unless given. update_draft: edit a writing or
+    draft version in place. mark_ready: writing to draft. accept_version:
+    make a tested version current. reject_version: reject a version or
+    discard a draft.
+    """
+
+    operation: Literal[
+        "create_draft", "update_draft", "mark_ready", "accept_version", "reject_version"
+    ]
+    evaluator_id: uuid.UUID
+    version: int = Field(ge=1)
+    source: PluginSource | None = None
+    spec: dict[str, JsonValue] | None = None
+    description: str | None = None
+    idempotency_key: str | None = None
+
+    _validate_spec = field_validator("spec")(_check_spec)
+    _validate_source = field_validator("source")(_check_source)
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "EvaluatorDraftAction":
+        edits = self.source, self.spec, self.description
+        if self.operation == "update_draft" and all(edit is None for edit in edits):
+            raise ValueError("update_draft must change source, spec, or description")
+        writes = self.operation in ("create_draft", "update_draft")
+        if not writes and any(edit is not None for edit in edits):
+            raise ValueError(f"{self.operation} takes no source, spec, or description")
+        return self
 
 
 class EvaluatorVersionUpdate(MCPModel):
@@ -168,6 +207,7 @@ EvaluatorsManageRequest = Annotated[
     | EvaluatorUpdate
     | EvaluatorVersionCreate
     | EvaluatorVersionUpdate
+    | EvaluatorDraftAction
     | ExpectationCreate,
     Field(discriminator="operation"),
 ]

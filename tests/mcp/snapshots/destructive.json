@@ -1239,7 +1239,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -1294,6 +1294,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -1693,6 +1699,11 @@
             "spec_origin": {
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
+            },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
             },
             "updated": {
               "description": "Last modification time.",
@@ -2285,6 +2296,18 @@
           },
           "title": "PassthroughConfig",
           "type": "object"
+        },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
         },
         "ReplayOverride": {
           "additionalProperties": false,
@@ -4072,7 +4095,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -15268,7 +15291,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -15949,7 +15972,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -25330,7 +25353,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Create or update evaluator parents and blob- or package-backed versions.",
+    "description": "Create or update evaluator parents and blob- or package-backed versions; write drafts and accept or reject versions.",
     "inputSchema": {
       "$defs": {
         "EvaluatorCreate": {
@@ -25408,6 +25431,103 @@
             "name"
           ],
           "title": "EvaluatorCreate",
+          "type": "object"
+        },
+        "EvaluatorDraftAction": {
+          "additionalProperties": false,
+          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place. mark_ready: writing to draft. accept_version:\nmake a tested version current. reject_version: reject a version or\ndiscard a draft.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Idempotency Key"
+            },
+            "operation": {
+              "enum": [
+                "create_draft",
+                "update_draft",
+                "mark_ready",
+                "accept_version",
+                "reject_version"
+              ],
+              "title": "Operation",
+              "type": "string"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "package": "#/$defs/PackagePluginSource",
+                      "script": "#/$defs/ScriptPluginSource"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/ScriptPluginSource"
+                    },
+                    {
+                      "$ref": "#/$defs/PackagePluginSource"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Source"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Spec"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version"
+          ],
+          "title": "EvaluatorDraftAction",
           "type": "object"
         },
         "EvaluatorUpdate": {
@@ -25769,10 +25889,15 @@
         "request": {
           "discriminator": {
             "mapping": {
+              "accept_version": "#/$defs/EvaluatorDraftAction",
               "create": "#/$defs/EvaluatorCreate",
+              "create_draft": "#/$defs/EvaluatorDraftAction",
               "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
+              "mark_ready": "#/$defs/EvaluatorDraftAction",
+              "reject_version": "#/$defs/EvaluatorDraftAction",
               "update": "#/$defs/EvaluatorUpdate",
+              "update_draft": "#/$defs/EvaluatorDraftAction",
               "update_version": "#/$defs/EvaluatorVersionUpdate"
             },
             "propertyName": "operation"
@@ -25789,6 +25914,9 @@
             },
             {
               "$ref": "#/$defs/EvaluatorVersionUpdate"
+            },
+            {
+              "$ref": "#/$defs/EvaluatorDraftAction"
             },
             {
               "$ref": "#/$defs/ExpectationCreate"
@@ -25862,6 +25990,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -26262,6 +26396,11 @@
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
             },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
+            },
             "updated": {
               "description": "Last modification time.",
               "format": "date-time",
@@ -26332,6 +26471,18 @@
           ],
           "title": "PackagePluginSource",
           "type": "object"
+        },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
         },
         "ResultMethod": {
           "description": "How a result is computed.",

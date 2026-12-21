@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorDraftCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
     EvaluatorVersionUpdateRequest,
@@ -17,12 +18,13 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationStatus,
 )
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
-from kitaru.api_models.v1.plugin import ScriptPluginSource
+from kitaru.api_models.v1.plugin import PluginSource, ScriptPluginSource
 from kitaru.mcp.errors import MCPToolError, map_exception
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ExpectationWrite
 from kitaru.mcp.models.evaluators import (
     EvaluatorCreate,
+    EvaluatorDraftAction,
     EvaluatorsManageRequest,
     EvaluatorUpdate,
     EvaluatorVersionCreate,
@@ -90,12 +92,7 @@ async def handle_evaluators_manage(
         )
     if isinstance(request, EvaluatorVersionCreate):
         source = request.source
-        if isinstance(source, ScriptPluginSource):
-            blob = await state.client.blobs.get(source.blob_id)
-            if blob.id != source.blob_id:
-                raise MCPToolError(
-                    "conflict", "Script source resolved to a different blob."
-                )
+        await _check_script_blob(state, source)
         return await state.client.evaluators.create_version(
             request.evaluator_id,
             EvaluatorVersionCreateRequest(
@@ -106,9 +103,58 @@ async def handle_evaluators_manage(
             ),
             idempotency_key=request.idempotency_key,
         )
+    if isinstance(request, EvaluatorDraftAction):
+        return await _handle_draft_action(state, request)
     display_version = None if request.clear_display_version else request.display_version
     return await state.client.evaluators.update_version(
         request.evaluator_id,
         request.version,
         EvaluatorVersionUpdateRequest(display_version=display_version),
+    )
+
+
+async def _check_script_blob(
+    state: MCPServerState, source: PluginSource | None
+) -> None:
+    """Require a script source's blob to resolve to exactly the named blob."""
+    if not isinstance(source, ScriptPluginSource):
+        return
+    blob = await state.client.blobs.get(source.blob_id)
+    if blob.id != source.blob_id:
+        raise MCPToolError("conflict", "Script source resolved to a different blob.")
+
+
+async def _handle_draft_action(
+    state: MCPServerState, request: EvaluatorDraftAction
+) -> object:
+    """Perform one draft write or lifecycle decision on an evaluator version."""
+    evaluators = state.client.evaluators
+    if request.operation == "mark_ready":
+        return await evaluators.mark_version_ready(
+            request.evaluator_id, request.version
+        )
+    if request.operation == "accept_version":
+        return await evaluators.accept_version(request.evaluator_id, request.version)
+    if request.operation == "reject_version":
+        return await evaluators.reject_version(request.evaluator_id, request.version)
+    await _check_script_blob(state, request.source)
+    fields: dict[str, object] = {}
+    if request.description is not None:
+        fields["description"] = request.description
+    if request.source is not None:
+        fields["source"] = request.source
+    if request.spec is not None:
+        fields["spec"] = DeclaredEvaluatorSpec.model_validate(request.spec)
+    if request.operation == "create_draft":
+        return await evaluators.create_draft(
+            request.evaluator_id,
+            EvaluatorDraftCreateRequest.model_validate(
+                {**fields, "calibrated_from": request.version}
+            ),
+            idempotency_key=request.idempotency_key,
+        )
+    return await evaluators.update_version(
+        request.evaluator_id,
+        request.version,
+        EvaluatorVersionUpdateRequest.model_validate(fields),
     )
