@@ -56,6 +56,41 @@ class CalibrationRunRepository(Protocol):
         """
         ...
 
+    async def link_jobs(
+        self, run: CalibrationRun, job_ids: list[uuid.UUID]
+    ) -> CalibrationRun:
+        """Link more jobs to a stored calibration run.
+
+        Args:
+            run: Stored calibration run.
+            job_ids: Ids of further jobs whose scores the run waits on.
+
+        Raises:
+            CalibrationRunNotFound: No calibration run has this id.
+            JobNotFound: No job has one of the ids.
+
+        Returns:
+            Stored calibration run with the progress of all its jobs,
+            carrying the outcome of every job already settled.
+        """
+        ...
+
+    async def list_unqueued_sessions(
+        self, run: CalibrationRun
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """List the sessions of a run's snapshot its version neither scored nor queued.
+
+        Args:
+            run: Stored calibration run with its snapshot.
+
+        Returns:
+            (session_id, agent_id) of every session holding a copied label
+            of the run, no evaluation of the run's version without params,
+            and no pending or running evaluation task of the version without
+            params, in session id order.
+        """
+        ...
+
     async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
         """Copy settled jobs' outcomes onto their runs and lock the unsettled runs.
 

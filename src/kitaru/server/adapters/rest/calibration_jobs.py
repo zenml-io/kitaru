@@ -64,28 +64,39 @@ async def calibrate_version(
         evaluator_id, version, split, actor=actor
     )
     limit = job_service.evaluation_pair_limit
-    jobs = [
-        await job_service.create_evaluations(
-            evaluator_calibration_create_to_command(
-                backlog.evaluator_name,
-                version,
-                session_ids[start : start + limit],
-                body,
-            ),
-            actor=actor,
-        )
-        for session_ids in backlog.unscored_session_ids.values()
-        for start in range(0, len(session_ids), limit)
-    ]
+    jobs: list[Job] = []
+
+    async def queue_sessions(
+        session_ids_by_agent: dict[uuid.UUID, list[uuid.UUID]],
+    ) -> list[uuid.UUID]:
+        created = [
+            await job_service.create_evaluations(
+                evaluator_calibration_create_to_command(
+                    backlog.evaluator_name,
+                    version,
+                    session_ids[start : start + limit],
+                    body,
+                ),
+                actor=actor,
+            )
+            for session_ids in session_ids_by_agent.values()
+            for start in range(0, len(session_ids), limit)
+        ]
+        jobs.extend(created)
+        return [job.id for job in created]
+
+    created_job_ids = await queue_sessions(backlog.unscored_session_ids)
     in_flight = await job_service.get_jobs(backlog.scoring_job_ids, actor=actor)
     # Created while the calibration lock is held, so a concurrent call sees
-    # this run as the newest one and the snapshot matches the backlog read.
+    # this run as the newest one. The run queues the sessions of labels
+    # confirmed after the backlog read, so its snapshot is fully scored.
     run = await run_service.start_run(
         evaluator_id,
         version,
         split,
-        [job.id for job in jobs],
+        created_job_ids,
         backlog.scoring_job_ids,
         actor=actor,
+        queue_sessions=queue_sessions,
     )
     return jobs, in_flight, run

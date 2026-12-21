@@ -14,7 +14,9 @@
 """Calibration run use cases."""
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import TypeAlias
 
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.server.application.interfaces.calibration_root_cause_repository import (
@@ -52,6 +54,10 @@ from kitaru.server.domain.evaluator_expectation import (
 
 MAX_CALIBRATION_RUN_ROWS = 1000
 
+QueueSessions: TypeAlias = Callable[
+    [dict[uuid.UUID, list[uuid.UUID]]], Awaitable[list[uuid.UUID]]
+]
+
 
 class CalibrationRunService:
     """Calibration run use cases."""
@@ -83,6 +89,7 @@ class CalibrationRunService:
         created_job_ids: list[uuid.UUID],
         in_flight_job_ids: list[uuid.UUID],
         actor: AuthContext,
+        queue_sessions: QueueSessions | None = None,
     ) -> CalibrationRun:
         """Record a calibration of an evaluator version on a set.
 
@@ -102,6 +109,9 @@ class CalibrationRunService:
             in_flight_job_ids: Ids of earlier jobs still scoring sessions of
                 the set with the version.
             actor: Caller context.
+            queue_sessions: Creates scoring jobs for sessions of the
+                snapshot the version neither scored nor queued, grouped by
+                agent, and returns their ids. None queues nothing.
 
         Raises:
             PluginNotFound: No evaluator has this id.
@@ -147,6 +157,18 @@ class CalibrationRunService:
             if previous is not None
             else None
         )
+        if queue_sessions is not None:
+            # A label confirmed after the caller read its backlog is in the
+            # snapshot without a job, so queue it here to score every label.
+            unqueued: dict[uuid.UUID, list[uuid.UUID]] = {}
+            for session_id, agent_id in await self._repository.list_unqueued_sessions(
+                run
+            ):
+                unqueued.setdefault(agent_id, []).append(session_id)
+            if unqueued:
+                run = await self._repository.link_jobs(
+                    run, await queue_sessions(unqueued)
+                )
         run.record_snapshot(
             labels, previous.id if previous is not None else None, changes
         )

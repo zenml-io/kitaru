@@ -45,8 +45,13 @@ from kitaru.server.adapters.db.orm.evaluator_expectation import (
     EvaluatorExpectationORM,
 )
 from kitaru.server.adapters.db.orm.job import JobORM
+from kitaru.server.adapters.db.orm.session import SessionORM
+from kitaru.server.adapters.db.orm.task import TaskORM
 from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
+from kitaru.server.adapters.db.repositories.evaluation_scoring import (
+    get_scoring_conditions,
+)
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.calibration_run import (
@@ -184,6 +189,53 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         Returns:
             Stored calibration run with timestamps and job progress set.
         """
+        row = CalibrationRunORM.from_domain(run)
+        await self._add(
+            row,
+            {
+                CALIBRATION_RUN_EVALUATOR_ID_FOREIGN_KEY: lambda: PluginNotFound(
+                    run.evaluator_id
+                ),
+                CALIBRATION_RUN_EVALUATOR_VERSION_ID_FOREIGN_KEY: (
+                    lambda: PluginVersionNotFound(run.evaluator_id, run.version)
+                ),
+            },
+        )
+        await self._insert_job_links(row.id, job_ids)
+        return (await self._to_domain([row]))[0]
+
+    async def link_jobs(
+        self, run: CalibrationRun, job_ids: list[uuid.UUID]
+    ) -> CalibrationRun:
+        """Link more jobs to a stored calibration run.
+
+        Args:
+            run: Stored calibration run.
+            job_ids: Ids of further jobs whose scores the run waits on.
+
+        Raises:
+            CalibrationRunNotFound: No calibration run has this id.
+            JobNotFound: No job has one of the ids.
+
+        Returns:
+            Stored calibration run with the progress of all its jobs.
+        """
+        row = await self._get_row(run.id)
+        await self._insert_job_links(row.id, job_ids)
+        return (await self._to_domain([row]))[0]
+
+    async def _insert_job_links(
+        self, run_id: uuid.UUID, job_ids: list[uuid.UUID]
+    ) -> None:
+        """Link jobs to a run, copying the outcome of those already settled.
+
+        Args:
+            run_id: Id of the stored calibration run.
+            job_ids: Ids of the jobs whose scores the run waits on.
+
+        Raises:
+            JobNotFound: No job has one of the ids.
+        """
         # Share-lock the jobs until commit, so a job cannot settle unseen
         # between this read and the commit: either it settled before and its
         # outcome is copied here, or its settlement waits and then finds the
@@ -201,21 +253,9 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         missing = [job_id for job_id in job_ids if job_id not in job_rows]
         if missing:
             raise JobNotFound(missing[0])
-        row = CalibrationRunORM.from_domain(run)
-        await self._add(
-            row,
-            {
-                CALIBRATION_RUN_EVALUATOR_ID_FOREIGN_KEY: lambda: PluginNotFound(
-                    run.evaluator_id
-                ),
-                CALIBRATION_RUN_EVALUATOR_VERSION_ID_FOREIGN_KEY: (
-                    lambda: PluginVersionNotFound(run.evaluator_id, run.version)
-                ),
-            },
-        )
         links = []
         for job_id in job_ids:
-            link = CalibrationRunJobORM(run_id=row.id, job_id=job_id)
+            link = CalibrationRunJobORM(run_id=run_id, job_id=job_id)
             job = job_rows[job_id].to_domain()
             if job.settled:
                 link.status = job.status.value
@@ -224,7 +264,6 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
             links.append(link)
         self._session.add_all(links)
         await self._flush()
-        return (await self._to_domain([row]))[0]
 
     async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
         """Copy settled jobs' outcomes onto their runs and lock the unsettled runs.
@@ -319,6 +358,50 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
             )
         )
         return result.rowcount if isinstance(result, CursorResult) else 0
+
+    async def list_unqueued_sessions(
+        self, run: CalibrationRun
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """List the sessions of a run's snapshot its version neither scored nor queued.
+
+        Args:
+            run: Stored calibration run with its snapshot.
+
+        Returns:
+            (session_id, agent_id) of every session holding a copied label
+            of the run, no evaluation of the run's version without params,
+            and no pending or running evaluation task of the version without
+            params, in session id order.
+        """
+        label = CalibrationRunLabelORM
+        scored = (
+            select(EvaluationORM.id)
+            .where(
+                EvaluationORM.session_id == label.session_id,
+                EvaluationORM.evaluator_version_id == run.evaluator_version_id,
+                EvaluationORM.params_hash == DEFAULT_PARAMS_HASH,
+            )
+            .correlate(label)
+            .exists()
+        )
+        scoring = (
+            select(TaskORM.id)
+            .where(
+                TaskORM.input_session_id == label.session_id,
+                *get_scoring_conditions(run.evaluator_version_id),
+            )
+            .correlate(label)
+            .exists()
+        )
+        statement = (
+            select(SessionORM.id, SessionORM.agent_id)
+            .join(label, label.session_id == SessionORM.id)
+            .where(label.run_id == run.id, ~scored, ~scoring)
+            .distinct()
+            .order_by(SessionORM.id)
+        )
+        rows = (await self._session.execute(statement)).all()
+        return [(row[0], row[1]) for row in rows]
 
     async def list_current_labels(
         self, run: CalibrationRun

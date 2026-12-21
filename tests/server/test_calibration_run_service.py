@@ -610,3 +610,53 @@ def test_status_derives_from_the_jobs(
         assert run.started_at < run.finished_at
     else:
         assert run.finished_at is None
+
+
+async def test_run_queues_labels_confirmed_after_the_backlog_read(
+    harness: Harness,
+) -> None:
+    """Queue a snapshotted label whose session no job scores yet."""
+    evaluator_id = await harness.create_evaluator()
+    version = await harness.create_version(evaluator_id)
+    scored = await harness.expect(evaluator_id, True)
+    await harness.score(version, scored.session_id, True)
+    # The backlog read found nothing to score, then this label was confirmed.
+    late = await harness.expect(evaluator_id, False)
+    job = await harness.create_job()
+    queued: list[dict[uuid.UUID, list[uuid.UUID]]] = []
+
+    async def queue_sessions(
+        session_ids_by_agent: dict[uuid.UUID, list[uuid.UUID]],
+    ) -> list[uuid.UUID]:
+        queued.append(session_ids_by_agent)
+        return [job.id]
+
+    run = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [], ACTOR, queue_sessions=queue_sessions
+    )
+    assert [
+        session_id for batch in queued for ids in batch.values() for session_id in ids
+    ] == [late.session_id]
+    assert run.labels == 2
+    assert [item.job_id for item in run.jobs] == [job.id]
+    assert run.status is CalibrationRunStatus.PENDING
+
+
+async def test_run_queues_nothing_when_every_label_is_scored(
+    harness: Harness,
+) -> None:
+    """Leave the queue callback unused when the snapshot is fully scored."""
+    evaluator_id = await harness.create_evaluator()
+    version = await harness.create_version(evaluator_id)
+    label = await harness.expect(evaluator_id, True)
+    await harness.score(version, label.session_id, True)
+
+    async def queue_sessions(
+        session_ids_by_agent: dict[uuid.UUID, list[uuid.UUID]],
+    ) -> list[uuid.UUID]:
+        raise AssertionError(session_ids_by_agent)
+
+    run = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [], ACTOR, queue_sessions=queue_sessions
+    )
+    assert run.status is CalibrationRunStatus.COMPLETED

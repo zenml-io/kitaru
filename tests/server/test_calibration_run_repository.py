@@ -308,3 +308,22 @@ async def test_runs_order_and_filter(setup: Setup) -> None:
     assert updated.labels == 4
     assert updated.previous_run_id == first.id
     assert updated.label_changes == CalibrationLabelChangeCounts(added=1)
+
+
+async def test_unqueued_sessions_skip_scored_ones_and_link_jobs(setup: Setup) -> None:
+    """List the snapshot's unscored sessions and link a job queued for them."""
+    scored = await _expect(setup, 1)
+    unscored = await _expect(setup, 2)
+    await _score(setup, scored.session_id, True)
+    run = await setup.repository.create(_run(setup), [])
+    await setup.repository.snapshot_labels(run)
+    assert await setup.repository.list_unqueued_sessions(run) == [
+        (unscored.session_id, setup.agent_id)
+    ]
+
+    job = await setup.jobs.create(Job(owner_id=setup.owner_id, kind=JobKind.EVALUATION))
+    linked = await setup.repository.link_jobs(run, [job.id])
+    assert [item.job_id for item in linked.jobs] == [job.id]
+    assert [item.job_id for item in (await setup.repository.get(run.id)).jobs] == [
+        job.id
+    ]

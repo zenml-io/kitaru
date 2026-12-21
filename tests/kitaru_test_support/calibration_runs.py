@@ -33,6 +33,7 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
 )
 from kitaru.server.domain.job import Job
+from kitaru.server.domain.task import EvaluationTask
 from kitaru_test_support.common import _paginate_fake, _renewed_timestamp
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
@@ -151,6 +152,83 @@ class FakeCalibrationRunRepository:
             if job is not None and job.settled:
                 self._job_outcomes[(stored.id, job_id)] = _to_run_job(job)
         return self._hydrate(stored)
+
+    async def link_jobs(
+        self, run: CalibrationRun, job_ids: list[uuid.UUID]
+    ) -> CalibrationRun:
+        """Link more jobs to a stored calibration run.
+
+        Args:
+            run: Stored calibration run.
+            job_ids: Ids of further jobs whose scores the run waits on.
+
+        Raises:
+            CalibrationRunNotFound: No calibration run has this id.
+
+        Returns:
+            Stored calibration run with the progress of all its jobs.
+        """
+        stored = self._runs.get(run.id)
+        if stored is None:
+            raise CalibrationRunNotFound(run.id)
+        self._job_ids[run.id] = sorted({*self._job_ids[run.id], *job_ids})
+        for job_id in job_ids:
+            job = self._get_live_job(job_id)
+            if job is not None and job.settled:
+                self._job_outcomes[(run.id, job_id)] = _to_run_job(job)
+        return self._hydrate(stored)
+
+    def _list_queued_session_ids(
+        self, evaluator_version_id: uuid.UUID
+    ) -> set[uuid.UUID]:
+        """List the sessions an unfinished evaluation task of a version scores.
+
+        Args:
+            evaluator_version_id: Id of the evaluator version.
+
+        Returns:
+            Input session ids of the version's unfinished evaluator tasks
+            without params, none without a fake task repository.
+        """
+        if self._jobs is None or self._jobs._tasks is None:
+            return set()
+        return {
+            task.input_session_id
+            for task in self._jobs._tasks._tasks.values()
+            if isinstance(task, EvaluationTask)
+            and task.plugin_version_id == evaluator_version_id
+            and not task.terminal
+            and not task.params
+        }
+
+    async def list_unqueued_sessions(
+        self, run: CalibrationRun
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """List the sessions of a run's snapshot its version neither scored nor queued.
+
+        Args:
+            run: Stored calibration run with its snapshot.
+
+        Returns:
+            (session_id, agent_id) of every such session in session id order.
+        """
+        sessions = self._expectations._sessions
+        assert sessions is not None
+        skipped = {
+            evaluation.session_id
+            for evaluation in self._expectations._version_evaluations(
+                run.evaluator_version_id
+            )
+        } | self._list_queued_session_ids(run.evaluator_version_id)
+        session_ids = {
+            label.session_id
+            for label in self._labels.get(run.id, [])
+            if label.session_id not in skipped
+        }
+        return [
+            (session_id, sessions._sessions[session_id].agent_id)
+            for session_id in sorted(session_ids)
+        ]
 
     async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
         """Copy settled jobs' outcomes onto their unsettled runs.
