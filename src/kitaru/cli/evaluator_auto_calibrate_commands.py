@@ -202,6 +202,22 @@ async def evaluator_auto_calibrate_resume(
 
 @register_command(
     evaluator_auto_calibrate_app,
+    _build_write_spec(
+        "finish", "Stop auto-calibration now and test its best version so far."
+    ),
+)
+async def evaluator_auto_calibrate_finish(
+    evaluator: str, auto_run_id: uuid.UUID, /
+) -> CommandResult:
+    """Finish an auto-calibration with its best version so far."""
+    async with invocation_context.open_asset_client() as client:
+        parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
+        auto_run = await client.calibration_auto_runs.finish(parent.id, auto_run_id)
+    return CommandResult(item=auto_run.model_dump(mode="json"))
+
+
+@register_command(
+    evaluator_auto_calibrate_app,
     build_spec(
         ("evaluator", "auto-calibrate", "get"),
         "Show an auto-calibration's rounds, best version, and test result.",

@@ -62,6 +62,7 @@ from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
 from kitaru.server.application.services.job_service import JobService
+from kitaru.server.domain.calibration_auto_run import CalibrationAutoRun
 
 router = APIRouter(route_class=KitaruAPIRoute)
 
@@ -74,6 +75,45 @@ ExpectationService = Annotated[
 JobServiceDependency = Annotated[JobService, Depends(get_job_service)]
 RunService = Annotated[CalibrationRunService, Depends(get_calibration_run_service)]
 Actor = Annotated[AuthContext, Depends(authorize)]
+
+
+async def _start_test_run(
+    auto_run: CalibrationAutoRun,
+    service: CalibrationAutoRunService,
+    expectation_service: EvaluatorExpectationService,
+    job_service: JobService,
+    run_service: CalibrationRunService,
+    actor: AuthContext,
+) -> None:
+    """Score a stopped auto run's best version on the test set once.
+
+    Args:
+        auto_run: Auto run after the step that may have stopped it.
+        service: Calibration auto run service.
+        expectation_service: Evaluator expectation service.
+        job_service: Job service.
+        run_service: Calibration run service.
+        actor: Caller context.
+    """
+    if not auto_run.needs_test_run():
+        return
+    # The server scores the test set itself, in the transaction that
+    # stopped the run, so agents never start a test calibration and a
+    # concurrent step finds the test run already linked.
+    _, _, test_run = await calibrate_version(
+        auto_run.evaluator_id,
+        auto_run.best_version,
+        EvaluatorCalibrationCreateRequest(
+            split=ExpectationSplit.TEST, connection_id=auto_run.connection_id
+        ),
+        expectation_service,
+        job_service,
+        run_service,
+        actor,
+    )
+    await service.update_test_run_id(
+        auto_run.evaluator_id, auto_run.id, test_run.id, actor=actor
+    )
 
 
 async def _advance(
@@ -105,24 +145,9 @@ async def _advance(
     auto_run, decision = await service.advance(
         evaluator_id, auto_run_id, version, actor=actor
     )
-    if auto_run.needs_test_run():
-        # The server scores the test set itself, in the transaction that
-        # stopped the run, so agents never start a test calibration and a
-        # concurrent step finds the test run already linked.
-        _, _, test_run = await calibrate_version(
-            evaluator_id,
-            auto_run.best_version,
-            EvaluatorCalibrationCreateRequest(
-                split=ExpectationSplit.TEST, connection_id=auto_run.connection_id
-            ),
-            expectation_service,
-            job_service,
-            run_service,
-            actor,
-        )
-        await service.update_test_run_id(
-            evaluator_id, auto_run_id, test_run.id, actor=actor
-        )
+    await _start_test_run(
+        auto_run, service, expectation_service, job_service, run_service, actor
+    )
     report = await service.get_report(evaluator_id, auto_run_id, actor=actor)
     return calibration_auto_run_step_to_response(decision, report)
 
@@ -400,3 +425,44 @@ async def resume_calibration_auto_run(
         run_service,
         actor,
     )
+
+
+@router.post(
+    "/{evaluator_id}/calibration-auto-runs/{auto_run_id}/finish",
+    responses=error_responses(404, 409),
+)
+async def finish_calibration_auto_run(
+    evaluator_id: uuid.UUID,
+    auto_run_id: uuid.UUID,
+    service: AutoRunService,
+    expectation_service: ExpectationService,
+    job_service: JobServiceDependency,
+    run_service: RunService,
+    actor: Actor,
+) -> CalibrationAutoRunResponse:
+    """Finish a running or paused auto run with its best version so far.
+
+    The run stops with stop reason finished_by_user, the round in progress
+    is dropped, and the server starts scoring the best version on the test
+    set, as when a stop rule fires. Nothing is accepted automatically.
+    Clients observe HTTP 200 on success, 404 when the evaluator has no auto
+    run with this id, and 409 when it stopped.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        auto_run_id: Id of the auto run.
+        service: Calibration auto run service.
+        expectation_service: Evaluator expectation service.
+        job_service: Job service.
+        run_service: Calibration run service.
+        actor: Caller context.
+
+    Returns:
+        Finished auto run.
+    """
+    auto_run = await service.finish(evaluator_id, auto_run_id, actor=actor)
+    await _start_test_run(
+        auto_run, service, expectation_service, job_service, run_service, actor
+    )
+    report = await service.get_report(evaluator_id, auto_run_id, actor=actor)
+    return calibration_auto_run_to_response(report)

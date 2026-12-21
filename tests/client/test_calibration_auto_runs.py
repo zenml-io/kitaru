@@ -25,6 +25,7 @@ from kitaru.api_models.v1.calibration_auto_run import (
     CalibrationAutoRunNextRequest,
     CalibrationAutoRunReason,
     CalibrationAutoRunStatus,
+    CalibrationAutoRunStopReason,
 )
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru_test_support import (
@@ -33,7 +34,7 @@ from kitaru_test_support import (
 
 
 async def test_calibration_auto_run_round_trip() -> None:
-    """Preflight, start, step, pause, resume, and read an auto run."""
+    """Preflight, start, step, pause, resume, read, and finish an auto run."""
     harness = CalibrationAutoRunHarness()
     await harness.setup()
     await harness.tested_version(None, train_wrong=4, validation_right=10)
@@ -78,3 +79,11 @@ async def test_calibration_auto_run_round_trip() -> None:
         ] == [auto_run.id]
         with pytest.raises(NotFoundError):
             await resource.get(evaluator_id, uuid.uuid4())
+
+        finished = await resource.finish(evaluator_id, auto_run.id)
+        assert finished.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER
+        assert finished.test is not None
+        assert finished.test.version == 2
+        with pytest.raises(APIError) as stopped_conflict:
+            await resource.finish(evaluator_id, auto_run.id)
+        assert stopped_conflict.value.status_code == 409

@@ -232,6 +232,29 @@ class CalibrationAutoRunsResource:
         )
         return CalibrationAutoRunResponse.model_validate(response.json())
 
+    async def finish(
+        self, evaluator_id: uuid.UUID, auto_run_id: uuid.UUID
+    ) -> CalibrationAutoRunResponse:
+        """Finish a running or paused auto run with its best version so far.
+
+        The server then scores the best version on the test set. Nothing is
+        accepted automatically.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            auto_run_id: Id of the auto run.
+
+        Raises:
+            APIError: The request failed, including 409 for a stopped run.
+
+        Returns:
+            Finished auto run.
+        """
+        response = await self._client.request(
+            "POST", f"{self._get_path(evaluator_id)}/{auto_run_id}/finish"
+        )
+        return CalibrationAutoRunResponse.model_validate(response.json())
+
     async def resume(
         self, evaluator_id: uuid.UUID, auto_run_id: uuid.UUID
     ) -> CalibrationAutoRunStepResponse:

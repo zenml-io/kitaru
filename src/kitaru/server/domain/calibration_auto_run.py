@@ -486,6 +486,20 @@ class CalibrationAutoRun(DomainModel):
             self._raise_state("be resumed")
         self.status = CalibrationAutoRunStatus.RUNNING
 
+    def finish(self) -> None:
+        """Stop a running or paused run on a person's request.
+
+        The best version so far becomes the run's result, still to be
+        scored on the test set and accepted by a person.
+
+        Raises:
+            InvalidCalibrationAutoRunState: The run stopped.
+        """
+        if self.status is CalibrationAutoRunStatus.STOPPED:
+            self._raise_state("be finished")
+        self.status = CalibrationAutoRunStatus.STOPPED
+        self.stop_reason = CalibrationAutoRunStopReason.FINISHED_BY_USER
+
     def needs_test_run(self) -> bool:
         """Tell whether the stopped run still needs its final test scoring.
 

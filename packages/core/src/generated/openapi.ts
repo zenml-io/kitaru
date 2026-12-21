@@ -1695,6 +1695,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Calibration Auto Run
+         * @description Finish a running or paused auto run with its best version so far.
+         *
+         *     The run stops with stop reason finished_by_user, the round in progress
+         *     is dropped, and the server starts scoring the best version on the test
+         *     set, as when a stop rule fires. Nothing is accepted automatically.
+         *     Clients observe HTTP 200 on success, 404 when the evaluator has no auto
+         *     run with this id, and 409 when it stopped.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         auto_run_id: Id of the auto run.
+         *         service: Calibration auto run service.
+         *         expectation_service: Evaluator expectation service.
+         *         job_service: Job service.
+         *         run_service: Calibration run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Finished auto run.
+         */
+        post: operations["finish_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next": {
         parameters: {
             query?: never;
@@ -6574,12 +6612,13 @@ export interface components {
          * CalibrationAutoRunReason
          * @description Why a calibration auto run step waits or stops.
          *
-         *     Stop reasons name the stop rule or ``paused``. Wait reasons describe the
-         *     reported version's train and validation calibration runs: missing ones
-         *     must be started, running ones awaited, and failed ones started again.
+         *     Stop reasons name the stop rule, ``finished_by_user``, or ``paused``.
+         *     Wait reasons describe the reported version's train and validation
+         *     calibration runs: missing ones must be started, running ones awaited,
+         *     and failed ones started again.
          * @enum {string}
          */
-        CalibrationAutoRunReason: "target_reached" | "no_progress" | "out_of_signal" | "budget" | "paused" | "calibration_missing" | "calibration_running" | "calibration_failed";
+        CalibrationAutoRunReason: "target_reached" | "no_progress" | "out_of_signal" | "budget" | "finished_by_user" | "paused" | "calibration_missing" | "calibration_running" | "calibration_failed";
         /**
          * CalibrationAutoRunResponse
          * @description Calibration auto run response.
@@ -6730,8 +6769,8 @@ export interface components {
          * @description Status of a calibration auto run.
          *
          *     ``stopped`` while the best version is scored on the test set after a
-         *     stop rule fired, then ``completed`` once that scoring ended, or
-         *     ``failed`` when it failed or was canceled.
+         *     stop rule fired or a person finished the run, then ``completed`` once
+         *     that scoring ended, or ``failed`` when it failed or was canceled.
          * @enum {string}
          */
         CalibrationAutoRunStatus: "running" | "paused" | "stopped" | "completed" | "failed";
@@ -6764,10 +6803,10 @@ export interface components {
         };
         /**
          * CalibrationAutoRunStopReason
-         * @description Stop rule that ended a calibration auto run.
+         * @description Stop rule that ended a calibration auto run, or a person finishing it.
          * @enum {string}
          */
-        CalibrationAutoRunStopReason: "target_reached" | "no_progress" | "out_of_signal" | "budget";
+        CalibrationAutoRunStopReason: "target_reached" | "no_progress" | "out_of_signal" | "budget" | "finished_by_user";
         /**
          * CalibrationAutoRunTestResponse
          * @description Final test scoring of the best version.
@@ -20247,6 +20286,83 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    finish_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                auto_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -24725,7 +24725,7 @@
         },
         "CalibrationStart": {
           "additionalProperties": false,
-          "description": "Score a version on one set.",
+          "description": "Score a version on train or validation; agents cannot score test.",
           "properties": {
             "evaluator_id": {
               "format": "uuid",
@@ -25962,7 +25962,7 @@
       "$defs": {
         "AutoCalibrationAction": {
           "additionalProperties": false,
-          "description": "Drive a hands-free auto-calibration of an evaluator.\n\nstart_auto_calibration: start from version (default current) once the\npreflight checks pass. next_auto_calibration: after the round's draft\ncompleted train and validation calibration, report it as version (omit\nto reread the instruction); answers continue (draft round from\nbase_version, or finish pending_version), wait, or stop. The server\nscores test itself. pause_/resume_auto_calibration by auto_run_id.",
+          "description": "Drive a hands-free auto-calibration of an evaluator.\n\nstart_auto_calibration: start from version (default current) once the\npreflight checks pass. next_auto_calibration: after the round's draft\ncompleted train and validation calibration, report it as version (omit\nto reread the instruction); answers continue (draft round from\nbase_version, or finish pending_version), wait, or stop. The server\nscores test itself. pause_/resume_auto_calibration by auto_run_id;\nfinish_auto_calibration stops now and tests the best version so far.",
           "properties": {
             "auto_run_id": {
               "anyOf": [
@@ -26013,7 +26013,8 @@
                 "start_auto_calibration",
                 "next_auto_calibration",
                 "pause_auto_calibration",
-                "resume_auto_calibration"
+                "resume_auto_calibration",
+                "finish_auto_calibration"
               ],
               "title": "Operation",
               "type": "string"
@@ -26855,6 +26856,7 @@
               "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
               "discard_version": "#/$defs/EvaluatorDraftAction",
+              "finish_auto_calibration": "#/$defs/AutoCalibrationAction",
               "mark_ready": "#/$defs/EvaluatorDraftAction",
               "next_auto_calibration": "#/$defs/AutoCalibrationAction",
               "pause_auto_calibration": "#/$defs/AutoCalibrationAction",

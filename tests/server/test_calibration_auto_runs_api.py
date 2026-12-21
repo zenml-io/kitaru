@@ -20,6 +20,8 @@ import httpx
 import pytest
 from test_calibration_auto_run_service import Harness
 
+from kitaru.api_models.v1.plugin import PluginVersionState
+
 
 @pytest.fixture
 async def harness() -> Harness:
@@ -90,3 +92,31 @@ async def test_stop_step_scores_the_best_version_on_test(
     assert auto_run["test"]["version"] == 2
     assert auto_run["test"]["agreement"] == 1.0
     assert auto_run["generalizes"] is None
+
+
+async def test_finish_scores_the_best_version_so_far_on_test(
+    client: httpx.AsyncClient, harness: Harness
+) -> None:
+    """Stop a running run by request and test its best version without accepting."""
+    base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
+    created = (await client.post(base, json={"max_rounds": 5})).json()
+    path = f"{base}/{created['id']}"
+    await harness.tested_version(1, train_wrong=3, validation_right=12, test_right=5)
+    step = (await client.post(f"{path}/next", json={"version": 2})).json()
+    assert step["action"] == "continue"
+
+    response = await client.post(f"{path}/finish")
+    assert response.status_code == 200, response.text
+    finished = response.json()
+    assert finished["stop_reason"] == "finished_by_user"
+    assert finished["status"] == "completed"
+    assert finished["test"]["version"] == 2
+    assert finished["generalizes"] is None
+    version = await harness.plugins.get_version(harness.evaluator_id, 2)
+    assert version.state is PluginVersionState.TESTED
+
+    step = (await client.post(f"{path}/next")).json()
+    assert (step["action"], step["reason"]) == ("stop", "finished_by_user")
+    assert (await client.post(f"{path}/finish")).status_code == 409
+    missing = await client.post(f"{base}/{uuid.uuid4()}/finish")
+    assert missing.status_code == 404

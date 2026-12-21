@@ -55,7 +55,7 @@ async def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> Any:
 async def test_auto_calibrate_commands(
     harness: CalibrationAutoRunHarness, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Preflight, start, step, pause, resume, read, and list an auto run."""
+    """Preflight, start, step, pause, resume, read, list, and finish an auto run."""
     command = ["evaluator", "auto-calibrate"]
     preflight = await _run([*command, "preflight", "accuracy"], capsys)
     assert preflight["item"]["ok"] is True
@@ -79,3 +79,5 @@ async def test_auto_calibrate_commands(
     assert shown["item"]["best_version"] == 2
     listed = await _run([*command, "list", "accuracy"], capsys)
     assert [item["id"] for item in listed["items"]] == [auto_run_id]
+    finished = await _run([*command, "finish", "accuracy", auto_run_id], capsys)
+    assert finished["item"]["stop_reason"] == "finished_by_user"

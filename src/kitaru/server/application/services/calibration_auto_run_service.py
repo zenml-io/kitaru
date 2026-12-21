@@ -450,6 +450,29 @@ class CalibrationAutoRunService:
         auto_run.resume()
         return await self._repository.update(auto_run)
 
+    async def finish(
+        self, evaluator_id: uuid.UUID, auto_run_id: uuid.UUID, actor: AuthContext
+    ) -> CalibrationAutoRun:
+        """Stop a running or paused auto run with its best version so far.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            auto_run_id: Id of the auto run.
+            actor: Caller context.
+
+        Raises:
+            CalibrationAutoRunNotFound: The evaluator has no auto run with
+                this id.
+            InvalidCalibrationAutoRunState: The auto run stopped.
+
+        Returns:
+            Stopped auto run, still without its test run.
+        """
+        _ = actor
+        auto_run = await self._get_auto_run(evaluator_id, auto_run_id, exclusive=True)
+        auto_run.finish()
+        return await self._repository.update(auto_run)
+
     async def _list_versions(self, evaluator_id: uuid.UUID) -> dict[int, PluginVersion]:
         """Load every version of an evaluator.
 

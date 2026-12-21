@@ -211,7 +211,8 @@ class AutoCalibrationAction(MCPModel):
     completed train and validation calibration, report it as version (omit
     to reread the instruction); answers continue (draft round from
     base_version, or finish pending_version), wait, or stop. The server
-    scores test itself. pause_/resume_auto_calibration by auto_run_id.
+    scores test itself. pause_/resume_auto_calibration by auto_run_id;
+    finish_auto_calibration stops now and tests the best version so far.
     """
 
     operation: Literal[
@@ -219,6 +220,7 @@ class AutoCalibrationAction(MCPModel):
         "next_auto_calibration",
         "pause_auto_calibration",
         "resume_auto_calibration",
+        "finish_auto_calibration",
     ]
     evaluator_id: uuid.UUID
     auto_run_id: uuid.UUID | None = None
@@ -240,7 +242,11 @@ class AutoCalibrationAction(MCPModel):
                 "max_rounds, target_agreement, and idempotency_key are only "
                 "for start_auto_calibration"
             )
-        pauses = self.operation in ("pause_auto_calibration", "resume_auto_calibration")
+        pauses = self.operation in (
+            "pause_auto_calibration",
+            "resume_auto_calibration",
+            "finish_auto_calibration",
+        )
         if pauses and self.version is not None:
             raise ValueError(f"{self.operation} takes no version")
         return self

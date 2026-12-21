@@ -37,7 +37,7 @@ def _dump_auto_run(auto_run: CalibrationAutoRunResponse) -> dict[str, JsonValue]
 async def handle_auto_calibration_action(
     state: MCPServerState, request: AutoCalibrationAction
 ) -> AutoCalibrationRead:
-    """Start, step, pause, or resume an auto-calibration."""
+    """Start, step, pause, resume, or finish an auto-calibration."""
     resource = state.client.calibration_auto_runs
     evaluator_id = request.evaluator_id
     if request.operation == "start_auto_calibration":
@@ -58,6 +58,9 @@ async def handle_auto_calibration_action(
     assert auto_run_id is not None
     if request.operation == "pause_auto_calibration":
         auto_run = await resource.pause(evaluator_id, auto_run_id)
+        return AutoCalibrationRead(auto_calibration=_dump_auto_run(auto_run))
+    if request.operation == "finish_auto_calibration":
+        auto_run = await resource.finish(evaluator_id, auto_run_id)
         return AutoCalibrationRead(auto_calibration=_dump_auto_run(auto_run))
     if request.operation == "resume_auto_calibration":
         step = await resource.resume(evaluator_id, auto_run_id)

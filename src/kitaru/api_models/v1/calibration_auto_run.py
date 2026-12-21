@@ -36,8 +36,8 @@ class CalibrationAutoRunStatus(StrEnum):
     """Status of a calibration auto run.
 
     ``stopped`` while the best version is scored on the test set after a
-    stop rule fired, then ``completed`` once that scoring ended, or
-    ``failed`` when it failed or was canceled.
+    stop rule fired or a person finished the run, then ``completed`` once
+    that scoring ended, or ``failed`` when it failed or was canceled.
     """
 
     RUNNING = "running"
@@ -48,12 +48,13 @@ class CalibrationAutoRunStatus(StrEnum):
 
 
 class CalibrationAutoRunStopReason(StrEnum):
-    """Stop rule that ended a calibration auto run."""
+    """Stop rule that ended a calibration auto run, or a person finishing it."""
 
     TARGET_REACHED = "target_reached"
     NO_PROGRESS = "no_progress"
     OUT_OF_SIGNAL = "out_of_signal"
     BUDGET = "budget"
+    FINISHED_BY_USER = "finished_by_user"
 
 
 class CalibrationAutoRunAction(StrEnum):
@@ -67,15 +68,17 @@ class CalibrationAutoRunAction(StrEnum):
 class CalibrationAutoRunReason(StrEnum):
     """Why a calibration auto run step waits or stops.
 
-    Stop reasons name the stop rule or ``paused``. Wait reasons describe the
-    reported version's train and validation calibration runs: missing ones
-    must be started, running ones awaited, and failed ones started again.
+    Stop reasons name the stop rule, ``finished_by_user``, or ``paused``.
+    Wait reasons describe the reported version's train and validation
+    calibration runs: missing ones must be started, running ones awaited,
+    and failed ones started again.
     """
 
     TARGET_REACHED = "target_reached"
     NO_PROGRESS = "no_progress"
     OUT_OF_SIGNAL = "out_of_signal"
     BUDGET = "budget"
+    FINISHED_BY_USER = "finished_by_user"
     PAUSED = "paused"
     CALIBRATION_MISSING = "calibration_missing"
     CALIBRATION_RUNNING = "calibration_running"

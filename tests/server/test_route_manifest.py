@@ -67,6 +67,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs",
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/preflight",
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}",
+        "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/finish",
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next",
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/pause",
         "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/resume",

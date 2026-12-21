@@ -134,6 +134,35 @@ async def test_get_reads_the_newest_auto_run_without_test_results() -> None:
     assert auto_run["test"]["labels"] is None
 
 
+async def test_finish_withholds_the_test_agreement() -> None:
+    """Finish a run by auto_run_id and hide how the best version scored on test."""
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def finish(evaluator_id: uuid.UUID, auto_run_id: uuid.UUID):
+        calls.append((evaluator_id, auto_run_id))
+        return _stopped_auto_run().model_copy(
+            update={"stop_reason": CalibrationAutoRunStopReason.FINISHED_BY_USER}
+        )
+
+    client = SimpleNamespace(calibration_auto_runs=SimpleNamespace(finish=finish))
+    request = TypeAdapter(EvaluatorsManageRequest).validate_python(
+        {
+            "operation": "finish_auto_calibration",
+            "evaluator_id": str(EVALUATOR_ID),
+            "auto_run_id": str(AUTO_RUN_ID),
+        }
+    )
+
+    data = await handle_evaluators_manage(_get_state(client), request)
+
+    assert calls == [(EVALUATOR_ID, AUTO_RUN_ID)]
+    envelope = success_result(EvaluatorsManageResult, to_json_data(data))
+    auto_run = envelope.model_dump(mode="json")["data"]["auto_calibration"]
+    assert auto_run["stop_reason"] == "finished_by_user"
+    assert auto_run["test"]["agreement"] is None
+    assert auto_run["generalizes"] is None
+
+
 def test_action_fields_are_checked() -> None:
     """Require an auto run id after start and keep settings to start."""
     adapter = TypeAdapter(EvaluatorsManageRequest)
@@ -148,6 +177,15 @@ def test_action_fields_are_checked() -> None:
                 "evaluator_id": str(EVALUATOR_ID),
                 "auto_run_id": str(AUTO_RUN_ID),
                 "max_rounds": 3,
+            }
+        )
+    with pytest.raises(ValidationError, match="takes no version"):
+        adapter.validate_python(
+            {
+                "operation": "finish_auto_calibration",
+                "evaluator_id": str(EVALUATOR_ID),
+                "auto_run_id": str(AUTO_RUN_ID),
+                "version": 3,
             }
         )
     with pytest.raises(ValidationError, match="takes no version"):

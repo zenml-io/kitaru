@@ -183,6 +183,26 @@ def test_generalizes_only_for_a_run_that_reached_its_target() -> None:
     assert budget.check_generalizes(CalibrationScore(labels=9, matches=1)) is None
 
 
+def test_finish_stops_a_running_or_paused_run() -> None:
+    """Stop by request with the best version so far, then refuse a second finish."""
+    auto_run = _auto_run((10, 5), (14, 5), (12, 5))
+    auto_run.finish()
+    assert auto_run.status is CalibrationAutoRunStatus.STOPPED
+    assert auto_run.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER
+    assert auto_run.best_version == 2
+    assert auto_run.needs_test_run()
+    decision = auto_run.decide()
+    assert decision.action is CalibrationAutoRunAction.STOP
+    assert decision.reason is CalibrationAutoRunReason.FINISHED_BY_USER
+    with pytest.raises(InvalidCalibrationAutoRunState):
+        auto_run.finish()
+
+    paused = _auto_run((10, 5))
+    paused.pause()
+    paused.finish()
+    assert paused.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER
+
+
 def test_start_checks_report_every_failure() -> None:
     """List each failed start check with its counts."""
     checks = check_auto_run_start(1, 19, 0, _round(1, 10, disagreements=2), True)
