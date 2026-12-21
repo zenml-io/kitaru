@@ -134,6 +134,11 @@ evaluator_calibration_app = App(
     help="Compare evaluator results with confirmed expectations.",
     default_parameter=Parameter(negative=False),
 )
+evaluator_calibration_runs_app = App(
+    name="runs",
+    help="Read recorded calibration runs and the labels each one scored.",
+    default_parameter=Parameter(negative=False),
+)
 analyzer_app = App(
     name="analyzer",
     help=GROUP_DESCRIPTIONS["analyzer"],
@@ -187,6 +192,7 @@ importer_app.command(importer_version_app, name="version")
 evaluator_app.command(evaluator_version_app, name="version")
 evaluator_app.command(evaluator_expectation_app, name="expectation")
 evaluator_app.command(evaluator_calibration_app, name="calibration")
+evaluator_calibration_app.command(evaluator_calibration_runs_app, name="runs")
 analyzer_app.command(analyzer_version_app, name="version")
 app.command(config_app, name="config")
 app.command(agent_app, name="agent")

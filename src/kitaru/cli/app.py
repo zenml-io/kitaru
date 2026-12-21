@@ -34,6 +34,7 @@ from kitaru.cli import (  # noqa: F401
     cohort_commands,
     connection_commands,
     evaluator_calibration_commands,
+    evaluator_calibration_run_commands,
     evaluator_draft_commands,
     experiment_commands,
     investigation_commands,
