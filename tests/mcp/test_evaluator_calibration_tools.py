@@ -273,6 +273,31 @@ async def test_calibration_start_queues_one_set() -> None:
     ]
 
 
+async def test_calibration_start_refuses_the_test_set() -> None:
+    """Keep agents from scoring versions on the held-out test set."""
+    from kitaru.mcp.errors import MCPToolError
+
+    async def calibrate_version(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a test calibration must not reach the server")
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(calibrate_version=calibrate_version)
+    )
+    request = TypeAdapter(WorkflowStartRequest).validate_python(
+        {
+            "operation": "calibration",
+            "evaluator_id": str(EVALUATOR_ID),
+            "version": 2,
+            "split": "test",
+        }
+    )
+
+    with pytest.raises(MCPToolError) as raised:
+        await handle_workflow_start(_get_state(client), request)
+    assert raised.value.code == "permission_denied"
+    assert "Agents cannot score the test set" in raised.value.message
+
+
 async def test_create_expectation_without_a_result_is_a_client_error() -> None:
     """Report a proposal with no verdict, label, or score as invalid arguments."""
     from kitaru.mcp.errors import MCPToolError
