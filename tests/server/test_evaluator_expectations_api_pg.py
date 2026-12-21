@@ -280,7 +280,9 @@ async def test_calibrate_creates_one_job_per_agent(
     path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
     response = await client.post(path)
     assert response.status_code == 201
-    assert response.json() == {"jobs": [], "in_flight_jobs": []}
+    assert response.json()["jobs"] == []
+    assert response.json()["in_flight_jobs"] == []
+    assert response.json()["run"]["labels"] == 0
 
     for agent_name in ("assistant", "support"):
         session_id = await _create_session(client, agent_name)
@@ -297,7 +299,8 @@ async def test_calibrate_creates_one_job_per_agent(
 
     response = await client.post(path, json={"params": {}})
     assert response.status_code == 201
-    assert response.json() == {"jobs": [], "in_flight_jobs": []}
+    assert response.json()["jobs"] == []
+    assert response.json()["in_flight_jobs"] == []
     response = await client.post(path, json={"split": "test"})
     assert response.status_code == 201
     jobs = response.json()["jobs"]
@@ -367,6 +370,9 @@ async def test_concurrent_calibrations_score_each_session_once() -> None:
         assert sorted(job["id"] for job in created[0]["in_flight_jobs"]) == sorted(
             job["id"] for job in created[1]["jobs"]
         )
+        # The second call waits on the first call's scoring, so it joins
+        # that run rather than starting another one.
+        assert created[0]["run"]["id"] == created[1]["run"]["id"]
 
 
 async def test_calibration_lists_unscored_expectations(

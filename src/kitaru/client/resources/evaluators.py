@@ -31,6 +31,9 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionUpdateRequest,
 )
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationLabelChangesResponse,
+    CalibrationRunListParams,
+    CalibrationRunResponse,
     EvaluatorCalibrationCreateRequest,
     EvaluatorCalibrationResponse,
     EvaluatorCalibrationRunResponse,
@@ -715,3 +718,120 @@ class EvaluatorsResource:
             params=params,
         )
         return EvaluatorCalibrationResponse.model_validate(response.json())
+
+    async def list_calibration_runs(
+        self,
+        evaluator_id: uuid.UUID,
+        params: CalibrationRunListParams | None = None,
+    ) -> Page[CalibrationRunResponse]:
+        """List the calibration runs of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            params: Calibration run list params.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                evaluator.
+
+        Returns:
+            Page of calibration runs.
+        """
+        params = params or CalibrationRunListParams()
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/evaluators/{evaluator_id}/calibration-runs",
+            params=params.model_dump(mode="json", exclude_unset=True),
+        )
+        return Page[CalibrationRunResponse].model_validate(response.json())
+
+    async def iter_calibration_runs(
+        self,
+        evaluator_id: uuid.UUID,
+        params: CalibrationRunListParams | None = None,
+    ) -> AsyncIterator[CalibrationRunResponse]:
+        """Iterate over all of an evaluator's calibration runs.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            params: Calibration run list params.
+
+        Raises:
+            APIError: The request failed.
+
+        Returns:
+            Async iterator over every calibration run.
+        """
+        async for item in iterate_pages(
+            params or CalibrationRunListParams(),
+            lambda page_params: self.list_calibration_runs(evaluator_id, page_params),
+        ):
+            yield item
+
+    async def get_calibration_run(
+        self, evaluator_id: uuid.UUID, run_id: uuid.UUID
+    ) -> CalibrationRunResponse:
+        """Get a calibration run of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing run.
+
+        Returns:
+            Calibration run.
+        """
+        response = await self._client.request(
+            "GET", f"/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}"
+        )
+        return CalibrationRunResponse.model_validate(response.json())
+
+    async def get_calibration_run_calibration(
+        self,
+        evaluator_id: uuid.UUID,
+        run_id: uuid.UUID,
+        name: str | None = None,
+    ) -> EvaluatorCalibrationResponse:
+        """Compare a run's version with the expected results the run copied.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+            name: Evaluation name, None covers every name.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing run.
+
+        Returns:
+            Evaluator calibration against the run's snapshot.
+        """
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/calibration",
+            params={"name": name} if name is not None else {},
+        )
+        return EvaluatorCalibrationResponse.model_validate(response.json())
+
+    async def list_calibration_run_label_changes(
+        self, evaluator_id: uuid.UUID, run_id: uuid.UUID
+    ) -> CalibrationLabelChangesResponse:
+        """List how a run's expected results differ from the previous run's.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing run.
+
+        Returns:
+            Label changes in expectation id order.
+        """
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}"
+            "/label-changes",
+        )
+        return CalibrationLabelChangesResponse.model_validate(response.json())
