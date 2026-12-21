@@ -30,6 +30,7 @@ from kitaru.server.application.services.calibration_root_cause_service import (
     SplitAssignments,
     load_calibration_assignments,
 )
+from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.calibration_comparison import (
     SplitPairs,
     SplitSummaries,
@@ -48,7 +49,6 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationSummary,
     EvaluatorCalibration,
 )
-from kitaru.server.domain.plugin import Plugin, PluginKind, PluginNotFound
 
 MAX_CALIBRATION_RUN_ROWS = 1000
 
@@ -74,23 +74,6 @@ class CalibrationRunService:
         self._repository = repository
         self._plugins = plugin_repository
         self._root_causes = root_cause_repository
-
-    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
-        """Load an evaluator by id.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Raises:
-            PluginNotFound: No evaluator has this id.
-
-        Returns:
-            Stored evaluator.
-        """
-        plugin = await self._plugins.get(evaluator_id)
-        if plugin.kind is not PluginKind.EVALUATOR:
-            raise PluginNotFound(evaluator_id)
-        return plugin
 
     async def start_run(
         self,
@@ -128,7 +111,7 @@ class CalibrationRunService:
         Returns:
             Created calibration run, or the latest one it repeats.
         """
-        await self._get_evaluator(evaluator_id)
+        await get_evaluator(self._plugins, evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
         # Serialize run recording per evaluator and set before reading the
         # newest runs, so concurrent calibrations of different versions chain
@@ -232,7 +215,7 @@ class CalibrationRunService:
             Page of matching calibration runs and the next cursor.
         """
         _ = actor
-        await self._get_evaluator(run_filter.evaluator_id)
+        await get_evaluator(self._plugins, run_filter.evaluator_id)
         return await self._repository.query(run_filter)
 
     async def _pair_snapshot(
@@ -311,7 +294,7 @@ class CalibrationRunService:
             version's newest run of the set before it.
         """
         run = await self.get_run(evaluator_id, run_id, actor=actor)
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         names, confirmed, summary = await self._pair_snapshot(
             run, run.evaluator_version_id, run.finished_at, name
         )

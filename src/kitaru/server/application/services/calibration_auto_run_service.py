@@ -41,6 +41,7 @@ from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.calibration_run_service import (
     CalibrationRunService,
 )
+from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.calibration_auto_run import (
     ActiveCalibrationAutoRun,
     CalibrationAutoRun,
@@ -58,9 +59,6 @@ from kitaru.server.domain.calibration_auto_run import (
 )
 from kitaru.server.domain.calibration_run import CalibrationRun
 from kitaru.server.domain.plugin import (
-    Plugin,
-    PluginKind,
-    PluginNotFound,
     PluginVersion,
 )
 from kitaru.server.utils import paginate_all
@@ -103,23 +101,6 @@ class CalibrationAutoRunService:
         self._runs = calibration_run_repository
         self._run_service = calibration_run_service
         self._plugins = plugin_repository
-
-    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
-        """Load an evaluator by id.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Raises:
-            PluginNotFound: No evaluator has this id.
-
-        Returns:
-            Stored evaluator.
-        """
-        plugin = await self._plugins.get(evaluator_id)
-        if plugin.kind is not PluginKind.EVALUATOR:
-            raise PluginNotFound(evaluator_id)
-        return plugin
 
     async def _get_auto_run(
         self, evaluator_id: uuid.UUID, auto_run_id: uuid.UUID, exclusive: bool = False
@@ -220,7 +201,7 @@ class CalibrationAutoRunService:
             Preflight result and the start version's round, None when its
             runs are missing or unfinished.
         """
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         plugin_version = await self._plugins.get_version(
             evaluator_id, evaluator.get_default_version(version)
         )
@@ -610,7 +591,7 @@ class CalibrationAutoRunService:
         Returns:
             Page of auto run reports and the next cursor.
         """
-        await self._get_evaluator(auto_run_filter.evaluator_id)
+        await get_evaluator(self._plugins, auto_run_filter.evaluator_id)
         auto_runs, next_cursor = await self._repository.query(auto_run_filter)
         versions = await self._list_versions(auto_run_filter.evaluator_id)
         return [

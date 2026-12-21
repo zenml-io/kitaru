@@ -27,7 +27,13 @@ from kitaru.server.application.services.connection_resolution import (
 )
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.names import get_namespace
-from kitaru.server.domain.plugin import Plugin, PluginConfig, PluginKind, PluginVersion
+from kitaru.server.domain.plugin import (
+    Plugin,
+    PluginConfig,
+    PluginKind,
+    PluginNotFound,
+    PluginVersion,
+)
 from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import RESERVED_LABEL_PREFIX
 
@@ -49,6 +55,27 @@ async def resolve_plugin(
         Resolved plugin.
     """
     return await repository.get_by_name(kind, name)
+
+
+async def get_evaluator(
+    repository: PluginRepository, evaluator_id: uuid.UUID
+) -> Plugin:
+    """Load an evaluator by id.
+
+    Args:
+        repository: Plugin repository.
+        evaluator_id: Id of the evaluator.
+
+    Raises:
+        PluginNotFound: No evaluator has this id.
+
+    Returns:
+        Stored evaluator.
+    """
+    plugin = await repository.get(evaluator_id)
+    if plugin.kind is not PluginKind.EVALUATOR:
+        raise PluginNotFound(evaluator_id)
+    return plugin
 
 
 async def resolve_plugin_version(

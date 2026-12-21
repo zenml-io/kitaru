@@ -34,6 +34,7 @@ from kitaru.server.application.models.calibration_root_cause import (
     EvaluatorVersionChangeSet,
     RootCauseReference,
 )
+from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.calibration_root_cause import (
     CalibrationAssignments,
     CalibrationRootCause,
@@ -47,7 +48,6 @@ from kitaru.server.domain.calibration_root_cause import (
     check_assignable,
 )
 from kitaru.server.domain.calibration_run import CalibrationRun, CalibrationRunNotFound
-from kitaru.server.domain.plugin import Plugin, PluginKind, PluginNotFound
 
 SplitAssignments = dict[ExpectationSplit, list[RootCauseAssignment] | None]
 
@@ -116,23 +116,6 @@ class CalibrationRootCauseService:
         self._runs = run_repository
         self._plugins = plugin_repository
 
-    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
-        """Load an evaluator by id.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Raises:
-            PluginNotFound: No evaluator has this id.
-
-        Returns:
-            Stored evaluator.
-        """
-        plugin = await self._plugins.get(evaluator_id)
-        if plugin.kind is not PluginKind.EVALUATOR:
-            raise PluginNotFound(evaluator_id)
-        return plugin
-
     async def _get_root_cause(
         self, evaluator_id: uuid.UUID, root_cause_id: uuid.UUID
     ) -> CalibrationRootCause:
@@ -179,7 +162,7 @@ class CalibrationRootCauseService:
         Returns:
             Created root cause.
         """
-        await self._get_evaluator(evaluator_id)
+        await get_evaluator(self._plugins, evaluator_id)
         return await self._repository.create(
             CalibrationRootCause(
                 owner_id=actor.account.id,
@@ -226,7 +209,7 @@ class CalibrationRootCauseService:
             Page of root causes and the next cursor.
         """
         _ = actor
-        await self._get_evaluator(root_cause_filter.evaluator_id)
+        await get_evaluator(self._plugins, root_cause_filter.evaluator_id)
         return await self._repository.query(root_cause_filter)
 
     async def update_root_cause(
@@ -511,7 +494,7 @@ class CalibrationRootCauseService:
             Change lines in root cause title order.
         """
         _ = actor
-        await self._get_evaluator(evaluator_id)
+        await get_evaluator(self._plugins, evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
         return await self._list_version_changes(
             evaluator_id, version, evaluator_version.is_editable(), evaluator_version.id
@@ -547,7 +530,7 @@ class CalibrationRootCauseService:
             Change lines of the version after the change.
         """
         _ = actor
-        await self._get_evaluator(evaluator_id)
+        await get_evaluator(self._plugins, evaluator_id)
         # Lock the version so a concurrent calibration cannot lock its code
         # between the check and the write.
         evaluator_version = await self._plugins.get_version(

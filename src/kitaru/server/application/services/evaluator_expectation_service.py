@@ -41,6 +41,7 @@ from kitaru.server.application.services.calibration_root_cause_service import (
     SplitAssignments,
     load_calibration_assignments,
 )
+from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.calibration_comparison import (
     CALIBRATION_SPLITS,
@@ -62,8 +63,6 @@ from kitaru.server.domain.evaluator_expectation import (
 )
 from kitaru.server.domain.plugin import (
     Plugin,
-    PluginKind,
-    PluginNotFound,
     PluginVersion,
 )
 from kitaru.server.utils import paginate_all
@@ -141,23 +140,6 @@ class EvaluatorExpectationService:
         self._sessions = session_repository
         self._root_causes = root_cause_repository
 
-    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
-        """Load an evaluator by id.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Raises:
-            PluginNotFound: No evaluator has this id.
-
-        Returns:
-            Stored evaluator.
-        """
-        plugin = await self._plugins.get(evaluator_id)
-        if plugin.kind is not PluginKind.EVALUATOR:
-            raise PluginNotFound(evaluator_id)
-        return plugin
-
     async def _get_expectation(
         self,
         evaluator_id: uuid.UUID,
@@ -216,7 +198,7 @@ class EvaluatorExpectationService:
         Returns:
             Created evaluator expectation.
         """
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         # Lock the session so concurrent first expectations for it serialize
         # and each reads the set the earlier one stored, rather than all
         # reading none and picking sets independently.
@@ -298,7 +280,7 @@ class EvaluatorExpectationService:
             Page of matching evaluator expectations and the next cursor.
         """
         _ = actor
-        await self._get_evaluator(expectation_filter.evaluator_id)
+        await get_evaluator(self._plugins, expectation_filter.evaluator_id)
         return await self._repository.query(expectation_filter)
 
     async def update_expectation(
@@ -459,7 +441,7 @@ class EvaluatorExpectationService:
             is scoring yet and the jobs scoring the rest.
         """
         _ = actor
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
         if evaluator_version.is_editable():
             # Only an editable version can still change state or code, so only
@@ -524,7 +506,7 @@ class EvaluatorExpectationService:
         _ = actor
         statuses = []
         for evaluator_id in evaluator_ids:
-            evaluator = await self._get_evaluator(evaluator_id)
+            evaluator = await get_evaluator(self._plugins, evaluator_id)
             version = (
                 await self._plugins.get_version(evaluator_id, evaluator.current_version)
                 if evaluator.current_version
@@ -583,7 +565,7 @@ class EvaluatorExpectationService:
             Evaluator calibration.
         """
         _ = actor
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         await self._plugins.get_version(evaluator_id, version)
         if compared_version is not None:
             await self._plugins.get_version(evaluator_id, compared_version)
