@@ -210,6 +210,8 @@ def get_split_calibration(
         "changes": current.changes.model_dump(mode="json")
         if current.changes is not None
         else None,
+        "difference": current.difference,
+        "labels_needed": current.labels_needed,
         "versions": [
             {
                 "version": version.version,

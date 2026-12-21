@@ -20,6 +20,7 @@ import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     ExpectationAgreement,
     ExpectationChange,
     ExpectationStatus,
@@ -30,6 +31,7 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationSummary,
     EvaluatorExpectation,
     InvalidEvaluatorExpectation,
+    compare_agreement,
     get_expectation_change,
     summarize_calibration,
 )
@@ -167,6 +169,8 @@ def test_summarize_calibration() -> None:
     assert summary.incomparable == 1
     assert summary.matches == 1
     assert summary.agreement == 0.25
+    assert summary.agreement_low == pytest.approx(0.0456, abs=1e-4)
+    assert summary.agreement_high == pytest.approx(0.6994, abs=1e-4)
     assert summary.true_pass == 1
     assert summary.false_pass == 1
     assert summary.true_fail == 0
@@ -291,6 +295,8 @@ def test_summarize_calibration_verdict_statistics() -> None:
     assert empty.verdict_kappa is None
     assert empty.verdict_mcc is None
     assert empty.coverage is None
+    assert empty.agreement_low is None
+    assert empty.agreement_high is None
 
 
 def test_summarize_calibration_label_metrics() -> None:
@@ -456,3 +462,44 @@ def test_update_expected_confirms() -> None:
         score=None, value=None, passed=False, tolerance=None
     )
     assert updated.status is ExpectationStatus.CONFIRMED
+
+
+def _agreement(matches: int, compared: int) -> CalibrationSummary:
+    """Build a summary with only its agreement counts set."""
+    return CalibrationSummary(
+        compared=compared,
+        matches=matches,
+        agreement=matches / compared if compared else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "compared", "difference", "labels_needed"),
+    [
+        ((6, 9), (3, 9), CalibrationDifference.INCONCLUSIVE, 26),
+        ((3, 9), (6, 9), CalibrationDifference.INCONCLUSIVE, 26),
+        ((30, 40), (20, 40), CalibrationDifference.INCONCLUSIVE, 18),
+        ((9, 9), (0, 9), CalibrationDifference.BETTER, None),
+        ((60, 100), (80, 100), CalibrationDifference.WORSE, None),
+        ((8, 10), (7, 10), CalibrationDifference.TOO_SMALL_TO_MATTER, None),
+        ((52, 100), (50, 100), CalibrationDifference.NO_DIFFERENCE, None),
+        ((6, 9), (6, 9), CalibrationDifference.NO_DIFFERENCE, None),
+    ],
+)
+def test_compare_agreement(
+    current: tuple[int, int],
+    compared: tuple[int, int],
+    difference: CalibrationDifference,
+    labels_needed: int | None,
+) -> None:
+    """Classify the agreement gap by the Wilson intervals of both versions."""
+    comparison = compare_agreement(_agreement(*current), _agreement(*compared))
+    assert comparison is not None
+    assert comparison.difference is difference
+    assert comparison.labels_needed == labels_needed
+
+
+def test_compare_agreement_needs_compared_expectations() -> None:
+    """Return no comparison when either version compared nothing."""
+    assert compare_agreement(_agreement(0, 0), _agreement(3, 9)) is None
+    assert compare_agreement(_agreement(3, 9), _agreement(0, 0)) is None

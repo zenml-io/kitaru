@@ -414,8 +414,12 @@ async def test_calibration_lists_unscored_expectations(
     assert validation["summary"]["proposed"] == 1
     assert validation["summary"]["scored"] == 0
     assert validation["summary"]["agreement"] is None
+    assert validation["summary"]["agreement_low"] is None
+    assert validation["summary"]["agreement_high"] is None
     assert validation["compared_summary"] is None
     assert validation["changes"] is None
+    assert validation["difference"] is None
+    assert validation["labels_needed"] is None
     assert [item["summary"]["labeled"] for item in body["splits"]] == [0, 1, 0]
     assert "summary" not in body
     assert [item["version"] for item in body["versions"]] == [1]

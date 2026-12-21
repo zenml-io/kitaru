@@ -1958,6 +1958,18 @@
         "title": "Body_upload_blob_api_v1_blobs_post",
         "type": "object"
       },
+      "CalibrationDifference": {
+        "description": "How two evaluator versions' agreement compares on the same expectations.",
+        "enum": [
+          "better",
+          "worse",
+          "inconclusive",
+          "no_difference",
+          "too_small_to_matter"
+        ],
+        "title": "CalibrationDifference",
+        "type": "string"
+      },
       "CalibrationGap": {
         "description": "Reason confirmed expectations are not yet enough to calibrate on.",
         "enum": [
@@ -4433,6 +4445,29 @@
             ],
             "description": "Summary of the compared version over the same expectations."
           },
+          "difference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationDifference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agreement compared with the compared version."
+          },
+          "labels_needed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expectations to add for the agreement intervals of both versions to separate, when the difference is inconclusive.",
+            "title": "Labels Needed"
+          },
           "split": {
             "$ref": "#/components/schemas/ExpectationSplit",
             "description": "Set."
@@ -4518,6 +4553,30 @@
             ],
             "description": "Share of compared expectations that match.",
             "title": "Agreement"
+          },
+          "agreement_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Upper bound of the 95% Wilson interval of agreement.",
+            "title": "Agreement High"
+          },
+          "agreement_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lower bound of the 95% Wilson interval of agreement.",
+            "title": "Agreement Low"
           },
           "compared": {
             "description": "Scored expectations sharing a channel with their evaluation.",

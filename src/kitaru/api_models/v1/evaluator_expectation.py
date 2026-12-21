@@ -122,6 +122,16 @@ class ExpectationChange(StrEnum):
     NEWLY_SCORED = "newly_scored"
 
 
+class CalibrationDifference(StrEnum):
+    """How two evaluator versions' agreement compares on the same expectations."""
+
+    BETTER = "better"
+    WORSE = "worse"
+    INCONCLUSIVE = "inconclusive"
+    NO_DIFFERENCE = "no_difference"
+    TOO_SMALL_TO_MATTER = "too_small_to_matter"
+
+
 class EvaluatorExpectationCreateRequest(RequestModel):
     """Evaluator expectation create request."""
 
@@ -324,6 +334,12 @@ class EvaluatorCalibrationSummary(ResponseModel):
     agreement: float | None = Field(
         default=None, description="Share of compared expectations that match."
     )
+    agreement_low: float | None = Field(
+        default=None, description="Lower bound of the 95% Wilson interval of agreement."
+    )
+    agreement_high: float | None = Field(
+        default=None, description="Upper bound of the 95% Wilson interval of agreement."
+    )
     coverage: float | None = Field(
         default=None, description="Share of labeled expectations that were scored."
     )
@@ -446,6 +462,16 @@ class EvaluatorCalibrationSplitSummary(ResponseModel):
     )
     changes: EvaluatorCalibrationChanges | None = Field(
         default=None, description="Agreement changes since the compared version."
+    )
+    difference: CalibrationDifference | None = Field(
+        default=None, description="Agreement compared with the compared version."
+    )
+    labels_needed: int | None = Field(
+        default=None,
+        description=(
+            "Expectations to add for the agreement intervals of both versions "
+            "to separate, when the difference is inconclusive."
+        ),
     )
 
 

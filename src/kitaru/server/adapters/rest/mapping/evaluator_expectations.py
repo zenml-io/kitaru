@@ -50,6 +50,7 @@ from kitaru.server.application.models.job import EvaluationBatchCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.domain.calibration_status import EvaluatorCalibrationStatus
 from kitaru.server.domain.evaluator_expectation import (
+    CalibrationSplitSummary,
     CalibrationSummary,
     EvaluatorCalibration,
     EvaluatorExpectation,
@@ -202,6 +203,8 @@ def _calibration_summary_to_response(
         incomparable=summary.incomparable,
         matches=summary.matches,
         agreement=summary.agreement,
+        agreement_low=summary.agreement_low,
+        agreement_high=summary.agreement_high,
         coverage=summary.coverage,
         true_pass=summary.true_pass,
         false_pass=summary.false_pass,
@@ -253,6 +256,38 @@ def _calibration_summary_to_response(
     )
 
 
+def _calibration_split_summary_to_response(
+    item: CalibrationSplitSummary,
+) -> EvaluatorCalibrationSplitSummary:
+    """Convert a calibration split summary to its response DTO.
+
+    Args:
+        item: Calibration summary of one set.
+
+    Returns:
+        Evaluator calibration split summary.
+    """
+    comparison = item.comparison
+    return EvaluatorCalibrationSplitSummary(
+        split=item.split,
+        summary=_calibration_summary_to_response(item.summary),
+        compared_summary=_calibration_summary_to_response(item.compared_summary)
+        if item.compared_summary is not None
+        else None,
+        changes=EvaluatorCalibrationChanges(
+            fixed=item.changes.fixed,
+            regressed=item.changes.regressed,
+            still_wrong=item.changes.still_wrong,
+            still_right=item.changes.still_right,
+            newly_scored=item.changes.newly_scored,
+        )
+        if item.changes is not None
+        else None,
+        difference=comparison.difference if comparison is not None else None,
+        labels_needed=comparison.labels_needed if comparison is not None else None,
+    )
+
+
 def evaluator_calibration_to_response(
     calibration: EvaluatorCalibration,
     *,
@@ -282,22 +317,7 @@ def evaluator_calibration_to_response(
         split=calibration.split,
         names=calibration.names,
         splits=[
-            EvaluatorCalibrationSplitSummary(
-                split=item.split,
-                summary=_calibration_summary_to_response(item.summary),
-                compared_summary=_calibration_summary_to_response(item.compared_summary)
-                if item.compared_summary is not None
-                else None,
-                changes=EvaluatorCalibrationChanges(
-                    fixed=item.changes.fixed,
-                    regressed=item.changes.regressed,
-                    still_wrong=item.changes.still_wrong,
-                    still_right=item.changes.still_right,
-                    newly_scored=item.changes.newly_scored,
-                )
-                if item.changes is not None
-                else None,
-            )
+            _calibration_split_summary_to_response(item)
             for item in calibration.splits
             if keep(item.split)
         ],

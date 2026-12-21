@@ -23,6 +23,7 @@ from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import FiniteFloat
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     ExpectationAgreement,
     ExpectationChange,
     ExpectationSource,
@@ -39,6 +40,11 @@ from kitaru.server.domain.base import (
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import EvaluationName
+from kitaru.server.domain.statistics import (
+    get_trials_to_separate,
+    get_wilson_interval,
+    intervals_overlap,
+)
 from kitaru.server.utils import hash_params
 
 # Calibration compares only evaluations run without params, since params can
@@ -271,6 +277,8 @@ class CalibrationSummary(DomainModel):
     incomparable: int = 0
     matches: int = 0
     agreement: float | None = None
+    agreement_low: float | None = None
+    agreement_high: float | None = None
     coverage: float | None = None
     true_pass: int = 0
     false_pass: int = 0
@@ -720,6 +728,10 @@ def summarize_calibration(
             if expectation.get_agreement(evaluation) is ExpectationAgreement.MATCH:
                 summary.score_within_tolerance += 1
     summary.agreement = _ratio(summary.matches, summary.compared)
+    if summary.agreement is not None:
+        summary.agreement_low, summary.agreement_high = get_wilson_interval(
+            summary.agreement, summary.compared
+        ) or (None, None)
     summary.coverage = _ratio(summary.scored, summary.labeled)
     _summarize_verdicts(summary)
     _summarize_scores(summary, expected_scores, returned_scores)
@@ -797,6 +809,71 @@ class CalibrationRow(DomainModel):
     change: ExpectationChange | None = None
 
 
+# Agreement gaps up to this size are treated as no difference at all.
+NEGLIGIBLE_AGREEMENT_GAP = 0.02
+# Beyond this many extra labels a difference is not worth labeling for.
+MAX_LABELS_NEEDED = 200
+
+
+class CalibrationComparison(DomainModel):
+    """Agreement of an evaluator version compared with another version."""
+
+    difference: CalibrationDifference
+    labels_needed: int | None = None
+
+
+def compare_agreement(
+    summary: CalibrationSummary, compared_summary: CalibrationSummary
+) -> CalibrationComparison | None:
+    """Compare the agreement of two summaries by their Wilson intervals.
+
+    A gap of at most NEGLIGIBLE_AGREEMENT_GAP is no difference. Otherwise
+    intervals that do not overlap make the version better or worse. Overlapping
+    intervals are inconclusive with the number of labels that would separate
+    them at the current agreement of both, or too small to matter when that
+    takes more than MAX_LABELS_NEEDED.
+
+    Args:
+        summary: Summary of the calibrated version.
+        compared_summary: Summary of the compared version.
+
+    Returns:
+        Comparison, None when either version compared no expectation.
+    """
+    if summary.agreement is None or compared_summary.agreement is None:
+        return None
+    gap = summary.agreement - compared_summary.agreement
+    # Round so a gap of exactly two points survives float error in the rates.
+    if round(abs(gap), 9) <= NEGLIGIBLE_AGREEMENT_GAP:
+        return CalibrationComparison(difference=CalibrationDifference.NO_DIFFERENCE)
+    interval = get_wilson_interval(summary.agreement, summary.compared)
+    compared_interval = get_wilson_interval(
+        compared_summary.agreement, compared_summary.compared
+    )
+    assert interval is not None
+    assert compared_interval is not None
+    if not intervals_overlap(interval, compared_interval):
+        return CalibrationComparison(
+            difference=CalibrationDifference.BETTER
+            if gap > 0
+            else CalibrationDifference.WORSE
+        )
+    labels_needed = get_trials_to_separate(
+        summary.agreement,
+        summary.compared,
+        compared_summary.agreement,
+        compared_summary.compared,
+        MAX_LABELS_NEEDED,
+    )
+    if labels_needed is None:
+        return CalibrationComparison(
+            difference=CalibrationDifference.TOO_SMALL_TO_MATTER
+        )
+    return CalibrationComparison(
+        difference=CalibrationDifference.INCONCLUSIVE, labels_needed=labels_needed
+    )
+
+
 class CalibrationSplitSummary(DomainModel):
     """Calibration summary of one set."""
 
@@ -804,6 +881,18 @@ class CalibrationSplitSummary(DomainModel):
     summary: CalibrationSummary
     compared_summary: CalibrationSummary | None = None
     changes: CalibrationChanges | None = None
+
+    @property
+    def comparison(self) -> CalibrationComparison | None:
+        """Agreement compared with the compared version.
+
+        Returns:
+            Comparison, None without a compared version or when either
+            version compared no expectation.
+        """
+        if self.compared_summary is None:
+            return None
+        return compare_agreement(self.summary, self.compared_summary)
 
 
 class CalibrationVersionSplitSummary(DomainModel):

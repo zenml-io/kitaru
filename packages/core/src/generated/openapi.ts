@@ -5793,6 +5793,12 @@ export interface components {
             file: string;
         };
         /**
+         * CalibrationDifference
+         * @description How two evaluator versions' agreement compares on the same expectations.
+         * @enum {string}
+         */
+        CalibrationDifference: "better" | "worse" | "inconclusive" | "no_difference" | "too_small_to_matter";
+        /**
          * CalibrationGap
          * @description Reason confirmed expectations are not yet enough to calibrate on.
          * @enum {string}
@@ -7147,6 +7153,13 @@ export interface components {
             changes?: components["schemas"]["EvaluatorCalibrationChanges"] | null;
             /** @description Summary of the compared version over the same expectations. */
             compared_summary?: components["schemas"]["EvaluatorCalibrationSummary"] | null;
+            /** @description Agreement compared with the compared version. */
+            difference?: components["schemas"]["CalibrationDifference"] | null;
+            /**
+             * Labels Needed
+             * @description Expectations to add for the agreement intervals of both versions to separate, when the difference is inconclusive.
+             */
+            labels_needed?: number | null;
             /** @description Set. */
             split: components["schemas"]["ExpectationSplit"];
             /** @description Summary over every confirmed expectation of the set. */
@@ -7188,6 +7201,16 @@ export interface components {
              * @description Share of compared expectations that match.
              */
             agreement?: number | null;
+            /**
+             * Agreement High
+             * @description Upper bound of the 95% Wilson interval of agreement.
+             */
+            agreement_high?: number | null;
+            /**
+             * Agreement Low
+             * @description Lower bound of the 95% Wilson interval of agreement.
+             */
+            agreement_low?: number | null;
             /**
              * Compared
              * @description Scored expectations sharing a channel with their evaluation.

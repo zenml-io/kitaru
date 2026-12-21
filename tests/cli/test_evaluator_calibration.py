@@ -91,12 +91,13 @@ def _calibration(split: ExpectationSplit) -> EvaluatorCalibrationResponse:
     The labeled count follows the set's position, so the sets differ.
     """
     entry = {"split": split, "summary": _summary(SPLITS.index(split) + 1)}
+    current = {**entry, "difference": "inconclusive", "labels_needed": 26}
     return EvaluatorCalibrationResponse(
         version=2,
         compared_version=1,
         split=split,
         names=["policy_compliant"],
-        splits=[entry],
+        splits=[current],
         versions=[{"version": version, "splits": [entry]} for version in (1, 2)],
         rows=[],
         truncated=False,
@@ -368,6 +369,8 @@ def test_calibration_get_flattens_the_chosen_set(
     item = payload["item"]
     assert item["split"] == "validation"
     assert item["summary"]["labeled"] == 2
+    assert item["difference"] == "inconclusive"
+    assert item["labels_needed"] == 26
     assert [entry["summary"]["labeled"] for entry in item["versions"]] == [2, 2]
     assert "splits" not in item
 
