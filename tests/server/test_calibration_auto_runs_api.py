@@ -91,7 +91,8 @@ async def test_stop_step_scores_the_best_version_on_test(
     assert auto_run["status"] == "completed"
     assert auto_run["test"]["version"] == 2
     assert auto_run["test"]["agreement"] == 1.0
-    assert auto_run["generalizes"] is None
+    # 5/5 on test is not below 12/20 on validation.
+    assert auto_run["generalizes"] is True
 
 
 async def test_finish_scores_the_best_version_so_far_on_test(
@@ -111,7 +112,7 @@ async def test_finish_scores_the_best_version_so_far_on_test(
     assert finished["stop_reason"] == "finished_by_user"
     assert finished["status"] == "completed"
     assert finished["test"]["version"] == 2
-    assert finished["generalizes"] is None
+    assert finished["generalizes"] is True
     version = await harness.plugins.get_version(harness.evaluator_id, 2)
     assert version.state is PluginVersionState.TESTED
 

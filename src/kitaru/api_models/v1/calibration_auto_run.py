@@ -259,8 +259,12 @@ class CalibrationAutoRunResponse(OwnedResponseModel):
     )
     generalizes: bool | None = Field(
         default=None,
-        description="Whether the test agreement also reached the target, set "
-        "once a run stopped on its target is tested.",
+        description="Whether the best version holds up on the test set, set "
+        "once its test scoring completed. For a run that stopped on its "
+        "target: whether the test agreement also reaches the target. "
+        "Otherwise false only when the test agreement is clearly lower than "
+        "the validation agreement, that is when their 95% Wilson ranges do "
+        "not overlap and test is below.",
     )
 
 

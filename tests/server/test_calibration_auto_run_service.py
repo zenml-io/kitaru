@@ -148,7 +148,8 @@ async def test_loop_stops_without_progress_and_scores_test_on_best(
     assert report.test.version == 2
     assert report.test.score is not None
     assert (report.test.score.matches, report.test.score.labels) == (4, 5)
-    assert report.generalizes is None
+    # 4/5 on test is not clearly below 14/20 on validation.
+    assert report.generalizes is True
     auto_run = report.auto_run
     assert auto_run.rounds_done == 3
     assert [item.validation_matches for item in auto_run.rounds] == [10, 14, 14, 13]

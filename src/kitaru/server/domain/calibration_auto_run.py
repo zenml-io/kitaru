@@ -40,6 +40,7 @@ from kitaru.server.domain.base import (
 )
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.plugin import PluginVersion
+from kitaru.server.domain.statistics import get_wilson_interval, intervals_overlap
 
 MIN_VALIDATION_LABELS = 20
 MIN_TRAIN_DISAGREEMENTS = 3
@@ -520,22 +521,41 @@ class CalibrationAutoRun(DomainModel):
         self.test_run_id = test_run_id
 
     def check_generalizes(self, test: CalibrationScore) -> bool | None:
-        """Tell whether a run that reached its target also reaches it on test.
+        """Tell whether the best version holds up on the test set.
+
+        A run that stopped on its target generalizes when the test agreement
+        also reaches the target. Any other run generalizes unless the test
+        agreement is clearly lower than the validation agreement: their
+        Wilson intervals are apart and test is below.
 
         Args:
             test: Score of the best version on the test set.
 
         Returns:
-            Whether the test agreement reaches the target, None when the run
-            did not stop on its target or the test set has no labels.
+            Generalization flag, None when the test or validation set of the
+            best version has no labels.
         """
-        if (
-            self.stop_reason is not CalibrationAutoRunStopReason.TARGET_REACHED
-            or self.target_agreement is None
-            or not test.labels
-        ):
+        if not test.labels:
             return None
-        return test.matches / test.labels >= self.target_agreement
+        test_agreement = test.matches / test.labels
+        if (
+            self.stop_reason is CalibrationAutoRunStopReason.TARGET_REACHED
+            and self.target_agreement is not None
+        ):
+            return test_agreement >= self.target_agreement
+        best = self.get_best_round()
+        validation_agreement = best.validation_agreement
+        if validation_agreement is None:
+            return None
+        test_interval = get_wilson_interval(test_agreement, test.labels)
+        validation_interval = get_wilson_interval(
+            validation_agreement, best.validation_labels
+        )
+        assert test_interval is not None and validation_interval is not None
+        clearly_lower = test_agreement < validation_agreement and not (
+            intervals_overlap(test_interval, validation_interval)
+        )
+        return not clearly_lower
 
 
 class CalibrationAutoRunProgress(DomainModel):
@@ -582,11 +602,10 @@ class CalibrationAutoRunReport(DomainModel):
 
     @property
     def generalizes(self) -> bool | None:
-        """Whether a run that reached its target also reaches it on test.
+        """Whether the best version holds up on the test set.
 
         Returns:
-            Generalization flag, None until the test is scored or when the
-            run did not stop on its target.
+            Generalization flag, None until the test is scored.
         """
         if self.test is None or self.test.score is None:
             return None

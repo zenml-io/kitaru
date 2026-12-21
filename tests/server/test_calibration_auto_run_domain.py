@@ -172,15 +172,33 @@ def test_round_version_must_descend_from_a_tested_version() -> None:
         auto_run.check_round_version(_version(2, 1))
 
 
-def test_generalizes_only_for_a_run_that_reached_its_target() -> None:
+def test_generalizes_against_the_target_for_a_run_that_reached_it() -> None:
     """Flag a target reached on validation that test does not reach."""
     auto_run = _auto_run((10, 5), (18, 4), target=0.85)
     auto_run.decide()
     assert auto_run.check_generalizes(CalibrationScore(labels=9, matches=7)) is False
     assert auto_run.check_generalizes(CalibrationScore(labels=9, matches=8)) is True
-    budget = _auto_run((10, 5), (11, 5), max_rounds=1)
+
+
+def test_generalizes_unless_test_is_clearly_below_validation() -> None:
+    """Compare Wilson ranges when the run did not stop on a target."""
+    budget = _auto_run((10, 5), (18, 5), max_rounds=1)
     budget.decide()
-    assert budget.check_generalizes(CalibrationScore(labels=9, matches=1)) is None
+    assert budget.stop_reason is CalibrationAutoRunStopReason.BUDGET
+    # 18/20 on validation is about 0.70-0.97; 2/9 on test is clearly lower.
+    assert budget.check_generalizes(CalibrationScore(labels=9, matches=2)) is False
+    # 6/9 is lower, but its range overlaps validation's.
+    assert budget.check_generalizes(CalibrationScore(labels=9, matches=6)) is True
+    assert budget.check_generalizes(CalibrationScore(labels=9, matches=9)) is True
+    assert budget.check_generalizes(CalibrationScore()) is None
+
+
+def test_generalizes_ignores_an_unreached_target() -> None:
+    """Use the Wilson comparison when a target was set but another rule fired."""
+    budget = _auto_run((10, 5), (16, 5), max_rounds=1, target=0.95)
+    budget.decide()
+    assert budget.stop_reason is CalibrationAutoRunStopReason.BUDGET
+    assert budget.check_generalizes(CalibrationScore(labels=9, matches=7)) is True
 
 
 def test_finish_stops_a_running_or_paused_run() -> None:
