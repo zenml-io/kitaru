@@ -31,6 +31,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
     ExpectationSplit,
 )
+from kitaru.server.adapters.rest.calibration_jobs import calibrate_version
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_calibration_run_service,
@@ -41,7 +42,6 @@ from kitaru.server.adapters.rest.mapping.calibration_runs import (
     calibration_run_to_response,
 )
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
-    evaluator_calibration_create_to_command,
     evaluator_calibration_to_response,
     evaluator_expectation_create_to_command,
     evaluator_expectation_list_params_to_filter,
@@ -285,34 +285,8 @@ async def calibrate_evaluator_version(
         Created jobs, per agent and batch, the jobs still in flight, and
         the calibration run.
     """
-    split = body.split if body is not None else ExpectationSplit.TRAIN
-    backlog = await service.get_calibration_backlog(
-        evaluator_id, version, split, actor=actor
-    )
-    limit = job_service.evaluation_pair_limit
-    jobs = [
-        await job_service.create_evaluations(
-            evaluator_calibration_create_to_command(
-                backlog.evaluator_name,
-                version,
-                session_ids[start : start + limit],
-                body,
-            ),
-            actor=actor,
-        )
-        for session_ids in backlog.unscored_session_ids.values()
-        for start in range(0, len(session_ids), limit)
-    ]
-    in_flight = await job_service.get_jobs(backlog.scoring_job_ids, actor=actor)
-    # Created while the calibration lock is held, so a concurrent call sees
-    # this run as the newest one and the snapshot matches the backlog read.
-    run = await run_service.start_run(
-        evaluator_id,
-        version,
-        split,
-        [job.id for job in jobs],
-        backlog.scoring_job_ids,
-        actor=actor,
+    jobs, in_flight, run = await calibrate_version(
+        evaluator_id, version, body, service, job_service, run_service, actor
     )
     return EvaluatorCalibrationRunResponse(
         jobs=[job_to_response(job) for job in jobs],
