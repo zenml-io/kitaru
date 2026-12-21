@@ -122,6 +122,21 @@ class RegistryGetCalibrationRunRequest(MCPModel):
     name: str | None = Field(default=None, min_length=1)
 
 
+class RegistryListRootCausesRequest(PageOptions):
+    """One page of the root causes an evaluator's disagreements are grouped by."""
+
+    operation: Literal["list_root_causes"]
+    evaluator_reference: str = Field(min_length=1)
+
+
+class RegistryGetVersionChangesRequest(MCPModel):
+    """An evaluator version's one-line change per root cause."""
+
+    operation: Literal["get_version_changes"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -131,6 +146,8 @@ RegistryReadRequest = Annotated[
     | RegistryGetCalibrationRequest
     | RegistryListExpectationsRequest
     | RegistryListCalibrationRunsRequest
-    | RegistryGetCalibrationRunRequest,
+    | RegistryGetCalibrationRunRequest
+    | RegistryListRootCausesRequest
+    | RegistryGetVersionChangesRequest,
     Field(discriminator="operation"),
 ]

@@ -161,6 +161,19 @@ class CalibrationRunRead(MCPModel):
     label_changes: dict[str, JsonValue]
 
 
+class RootCausePage(MCPModel):
+    """One page of an evaluator's root causes."""
+
+    root_causes: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class VersionChangesRead(MCPModel):
+    """An evaluator version's change line per root cause."""
+
+    changes: dict[str, JsonValue]
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
@@ -171,6 +184,8 @@ class RegistryReadResult(ToolResult):
         | ExpectationPage
         | CalibrationRunPage
         | CalibrationRunRead
+        | RootCausePage
+        | VersionChangesRead
         | None
     ) = None
 
@@ -267,10 +282,22 @@ class ExpectationWrite(MCPModel):
     expectation: dict[str, JsonValue]
 
 
+class RootCauseWrite(MCPModel):
+    """Root causes, assignments, or change lines after a write."""
+
+    result: dict[str, JsonValue]
+
+
 class EvaluatorsManageResult(ToolResult):
     """Evaluator parent or version management result."""
 
-    data: EvaluatorResponse | EvaluatorVersionResponse | ExpectationWrite | None = None
+    data: (
+        EvaluatorResponse
+        | EvaluatorVersionResponse
+        | ExpectationWrite
+        | RootCauseWrite
+        | None
+    ) = None
 
 
 class AnalyzersManageResult(ToolResult):

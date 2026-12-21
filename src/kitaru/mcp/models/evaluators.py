@@ -219,12 +219,93 @@ class ExpectationCreate(MCPModel):
     )
 
 
+class RootCauseGroupInput(MCPModel):
+    """Disagreements of one root cause, by id or title."""
+
+    root_cause_id: uuid.UUID | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    expectation_ids: list[uuid.UUID]
+
+    @model_validator(mode="after")
+    def _validate_reference(self) -> "RootCauseGroupInput":
+        if (self.root_cause_id is None) == (self.title is None):
+            raise ValueError("Set exactly one of root_cause_id or title")
+        return self
+
+
+class RootCauseAssign(MCPModel):
+    """Group a train or validation run's disagreements by root cause.
+
+    A title reuses or creates a root cause. replace drops the run's other
+    assignments first.
+    """
+
+    operation: Literal["assign_root_causes"]
+    evaluator_id: uuid.UUID
+    run_id: uuid.UUID
+    root_causes: list[RootCauseGroupInput] = Field(max_length=1000)
+    unassign_expectation_ids: list[uuid.UUID] = Field(
+        default_factory=list, max_length=1000
+    )
+    replace: bool = False
+
+
+class RootCauseUpdate(MCPModel):
+    """Rename a root cause or change its description."""
+
+    operation: Literal["update_root_cause"]
+    evaluator_id: uuid.UUID
+    root_cause_id: uuid.UUID
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    clear_description: bool = False
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "RootCauseUpdate":
+        if (
+            self.title is None
+            and self.description is None
+            and not self.clear_description
+        ):
+            raise ValueError("update_root_cause must change title or description")
+        if self.clear_description and self.description is not None:
+            raise ValueError("clear_description conflicts with description")
+        return self
+
+
+class VersionChangeInput(MCPModel):
+    """One-line change for a root cause by id or title; null clears it."""
+
+    root_cause_id: uuid.UUID | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    change: str | None = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_reference(self) -> "VersionChangeInput":
+        if (self.root_cause_id is None) == (self.title is None):
+            raise ValueError("Set exactly one of root_cause_id or title")
+        return self
+
+
+class VersionChangesSet(MCPModel):
+    """Set or clear a writing or draft version's change line per root cause."""
+
+    operation: Literal["set_version_changes"]
+    evaluator_id: uuid.UUID
+    version: int = Field(ge=1)
+    changes: list[VersionChangeInput] = Field(min_length=1, max_length=1000)
+
+
 EvaluatorsManageRequest = Annotated[
     EvaluatorCreate
     | EvaluatorUpdate
     | EvaluatorVersionCreate
     | EvaluatorVersionUpdate
     | EvaluatorDraftAction
-    | ExpectationCreate,
+    | ExpectationCreate
+    | RootCauseAssign
+    | RootCauseUpdate
+    | VersionChangesSet,
     Field(discriminator="operation"),
 ]

@@ -9,6 +9,7 @@ from kitaru.api_models.v1.agent import AgentListParams
 from kitaru.api_models.v1.agent_version import AgentVersionListParams
 from kitaru.api_models.v1.analyzer import AnalyzerListParams
 from kitaru.api_models.v1.base import ListParams, Page, ResponseModel
+from kitaru.api_models.v1.calibration_root_cause import CalibrationRootCauseListParams
 from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.cohort_version import CohortVersionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
@@ -32,16 +33,20 @@ from kitaru.mcp.models.common import (
     PageData,
     PageMetadata,
     RegistryItem,
+    RootCausePage,
+    VersionChangesRead,
 )
 from kitaru.mcp.models.registry import (
     RegistryGetCalibrationRequest,
     RegistryGetCalibrationRunRequest,
     RegistryGetRequest,
+    RegistryGetVersionChangesRequest,
     RegistryGetVersionRequest,
     RegistryGetWorkerRequest,
     RegistryListCalibrationRunsRequest,
     RegistryListExpectationsRequest,
     RegistryListRequest,
+    RegistryListRootCausesRequest,
     RegistryListVersionsRequest,
     RegistryReadRequest,
 )
@@ -67,6 +72,10 @@ async def handle_registry_read(
         return await _list_calibration_runs(state, request)
     if isinstance(request, RegistryGetCalibrationRunRequest):
         return await _get_calibration_run(state, request)
+    if isinstance(request, RegistryListRootCausesRequest):
+        return await _list_root_causes(state, request)
+    if isinstance(request, RegistryGetVersionChangesRequest):
+        return await _get_version_changes(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -248,6 +257,42 @@ async def _get_calibration_run(
         calibration=calibration,
         label_changes=changes,
     )
+
+
+async def _list_root_causes(
+    state: MCPServerState, request: RegistryListRootCausesRequest
+) -> RootCausePage:
+    """List one page of an evaluator's root causes."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    page = await state.client.root_causes.list(
+        evaluator.id,
+        CalibrationRootCauseListParams(
+            size=request.size, cursor=request.cursor, sort=request.sort
+        ),
+    )
+    return RootCausePage(
+        root_causes=[item.model_dump(mode="json") for item in page.items],
+        page=PageMetadata(
+            size=request.size,
+            next_cursor=page.next_cursor,
+            has_more=page.next_cursor is not None,
+        ),
+    )
+
+
+async def _get_version_changes(
+    state: MCPServerState, request: RegistryGetVersionChangesRequest
+) -> VersionChangesRead:
+    """Read an evaluator version's change line per root cause."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    changes = await state.client.root_causes.list_version_changes(
+        evaluator.id, request.version
+    )
+    return VersionChangesRead(changes=changes.model_dump(mode="json"))
 
 
 async def _list_expectations(

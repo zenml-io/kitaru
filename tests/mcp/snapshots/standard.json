@@ -282,6 +282,34 @@
           "title": "RegistryGetRequest",
           "type": "object"
         },
+        "RegistryGetVersionChangesRequest": {
+          "additionalProperties": false,
+          "description": "An evaluator version's one-line change per root cause.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version"
+          ],
+          "title": "RegistryGetVersionChangesRequest",
+          "type": "object"
+        },
         "RegistryGetVersionRequest": {
           "additionalProperties": false,
           "description": "Get one exact asset or plugin version.",
@@ -611,6 +639,53 @@
           "title": "RegistryListRequest",
           "type": "object"
         },
+        "RegistryListRootCausesRequest": {
+          "additionalProperties": false,
+          "description": "One page of the root causes an evaluator's disagreements are grouped by.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListRootCausesRequest",
+          "type": "object"
+        },
         "RegistryListVersionsRequest": {
           "additionalProperties": false,
           "description": "List one bounded page of versions for an exact parent reference.",
@@ -700,10 +775,12 @@
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
               "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
+              "get_version_changes": "#/$defs/RegistryGetVersionChangesRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
               "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
+              "list_root_causes": "#/$defs/RegistryListRootCausesRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
@@ -735,6 +812,12 @@
             },
             {
               "$ref": "#/$defs/RegistryGetCalibrationRunRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListRootCausesRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetVersionChangesRequest"
             }
           ],
           "title": "Request"
@@ -2573,6 +2656,29 @@
           "title": "ResultVerdict",
           "type": "string"
         },
+        "RootCausePage": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's root causes.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "root_causes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Root Causes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "root_causes",
+            "page"
+          ],
+          "title": "RootCausePage",
+          "type": "object"
+        },
         "RunSpec": {
           "additionalProperties": false,
           "description": "Run spec.",
@@ -3011,6 +3117,22 @@
           "title": "ToolPolicyOnMiss",
           "type": "string"
         },
+        "VersionChangesRead": {
+          "additionalProperties": false,
+          "description": "An evaluator version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "additionalProperties": true,
+              "title": "Changes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "changes"
+          ],
+          "title": "VersionChangesRead",
+          "type": "object"
+        },
         "WorkerClaim": {
           "additionalProperties": false,
           "description": "Worker claim.",
@@ -3332,6 +3454,12 @@
             },
             {
               "$ref": "#/$defs/CalibrationRunRead"
+            },
+            {
+              "$ref": "#/$defs/RootCausePage"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesRead"
             },
             {
               "type": "null"
@@ -25747,7 +25875,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Create or update evaluator parents and blob- or package-backed versions; write drafts and accept or reject versions.",
+    "description": "Create or update evaluator parents and blob- or package-backed versions; write drafts and accept or reject versions; group calibration disagreements by root cause and record draft changes.",
     "inputSchema": {
       "$defs": {
         "EvaluatorCreate": {
@@ -26255,6 +26383,174 @@
           "title": "PackagePluginSource",
           "type": "object"
         },
+        "RootCauseAssign": {
+          "additionalProperties": false,
+          "description": "Group a train or validation run's disagreements by root cause.\n\nA title reuses or creates a root cause. replace drops the run's other\nassignments first.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "assign_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "title": "Replace",
+              "type": "boolean"
+            },
+            "root_causes": {
+              "items": {
+                "$ref": "#/$defs/RootCauseGroupInput"
+              },
+              "maxItems": 1000,
+              "title": "Root Causes",
+              "type": "array"
+            },
+            "run_id": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unassign_expectation_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 1000,
+              "title": "Unassign Expectation Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "run_id",
+            "root_causes"
+          ],
+          "title": "RootCauseAssign",
+          "type": "object"
+        },
+        "RootCauseGroupInput": {
+          "additionalProperties": false,
+          "description": "Disagreements of one root cause, by id or title.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "expectation_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": "Expectation Ids",
+              "type": "array"
+            },
+            "root_cause_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Cause Id"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "expectation_ids"
+          ],
+          "title": "RootCauseGroupInput",
+          "type": "object"
+        },
+        "RootCauseUpdate": {
+          "additionalProperties": false,
+          "description": "Rename a root cause or change its description.",
+          "properties": {
+            "clear_description": {
+              "default": false,
+              "title": "Clear Description",
+              "type": "boolean"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "update_root_cause",
+              "title": "Operation",
+              "type": "string"
+            },
+            "root_cause_id": {
+              "format": "uuid",
+              "title": "Root Cause Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "root_cause_id"
+          ],
+          "title": "RootCauseUpdate",
+          "type": "object"
+        },
         "ScriptPluginSource": {
           "additionalProperties": false,
           "description": "Script plugin source.",
@@ -26283,6 +26579,94 @@
           ],
           "title": "ScriptPluginSource",
           "type": "object"
+        },
+        "VersionChangeInput": {
+          "additionalProperties": false,
+          "description": "One-line change for a root cause by id or title; null clears it.",
+          "properties": {
+            "change": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Change"
+            },
+            "root_cause_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Cause Id"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "change"
+          ],
+          "title": "VersionChangeInput",
+          "type": "object"
+        },
+        "VersionChangesSet": {
+          "additionalProperties": false,
+          "description": "Set or clear a writing or draft version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "items": {
+                "$ref": "#/$defs/VersionChangeInput"
+              },
+              "maxItems": 1000,
+              "minItems": 1,
+              "title": "Changes",
+              "type": "array"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "set_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version",
+            "changes"
+          ],
+          "title": "VersionChangesSet",
+          "type": "object"
         }
       },
       "properties": {
@@ -26290,6 +26674,7 @@
           "discriminator": {
             "mapping": {
               "accept_version": "#/$defs/EvaluatorDraftAction",
+              "assign_root_causes": "#/$defs/RootCauseAssign",
               "create": "#/$defs/EvaluatorCreate",
               "create_draft": "#/$defs/EvaluatorDraftAction",
               "create_expectation": "#/$defs/ExpectationCreate",
@@ -26297,8 +26682,10 @@
               "discard_version": "#/$defs/EvaluatorDraftAction",
               "mark_ready": "#/$defs/EvaluatorDraftAction",
               "reject_version": "#/$defs/EvaluatorDraftAction",
+              "set_version_changes": "#/$defs/VersionChangesSet",
               "update": "#/$defs/EvaluatorUpdate",
               "update_draft": "#/$defs/EvaluatorDraftAction",
+              "update_root_cause": "#/$defs/RootCauseUpdate",
               "update_version": "#/$defs/EvaluatorVersionUpdate"
             },
             "propertyName": "operation"
@@ -26321,6 +26708,15 @@
             },
             {
               "$ref": "#/$defs/ExpectationCreate"
+            },
+            {
+              "$ref": "#/$defs/RootCauseAssign"
+            },
+            {
+              "$ref": "#/$defs/RootCauseUpdate"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesSet"
             }
           ],
           "title": "Request"
@@ -26905,6 +27301,22 @@
           "title": "ResultVerdict",
           "type": "string"
         },
+        "RootCauseWrite": {
+          "additionalProperties": false,
+          "description": "Root causes, assignments, or change lines after a write.",
+          "properties": {
+            "result": {
+              "additionalProperties": true,
+              "title": "Result",
+              "type": "object"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "RootCauseWrite",
+          "type": "object"
+        },
         "ScriptPluginSource": {
           "additionalProperties": false,
           "description": "Script plugin source.",
@@ -26998,6 +27410,9 @@
             },
             {
               "$ref": "#/$defs/ExpectationWrite"
+            },
+            {
+              "$ref": "#/$defs/RootCauseWrite"
             },
             {
               "type": "null"

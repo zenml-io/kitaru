@@ -5,6 +5,11 @@
 
 from pydantic import ValidationError
 
+from kitaru.api_models.v1.calibration_root_cause import (
+    CalibrationRootCauseAssignRequest,
+    CalibrationRootCauseUpdateRequest,
+    EvaluatorVersionChangesUpdateRequest,
+)
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
     EvaluatorDraftCreateRequest,
@@ -21,7 +26,7 @@ from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import PluginSource, ScriptPluginSource
 from kitaru.mcp.errors import MCPToolError, map_exception
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.common import ExpectationWrite
+from kitaru.mcp.models.common import ExpectationWrite, RootCauseWrite
 from kitaru.mcp.models.evaluators import (
     EvaluatorCreate,
     EvaluatorDraftAction,
@@ -29,6 +34,9 @@ from kitaru.mcp.models.evaluators import (
     EvaluatorUpdate,
     EvaluatorVersionCreate,
     ExpectationCreate,
+    RootCauseAssign,
+    RootCauseUpdate,
+    VersionChangesSet,
 )
 
 
@@ -105,6 +113,8 @@ async def handle_evaluators_manage(
         )
     if isinstance(request, EvaluatorDraftAction):
         return await _handle_draft_action(state, request)
+    if isinstance(request, RootCauseAssign | RootCauseUpdate | VersionChangesSet):
+        return await _handle_root_cause_write(state, request)
     display_version = None if request.clear_display_version else request.display_version
     return await state.client.evaluators.update_version(
         request.evaluator_id,
@@ -163,3 +173,59 @@ async def _handle_draft_action(
         request.version,
         EvaluatorVersionUpdateRequest.model_validate(fields),
     )
+
+
+async def _handle_root_cause_write(
+    state: MCPServerState,
+    request: RootCauseAssign | RootCauseUpdate | VersionChangesSet,
+) -> RootCauseWrite:
+    """Write root causes, their assignments in a run, or a draft's change lines."""
+    root_causes = state.client.root_causes
+    try:
+        if isinstance(request, RootCauseAssign):
+            # The server rejects test set runs, so an agent never groups the
+            # held-out disagreements it must not see.
+            result = await root_causes.assign(
+                request.evaluator_id,
+                request.run_id,
+                CalibrationRootCauseAssignRequest.model_validate(
+                    {
+                        **request.model_dump(
+                            include={
+                                "root_causes",
+                                "unassign_expectation_ids",
+                                "replace",
+                            },
+                            exclude_none=True,
+                        ),
+                        "source": ExpectationSource.AGENT,
+                    }
+                ),
+            )
+        elif isinstance(request, RootCauseUpdate):
+            fields = request.model_dump(
+                include={"title", "description"}, exclude_none=True
+            )
+            if request.clear_description:
+                fields["description"] = None
+            result = await root_causes.update(
+                request.evaluator_id,
+                request.root_cause_id,
+                CalibrationRootCauseUpdateRequest.model_validate(fields),
+            )
+        else:
+            result = await root_causes.update_version_changes(
+                request.evaluator_id,
+                request.version,
+                EvaluatorVersionChangesUpdateRequest.model_validate(
+                    {
+                        "changes": [
+                            item.model_dump(exclude_none=True) | {"change": item.change}
+                            for item in request.changes
+                        ]
+                    }
+                ),
+            )
+    except ValidationError as error:
+        raise map_exception(error) from error
+    return RootCauseWrite(result=result.model_dump(mode="json"))

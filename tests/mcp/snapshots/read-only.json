@@ -282,6 +282,34 @@
           "title": "RegistryGetRequest",
           "type": "object"
         },
+        "RegistryGetVersionChangesRequest": {
+          "additionalProperties": false,
+          "description": "An evaluator version's one-line change per root cause.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version"
+          ],
+          "title": "RegistryGetVersionChangesRequest",
+          "type": "object"
+        },
         "RegistryGetVersionRequest": {
           "additionalProperties": false,
           "description": "Get one exact asset or plugin version.",
@@ -611,6 +639,53 @@
           "title": "RegistryListRequest",
           "type": "object"
         },
+        "RegistryListRootCausesRequest": {
+          "additionalProperties": false,
+          "description": "One page of the root causes an evaluator's disagreements are grouped by.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListRootCausesRequest",
+          "type": "object"
+        },
         "RegistryListVersionsRequest": {
           "additionalProperties": false,
           "description": "List one bounded page of versions for an exact parent reference.",
@@ -700,10 +775,12 @@
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
               "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
+              "get_version_changes": "#/$defs/RegistryGetVersionChangesRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
               "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
+              "list_root_causes": "#/$defs/RegistryListRootCausesRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
@@ -735,6 +812,12 @@
             },
             {
               "$ref": "#/$defs/RegistryGetCalibrationRunRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListRootCausesRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetVersionChangesRequest"
             }
           ],
           "title": "Request"
@@ -2573,6 +2656,29 @@
           "title": "ResultVerdict",
           "type": "string"
         },
+        "RootCausePage": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's root causes.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "root_causes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Root Causes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "root_causes",
+            "page"
+          ],
+          "title": "RootCausePage",
+          "type": "object"
+        },
         "RunSpec": {
           "additionalProperties": false,
           "description": "Run spec.",
@@ -3011,6 +3117,22 @@
           "title": "ToolPolicyOnMiss",
           "type": "string"
         },
+        "VersionChangesRead": {
+          "additionalProperties": false,
+          "description": "An evaluator version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "additionalProperties": true,
+              "title": "Changes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "changes"
+          ],
+          "title": "VersionChangesRead",
+          "type": "object"
+        },
         "WorkerClaim": {
           "additionalProperties": false,
           "description": "Worker claim.",
@@ -3332,6 +3454,12 @@
             },
             {
               "$ref": "#/$defs/CalibrationRunRead"
+            },
+            {
+              "$ref": "#/$defs/RootCausePage"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesRead"
             },
             {
               "type": "null"
