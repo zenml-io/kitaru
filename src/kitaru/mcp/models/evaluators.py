@@ -139,19 +139,28 @@ class EvaluatorDraftAction(MCPModel):
 
     create_draft: start the next version from version, in writing state,
     copying its source and spec unless given. update_draft: edit a writing or
-    draft version in place. mark_ready: writing to draft. accept_version:
-    make a tested version current. reject_version: reject a version or
-    discard a draft.
+    draft version in place; description null clears it. mark_ready: writing
+    to draft. accept_version: make a tested version current; rollback true
+    confirms replacing the current version with one not drafted from it.
+    reject_version: reject a version that has run. discard_version: discard
+    a writing or draft version that never ran; it can never run or be
+    accepted.
     """
 
     operation: Literal[
-        "create_draft", "update_draft", "mark_ready", "accept_version", "reject_version"
+        "create_draft",
+        "update_draft",
+        "mark_ready",
+        "accept_version",
+        "reject_version",
+        "discard_version",
     ]
     evaluator_id: uuid.UUID
     version: int = Field(ge=1)
     source: PluginSource | None = None
     spec: dict[str, JsonValue] | None = None
     description: str | None = None
+    rollback: bool = False
     idempotency_key: str | None = None
 
     _validate_spec = field_validator("spec")(_check_spec)
@@ -159,12 +168,20 @@ class EvaluatorDraftAction(MCPModel):
 
     @model_validator(mode="after")
     def _validate_fields(self) -> "EvaluatorDraftAction":
-        edits = self.source, self.spec, self.description
-        if self.operation == "update_draft" and all(edit is None for edit in edits):
+        # A null description is an edit that clears it; source and spec cannot
+        # be cleared, so only a value counts for them.
+        edits = (
+            self.source is not None
+            or self.spec is not None
+            or "description" in self.model_fields_set
+        )
+        if self.operation == "update_draft" and not edits:
             raise ValueError("update_draft must change source, spec, or description")
         writes = self.operation in ("create_draft", "update_draft")
-        if not writes and any(edit is not None for edit in edits):
+        if not writes and edits:
             raise ValueError(f"{self.operation} takes no source, spec, or description")
+        if self.rollback and self.operation != "accept_version":
+            raise ValueError("only accept_version takes rollback")
         return self
 
 

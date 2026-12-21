@@ -285,8 +285,25 @@ async def test_draft_round_trip(api_client: KitaruAPIClient) -> None:
     with pytest.raises(APIError) as error:
         await api_client.evaluators.accept_version(created.id, 2)
     assert error.value.status_code == 409
-    rejected = await api_client.evaluators.reject_version(created.id, 2)
-    assert rejected.state == "rejected"
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.reject_version(created.id, 2)
+    assert error.value.status_code == 409
+    discarded = await api_client.evaluators.discard_version(created.id, 2)
+    assert discarded.state == "discarded"
 
     accepted = await api_client.evaluators.accept_version(created.id, 1)
     assert accepted.state == "accepted"
+
+    await api_client.evaluators.create_version(
+        created.id,
+        EvaluatorVersionCreateRequest(spec=OPEN_EVALUATOR_SPEC, source=source),
+    )
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.accept_version(created.id, 1)
+    assert error.value.status_code == 409
+    assert "rollback=true" in str(error.value)
+    rolled_back = await api_client.evaluators.accept_version(
+        created.id, 1, rollback=True
+    )
+    assert rolled_back.state == "accepted"
+    assert (await api_client.evaluators.get(created.id)).current_version == 1

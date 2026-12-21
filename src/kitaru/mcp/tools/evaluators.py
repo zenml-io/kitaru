@@ -134,12 +134,17 @@ async def _handle_draft_action(
             request.evaluator_id, request.version
         )
     if request.operation == "accept_version":
-        return await evaluators.accept_version(request.evaluator_id, request.version)
+        return await evaluators.accept_version(
+            request.evaluator_id, request.version, rollback=request.rollback
+        )
     if request.operation == "reject_version":
         return await evaluators.reject_version(request.evaluator_id, request.version)
+    if request.operation == "discard_version":
+        return await evaluators.discard_version(request.evaluator_id, request.version)
     await _check_script_blob(state, request.source)
     fields: dict[str, object] = {}
-    if request.description is not None:
+    # An explicit null description clears it on update_draft.
+    if "description" in request.model_fields_set:
         fields["description"] = request.description
     if request.source is not None:
         fields["source"] = request.source

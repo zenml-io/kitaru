@@ -2298,13 +2298,14 @@
           "type": "object"
         },
         "PluginVersionState": {
-          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
           "enum": [
             "writing",
             "draft",
             "tested",
             "accepted",
-            "rejected"
+            "rejected",
+            "discarded"
           ],
           "title": "PluginVersionState",
           "type": "string"

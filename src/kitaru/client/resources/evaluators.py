@@ -25,6 +25,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorListParams,
     EvaluatorResponse,
     EvaluatorUpdateRequest,
+    EvaluatorVersionAcceptRequest,
     EvaluatorVersionCreateRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
@@ -381,7 +382,11 @@ class EvaluatorsResource:
         return EvaluatorVersionResponse.model_validate(response.json())
 
     async def _transition_version(
-        self, evaluator_id: uuid.UUID, version: int, action: str
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        action: str,
+        body: dict[str, object] | None = None,
     ) -> EvaluatorVersionResponse:
         """Post one lifecycle action on an evaluator version.
 
@@ -389,12 +394,15 @@ class EvaluatorsResource:
             evaluator_id: Id of the evaluator.
             version: Version number.
             action: Path segment of the action.
+            body: JSON body of the action, None sends none.
 
         Returns:
             Version after the action.
         """
         response = await self._client.request(
-            "POST", f"/api/v1/evaluators/{evaluator_id}/versions/{version}/{action}"
+            "POST",
+            f"/api/v1/evaluators/{evaluator_id}/versions/{version}/{action}",
+            json=body,
         )
         return EvaluatorVersionResponse.model_validate(response.json())
 
@@ -417,27 +425,33 @@ class EvaluatorsResource:
         return await self._transition_version(evaluator_id, version, "ready")
 
     async def accept_version(
-        self, evaluator_id: uuid.UUID, version: int
+        self, evaluator_id: uuid.UUID, version: int, rollback: bool = False
     ) -> EvaluatorVersionResponse:
         """Accept a version that has run and make it the current version.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
+            rollback: Confirm replacing the current version with one that was
+                not drafted from it, such as an older accepted version.
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                version and 409 for a version that has not run.
+                version and 409 for a version that has not run, was
+                discarded, or replaces the current version without rollback.
 
         Returns:
             Accepted version.
         """
-        return await self._transition_version(evaluator_id, version, "accept")
+        request = EvaluatorVersionAcceptRequest(rollback=rollback)
+        return await self._transition_version(
+            evaluator_id, version, "accept", request.model_dump(mode="json")
+        )
 
     async def reject_version(
         self, evaluator_id: uuid.UUID, version: int
     ) -> EvaluatorVersionResponse:
-        """Reject a version, or discard a draft, keeping it in the history.
+        """Reject a version that has run, keeping it in the history.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -445,12 +459,31 @@ class EvaluatorsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                version and 409 for the current version.
+                version and 409 for the current version, a version that has
+                not run, or a discarded version.
 
         Returns:
             Rejected version.
         """
         return await self._transition_version(evaluator_id, version, "reject")
+
+    async def discard_version(
+        self, evaluator_id: uuid.UUID, version: int
+    ) -> EvaluatorVersionResponse:
+        """Discard a draft that never ran, keeping it in the history.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                version and 409 for a version that has run.
+
+        Returns:
+            Discarded version.
+        """
+        return await self._transition_version(evaluator_id, version, "discard")
 
     async def create_expectation(
         self,

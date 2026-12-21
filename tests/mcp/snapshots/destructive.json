@@ -2298,13 +2298,14 @@
           "type": "object"
         },
         "PluginVersionState": {
-          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
           "enum": [
             "writing",
             "draft",
             "tested",
             "accepted",
-            "rejected"
+            "rejected",
+            "discarded"
           ],
           "title": "PluginVersionState",
           "type": "string"
@@ -25435,7 +25436,7 @@
         },
         "EvaluatorDraftAction": {
           "additionalProperties": false,
-          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place. mark_ready: writing to draft. accept_version:\nmake a tested version current. reject_version: reject a version or\ndiscard a draft.",
+          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted.",
           "properties": {
             "description": {
               "anyOf": [
@@ -25472,10 +25473,16 @@
                 "update_draft",
                 "mark_ready",
                 "accept_version",
-                "reject_version"
+                "reject_version",
+                "discard_version"
               ],
               "title": "Operation",
               "type": "string"
+            },
+            "rollback": {
+              "default": false,
+              "title": "Rollback",
+              "type": "boolean"
             },
             "source": {
               "anyOf": [
@@ -25894,6 +25901,7 @@
               "create_draft": "#/$defs/EvaluatorDraftAction",
               "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
+              "discard_version": "#/$defs/EvaluatorDraftAction",
               "mark_ready": "#/$defs/EvaluatorDraftAction",
               "reject_version": "#/$defs/EvaluatorDraftAction",
               "update": "#/$defs/EvaluatorUpdate",
@@ -26473,13 +26481,14 @@
           "type": "object"
         },
         "PluginVersionState": {
-          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
           "enum": [
             "writing",
             "draft",
             "tested",
             "accepted",
-            "rejected"
+            "rejected",
+            "discarded"
           ],
           "title": "PluginVersionState",
           "type": "string"

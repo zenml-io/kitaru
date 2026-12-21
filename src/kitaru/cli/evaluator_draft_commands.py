@@ -73,7 +73,7 @@ _DRAFT_CODE_PARAMETERS = (
     ),
 )
 
-Decision = Literal["ready", "accept", "reject"]
+Decision = Literal["ready", "accept", "reject", "discard"]
 
 
 def _get_version_item(version: EvaluatorVersionResponse) -> dict[str, Any]:
@@ -246,7 +246,9 @@ async def evaluator_version_edit(
     return CommandResult(item=_get_version_item(updated))
 
 
-async def _decide(evaluator_version: str, decision: Decision) -> CommandResult:
+async def _decide(
+    evaluator_version: str, decision: Decision, rollback: bool = False
+) -> CommandResult:
     """Apply one lifecycle decision to an evaluator version."""
     async with invocation_context.open_asset_client() as client:
         evaluator, version = await registration.get_plugin_version(
@@ -256,18 +258,24 @@ async def _decide(evaluator_version: str, decision: Decision) -> CommandResult:
         if decision == "ready":
             result = await evaluators.mark_version_ready(evaluator.id, version.version)
         elif decision == "accept":
-            result = await evaluators.accept_version(evaluator.id, version.version)
-        else:
+            result = await evaluators.accept_version(
+                evaluator.id, version.version, rollback=rollback
+            )
+        elif decision == "reject":
             result = await evaluators.reject_version(evaluator.id, version.version)
+        else:
+            result = await evaluators.discard_version(evaluator.id, version.version)
     return CommandResult(item=_get_version_item(result))
 
 
-def _build_decision_spec(action: str, description: str) -> CommandSpec:
+def _build_decision_spec(
+    action: str, description: str, *parameters: ParameterSpec
+) -> CommandSpec:
     """Build the contract of one lifecycle decision command."""
     return build_spec(
         ("evaluator", "version", action),
         description,
-        parameters=(_EVALUATOR_VERSION,),
+        parameters=(_EVALUATOR_VERSION, *parameters),
         read_only=False,
         side_effects=("mutates_remote_state",),
         idempotency="idempotent",
@@ -292,20 +300,42 @@ async def evaluator_version_ready(evaluator_version: str, /) -> CommandResult:
     _build_decision_spec(
         "accept",
         "Accept a version that has run and make it the current version.",
+        ParameterSpec(
+            "--rollback",
+            "boolean",
+            "option",
+            False,
+            "Confirm replacing the current version with one not drafted from it, "
+            "such as an older accepted version.",
+        ),
     ),
 )
-async def evaluator_version_accept(evaluator_version: str, /) -> CommandResult:
+async def evaluator_version_accept(
+    evaluator_version: str, /, *, rollback: bool = False
+) -> CommandResult:
     """Accept an evaluator version and make it current."""
-    return await _decide(evaluator_version, "accept")
+    return await _decide(evaluator_version, "accept", rollback=rollback)
 
 
 @register_command(
     evaluator_version_app,
     _build_decision_spec(
         "reject",
-        "Reject a version, or discard a draft, keeping it in the history.",
+        "Reject a version that has run, keeping it in the history.",
     ),
 )
 async def evaluator_version_reject(evaluator_version: str, /) -> CommandResult:
-    """Reject an evaluator version or discard a draft."""
+    """Reject an evaluator version that has run."""
     return await _decide(evaluator_version, "reject")
+
+
+@register_command(
+    evaluator_version_app,
+    _build_decision_spec(
+        "discard",
+        "Discard a draft that never ran, keeping it in the history.",
+    ),
+)
+async def evaluator_version_discard(evaluator_version: str, /) -> CommandResult:
+    """Discard an evaluator draft that never ran."""
+    return await _decide(evaluator_version, "discard")

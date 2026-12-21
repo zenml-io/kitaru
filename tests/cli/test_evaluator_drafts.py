@@ -90,7 +90,7 @@ async def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> Any:
     return output
 
 
-async def test_draft_edit_ready_and_reject(
+async def test_draft_edit_ready_and_discard(
     api_client: KitaruAPIClient,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
@@ -107,14 +107,14 @@ async def test_draft_edit_ready_and_reject(
         ["evaluator", "version", "edit", "judge@2", "--spec", str(spec)], capsys
     )
     ready = await _run(["evaluator", "version", "ready", "judge@2"], capsys)
-    rejected = await _run(["evaluator", "version", "reject", "judge@2"], capsys)
+    discarded = await _run(["evaluator", "version", "discard", "judge@2"], capsys)
 
     assert draft["item"]["version"] == 2
     assert draft["item"]["state"] == "writing"
     assert draft["item"]["calibrated_from"] == 1
     assert edited["item"]["state"] == "writing"
     assert ready["item"]["state"] == "draft"
-    assert rejected["item"]["state"] == "rejected"
+    assert discarded["item"]["state"] == "discarded"
 
 
 async def test_draft_ready_flag_and_accept(
@@ -129,3 +129,32 @@ async def test_draft_ready_flag_and_accept(
     assert draft["item"]["state"] == "draft"
     assert draft["item"]["calibrated_from"] == 1
     assert accepted["item"]["state"] == "accepted"
+
+
+async def test_accept_rollback_flag(
+    api_client: KitaruAPIClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Roll back to an older accepted version only with --rollback."""
+    evaluator = await api_client.evaluators.resolve("judge")
+    await api_client.evaluators.create_version(
+        evaluator.id,
+        EvaluatorVersionCreateRequest(
+            spec=OPEN_EVALUATOR_SPEC,
+            source=PackagePluginSource(
+                requirement="judge==2.0.0", entrypoint="judge:run"
+            ),
+        ),
+    )
+
+    code = await asyncio.to_thread(
+        app_module.main,
+        ["evaluator", "version", "accept", "judge@1", "--output", "json"],
+    )
+    refused = capsys.readouterr()
+    rolled_back = await _run(
+        ["evaluator", "version", "accept", "judge@1", "--rollback"], capsys
+    )
+
+    assert code != 0
+    assert "rollback" in refused.out + refused.err
+    assert rolled_back["item"]["state"] == "accepted"

@@ -263,6 +263,7 @@ async def test_update_draft_patches_the_version_in_place() -> None:
         ("mark_ready", "mark_version_ready"),
         ("accept_version", "accept_version"),
         ("reject_version", "reject_version"),
+        ("discard_version", "discard_version"),
     ],
 )
 async def test_version_decisions_call_their_endpoint(
@@ -271,13 +272,18 @@ async def test_version_decisions_call_their_endpoint(
     calls: list[str] = []
 
     def record(name: str) -> Any:
-        async def call(_id: uuid.UUID, version: int) -> object:
-            calls.append(f"{name}:{version}")
+        async def call(_id: uuid.UUID, version: int, **kwargs: object) -> object:
+            calls.append(f"{name}:{version}:{kwargs}")
             return SimpleNamespace()
 
         return call
 
-    names = ("mark_version_ready", "accept_version", "reject_version")
+    names = (
+        "mark_version_ready",
+        "accept_version",
+        "reject_version",
+        "discard_version",
+    )
     client = SimpleNamespace(
         evaluators=SimpleNamespace(**{name: record(name) for name in names})
     )
@@ -288,7 +294,53 @@ async def test_version_decisions_call_their_endpoint(
         ),
     )
 
-    assert calls == [f"{method}:3"]
+    kwargs = {"rollback": False} if method == "accept_version" else {}
+    assert calls == [f"{method}:3:{kwargs}"]
+
+
+async def test_accept_version_sends_rollback() -> None:
+    sent: list[bool] = []
+
+    async def accept_version(_id: uuid.UUID, _version: int, rollback: bool) -> object:
+        sent.append(rollback)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(accept_version=accept_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction(
+            operation="accept_version",
+            evaluator_id=uuid.uuid4(),
+            version=1,
+            rollback=True,
+        ),
+    )
+
+    assert sent == [True]
+
+
+async def test_update_draft_clears_description() -> None:
+    sent: list[Any] = []
+
+    async def update_version(_id: uuid.UUID, _version: int, request: Any) -> object:
+        sent.append(request)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(update_version=update_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction.model_validate(
+            {
+                "operation": "update_draft",
+                "evaluator_id": uuid.uuid4(),
+                "version": 2,
+                "description": None,
+            }
+        ),
+    )
+
+    [request] = sent
+    assert request.model_dump(exclude_unset=True) == {"description": None}
 
 
 @pytest.mark.parametrize(
@@ -296,6 +348,8 @@ async def test_version_decisions_call_their_endpoint(
     [
         {"operation": "update_draft"},
         {"operation": "accept_version", "description": "no"},
+        {"operation": "discard_version", "description": None},
+        {"operation": "reject_version", "rollback": True},
     ],
 )
 def test_draft_action_rejects_invalid_fields(fields: dict[str, Any]) -> None:
