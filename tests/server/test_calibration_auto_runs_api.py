@@ -1,0 +1,92 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Tests for the calibration auto run routes over fake repositories."""
+
+import uuid
+from collections.abc import AsyncGenerator
+
+import httpx
+import pytest
+from test_calibration_auto_run_service import ACCOUNT, ACTOR, Harness
+
+from kitaru.server.adapters.rest.dependencies import (
+    authorize,
+    get_calibration_auto_run_service,
+)
+from kitaru.server.api.app import create_app
+from kitaru.server.api.config import APISettings
+from kitaru_test_support import override_idempotency
+
+
+@pytest.fixture
+async def harness() -> Harness:
+    """Provide fakes with labels in every set and a calibrated start version."""
+    harness = Harness()
+    await harness.setup()
+    await harness.tested_version(None, train_wrong=4, validation_right=10)
+    return harness
+
+
+@pytest.fixture
+async def client(harness: Harness) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client for the app with a fake-backed auto run service."""
+    app = create_app(
+        APISettings(
+            DB_HOST="localhost",
+            SECRET_ENCRYPTION_KEY="test-encryption-key",
+            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+        )
+    )
+    app.dependency_overrides[get_calibration_auto_run_service] = lambda: harness.service
+    app.dependency_overrides[authorize] = lambda: ACTOR
+    override_idempotency(app, ACCOUNT)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+async def test_start_read_and_pause(
+    client: httpx.AsyncClient, harness: Harness
+) -> None:
+    """Preflight, start, read, list, and pause an auto run."""
+    base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
+    preflight = (await client.get(f"{base}/preflight")).json()
+    assert preflight["ok"] is True
+    assert preflight["version"] == 1
+
+    response = await client.post(base, json={"max_rounds": 3})
+    assert response.status_code == 201
+    created = response.json()
+    assert created["status"] == "running"
+    assert created["rounds"][0]["best"] is True
+    assert created["rounds"][0]["validation_agreement"] == 0.5
+    assert created["rounds"][0]["train_disagreements"] == 4
+    assert (await client.post(base, json={})).status_code == 409
+
+    path = f"{base}/{created['id']}"
+    assert (await client.get(path)).json()["id"] == created["id"]
+    listed = (await client.get(base)).json()
+    assert [item["id"] for item in listed["items"]] == [created["id"]]
+    paused = await client.post(f"{path}/pause")
+    assert paused.json()["status"] == "paused"
+    assert (await client.get(f"{base}/{uuid.uuid4()}")).status_code == 404
+
+
+async def test_invalid_settings_are_rejected(
+    client: httpx.AsyncClient, harness: Harness
+) -> None:
+    """Reject out-of-range rounds and targets."""
+    base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
+    assert (await client.post(base, json={"max_rounds": 0})).status_code == 422
+    assert (await client.post(base, json={"target_agreement": 1.5})).status_code == 422

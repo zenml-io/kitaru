@@ -40,6 +40,9 @@ from kitaru_test_support.blobs_plugins import (
     create_blob,
     create_plugin,
 )
+from kitaru_test_support.calibration_auto_runs import (
+    FakeCalibrationAutoRunRepository,
+)
 from kitaru_test_support.calibration_root_causes import (
     FakeCalibrationRootCauseRepository,
 )
@@ -134,6 +137,7 @@ __all__ = [
     "FakeApiKeyRepository",
     "FakeBlobDataStore",
     "FakeBlobRepository",
+    "FakeCalibrationAutoRunRepository",
     "FakeCalibrationRootCauseRepository",
     "FakeCalibrationRunRepository",
     "FakeCohortRepository",
