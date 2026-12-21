@@ -784,9 +784,10 @@ def resolve_evaluator_spec(
     """
     if spec_file is not None:
         document = load_spec_document(spec_file, "Spec file")
-    elif isinstance(source, ScriptSource) and (
-        script_spec := _extract_script_spec(source)
-    ) is not None:
+    elif (
+        isinstance(source, ScriptSource)
+        and (script_spec := _extract_script_spec(source)) is not None
+    ):
         document = script_spec
     else:
         hint = (
