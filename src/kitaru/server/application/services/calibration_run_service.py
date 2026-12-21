@@ -45,6 +45,7 @@ from kitaru.server.domain.calibration_run import (
 )
 from kitaru.server.domain.evaluator_expectation import (
     DEFAULT_PARAMS_HASH,
+    CalibrationSummary,
     EvaluatorCalibration,
 )
 from kitaru.server.domain.plugin import Plugin, PluginKind, PluginNotFound
@@ -262,6 +263,20 @@ class CalibrationRunService:
             pairs = [pair for pair in pairs if pair.expectation.name == name]
         confirmed, summaries = group_calibration_pairs(pairs)
         return names, confirmed, summaries
+
+    async def summarize_run(self, run: CalibrationRun) -> CalibrationSummary:
+        """Summarize how a run's version agrees with its snapshot's set.
+
+        Args:
+            run: Stored calibration run.
+
+        Returns:
+            Summary of the run's set, counted as get_run_calibration counts it.
+        """
+        _, _, summaries = await self._pair_snapshot(
+            run, run.evaluator_version_id, run.finished_at, None
+        )
+        return summaries[run.split]
 
     async def get_run_calibration(
         self,

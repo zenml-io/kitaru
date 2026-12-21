@@ -143,24 +143,16 @@ class CalibrationAutoRunService:
             raise CalibrationAutoRunNotFound(auto_run_id)
         return auto_run
 
-    async def _score_run(
-        self, run: CalibrationRun, actor: AuthContext
-    ) -> CalibrationScore:
+    async def _score_run(self, run: CalibrationRun) -> CalibrationScore:
         """Score a calibration run against its label snapshot.
 
         Args:
             run: Stored calibration run.
-            actor: Caller context.
 
         Returns:
             Labels, scored, compared, and matching counts of the run's set.
         """
-        calibration = await self._run_service.get_run_calibration(
-            run.evaluator_id, run.id, None, actor=actor
-        )
-        summary = next(
-            item.summary for item in calibration.splits if item.split is run.split
-        )
+        summary = await self._run_service.summarize_run(run)
         return CalibrationScore(
             labels=summary.labeled,
             scored=summary.scored,
@@ -192,8 +184,8 @@ class CalibrationAutoRunService:
             run.status is not CalibrationRunStatus.COMPLETED for run in runs.values()
         ):
             return CalibrationAutoRunReason.CALIBRATION_FAILED
-        train = await self._score_run(runs[ExpectationSplit.TRAIN], actor)
-        validation = await self._score_run(runs[ExpectationSplit.VALIDATION], actor)
+        train = await self._score_run(runs[ExpectationSplit.TRAIN])
+        validation = await self._score_run(runs[ExpectationSplit.VALIDATION])
         return CalibrationAutoRunRound(
             round=0,
             version=plugin_version.version,
@@ -526,7 +518,7 @@ class CalibrationAutoRunService:
                 total += labels[split]
                 continue
             total += run.labels
-            scored += (await self._score_run(run, actor)).scored
+            scored += (await self._score_run(run)).scored
         return CalibrationAutoRunProgress(
             version=plugin_version, labels=total, scored=scored
         )
@@ -548,7 +540,7 @@ class CalibrationAutoRunService:
             return None
         run = await self._runs.get(auto_run.test_run_id)
         score = (
-            await self._score_run(run, actor)
+            await self._score_run(run)
             if run.status is CalibrationRunStatus.COMPLETED
             else None
         )
@@ -557,18 +549,21 @@ class CalibrationAutoRunService:
         )
 
     async def _build_report(
-        self, auto_run: CalibrationAutoRun, actor: AuthContext
+        self,
+        auto_run: CalibrationAutoRun,
+        versions: dict[int, PluginVersion],
+        actor: AuthContext,
     ) -> CalibrationAutoRunReport:
         """Read an auto run together with its versions, progress, and test.
 
         Args:
             auto_run: Stored auto run.
+            versions: Every version of the auto run's evaluator.
             actor: Caller context.
 
         Returns:
             Auto run report.
         """
-        versions = await self._list_versions(auto_run.evaluator_id)
         active = auto_run.status is not CalibrationAutoRunStatus.STOPPED
         return CalibrationAutoRunReport(
             auto_run=auto_run,
@@ -597,7 +592,8 @@ class CalibrationAutoRunService:
             Auto run report.
         """
         auto_run = await self._get_auto_run(evaluator_id, auto_run_id)
-        return await self._build_report(auto_run, actor)
+        versions = await self._list_versions(evaluator_id)
+        return await self._build_report(auto_run, versions, actor)
 
     async def list_reports(
         self, auto_run_filter: CalibrationAutoRunFilter, actor: AuthContext
@@ -616,6 +612,7 @@ class CalibrationAutoRunService:
         """
         await self._get_evaluator(auto_run_filter.evaluator_id)
         auto_runs, next_cursor = await self._repository.query(auto_run_filter)
+        versions = await self._list_versions(auto_run_filter.evaluator_id)
         return [
-            await self._build_report(item, actor) for item in auto_runs
+            await self._build_report(item, versions, actor) for item in auto_runs
         ], next_cursor
