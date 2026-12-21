@@ -13,9 +13,11 @@
 #  permissions and limitations under the License.
 """Evaluator routes.
 
-Every handler is a one-liner into the shared, kind-parametrized
+The resource handlers are one-liners into the shared, kind-parametrized
 orchestration functions in ``routers/plugins.py``, since evaluators and
-importers are both plugin resources.
+importers are both plugin resources. The version lifecycle handlers (drafts,
+ready, accept, reject) exist only for evaluators and call the service
+directly.
 """
 
 import uuid
@@ -26,6 +28,7 @@ from fastapi import APIRouter, Depends, Path, Query, status
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorDraftCreateRequest,
     EvaluatorListParams,
     EvaluatorResponse,
     EvaluatorUpdateRequest,
@@ -34,6 +37,10 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionUpdateRequest,
 )
 from kitaru.server.adapters.rest.dependencies import authorize, get_evaluator_service
+from kitaru.server.adapters.rest.mapping.plugins import (
+    evaluator_draft_create_to_command,
+    plugin_version_to_response,
+)
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.adapters.rest.routers import plugins
@@ -259,7 +266,9 @@ async def get_evaluator_version(
     )
 
 
-@router.patch("/{evaluator_id}/versions/{version}", responses=error_responses(403, 404))
+@router.patch(
+    "/{evaluator_id}/versions/{version}", responses=error_responses(403, 404, 409)
+)
 async def update_evaluator_version(
     evaluator_id: uuid.UUID,
     version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
@@ -267,11 +276,14 @@ async def update_evaluator_version(
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> EvaluatorVersionResponse:
-    """Update an evaluator version's display version.
+    """Update an evaluator version.
 
-    Clients observe HTTP 200 on success, 403 when the evaluator is
-    server-managed, and 404 when no version with this number exists for this
-    evaluator.
+    The display version and description change on any version. The source
+    and spec change only while the version is writing or draft. Clients
+    observe HTTP 200 on success, 403 when the evaluator is server-managed,
+    404 when no version with this number exists for this evaluator or a
+    script source names an unknown blob, 409 when the body changes the code
+    or spec of a version that has run, and 422 on invalid input.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -291,3 +303,131 @@ async def update_evaluator_version(
         EvaluatorVersionResponse,
         actor=actor,
     )
+
+
+@router.post(
+    "/{evaluator_id}/drafts",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 403, 404, 409),
+)
+@idempotent
+async def create_evaluator_draft(
+    evaluator_id: uuid.UUID,
+    body: EvaluatorDraftCreateRequest,
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Start a draft of the next evaluator version from an existing version.
+
+    The draft takes the next version number at once, in the writing state,
+    with calibrated_from set to the base version. Its source and spec default
+    to the base version's. Clients observe HTTP 201 on success, 403 when the
+    evaluator is server-managed, 404 when the evaluator or the base version
+    does not exist or a script source names an unknown blob, 409 when the
+    base version is itself still being written, and 422 on invalid input.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        body: Evaluator draft create request.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Created draft.
+    """
+    draft = await service.create_draft(
+        evaluator_id, evaluator_draft_create_to_command(body), actor=actor
+    )
+    return plugin_version_to_response(draft, EvaluatorVersionResponse)
+
+
+@router.post(
+    "/{evaluator_id}/versions/{version}/ready",
+    responses=error_responses(403, 404, 409),
+)
+async def mark_evaluator_version_ready(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Mark a draft being written as ready to run.
+
+    Moves writing to draft; a draft stays a draft. Clients observe HTTP 200
+    on success, 403 when the evaluator is server-managed, 404 when the
+    version does not exist, and 409 when the version has run or was decided
+    on.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Draft ready to run.
+    """
+    plugin_version = await service.mark_version_ready(
+        evaluator_id, version, actor=actor
+    )
+    return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
+
+
+@router.post(
+    "/{evaluator_id}/versions/{version}/accept",
+    responses=error_responses(403, 404, 409),
+)
+async def accept_evaluator_version(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Accept an evaluator version and make it the evaluator's current version.
+
+    Accepts a tested, accepted, or rejected version. Clients observe HTTP
+    200 on success, 403 when the evaluator is server-managed, 404 when the
+    version does not exist, and 409 when the version is writing or draft and
+    has not run.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Accepted version.
+    """
+    plugin_version = await service.accept_version(evaluator_id, version, actor=actor)
+    return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
+
+
+@router.post(
+    "/{evaluator_id}/versions/{version}/reject",
+    responses=error_responses(403, 404, 409),
+)
+async def reject_evaluator_version(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Reject an evaluator version, or discard a draft.
+
+    The version keeps its number and stays in the history. Clients observe
+    HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
+    the version does not exist, and 409 when it is the evaluator's current
+    version.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Rejected version.
+    """
+    plugin_version = await service.reject_version(evaluator_id, version, actor=actor)
+    return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)

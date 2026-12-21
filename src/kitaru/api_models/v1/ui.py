@@ -89,7 +89,7 @@ class ResultCalibrationStatusResponse(ResponseModel):
 
 
 class EvaluatorCalibrationStatusResponse(ResponseModel):
-    """Calibration status of an evaluator's latest version."""
+    """Calibration status of an evaluator's current version."""
 
     evaluator_id: uuid.UUID = Field(description="Id of the evaluator.")
     version: int | None = Field(

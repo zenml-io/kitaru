@@ -232,11 +232,11 @@ async def list_evaluator_calibration_statuses(
     ],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> list[EvaluatorCalibrationStatusResponse]:
-    """Work out how far each evaluator's latest version is calibrated.
+    """Work out how far each evaluator's current version is calibrated.
 
     A result needs at least 20 confirmed expectations, one outside the train
     set, and, for a verdict, both outcomes. Agreement is measured on the
-    test set when the latest version compared any of it, else on the
+    test set when the current version compared any of it, else on the
     validation set. A code result that never sets a verdict and returns
     only numbers or free text is not applicable until someone labels it. An
     evaluator takes the status of its least calibrated applicable result.

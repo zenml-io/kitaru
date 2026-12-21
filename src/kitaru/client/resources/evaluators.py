@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorDraftCreateRequest,
     EvaluatorListParams,
     EvaluatorResponse,
     EvaluatorUpdateRequest,
@@ -297,6 +298,9 @@ class EvaluatorsResource:
     async def resolve_version(self, reference: str) -> EvaluatorVersionResponse:
         """Resolve an evaluator version by ``PARENT@VERSION`` or ``PARENT@latest``.
 
+        ``PARENT@latest`` resolves to the evaluator's current version, the one
+        runs use when none is named, never to an unaccepted draft.
+
         Args:
             reference: Version reference where ``PARENT`` is an evaluator UUID
                 or exact name.
@@ -313,6 +317,8 @@ class EvaluatorsResource:
         """
         parent_reference, requested = parse_version_reference(reference, "Evaluator")
         parent = await self.resolve(parent_reference)
+        if requested == "latest" and parent.current_version:
+            requested = parent.current_version
         return await resolve_plugin_version(
             parent, requested, self.get_version, label="Evaluator"
         )
@@ -323,7 +329,7 @@ class EvaluatorsResource:
         version: int,
         request: EvaluatorVersionUpdateRequest,
     ) -> EvaluatorVersionResponse:
-        """Update an evaluator version's display version.
+        """Update an evaluator version, or the code and spec of a draft.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -333,7 +339,8 @@ class EvaluatorsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                version.
+                version and 409 for a code or spec change to a version that
+                has run.
 
         Returns:
             Updated evaluator version.
@@ -344,6 +351,108 @@ class EvaluatorsResource:
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def create_draft(
+        self,
+        evaluator_id: uuid.UUID,
+        request: EvaluatorDraftCreateRequest,
+        idempotency_key: str | None = None,
+    ) -> EvaluatorVersionResponse:
+        """Start a draft of the next evaluator version from an existing version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            request: Evaluator draft create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                evaluator, base version, or blob and 409 for a base version
+                still being written.
+
+        Returns:
+            Created draft, in the writing state.
+        """
+        response = await self._client.request(
+            "POST",
+            f"/api/v1/evaluators/{evaluator_id}/drafts",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def _transition_version(
+        self, evaluator_id: uuid.UUID, version: int, action: str
+    ) -> EvaluatorVersionResponse:
+        """Post one lifecycle action on an evaluator version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            action: Path segment of the action.
+
+        Returns:
+            Version after the action.
+        """
+        response = await self._client.request(
+            "POST", f"/api/v1/evaluators/{evaluator_id}/versions/{version}/{action}"
+        )
+        return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def mark_version_ready(
+        self, evaluator_id: uuid.UUID, version: int
+    ) -> EvaluatorVersionResponse:
+        """Mark a draft being written as ready to run.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                version and 409 for a version that has run.
+
+        Returns:
+            Draft ready to run.
+        """
+        return await self._transition_version(evaluator_id, version, "ready")
+
+    async def accept_version(
+        self, evaluator_id: uuid.UUID, version: int
+    ) -> EvaluatorVersionResponse:
+        """Accept a version that has run and make it the current version.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                version and 409 for a version that has not run.
+
+        Returns:
+            Accepted version.
+        """
+        return await self._transition_version(evaluator_id, version, "accept")
+
+    async def reject_version(
+        self, evaluator_id: uuid.UUID, version: int
+    ) -> EvaluatorVersionResponse:
+        """Reject a version, or discard a draft, keeping it in the history.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                version and 409 for the current version.
+
+        Returns:
+            Rejected version.
+        """
+        return await self._transition_version(evaluator_id, version, "reject")
 
     async def create_expectation(
         self,
