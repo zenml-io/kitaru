@@ -233,6 +233,27 @@ class CurrentPluginVersionRejection(ConflictError):
         )
 
 
+class UnconfirmedPluginVersionRollback(ConflictError):
+    """Raised when accepting a version would replace the current one unasked."""
+
+    def __init__(
+        self, plugin_id: uuid.UUID, version: int, current_version: int, reason: str
+    ) -> None:
+        """Initialize the error.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number being accepted.
+            current_version: Current version number.
+            reason: Why accepting the version is a rollback.
+        """
+        super().__init__(
+            f"Accepting version {version} of plugin {plugin_id} would replace "
+            f"current version {current_version}, but {reason}. Draft again from "
+            f"version {current_version}, or pass rollback=true to replace it anyway"
+        )
+
+
 class InvalidPluginRequirement(ValidationError):
     """Raised when a package plugin requirement fails validation."""
 
@@ -489,6 +510,41 @@ class Plugin(DomainModel):
             )
         self.current_version = plugin_version.version
 
+    def check_acceptance(self, plugin_version: "PluginVersion", rollback: bool) -> None:
+        """Require a confirmed rollback for an acceptance that drops newer work.
+
+        Accepting the current version again, or a version drafted from the
+        current one, needs no confirmation. Any other acceptance replaces the
+        current version with one that does not build on it.
+
+        Args:
+            plugin_version: Version to accept.
+            rollback: Whether the caller confirmed replacing the current
+                version.
+
+        Raises:
+            UnconfirmedPluginVersionRollback: The acceptance replaces the
+                current version and rollback is False.
+        """
+        assert plugin_version.plugin_id == self.id
+        if rollback or plugin_version.version == self.current_version:
+            return
+        if plugin_version.state in (
+            PluginVersionState.ACCEPTED,
+            PluginVersionState.REJECTED,
+        ):
+            reason = f"version {plugin_version.version} was already decided on"
+        elif plugin_version.calibrated_from != self.current_version:
+            reason = (
+                f"version {plugin_version.version} was drafted from version "
+                f"{plugin_version.calibrated_from}, not from the current version"
+            )
+        else:
+            return
+        raise UnconfirmedPluginVersionRollback(
+            self.id, plugin_version.version, self.current_version, reason
+        )
+
     @model_validator(mode="after")
     def _check_agent_id(self) -> "Plugin":
         """Reject an agent id on an importer or analyzer plugin.
@@ -643,13 +699,15 @@ class PluginVersion(DomainModel):
         """Require a version that may run, meaning its code is locked.
 
         Raises:
-            InvalidPluginVersionState: The version is still being written
-                or is an unrun draft.
+            InvalidPluginVersionState: The version is still being written,
+                is an unrun draft, or was discarded.
         """
         if self.state is PluginVersionState.WRITING:
             self._raise_state("run while it is being written")
         if self.state is PluginVersionState.DRAFT:
             self._raise_state("run outside calibration; calibrate it to lock it")
+        if self.state is PluginVersionState.DISCARDED:
+            self._raise_state("run")
 
     def check_draft_base(self) -> None:
         """Require a version a new draft may start from.
@@ -689,10 +747,13 @@ class PluginVersion(DomainModel):
         Versions already locked stay as they are.
 
         Raises:
-            InvalidPluginVersionState: The version is still being written.
+            InvalidPluginVersionState: The version is still being written or
+                was discarded.
         """
         if self.state is PluginVersionState.WRITING:
             self._raise_state("be calibrated while it is being written")
+        if self.state is PluginVersionState.DISCARDED:
+            self._raise_state("be calibrated")
         if self.state is PluginVersionState.DRAFT:
             self.state = PluginVersionState.TESTED
 
@@ -700,24 +761,48 @@ class PluginVersion(DomainModel):
         """Accept a version that has run.
 
         Raises:
-            InvalidPluginVersionState: The version has not run yet.
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
         """
         if self.is_editable():
             self._raise_state("be accepted before it has run")
+        if self.state is PluginVersionState.DISCARDED:
+            self._raise_state("be accepted")
         self.state = PluginVersionState.ACCEPTED
 
     def reject(self, current_version: int) -> None:
-        """Reject a version, or discard a draft, keeping its number in history.
+        """Reject a version that has run, keeping its number in history.
 
         Args:
             current_version: The plugin's current version number.
 
         Raises:
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
             CurrentPluginVersionRejection: The version is the current one.
         """
+        if self.is_editable():
+            self._raise_state("be rejected before it has run; discard it instead")
+        if self.state is PluginVersionState.DISCARDED:
+            self._raise_state("be rejected")
         if self.version == current_version:
             raise CurrentPluginVersionRejection(self.plugin_id, self.version)
         self.state = PluginVersionState.REJECTED
+
+    def discard(self) -> None:
+        """Discard a draft that never ran, keeping its number in history.
+
+        A discarded version stays discarded, so retrying is safe.
+
+        Raises:
+            InvalidPluginVersionState: The version has run, so it is
+                rejected instead.
+        """
+        if self.state is PluginVersionState.DISCARDED:
+            return
+        if not self.is_editable():
+            self._raise_state("be discarded after it has run; reject it instead")
+        self.state = PluginVersionState.DISCARDED
 
 
 class PluginConfig(FrozenModel):

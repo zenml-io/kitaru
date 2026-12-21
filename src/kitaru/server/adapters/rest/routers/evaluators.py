@@ -32,6 +32,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorListParams,
     EvaluatorResponse,
     EvaluatorUpdateRequest,
+    EvaluatorVersionAcceptRequest,
     EvaluatorVersionCreateRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
@@ -382,24 +383,32 @@ async def accept_evaluator_version(
     version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
+    body: EvaluatorVersionAcceptRequest | None = None,
 ) -> EvaluatorVersionResponse:
     """Accept an evaluator version and make it the evaluator's current version.
 
-    Accepts a tested, accepted, or rejected version. Clients observe HTTP
-    200 on success, 403 when the evaluator is server-managed, 404 when the
-    version does not exist, and 409 when the version is writing or draft and
-    has not run.
+    Accepts a tested, accepted, or rejected version. A version drafted from
+    the current version, or the current version itself, is accepted as is.
+    Any other version replaces the current one without building on it, so
+    the body must set rollback to true. Clients observe HTTP 200 on success,
+    403 when the evaluator is server-managed, 404 when the version does not
+    exist, and 409 when the version has not run, was discarded, or would
+    replace the current version without rollback.
 
     Args:
         evaluator_id: Id of the evaluator.
         version: Version number.
         service: Evaluator service.
         actor: Caller context.
+        body: Evaluator version accept request, omitted means no rollback.
 
     Returns:
         Accepted version.
     """
-    plugin_version = await service.accept_version(evaluator_id, version, actor=actor)
+    rollback = body is not None and body.rollback
+    plugin_version = await service.accept_version(
+        evaluator_id, version, actor=actor, rollback=rollback
+    )
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
 
 
@@ -413,12 +422,13 @@ async def reject_evaluator_version(
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> EvaluatorVersionResponse:
-    """Reject an evaluator version, or discard a draft.
+    """Reject an evaluator version that has run.
 
-    The version keeps its number and stays in the history. Clients observe
-    HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
-    the version does not exist, and 409 when it is the evaluator's current
-    version.
+    Rejects a tested version or an accepted version that is not current. The
+    version keeps its number and stays in the history. Clients observe HTTP
+    200 on success, 403 when the evaluator is server-managed, 404 when the
+    version does not exist, and 409 when it is the evaluator's current
+    version, has not run yet (discard it instead), or was discarded.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -430,4 +440,36 @@ async def reject_evaluator_version(
         Rejected version.
     """
     plugin_version = await service.reject_version(evaluator_id, version, actor=actor)
+    return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
+
+
+@router.post(
+    "/{evaluator_id}/versions/{version}/discard",
+    responses=error_responses(403, 404, 409),
+)
+async def discard_evaluator_version(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Discard an evaluator draft that never ran.
+
+    Moves a writing or draft version to discarded, which never runs and can
+    never be accepted or edited; it keeps its number and stays in the
+    history. Discarding a discarded version again succeeds. Clients observe
+    HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
+    the version does not exist, and 409 when the version has run (reject it
+    instead).
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Discarded version.
+    """
+    plugin_version = await service.discard_version(evaluator_id, version, actor=actor)
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)

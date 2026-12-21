@@ -57,7 +57,8 @@ def upgrade() -> None:
         )
         batch_op.create_check_constraint(
             "ck_plugin_version_state",
-            "state IN ('writing', 'draft', 'tested', 'accepted', 'rejected')",
+            "state IN ('writing', 'draft', 'tested', 'accepted', 'rejected', "
+            "'discarded')",
         )
     # Servers from before this revision keep registering versions during a
     # rolling upgrade without moving the pointer, which would leave a new

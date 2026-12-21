@@ -33,7 +33,9 @@ class PluginVersionState(StrEnum):
     Registered versions start ``accepted``. Only an evaluator draft passes
     through the other states: ``writing`` while its author fills it in,
     ``draft`` once it is ready to run and still editable, ``tested`` once a
-    calibration run locked it, then ``accepted`` or ``rejected``.
+    calibration run locked it, then ``accepted`` or ``rejected``. A draft
+    discarded before it ever ran becomes ``discarded``, which never runs and
+    can never be accepted.
     """
 
     WRITING = "writing"
@@ -41,6 +43,7 @@ class PluginVersionState(StrEnum):
     TESTED = "tested"
     ACCEPTED = "accepted"
     REJECTED = "rejected"
+    DISCARDED = "discarded"
 
 
 class ScriptPluginSource(DiscriminatedRequestModel):

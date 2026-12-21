@@ -5895,6 +5895,20 @@
         "title": "EvaluatorUpdateRequest",
         "type": "object"
       },
+      "EvaluatorVersionAcceptRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator version accept request.",
+        "properties": {
+          "rollback": {
+            "default": false,
+            "description": "Confirm replacing the current version with one that was not drafted from it, such as an older accepted or rejected version.",
+            "title": "Rollback",
+            "type": "boolean"
+          }
+        },
+        "title": "EvaluatorVersionAcceptRequest",
+        "type": "object"
+      },
       "EvaluatorVersionCreateRequest": {
         "additionalProperties": false,
         "description": "Evaluator version create request.",
@@ -10717,13 +10731,14 @@
         "type": "object"
       },
       "PluginVersionState": {
-        "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``.",
+        "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
         "enum": [
           "writing",
           "draft",
           "tested",
           "accepted",
-          "rejected"
+          "rejected",
+          "discarded"
         ],
         "title": "PluginVersionState",
         "type": "string"
@@ -24718,7 +24733,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept": {
       "post": {
-        "description": "Accept an evaluator version and make it the evaluator's current version.\n\nAccepts a tested, accepted, or rejected version. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when the version is writing or draft and\nhas not run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Accepted version.",
+        "description": "Accept an evaluator version and make it the evaluator's current version.\n\nAccepts a tested, accepted, or rejected version. A version drafted from\nthe current version, or the current version itself, is accepted as is.\nAny other version replaces the current one without building on it, so\nthe body must set rollback to true. Clients observe HTTP 200 on success,\n403 when the evaluator is server-managed, 404 when the version does not\nexist, and 409 when the version has not run, was discarded, or would\nreplace the current version without rollback.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version accept request, omitted means no rollback.\n\nReturns:\n    Accepted version.",
         "operationId": "accept_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__accept_post",
         "parameters": [
           {
@@ -24743,6 +24758,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorVersionAcceptRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -25120,6 +25152,111 @@
         ]
       }
     },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard": {
+      "post": {
+        "description": "Discard an evaluator draft that never ran.\n\nMoves a writing or draft version to discarded, which never runs and can\nnever be accepted or edited; it keeps its number and stays in the\nhistory. Discarding a discarded version again succeeds. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run (reject it\ninstead).\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Discarded version.",
+        "operationId": "discard_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__discard_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Discard Evaluator Version",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready": {
       "post": {
         "description": "Mark a draft being written as ready to run.\n\nMoves writing to draft; a draft stays a draft. Clients observe HTTP 200\non success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when the version has run or was decided\non.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Draft ready to run.",
@@ -25227,7 +25364,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject": {
       "post": {
-        "description": "Reject an evaluator version, or discard a draft.\n\nThe version keeps its number and stays in the history. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when it is the evaluator's current\nversion.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Rejected version.",
+        "description": "Reject an evaluator version that has run.\n\nRejects a tested version or an accepted version that is not current. The\nversion keeps its number and stays in the history. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when it is the evaluator's current\nversion, has not run yet (discard it instead), or was discarded.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Rejected version.",
         "operationId": "reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post",
         "parameters": [
           {

@@ -42,6 +42,7 @@ from kitaru.server.domain.plugin import (
     PluginVersion,
     PluginVersionNotFound,
     ScriptPluginSource,
+    UnconfirmedPluginVersionRollback,
 )
 from kitaru_test_support import (
     OPEN_EVALUATOR_SPEC,
@@ -377,16 +378,115 @@ async def test_reject_keeps_number_and_current(
     assert next_draft.version == 3
 
 
-async def test_discard_unrun_draft_rejects_it(service: PluginService) -> None:
-    """Discard a draft that never ran by rejecting it."""
+@pytest.mark.parametrize("ready", [False, True])
+async def test_discard_unrun_draft(service: PluginService, ready: bool) -> None:
+    """Discard a draft that never ran; rejecting it instead conflicts."""
     plugin = await _create_evaluator(service)
     draft = await service.create_draft(
         plugin.id, PluginDraftCreate(calibrated_from=1), actor=ACTOR
     )
+    if ready:
+        await service.mark_version_ready(plugin.id, draft.version, actor=ACTOR)
 
-    discarded = await service.reject_version(plugin.id, draft.version, actor=ACTOR)
+    with pytest.raises(InvalidPluginVersionState, match="discard it instead"):
+        await service.reject_version(plugin.id, draft.version, actor=ACTOR)
+    discarded = await service.discard_version(plugin.id, draft.version, actor=ACTOR)
+    again = await service.discard_version(plugin.id, draft.version, actor=ACTOR)
 
-    assert discarded.state is PluginVersionState.REJECTED
+    stored = await service.get_plugin(plugin.id, actor=ACTOR)
+    assert discarded.state is PluginVersionState.DISCARDED
+    assert discarded.calibrated_from == 1
+    assert again.state is PluginVersionState.DISCARDED
+    assert stored.current_version == 1
+    assert stored.latest_version == 2
+
+
+async def test_discard_version_that_ran_conflicts(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Refuse to discard a tested or accepted version; it is rejected instead."""
+    plugin = await _create_evaluator(service)
+    tested = await _create_tested_draft(service, repository, plugin)
+
+    for version in (1, tested.version):
+        with pytest.raises(InvalidPluginVersionState, match="reject it instead"):
+            await service.discard_version(plugin.id, version, actor=ACTOR)
+
+
+async def _create_discarded_draft(service: PluginService, plugin: Plugin) -> int:
+    """Create a writing draft from version 1 and discard it."""
+    draft = await service.create_draft(
+        plugin.id, PluginDraftCreate(calibrated_from=1), actor=ACTOR
+    )
+    await service.discard_version(plugin.id, draft.version, actor=ACTOR)
+    return draft.version
+
+
+async def test_discarded_draft_cannot_be_accepted(service: PluginService) -> None:
+    """Regression: writing, discard, accept must not make an unrun draft current."""
+    plugin = await _create_evaluator(service)
+    version = await _create_discarded_draft(service, plugin)
+
+    for rollback in (False, True):
+        with pytest.raises(InvalidPluginVersionState, match="discarded"):
+            await service.accept_version(
+                plugin.id, version, actor=ACTOR, rollback=rollback
+            )
+    with pytest.raises(InvalidPluginVersionState, match="discarded"):
+        await service.reject_version(plugin.id, version, actor=ACTOR)
+    stored = await service.get_plugin(plugin.id, actor=ACTOR)
+    assert stored.current_version == 1
+
+
+async def test_discarded_draft_cannot_run(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Regression: writing, discard, explicit run must be refused."""
+    plugin = await _create_evaluator(service)
+    version = await _create_discarded_draft(service, plugin)
+
+    with pytest.raises(InvalidPluginVersionState, match="discarded"):
+        await resolve_plugin_version(plugin, version, repository)
+    discarded = await repository.get_version(plugin.id, version)
+    with pytest.raises(InvalidPluginVersionState, match="discarded"):
+        discarded.lock_for_calibration()
+
+
+async def test_discarded_draft_cannot_be_edited(service: PluginService) -> None:
+    """Regression: draft, discard, edit must be refused."""
+    plugin = await _create_evaluator(service)
+    draft = await service.create_draft(
+        plugin.id, PluginDraftCreate(calibrated_from=1), actor=ACTOR
+    )
+    await service.mark_version_ready(plugin.id, draft.version, actor=ACTOR)
+    await service.discard_version(plugin.id, draft.version, actor=ACTOR)
+
+    with pytest.raises(InvalidPluginVersionState, match="discarded"):
+        await service.update_version(
+            plugin.id, draft.version, PluginVersionUpdate(source=SOURCE_V2), actor=ACTOR
+        )
+    with pytest.raises(InvalidPluginVersionState, match="discarded"):
+        await service.mark_version_ready(plugin.id, draft.version, actor=ACTOR)
+
+
+async def test_accept_stale_draft_needs_rollback(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Refuse a draft of an older version once a newer one became current."""
+    plugin = await _create_evaluator(service)
+    tested = await _create_tested_draft(service, repository, plugin)
+    await service.create_version(
+        plugin.id, SOURCE_V2, "3.0.0", actor=ACTOR, spec=OPEN_EVALUATOR_SPEC
+    )
+
+    with pytest.raises(UnconfirmedPluginVersionRollback, match="rollback=true"):
+        await service.accept_version(plugin.id, tested.version, actor=ACTOR)
+    stored = await service.get_plugin(plugin.id, actor=ACTOR)
+    assert stored.current_version == 3
+
+    await service.accept_version(plugin.id, tested.version, actor=ACTOR, rollback=True)
+    stored = await service.get_plugin(plugin.id, actor=ACTOR)
+    assert stored.current_version == tested.version
 
 
 async def test_reject_current_version_conflicts(service: PluginService) -> None:
@@ -405,7 +505,11 @@ async def test_accept_rejected_version_restores_it(
     tested = await _create_tested_draft(service, repository, plugin)
     await service.reject_version(plugin.id, tested.version, actor=ACTOR)
 
-    accepted = await service.accept_version(plugin.id, tested.version, actor=ACTOR)
+    with pytest.raises(UnconfirmedPluginVersionRollback, match="decided on"):
+        await service.accept_version(plugin.id, tested.version, actor=ACTOR)
+    accepted = await service.accept_version(
+        plugin.id, tested.version, actor=ACTOR, rollback=True
+    )
 
     assert accepted.state is PluginVersionState.ACCEPTED
 
@@ -417,7 +521,9 @@ async def test_accept_older_version_rolls_back(service: PluginService) -> None:
         plugin.id, SOURCE_V2, "2.0.0", actor=ACTOR, spec=OPEN_EVALUATOR_SPEC
     )
 
-    await service.accept_version(plugin.id, 1, actor=ACTOR)
+    with pytest.raises(UnconfirmedPluginVersionRollback):
+        await service.accept_version(plugin.id, 1, actor=ACTOR)
+    await service.accept_version(plugin.id, 1, actor=ACTOR, rollback=True)
 
     stored = await service.get_plugin(plugin.id, actor=ACTOR)
     assert stored.current_version == 1
@@ -450,7 +556,7 @@ async def test_resolution_of_rolled_back_evaluator(
     await service.create_version(
         plugin.id, SOURCE_V2, "2.0.0", actor=ACTOR, spec=OPEN_EVALUATOR_SPEC
     )
-    await service.accept_version(plugin.id, 1, actor=ACTOR)
+    await service.accept_version(plugin.id, 1, actor=ACTOR, rollback=True)
     stored = await service.get_plugin(plugin.id, actor=ACTOR)
 
     resolved = await resolve_plugin_version(stored, None, repository)

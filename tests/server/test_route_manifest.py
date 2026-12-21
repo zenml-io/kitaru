@@ -75,6 +75,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject",
+        "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard",
         "/api/v1/experiment-runs",
         "/api/v1/experiment-runs/{experiment_run_id}",
         "/api/v1/experiment-runs/{experiment_run_id}/cancel",

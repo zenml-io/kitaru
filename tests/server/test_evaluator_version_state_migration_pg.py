@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, drop_test_database, postgres_available
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 
@@ -139,6 +140,15 @@ async def test_upgrade_backfills_accepted_and_current_then_downgrades() -> None:
                 {"id": evaluator_id},
             )
         assert unchanged == 4
+
+        # Every lifecycle state the server writes passes the check.
+        async with factory() as session:
+            for state in PluginVersionState:
+                await session.execute(
+                    text("UPDATE plugin_version SET state = :state WHERE version = 5"),
+                    {"state": state.value},
+                )
+            await session.rollback()
 
         async with factory() as session:
             with pytest.raises(IntegrityError, match="ck_plugin_version_state"):

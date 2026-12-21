@@ -1856,16 +1856,20 @@ export interface paths {
          * Accept Evaluator Version
          * @description Accept an evaluator version and make it the evaluator's current version.
          *
-         *     Accepts a tested, accepted, or rejected version. Clients observe HTTP
-         *     200 on success, 403 when the evaluator is server-managed, 404 when the
-         *     version does not exist, and 409 when the version is writing or draft and
-         *     has not run.
+         *     Accepts a tested, accepted, or rejected version. A version drafted from
+         *     the current version, or the current version itself, is accepted as is.
+         *     Any other version replaces the current one without building on it, so
+         *     the body must set rollback to true. Clients observe HTTP 200 on success,
+         *     403 when the evaluator is server-managed, 404 when the version does not
+         *     exist, and 409 when the version has not run, was discarded, or would
+         *     replace the current version without rollback.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
          *         version: Version number.
          *         service: Evaluator service.
          *         actor: Caller context.
+         *         body: Evaluator version accept request, omitted means no rollback.
          *
          *     Returns:
          *         Accepted version.
@@ -1965,6 +1969,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Evaluator Version
+         * @description Discard an evaluator draft that never ran.
+         *
+         *     Moves a writing or draft version to discarded, which never runs and can
+         *     never be accepted or edited; it keeps its number and stays in the
+         *     history. Discarding a discarded version again succeeds. Clients observe
+         *     HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
+         *     the version does not exist, and 409 when the version has run (reject it
+         *     instead).
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Discarded version.
+         */
+        post: operations["discard_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready": {
         parameters: {
             query?: never;
@@ -2010,12 +2050,13 @@ export interface paths {
         put?: never;
         /**
          * Reject Evaluator Version
-         * @description Reject an evaluator version, or discard a draft.
+         * @description Reject an evaluator version that has run.
          *
-         *     The version keeps its number and stays in the history. Clients observe
-         *     HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
-         *     the version does not exist, and 409 when it is the evaluator's current
-         *     version.
+         *     Rejects a tested version or an accepted version that is not current. The
+         *     version keeps its number and stays in the history. Clients observe HTTP
+         *     200 on success, 403 when the evaluator is server-managed, 404 when the
+         *     version does not exist, and 409 when it is the evaluator's current
+         *     version, has not run yet (discard it instead), or was discarded.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -7854,6 +7895,18 @@ export interface components {
             } | null;
         };
         /**
+         * EvaluatorVersionAcceptRequest
+         * @description Evaluator version accept request.
+         */
+        EvaluatorVersionAcceptRequest: {
+            /**
+             * Rollback
+             * @description Confirm replacing the current version with one that was not drafted from it, such as an older accepted or rejected version.
+             * @default false
+             */
+            rollback: boolean;
+        };
+        /**
          * EvaluatorVersionCreateRequest
          * @description Evaluator version create request.
          */
@@ -10316,10 +10369,12 @@ export interface components {
          *     Registered versions start ``accepted``. Only an evaluator draft passes
          *     through the other states: ``writing`` while its author fills it in,
          *     ``draft`` once it is ready to run and still editable, ``tested`` once a
-         *     calibration run locked it, then ``accepted`` or ``rejected``.
+         *     calibration run locked it, then ``accepted`` or ``rejected``. A draft
+         *     discarded before it ever ran becomes ``discarded``, which never runs and
+         *     can never be accepted.
          * @enum {string}
          */
-        PluginVersionState: "writing" | "draft" | "tested" | "accepted" | "rejected";
+        PluginVersionState: "writing" | "draft" | "tested" | "accepted" | "rejected" | "discarded";
         /**
          * RateArtifact
          * @description Single rate with optional confidence range, or an x-of-y share bar.
@@ -19105,7 +19160,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionAcceptRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -19312,6 +19371,83 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discard_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorVersionResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

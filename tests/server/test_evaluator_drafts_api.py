@@ -196,7 +196,7 @@ async def test_update_draft_spec(client: httpx.AsyncClient) -> None:
 
 
 async def test_lifecycle_actions(client: httpx.AsyncClient) -> None:
-    """Mark ready, refuse an unrun accept, reject, and refuse the current."""
+    """Mark ready, refuse an unrun accept or reject, discard, refuse the current."""
     evaluator_id = await _create_evaluator(client)
     base = f"/api/v1/evaluators/{evaluator_id}/versions"
     await client.post(
@@ -209,8 +209,14 @@ async def test_lifecycle_actions(client: httpx.AsyncClient) -> None:
     response = await client.post(f"{base}/2/accept")
     assert response.status_code == 409
     response = await client.post(f"{base}/2/reject")
+    assert response.status_code == 409
+    response = await client.post(f"{base}/2/discard")
     assert response.status_code == 200
-    assert response.json()["state"] == "rejected"
+    assert response.json()["state"] == "discarded"
+    response = await client.post(f"{base}/2/accept", json={"rollback": True})
+    assert response.status_code == 409
+    response = await client.post(f"{base}/1/discard")
+    assert response.status_code == 409
     response = await client.post(f"{base}/1/reject")
     assert response.status_code == 409
     response = await client.post(f"{base}/9/accept")

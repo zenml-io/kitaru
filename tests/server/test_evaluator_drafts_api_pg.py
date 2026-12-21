@@ -152,8 +152,10 @@ async def test_draft_lifecycle_across_requests(client: httpx.AsyncClient) -> Non
     assert response.status_code == 201
     assert response.json()["version"] == 3
     response = await client.post(f"{base}/versions/3/reject")
+    assert response.status_code == 409
+    response = await client.post(f"{base}/versions/3/discard")
     assert response.status_code == 200
-    assert response.json()["state"] == "rejected"
+    assert response.json()["state"] == "discarded"
 
     response = await client.get(f"{base}/versions")
     history = sorted(
@@ -163,7 +165,7 @@ async def test_draft_lifecycle_across_requests(client: httpx.AsyncClient) -> Non
     assert history == [
         (1, "accepted", None),
         (2, "accepted", 1),
-        (3, "rejected", 2),
+        (3, "discarded", 2),
     ]
 
 

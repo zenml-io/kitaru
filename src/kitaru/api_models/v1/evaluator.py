@@ -180,6 +180,18 @@ class EvaluatorVersionUpdateRequest(RequestModel):
         return self
 
 
+class EvaluatorVersionAcceptRequest(RequestModel):
+    """Evaluator version accept request."""
+
+    rollback: bool = Field(
+        default=False,
+        description=(
+            "Confirm replacing the current version with one that was not "
+            "drafted from it, such as an older accepted or rejected version."
+        ),
+    )
+
+
 class EvaluatorVersionResponse(TimestampedResponseModel):
     """Evaluator version response."""
 

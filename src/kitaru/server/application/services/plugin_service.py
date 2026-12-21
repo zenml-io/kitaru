@@ -31,7 +31,6 @@ from kitaru.server.application.models.plugin import (
 )
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.server_analytics import ServerAnalytics
-from kitaru.server.domain.evaluator_spec import check_declared_spec
 from kitaru.server.domain.names import NAMESPACE_SEPARATOR, RESERVED_NAMESPACE
 from kitaru.server.domain.plugin import (
     Plugin,
@@ -299,9 +298,10 @@ class PluginService:
         _ = actor
         plugin = await self._repository.get(plugin_id)
         plugin.check_modify()
-        changes_code = command.source is not None or command.spec is not None
+        # Lock even for a description change, since the row is written back
+        # whole and must not revert a state change committed meanwhile.
         plugin_version = await self._repository.get_version(
-            plugin_id, version, exclusive=changes_code
+            plugin_id, version, exclusive=True
         )
         if "display_version" in command.model_fields_set:
             plugin_version.update_display_version(command.display_version)
@@ -363,7 +363,7 @@ class PluginService:
         source = command.source if command.source is not None else base.source
         await self._check_source(source)
         if command.spec is not None:
-            check_declared_spec(command.spec)
+            plugin.check_version_spec(command.spec)
             spec, spec_origin = command.spec, EvaluatorSpecOrigin.DECLARED
         elif base.spec_origin is EvaluatorSpecOrigin.DECLARED:
             assert base.spec is not None
@@ -440,7 +440,11 @@ class PluginService:
         return plugin, plugin_version
 
     async def accept_version(
-        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+        self,
+        plugin_id: uuid.UUID,
+        version: int,
+        actor: AuthContext,
+        rollback: bool = False,
     ) -> PluginVersion:
         """Accept a version that has run and make it the current version.
 
@@ -448,18 +452,24 @@ class PluginService:
             plugin_id: Id of the plugin.
             version: Version number.
             actor: Caller context.
+            rollback: Confirm replacing the current version with one that
+                was not drafted from it.
 
         Raises:
             PluginNotFound: No plugin has this id.
             PluginVersionNotFound: No version with this number exists for
                 this plugin.
-            InvalidPluginVersionState: The version has not run yet.
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
+            UnconfirmedPluginVersionRollback: The version does not build on
+                the current version and rollback is False.
 
         Returns:
             Accepted version.
         """
         _ = actor
         plugin, plugin_version = await self._lock_version(plugin_id, version)
+        plugin.check_acceptance(plugin_version, rollback)
         plugin_version.accept()
         plugin.update_current_version(plugin_version)
         updated = await self._repository.update_version(plugin_version)
@@ -469,7 +479,7 @@ class PluginService:
     async def reject_version(
         self, plugin_id: uuid.UUID, version: int, actor: AuthContext
     ) -> PluginVersion:
-        """Reject a version, or discard a draft, keeping it in the history.
+        """Reject a version that has run, keeping it in the history.
 
         Args:
             plugin_id: Id of the plugin.
@@ -480,6 +490,8 @@ class PluginService:
             PluginNotFound: No plugin has this id.
             PluginVersionNotFound: No version with this number exists for
                 this plugin.
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
             CurrentPluginVersionRejection: The version is the current one.
 
         Returns:
@@ -488,4 +500,28 @@ class PluginService:
         _ = actor
         plugin, plugin_version = await self._lock_version(plugin_id, version)
         plugin_version.reject(plugin.current_version)
+        return await self._repository.update_version(plugin_version)
+
+    async def discard_version(
+        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> PluginVersion:
+        """Discard a draft that never ran, keeping it in the history.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has run.
+
+        Returns:
+            Discarded version.
+        """
+        _ = actor
+        _, plugin_version = await self._lock_version(plugin_id, version)
+        plugin_version.discard()
         return await self._repository.update_version(plugin_version)
