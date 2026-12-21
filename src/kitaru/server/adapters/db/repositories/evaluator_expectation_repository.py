@@ -196,6 +196,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         row.tolerance = expectation.tolerance
         row.note = expectation.note
         row.status = expectation.status.value
+        row.source = expectation.source.value
         await self._flush()
         return row.to_domain()
 
