@@ -25,7 +25,6 @@ from sqlalchemy import (
     insert,
     literal,
     select,
-    text,
     update,
 )
 
@@ -166,10 +165,7 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
             evaluator_id: Id of the evaluator.
             split: Set the runs score.
         """
-        await self._session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"calibration-run:{evaluator_id}:{split.value}"},
-        )
+        await self._lock_advisory(f"calibration-run:{evaluator_id}:{split.value}")
 
     async def create(
         self, run: CalibrationRun, job_ids: list[uuid.UUID]

@@ -16,7 +16,7 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import ColumnElement, or_, select, text
+from sqlalchemy import ColumnElement, or_, select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -252,9 +252,8 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
             evaluator_version_id: Id of the evaluator version.
             split: Set the expectations belong to.
         """
-        await self._session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"evaluator-calibration:{evaluator_version_id}:{split.value}"},
+        await self._lock_advisory(
+            f"evaluator-calibration:{evaluator_version_id}:{split.value}"
         )
 
     async def list_unscored_sessions(

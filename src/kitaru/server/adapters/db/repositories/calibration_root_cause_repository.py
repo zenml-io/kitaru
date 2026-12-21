@@ -21,7 +21,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
-from kitaru.server.adapters.db.errors import violated_constraint
 from kitaru.server.adapters.db.orm.calibration_root_cause import (
     CALIBRATION_ROOT_CAUSE_ASSIGNMENT_ROOT_CAUSE_ID_FOREIGN_KEY,
     CALIBRATION_ROOT_CAUSE_EVALUATOR_ID_FOREIGN_KEY,
@@ -291,14 +290,12 @@ class SQLCalibrationRootCauseRepository(BaseSQLRepository[CalibrationRootCauseOR
                     ],
                 )
         except IntegrityError as exc:
-            if (
-                violated_constraint(exc)
-                == CALIBRATION_ROOT_CAUSE_ASSIGNMENT_ROOT_CAUSE_ID_FOREIGN_KEY
-            ):
-                raise CalibrationRootCauseNotFound(
-                    assignments[0].root_cause_id
-                ) from exc
-            raise
+            root_cause_id = assignments[0].root_cause_id
+            foreign_key = CALIBRATION_ROOT_CAUSE_ASSIGNMENT_ROOT_CAUSE_ID_FOREIGN_KEY
+            self._raise_translated(
+                exc,
+                {foreign_key: lambda: CalibrationRootCauseNotFound(root_cause_id)},
+            )
 
     async def delete_assignments(
         self, run_id: uuid.UUID, expectation_ids: list[uuid.UUID] | None
@@ -391,12 +388,15 @@ class SQLCalibrationRootCauseRepository(BaseSQLRepository[CalibrationRootCauseOR
                     ],
                 )
         except IntegrityError as exc:
-            if (
-                violated_constraint(exc)
-                == EVALUATOR_VERSION_CHANGE_ROOT_CAUSE_ID_FOREIGN_KEY
-            ):
-                raise CalibrationRootCauseNotFound(changes[0].root_cause_id) from exc
-            raise
+            root_cause_id = changes[0].root_cause_id
+            self._raise_translated(
+                exc,
+                {
+                    EVALUATOR_VERSION_CHANGE_ROOT_CAUSE_ID_FOREIGN_KEY: lambda: (
+                        CalibrationRootCauseNotFound(root_cause_id)
+                    )
+                },
+            )
 
     async def delete_changes(
         self, evaluator_version_id: uuid.UUID, root_cause_ids: list[uuid.UUID]
