@@ -187,6 +187,27 @@ async def test_version_lock_does_not_block_key_share() -> None:
             await editing.rollback()
 
 
+async def test_decision_lock_does_not_block_key_share() -> None:
+    """Let foreign key checks on the evaluator through while a decision holds it."""
+    async with _seed() as (factory, _, actor, plugin_id):
+        version = await _create_draft(factory, actor, plugin_id)
+        async with factory() as deciding, factory() as referencing:
+            await _get_plugin_service(deciding).discard_version(
+                plugin_id, version, actor=actor
+            )
+            await referencing.execute(text("SET LOCAL lock_timeout = '1s'"))
+            # A calibration run inserted while the decision waits takes this
+            # lock through its foreign key to the evaluator, so FOR UPDATE
+            # here deadlocked a calibration holding the version.
+            referenced = await referencing.scalar(
+                text("SELECT id FROM plugin WHERE id = :id FOR KEY SHARE"),
+                {"id": plugin_id},
+            )
+            assert referenced == plugin_id
+            await referencing.rollback()
+            await deciding.rollback()
+
+
 async def test_calibrate_does_not_block_key_share() -> None:
     """Let foreign key checks on a version through while calibration locks it."""
     async with _seed() as (factory, engine, actor, plugin_id):

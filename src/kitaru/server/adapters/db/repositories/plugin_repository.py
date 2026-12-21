@@ -110,7 +110,22 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         Returns:
             Stored plugin.
         """
-        row = await self._get_row(plugin_id, exclusive=exclusive)
+        if not exclusive:
+            return (await self._get_row(plugin_id)).to_domain()
+        # FOR NO KEY UPDATE leaves inserts free to take the FOR KEY SHARE lock
+        # their foreign key to the plugin needs, so a decision that holds the
+        # plugin and waits for a version cannot deadlock a calibration that
+        # holds the version and inserts its run. Refresh a row already in the
+        # session so the caller reads what another transaction committed.
+        statement = (
+            select(PluginORM)
+            .where(PluginORM.id == plugin_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        if row is None:
+            raise PluginNotFound(plugin_id)
         return row.to_domain()
 
     async def get_by_name(self, kind: PluginKind, name: str) -> Plugin:
