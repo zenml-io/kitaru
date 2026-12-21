@@ -82,7 +82,7 @@ class ResultCalibrationStatus(DomainModel):
 
 
 class EvaluatorCalibrationStatus(DomainModel):
-    """Calibration status of an evaluator's latest version."""
+    """Calibration status of an evaluator's current version."""
 
     evaluator_id: uuid.UUID
     version: int | None = None

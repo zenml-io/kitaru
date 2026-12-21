@@ -271,7 +271,7 @@ class EvaluatorExpectationService:
         return await self._repository.create(expectation)
 
     async def _check_declared_name(self, evaluator: Plugin, name: str) -> None:
-        """Reject a result name the latest version's declared spec does not cover.
+        """Reject a result name the current version's declared spec does not cover.
 
         An inferred spec only reflects results seen so far, so it does not
         reject names, the same as for evaluation results.
@@ -281,13 +281,13 @@ class EvaluatorExpectationService:
             name: Expected result name.
 
         Raises:
-            InvalidEvaluatorExpectation: The latest version declares its results
-                and none of them matches the name.
+            InvalidEvaluatorExpectation: The current version declares its
+                results and none of them matches the name.
         """
-        if not evaluator.latest_version:
+        if not evaluator.current_version:
             return
         version = await self._plugins.get_version(
-            evaluator.id, evaluator.latest_version
+            evaluator.id, evaluator.current_version
         )
         if (
             version.spec is None
@@ -430,7 +430,8 @@ class EvaluatorExpectationService:
 
         Locks calibration of the version on the set until the transaction
         ends, so jobs created for the backlog in the same transaction are
-        the only ones scoring it.
+        the only ones scoring it. A draft is marked tested, which locks its
+        code, since its scores must stay true to the code that produced them.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -442,6 +443,7 @@ class EvaluatorExpectationService:
             PluginNotFound: No evaluator has this id.
             PluginVersionNotFound: The evaluator has no version with this
                 number.
+            InvalidPluginVersionState: The version is still being written.
 
         Returns:
             Sessions holding a confirmed expectation of the evaluator in the
@@ -450,7 +452,12 @@ class EvaluatorExpectationService:
         """
         _ = actor
         evaluator = await self._get_evaluator(evaluator_id)
-        evaluator_version = await self._plugins.get_version(evaluator_id, version)
+        evaluator_version = await self._plugins.get_version(
+            evaluator_id, version, exclusive=True
+        )
+        if evaluator_version.is_editable():
+            evaluator_version.lock_for_calibration()
+            evaluator_version = await self._plugins.update_version(evaluator_version)
         # Lock before reading the backlog and hold the lock until the caller's
         # jobs commit, so a concurrent calibration sees them as in flight
         # instead of scoring the same sessions again.
@@ -487,7 +494,7 @@ class EvaluatorExpectationService:
     async def list_calibration_statuses(
         self, evaluator_ids: list[uuid.UUID], actor: AuthContext
     ) -> list[EvaluatorCalibrationStatus]:
-        """Work out how far each evaluator's latest version is calibrated.
+        """Work out how far each evaluator's current version is calibrated.
 
         Args:
             evaluator_ids: Ids of the evaluators.
@@ -504,8 +511,8 @@ class EvaluatorExpectationService:
         for evaluator_id in evaluator_ids:
             evaluator = await self._get_evaluator(evaluator_id)
             version = (
-                await self._plugins.get_version(evaluator_id, evaluator.latest_version)
-                if evaluator.latest_version
+                await self._plugins.get_version(evaluator_id, evaluator.current_version)
+                if evaluator.current_version
                 else None
             )
             pairs = await self._repository.list_calibration_pairs(

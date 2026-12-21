@@ -56,22 +56,28 @@ async def resolve_plugin_version(
     version: int | None,
     repository: PluginRepository,
 ) -> PluginVersion:
-    """Resolve an explicit plugin version or the plugin's latest version.
+    """Resolve an explicit plugin version or the plugin's current version.
 
     Args:
         plugin: Plugin the version belongs to.
-        version: Explicit version number, None resolves to the latest.
+        version: Explicit version number, None resolves to the current
+            version.
         repository: Plugin repository.
 
     Raises:
         PluginVersionNotFound: The resolved version has no matching plugin
             version.
+        InvalidPluginVersionState: The explicit version is a draft whose
+            code is not locked yet.
 
     Returns:
         Resolved plugin version.
     """
-    number = version if version is not None else plugin.latest_version
-    return await repository.get_version(plugin.id, number)
+    plugin_version = await repository.get_version(
+        plugin.id, plugin.get_default_version(version)
+    )
+    plugin_version.check_runnable()
+    return plugin_version
 
 
 class ResolvedPlugin(FrozenModel):
@@ -121,7 +127,8 @@ async def resolve_plugin_config(
 
     Args:
         name: Plugin name.
-        version: Explicit version number, None resolves to the latest.
+        version: Explicit version number, None resolves to the current
+            version.
         kind: Plugin kind.
         connection_id: Named connection, None resolves the provider's default.
         plugin_repository: Plugin repository, queried for the given kind.
@@ -131,6 +138,8 @@ async def resolve_plugin_config(
         PluginNotFound: No plugin has this kind and name.
         PluginVersionNotFound: The resolved version has no matching plugin
             version.
+        InvalidPluginVersionState: The explicit version is a draft whose
+            code is not locked yet.
         IncompatiblePluginVersion: The resolved built-in version cannot run
             on this server.
         ConnectionNotFound: No connection has the named id.

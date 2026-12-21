@@ -23,11 +23,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.adapters.db.orm.base import (
     Base,
     TimestampMixin,
@@ -89,6 +91,9 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         JSONB(none_as_null=True)
     )
     latest_version: Mapped[int]
+    # Servers from before the version lifecycle still insert plugins during
+    # a rolling upgrade, so the database fills in the pointer for them.
+    current_version: Mapped[int] = mapped_column(server_default=text("0"))
     agent_id: Mapped[uuid.UUID | None]
 
     @classmethod
@@ -112,6 +117,7 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             metadata_=plugin.metadata,
             connection_schema=plugin.connection_schema,
             latest_version=plugin.latest_version,
+            current_version=plugin.current_version,
             agent_id=plugin.agent_id,
         )
 
@@ -132,6 +138,7 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             metadata=self.metadata_,
             connection_schema=self.connection_schema,
             latest_version=self.latest_version,
+            current_version=self.current_version,
             agent_id=self.agent_id,
             created=self.created,
             updated=self.updated,
@@ -149,7 +156,13 @@ PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT = check_constraint_name(
 PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT = check_constraint_name(
     "plugin_version", ["spec", "spec_origin"]
 )
+PLUGIN_VERSION_STATE_CHECK_CONSTRAINT = check_constraint_name(
+    "plugin_version", ["state"]
+)
 _PLUGIN_VERSION_SPEC_CHECK_SQL = "(spec IS NULL) = (spec_origin IS NULL)"
+_PLUGIN_VERSION_STATE_CHECK_SQL = "state IN ({})".format(
+    ", ".join(f"'{state.value}'" for state in PluginVersionState)
+)
 _PLUGIN_VERSION_SOURCE_CHECK_SQL = (
     "(type = 'script' AND blob_id IS NOT NULL AND requirement IS NULL) "
     "OR (type = 'package' AND blob_id IS NULL AND requirement IS NOT NULL)"
@@ -183,6 +196,10 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             _PLUGIN_VERSION_SPEC_CHECK_SQL,
             name=PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT,
         ),
+        CheckConstraint(
+            _PLUGIN_VERSION_STATE_CHECK_SQL,
+            name=PLUGIN_VERSION_STATE_CHECK_CONSTRAINT,
+        ),
     )
 
     plugin_id: Mapped[uuid.UUID]
@@ -200,6 +217,11 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     spec: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     spec_origin: Mapped[str | None] = mapped_column(String(16))
     calibrated_from: Mapped[int | None]
+    # Servers from before the version lifecycle still insert versions during
+    # a rolling upgrade, and every version they register is accepted.
+    state: Mapped[str] = mapped_column(
+        String(16), server_default=text(f"'{PluginVersionState.ACCEPTED.value}'")
+    )
 
     @classmethod
     def from_domain(
@@ -211,6 +233,8 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         spec: EvaluatorSpec | None,
         description: str | None = None,
         calibrated_from: int | None = None,
+        state: PluginVersionState = PluginVersionState.ACCEPTED,
+        spec_origin: EvaluatorSpecOrigin = EvaluatorSpecOrigin.DECLARED,
     ) -> "PluginVersionORM":
         """Build a row from a plugin id, version number, code source, and spec.
 
@@ -219,10 +243,12 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             version: Server-assigned version number.
             display_version: Human-readable designator.
             source: Plugin code source.
-            spec: Declared evaluator spec, None for other plugin kinds.
+            spec: Evaluator spec, None for other plugin kinds.
             description: What changed in this version.
             calibrated_from: Version number of the same evaluator this
                 version was calibrated from.
+            state: Lifecycle state.
+            spec_origin: Where the spec came from, ignored without a spec.
 
         Returns:
             Row without timestamps set.
@@ -233,18 +259,27 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             display_version=display_version,
             description=description,
             calibrated_from=calibrated_from,
-            entrypoint=source.entrypoint,
+            state=state.value,
         )
-        if isinstance(source, ScriptPluginSource):
-            row.type = "script"
-            row.blob_id = source.blob_id
-            row.requirement = None
-        else:
-            row.type = "package"
-            row.blob_id = None
-            row.requirement = source.requirement
-        row.set_spec(spec, EvaluatorSpecOrigin.DECLARED if spec else None)
+        row.set_source(source)
+        row.set_spec(spec, spec_origin if spec else None)
         return row
+
+    def set_source(self, source: PluginSource) -> None:
+        """Store a code source in the flattened source columns.
+
+        Args:
+            source: Plugin code source.
+        """
+        self.entrypoint = source.entrypoint
+        if isinstance(source, ScriptPluginSource):
+            self.type = "script"
+            self.blob_id = source.blob_id
+            self.requirement = None
+        else:
+            self.type = "package"
+            self.blob_id = None
+            self.requirement = source.requirement
 
     def set_spec(
         self, spec: EvaluatorSpec | None, origin: EvaluatorSpecOrigin | None
@@ -291,6 +326,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             if self.spec_origin is not None
             else None,
             calibrated_from=self.calibrated_from,
+            state=PluginVersionState(self.state),
             created=self.created,
             updated=self.updated,
         )
