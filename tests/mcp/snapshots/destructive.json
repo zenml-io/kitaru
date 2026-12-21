@@ -26560,7 +26560,7 @@
         },
         "RootCauseAssign": {
           "additionalProperties": false,
-          "description": "Group a train or validation run's disagreements by root cause.\n\nA title reuses or creates a root cause. replace drops the run's other\nassignments first.",
+          "description": "Group a train or validation run's disagreements by root cause.\n\nA title reuses or creates a root cause, and created ones are\nagent-written. replace drops the run's other assignments first.",
           "properties": {
             "evaluator_id": {
               "format": "uuid",
@@ -26669,7 +26669,7 @@
         },
         "RootCauseUpdate": {
           "additionalProperties": false,
-          "description": "Rename a root cause or change its description.",
+          "description": "Rename a root cause or change its description; it becomes agent-written.",
           "properties": {
             "clear_description": {
               "default": false,

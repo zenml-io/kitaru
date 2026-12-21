@@ -7147,6 +7147,8 @@ export interface components {
              * @description Longer explanation, null clears it.
              */
             description?: string | null;
+            /** @description Who wrote the root cause, set by whoever edits its text. Omitted keeps it. */
+            source?: components["schemas"]["ExpectationSource"] | null;
             /**
              * Title
              * @description Short title, unique within the evaluator.

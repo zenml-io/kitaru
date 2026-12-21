@@ -3144,6 +3144,17 @@
             "description": "Longer explanation, null clears it.",
             "title": "Description"
           },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who wrote the root cause, set by whoever edits its text. Omitted keeps it."
+          },
           "title": {
             "anyOf": [
               {

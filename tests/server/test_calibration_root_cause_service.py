@@ -464,6 +464,14 @@ async def test_root_cause_crud(harness: Harness) -> None:
         ACTOR,
     )
     assert (updated.title, updated.description) == ("Uno", None)
+    assert updated.source is ExpectationSource.HUMAN
+    edited = await harness.service.update_root_cause(
+        evaluator_id,
+        first.id,
+        CalibrationRootCauseUpdate(description="Agent", source=ExpectationSource.AGENT),
+        ACTOR,
+    )
+    assert (edited.title, edited.source) == ("Uno", ExpectationSource.AGENT)
     other = await harness.create_evaluator_named("other")
     with pytest.raises(CalibrationRootCauseNotFound):
         await harness.service.get_root_cause(other, first.id, ACTOR)

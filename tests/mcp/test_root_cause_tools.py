@@ -170,7 +170,7 @@ def test_root_cause_writes_need_one_reference_and_a_change(
 
 
 async def test_update_root_cause_can_clear_the_description() -> None:
-    """Send an explicit null description when clearing it."""
+    """Send an explicit null description when clearing it, as an agent edit."""
     sent: list[Any] = []
 
     async def update(
@@ -195,6 +195,7 @@ async def test_update_root_cause_can_clear_the_description() -> None:
     assert sent[0].model_dump(exclude_unset=True) == {
         "title": "Accepts any policy lookup",
         "description": None,
+        "source": ExpectationSource.AGENT,
     }
 
 

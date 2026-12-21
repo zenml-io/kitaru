@@ -219,7 +219,7 @@ class CalibrationRootCauseService:
         update: CalibrationRootCauseUpdate,
         actor: AuthContext,
     ) -> CalibrationRootCause:
-        """Rename a root cause or change its description.
+        """Rename a root cause, change its description, or record who wrote it.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -242,6 +242,8 @@ class CalibrationRootCauseService:
             root_cause.title = update.title
         if "description" in update.model_fields_set:
             root_cause.description = update.description
+        if update.source is not None:
+            root_cause.source = update.source
         return await self._repository.update(root_cause)
 
     async def delete_root_cause(

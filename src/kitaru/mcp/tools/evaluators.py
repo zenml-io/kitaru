@@ -201,6 +201,7 @@ async def _handle_root_cause_write(
             )
             if request.clear_description:
                 fields["description"] = None
+            fields["source"] = ExpectationSource.AGENT
             result = await root_causes.update(
                 request.evaluator_id,
                 request.root_cause_id,

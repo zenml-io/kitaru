@@ -287,8 +287,8 @@ class RootCauseGroupInput(MCPModel):
 class RootCauseAssign(MCPModel):
     """Group a train or validation run's disagreements by root cause.
 
-    A title reuses or creates a root cause. replace drops the run's other
-    assignments first.
+    A title reuses or creates a root cause, and created ones are
+    agent-written. replace drops the run's other assignments first.
     """
 
     operation: Literal["assign_root_causes"]
@@ -302,7 +302,7 @@ class RootCauseAssign(MCPModel):
 
 
 class RootCauseUpdate(MCPModel):
-    """Rename a root cause or change its description."""
+    """Rename a root cause or change its description; it becomes agent-written."""
 
     operation: Literal["update_root_cause"]
     evaluator_id: uuid.UUID

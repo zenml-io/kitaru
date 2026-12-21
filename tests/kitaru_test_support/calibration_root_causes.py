@@ -160,7 +160,7 @@ class FakeCalibrationRootCauseRepository:
         )
 
     async def update(self, root_cause: CalibrationRootCause) -> CalibrationRootCause:
-        """Persist a root cause's title and description.
+        """Persist a root cause's title, description, and source.
 
         Args:
             root_cause: Root cause with modified fields.
@@ -174,6 +174,7 @@ class FakeCalibrationRootCauseRepository:
             update={
                 "title": root_cause.title,
                 "description": root_cause.description,
+                "source": root_cause.source,
                 "updated": _renewed_timestamp(stored.updated),
             }
         )

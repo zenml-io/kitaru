@@ -71,6 +71,11 @@ class CalibrationRootCauseUpdateRequest(RequestModel):
     description: RootCauseDescription | None = Field(
         default=None, description="Longer explanation, null clears it."
     )
+    source: ExpectationSource | None = Field(
+        default=None,
+        description="Who wrote the root cause, set by whoever edits its text. "
+        "Omitted keeps it.",
+    )
 
 
 class CalibrationRootCauseListParams(ListParams):

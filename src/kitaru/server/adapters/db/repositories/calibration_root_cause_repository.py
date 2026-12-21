@@ -169,7 +169,7 @@ class SQLCalibrationRootCauseRepository(BaseSQLRepository[CalibrationRootCauseOR
         return [row.to_domain() for row in rows], next_cursor
 
     async def update(self, root_cause: CalibrationRootCause) -> CalibrationRootCause:
-        """Persist a root cause's title and description.
+        """Persist a root cause's title, description, and source.
 
         Args:
             root_cause: Root cause with modified fields.

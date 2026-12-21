@@ -31,6 +31,7 @@ class CalibrationRootCauseUpdate(FrozenModel):
 
     title: str | None = None
     description: str | None = None
+    source: ExpectationSource | None = None
 
 
 class RootCauseReference(FrozenModel):

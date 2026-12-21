@@ -201,9 +201,41 @@ async def test_assign_list_and_record_a_change(
         {"expectation_id": expectation_id, "root_cause_id": root_cause_id}
     ]
     assert [item["id"] for item in listed["items"]] == [root_cause_id]
+    assert assigned["item"]["root_causes"][0]["source"] == "human"
     assert updated["item"]["description"] == "Why"
     assert changed["item"]["changes"][0]["change"] == "x"
     assert shown["item"] == changed["item"]
+
+
+async def test_create_and_assign_record_the_source(
+    run_ids: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Store the source given with --source, human when omitted."""
+    run_id, expectation_id = run_ids
+    prefix = ["evaluator", "root-cause"]
+    by_human = await _run([*prefix, "create", "judge", "--title", "Typo"], capsys)
+    by_agent = await _run(
+        [*prefix, "create", "judge", "--title", "Tone", "--source", "agent"], capsys
+    )
+    assigned = await _run(
+        [
+            *prefix,
+            "assign",
+            "judge",
+            run_id,
+            "--title",
+            "Any policy",
+            "--expectation",
+            expectation_id,
+            "--source",
+            "agent",
+        ],
+        capsys,
+    )
+
+    assert by_human["item"]["source"] == "human"
+    assert by_agent["item"]["source"] == "agent"
+    assert assigned["item"]["root_causes"][0]["source"] == "agent"
 
 
 async def test_set_change_needs_one_reference(

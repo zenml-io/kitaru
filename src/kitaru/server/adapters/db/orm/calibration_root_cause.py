@@ -122,7 +122,6 @@ class CalibrationRootCauseORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             id=root_cause.id,
             owner_id=root_cause.owner_id,
             evaluator_id=root_cause.evaluator_id,
-            source=root_cause.source.value,
         )
         row.apply(root_cause)
         return row
@@ -135,6 +134,7 @@ class CalibrationRootCauseORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         """
         self.title = root_cause.title
         self.description = root_cause.description
+        self.source = root_cause.source.value
 
     def to_domain(self) -> CalibrationRootCause:
         """Build a domain root cause from this row.

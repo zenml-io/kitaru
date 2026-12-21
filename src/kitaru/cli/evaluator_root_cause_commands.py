@@ -22,6 +22,7 @@ from kitaru.api_models.v1.calibration_root_cause import (
     CalibrationRootCauseUpdateRequest,
     EvaluatorVersionChangesUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSource
 from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
@@ -45,6 +46,13 @@ _VERSION = ParameterSpec("VERSION", "integer", "argument", True, "Version number
 _TITLE = ParameterSpec("--title", "string", "option", False, "Root cause title.")
 _ROOT_CAUSE = ParameterSpec(
     "--root-cause", "UUID", "option", False, "Root cause id, instead of --title."
+)
+_SOURCE = ParameterSpec(
+    "--source",
+    "human|agent",
+    "option",
+    False,
+    "Who wrote the root causes created; defaults to human.",
 )
 
 
@@ -102,6 +110,7 @@ async def evaluator_root_cause_list(
             ParameterSpec(
                 "--description", "string", "option", False, "Longer explanation."
             ),
+            _SOURCE,
             IDEMPOTENCY_KEY_PARAMETER,
         ),
         read_only=False,
@@ -116,6 +125,7 @@ async def evaluator_root_cause_create(
     *,
     title: str,
     description: str | None = None,
+    source: ExpectationSource = ExpectationSource.HUMAN,
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create one root cause."""
@@ -123,7 +133,9 @@ async def evaluator_root_cause_create(
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         created = await client.root_causes.create(
             parent.id,
-            CalibrationRootCauseCreateRequest(title=title, description=description),
+            CalibrationRootCauseCreateRequest(
+                title=title, description=description, source=source
+            ),
             idempotency_key=idempotency_key,
         )
     return CommandResult(item=created.model_dump(mode="json"))
@@ -228,6 +240,7 @@ async def evaluator_root_cause_delete(
                 True,
                 "Disagreeing expectation of the run; repeat for each.",
             ),
+            _SOURCE,
         ),
         read_only=False,
         side_effects=("mutates_remote_state",),
@@ -243,6 +256,7 @@ async def evaluator_root_cause_assign(
     expectation: list[uuid.UUID],
     title: str | None = None,
     root_cause: uuid.UUID | None = None,
+    source: ExpectationSource = ExpectationSource.HUMAN,
 ) -> CommandResult:
     """Assign disagreements of one run to one root cause."""
     group = {**_get_reference(title, root_cause), "expectation_ids": expectation}
@@ -251,7 +265,9 @@ async def evaluator_root_cause_assign(
         result = await client.root_causes.assign(
             parent.id,
             run_id,
-            CalibrationRootCauseAssignRequest.model_validate({"root_causes": [group]}),
+            CalibrationRootCauseAssignRequest.model_validate(
+                {"root_causes": [group], "source": source}
+            ),
         )
     return CommandResult(item=result.model_dump(mode="json"))
 
