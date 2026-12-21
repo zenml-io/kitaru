@@ -81,6 +81,7 @@ EXPECTED_IDEMPOTENT_ROUTES = {
     ("POST", "/api/v1/evaluators/{evaluator_id}/expectations/confirm"),
     ("POST", "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibrate"),
     ("POST", "/api/v1/evaluators/{evaluator_id}/drafts"),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/root-causes"),
     ("POST", "/api/v1/importers"),
     ("POST", "/api/v1/importers/{importer_id}/versions"),
     ("POST", "/api/v1/analyzers"),

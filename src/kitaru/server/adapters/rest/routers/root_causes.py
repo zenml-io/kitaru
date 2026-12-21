@@ -100,7 +100,7 @@ async def list_root_causes(
     service: Service,
     actor: Actor,
 ) -> Page[CalibrationRootCauseResponse]:
-    """List the root causes of an evaluator, oldest first by default.
+    """List the root causes of an evaluator, newest first by default.
 
     Clients observe HTTP 200 on success and 404 when the evaluator does not
     exist.
