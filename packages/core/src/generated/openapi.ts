@@ -1572,6 +1572,247 @@ export interface paths {
         patch: operations["update_evaluator_api_v1_evaluators__evaluator_id__patch"];
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Calibration Auto Runs
+         * @description List the auto runs of an evaluator, newest first by default.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator does not
+         *     exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         params: Auto run list params.
+         *         service: Calibration auto run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Page of auto runs.
+         */
+        get: operations["list_calibration_auto_runs_api_v1_evaluators__evaluator_id__calibration_auto_runs_get"];
+        put?: never;
+        /**
+         * Start Calibration Auto Run
+         * @description Start an auto run that writes and tests new versions hands-free.
+         *
+         *     The start version becomes round 0, the baseline new versions are judged
+         *     against on validation. Nothing is accepted automatically: once the run
+         *     ends, a person accepts the best version or keeps the current one.
+         *     Clients observe HTTP 201 on success, 404 when the evaluator, the
+         *     version, or the connection does not exist, and 409 when a start check
+         *     fails or the evaluator already has a running or paused auto run.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         body: Auto run create request.
+         *         service: Calibration auto run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Started auto run.
+         */
+        post: operations["start_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preflight Calibration Auto Run
+         * @description Check whether an auto run may start and estimate its scorings.
+         *
+         *     The checks need finished train and validation runs of the start
+         *     version, at least 20 confirmed validation labels, at least 3 train
+         *     disagreements on the start version, confirmed test labels, and no
+         *     running or paused auto run of the evaluator. The estimate counts session
+         *     scorings: every round scores the train and validation labels, and the
+         *     best version scores the test labels once. Clients observe HTTP 200
+         *     on success, failed checks included, and 404 when the evaluator or the
+         *     version does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         service: Calibration auto run service.
+         *         actor: Caller context.
+         *         version: Start version number, None starts from the current one.
+         *         max_rounds: Most rounds the run may take.
+         *
+         *     Returns:
+         *         Start checks and cost estimate.
+         */
+        get: operations["preflight_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_preflight_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Calibration Auto Run
+         * @description Get an auto run with its rounds, round in progress, and test result.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     auto run with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         auto_run_id: Id of the auto run.
+         *         service: Calibration auto run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Auto run.
+         */
+        get: operations["get_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Next Calibration Auto Run Step
+         * @description Report a round's version and get the next instruction.
+         *
+         *     The agent calls this after the version it wrote this round completed
+         *     its train and validation calibration runs. The version must be drafted
+         *     from a version the run tested and be newer than all of them. Until both
+         *     runs completed, the action is wait, naming whether they are missing,
+         *     running, or failed. Then the stop rules run: target reached on
+         *     validation, two rounds without one more validation label right than the
+         *     best, fewer than 3 train disagreements left, or the round budget spent.
+         *     A paused run answers stop. Otherwise the action is continue, with the
+         *     round to write and the best version to draft it from. When a stop rule
+         *     fires, the server starts scoring the best version on the test set
+         *     itself. Repeating a call, or calling without a version, returns the
+         *     same instruction. Clients observe HTTP 200 on success, 404 when the
+         *     evaluator has no auto run with this id or the version does not exist,
+         *     and 422 when the version does not belong to the run.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         auto_run_id: Id of the auto run.
+         *         service: Calibration auto run service.
+         *         expectation_service: Evaluator expectation service.
+         *         job_service: Job service.
+         *         run_service: Calibration run service.
+         *         actor: Caller context.
+         *         body: Auto run next request, None asks for the current instruction.
+         *
+         *     Returns:
+         *         Instruction and the auto run after the step.
+         */
+        post: operations["next_calibration_auto_run_step_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__next_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Calibration Auto Run
+         * @description Pause an auto run; the agent's next step answers stop.
+         *
+         *     Clients observe HTTP 200 on success, also for a paused run, 404 when
+         *     the evaluator has no auto run with this id, and 409 when it stopped.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         auto_run_id: Id of the auto run.
+         *         service: Calibration auto run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Paused auto run.
+         */
+        post: operations["pause_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Calibration Auto Run
+         * @description Resume a paused auto run and return the instruction to continue it.
+         *
+         *     Any agent session can continue from the response: it names the round
+         *     to write, the version to draft from, and a version already drafted for
+         *     the round to finish instead. Clients observe HTTP 200 on success, also
+         *     for a running run, 404 when the evaluator has no auto run with this id,
+         *     and 409 when it stopped.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         auto_run_id: Id of the auto run.
+         *         service: Calibration auto run service.
+         *         expectation_service: Evaluator expectation service.
+         *         job_service: Job service.
+         *         run_service: Calibration run service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Instruction and the resumed auto run.
+         */
+        post: operations["resume_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/calibration-runs": {
         parameters: {
             query?: never;
@@ -6167,6 +6408,399 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /**
+         * CalibrationAutoRunAction
+         * @description What the agent driving a calibration auto run does next.
+         * @enum {string}
+         */
+        CalibrationAutoRunAction: "continue" | "wait" | "stop";
+        /**
+         * CalibrationAutoRunCheck
+         * @description Condition a calibration auto run needs before it starts.
+         * @enum {string}
+         */
+        CalibrationAutoRunCheck: "start_version_calibrated" | "validation_labels" | "train_disagreements" | "test_labels" | "no_active_run";
+        /**
+         * CalibrationAutoRunCheckResult
+         * @description Result of one start check.
+         */
+        CalibrationAutoRunCheckResult: {
+            /**
+             * Actual
+             * @description Count found.
+             */
+            actual: number;
+            /** @description Checked condition. */
+            check: components["schemas"]["CalibrationAutoRunCheck"];
+            /**
+             * Message
+             * @description Explanation for people.
+             */
+            message: string;
+            /**
+             * Passed
+             * @description Whether the condition holds.
+             */
+            passed: boolean;
+            /**
+             * Required
+             * @description Least count the condition needs.
+             */
+            required: number;
+        };
+        /**
+         * CalibrationAutoRunCreateRequest
+         * @description Calibration auto run create request.
+         */
+        CalibrationAutoRunCreateRequest: {
+            /**
+             * Connection Id
+             * @description Credential connection for the final test scoring, an omitted value resolves to the provider's default.
+             */
+            connection_id?: string | null;
+            /**
+             * Max Rounds
+             * @description Most new versions to write and test.
+             * @default 5
+             */
+            max_rounds: number;
+            /**
+             * Target Agreement
+             * @description Validation agreement that stops the run early, as a fraction; omitted runs until another stop rule fires.
+             */
+            target_agreement?: number | null;
+            /**
+             * Version
+             * @description Version to start from, an omitted value starts from the current version.
+             */
+            version?: number | null;
+        };
+        /**
+         * CalibrationAutoRunCurrentResponse
+         * @description Version being written or tested in the round in progress.
+         */
+        CalibrationAutoRunCurrentResponse: {
+            /**
+             * Description
+             * @description Change the version makes.
+             */
+            description?: string | null;
+            /**
+             * Labels
+             * @description Train and validation labels its runs score.
+             */
+            labels: number;
+            /**
+             * Scored
+             * @description Labels scored so far.
+             */
+            scored: number;
+            /** @description Lifecycle state. */
+            state: components["schemas"]["PluginVersionState"];
+            /**
+             * Version
+             * @description Version number.
+             */
+            version: number;
+        };
+        /**
+         * CalibrationAutoRunEstimate
+         * @description Estimated scoring cost of a calibration auto run.
+         */
+        CalibrationAutoRunEstimate: {
+            /**
+             * Max Rounds
+             * @description Most rounds the run may take.
+             */
+            max_rounds: number;
+            /**
+             * Scorings Per Round
+             * @description Session scorings of one round, train plus validation labels.
+             */
+            scorings_per_round: number;
+            /**
+             * Test Scorings
+             * @description Session scorings of the final test.
+             */
+            test_scorings: number;
+            /**
+             * Total Scorings
+             * @description Session scorings if every round runs, plus the final test.
+             */
+            total_scorings: number;
+        };
+        /**
+         * CalibrationAutoRunNextRequest
+         * @description Calibration auto run next request.
+         */
+        CalibrationAutoRunNextRequest: {
+            /**
+             * Version
+             * @description Version written this round, calibrated on train and validation; omitted asks for the current instruction only.
+             */
+            version?: number | null;
+        };
+        /**
+         * CalibrationAutoRunPreflightResponse
+         * @description Calibration auto run preflight response.
+         */
+        CalibrationAutoRunPreflightResponse: {
+            /**
+             * Checks
+             * @description Start checks.
+             */
+            checks: components["schemas"]["CalibrationAutoRunCheckResult"][];
+            /** @description Cost estimate. */
+            estimate: components["schemas"]["CalibrationAutoRunEstimate"];
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator to calibrate.
+             */
+            evaluator_id: string;
+            /**
+             * Ok
+             * @description Whether every check passed.
+             */
+            ok: boolean;
+            /**
+             * Version
+             * @description Version the run would start from.
+             */
+            version: number;
+        };
+        /**
+         * CalibrationAutoRunReason
+         * @description Why a calibration auto run step waits or stops.
+         *
+         *     Stop reasons name the stop rule or ``paused``. Wait reasons describe the
+         *     reported version's train and validation calibration runs: missing ones
+         *     must be started, running ones awaited, and failed ones started again.
+         * @enum {string}
+         */
+        CalibrationAutoRunReason: "target_reached" | "no_progress" | "out_of_signal" | "budget" | "paused" | "calibration_missing" | "calibration_running" | "calibration_failed";
+        /**
+         * CalibrationAutoRunResponse
+         * @description Calibration auto run response.
+         */
+        CalibrationAutoRunResponse: {
+            /**
+             * Best Version
+             * @description Version with the best validation result.
+             */
+            best_version: number;
+            /**
+             * Connection Id
+             * @description Credential connection for the final test.
+             */
+            connection_id?: string | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /** @description Version of the round in progress. */
+            current?: components["schemas"]["CalibrationAutoRunCurrentResponse"] | null;
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator calibrated.
+             */
+            evaluator_id: string;
+            /**
+             * Generalizes
+             * @description Whether the test agreement also reached the target, set once a run stopped on its target is tested.
+             */
+            generalizes?: boolean | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Calibration auto run id.
+             */
+            id: string;
+            /**
+             * Max Rounds
+             * @description Most new versions to write and test.
+             */
+            max_rounds: number;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Rounds
+             * @description Tested versions, start version first.
+             */
+            rounds: components["schemas"]["CalibrationAutoRunRoundResponse"][];
+            /**
+             * Rounds Done
+             * @description New versions tested so far.
+             */
+            rounds_done: number;
+            /**
+             * Start Version
+             * @description Version the run started from.
+             */
+            start_version: number;
+            /** @description Status. */
+            status: components["schemas"]["CalibrationAutoRunStatus"];
+            /** @description Stop rule that ended the run. */
+            stop_reason?: components["schemas"]["CalibrationAutoRunStopReason"] | null;
+            /**
+             * Target Agreement
+             * @description Validation agreement that stops the run early.
+             */
+            target_agreement?: number | null;
+            /** @description Final test scoring once the run stopped. */
+            test?: components["schemas"]["CalibrationAutoRunTestResponse"] | null;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * CalibrationAutoRunRoundResponse
+         * @description One tested version of a calibration auto run.
+         */
+        CalibrationAutoRunRoundResponse: {
+            /**
+             * Best
+             * @description Whether this is the best version so far.
+             */
+            best: boolean;
+            /**
+             * Calibrated From
+             * @description Version the version was drafted from.
+             */
+            calibrated_from?: number | null;
+            /**
+             * Description
+             * @description Change the version makes.
+             */
+            description?: string | null;
+            /**
+             * Round
+             * @description Round number, 0 for the start version.
+             */
+            round: number;
+            /**
+             * Train Disagreements
+             * @description Train labels the version got wrong.
+             */
+            train_disagreements: number;
+            /**
+             * Train Run Id
+             * @description Train calibration run.
+             */
+            train_run_id?: string | null;
+            /**
+             * Validation Agreement
+             * @description Validation matches over labels.
+             */
+            validation_agreement?: number | null;
+            /**
+             * Validation Labels
+             * @description Validation labels scored against.
+             */
+            validation_labels: number;
+            /**
+             * Validation Matches
+             * @description Validation labels the version got right.
+             */
+            validation_matches: number;
+            /**
+             * Validation Run Id
+             * @description Validation calibration run.
+             */
+            validation_run_id?: string | null;
+            /**
+             * Version
+             * @description Version number.
+             */
+            version: number;
+        };
+        /**
+         * CalibrationAutoRunStatus
+         * @description Status of a calibration auto run.
+         *
+         *     ``stopped`` while the best version is scored on the test set after a
+         *     stop rule fired, then ``completed`` once that scoring ended, or
+         *     ``failed`` when it failed or was canceled.
+         * @enum {string}
+         */
+        CalibrationAutoRunStatus: "running" | "paused" | "stopped" | "completed" | "failed";
+        /**
+         * CalibrationAutoRunStepResponse
+         * @description Instruction for the agent driving a calibration auto run.
+         */
+        CalibrationAutoRunStepResponse: {
+            /** @description What to do next. */
+            action: components["schemas"]["CalibrationAutoRunAction"];
+            /** @description Calibration auto run. */
+            auto_run: components["schemas"]["CalibrationAutoRunResponse"];
+            /**
+             * Base Version
+             * @description Version to draft the next version from.
+             */
+            base_version: number;
+            /**
+             * Pending Version
+             * @description Version drafted for this round but not reported yet, to finish instead of drafting another.
+             */
+            pending_version?: number | null;
+            /** @description Why the run waits or stops. */
+            reason?: components["schemas"]["CalibrationAutoRunReason"] | null;
+            /**
+             * Round
+             * @description Round to write next, or the last round done.
+             */
+            round: number;
+        };
+        /**
+         * CalibrationAutoRunStopReason
+         * @description Stop rule that ended a calibration auto run.
+         * @enum {string}
+         */
+        CalibrationAutoRunStopReason: "target_reached" | "no_progress" | "out_of_signal" | "budget";
+        /**
+         * CalibrationAutoRunTestResponse
+         * @description Final test scoring of the best version.
+         */
+        CalibrationAutoRunTestResponse: {
+            /**
+             * Agreement
+             * @description Test matches over labels.
+             */
+            agreement?: number | null;
+            /**
+             * Labels
+             * @description Test labels scored against.
+             */
+            labels?: number | null;
+            /**
+             * Matches
+             * @description Test labels the version got right once scored.
+             */
+            matches?: number | null;
+            /**
+             * Run Id
+             * Format: uuid
+             * @description Test calibration run.
+             */
+            run_id: string;
+            /** @description Status of the scoring. */
+            status: components["schemas"]["CalibrationRunStatus"];
+            /**
+             * Version
+             * @description Version scored.
+             */
+            version: number;
         };
         /**
          * CalibrationDifference
@@ -10936,6 +11570,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["ApiKeyResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[CalibrationAutoRunResponse] */
+        Page_CalibrationAutoRunResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["CalibrationAutoRunResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -19304,6 +19951,528 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_calibration_auto_runs_api_v1_evaluators__evaluator_id__calibration_auto_runs_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_CalibrationAutoRunResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationAutoRunCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preflight_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_preflight_get: {
+        parameters: {
+            query?: {
+                /** @description Version to start from, an omitted value starts from the current version. */
+                version?: number | null;
+                /** @description Most rounds to estimate. */
+                max_rounds?: number;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunPreflightResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                auto_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    next_calibration_auto_run_step_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__next_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                auto_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CalibrationAutoRunNextRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunStepResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pause_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                auto_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resume_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                auto_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationAutoRunStepResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

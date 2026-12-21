@@ -273,7 +273,7 @@ async def get_calibration_auto_run(
 
 @router.post(
     "/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next",
-    responses=error_responses(404, 422),
+    responses=error_responses(404),
 )
 async def next_calibration_auto_run_step(
     evaluator_id: uuid.UUID,
