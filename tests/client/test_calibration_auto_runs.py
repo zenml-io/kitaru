@@ -84,6 +84,6 @@ async def test_calibration_auto_run_round_trip() -> None:
         assert finished.stop_reason is CalibrationAutoRunStopReason.FINISHED_BY_USER
         assert finished.test is not None
         assert finished.test.version == 2
-        with pytest.raises(APIError) as stopped_conflict:
-            await resource.finish(evaluator_id, auto_run.id)
-        assert stopped_conflict.value.status_code == 409
+        again = await resource.finish(evaluator_id, auto_run.id)
+        assert again.test is not None
+        assert again.test.run_id == finished.test.run_id
