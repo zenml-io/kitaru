@@ -38,6 +38,10 @@ from .fuzz_strategies import (
 )
 
 IMPORTER_NAMES = sorted(IMPORTERS)
+_INVALID_IMPORT_ERRORS: dict[str, tuple[type[Exception], ...]] = {
+    name: () if name == "atif" else (IMPORTERS[name].InvalidImport,)
+    for name in IMPORTER_NAMES
+}
 
 
 def test_all_importers_have_fuzz_strategies() -> None:
@@ -54,7 +58,7 @@ def _assert_contract(name: str, content: bytes, params: dict[str, Any]) -> None:
     module = IMPORTERS[name]
     try:
         items = list(module.parse(content, params))
-    except getattr(module, "InvalidImport", ()):
+    except _INVALID_IMPORT_ERRORS[name]:
         return
     for item in items:
         assert isinstance(item, (ImportedSession, ImportFailure)), type(item)
@@ -142,7 +146,7 @@ def _parse_outcomes(
     module = IMPORTERS[name]
     try:
         items = list(module.parse(content, params))
-    except getattr(module, "InvalidImport", ()):
+    except _INVALID_IMPORT_ERRORS[name]:
         return None
     return (
         sorted(

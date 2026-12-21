@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Synthetic ATIF contracts informed by Harbor v1.7 trajectory exports."""
 
+import copy
 import json
 from decimal import Decimal
 from typing import Any
@@ -407,7 +408,9 @@ def test_batch_isolates_invalid_records_in_source_order() -> None:
     """Keep valid plain and wrapped entries around a malformed trajectory."""
     invalid = _trajectory()
     invalid["steps"][2]["step_id"] = 2
-    payload = {"trajectories": [_trajectory(), invalid, {"trajectory": _trajectory()}]}
+    second_valid = _trajectory()
+    second_valid["trajectory_id"] = "traj-second"
+    payload = {"trajectories": [_trajectory(), invalid, {"trajectory": second_valid}]}
     items = list(parse(json.dumps(payload).encode(), {}))
 
     assert [type(item) for item in items] == [
@@ -721,3 +724,114 @@ def test_rejects_invalid_uploads(payload: bytes) -> None:
 
     assert len(items) == 1
     assert isinstance(items[0], ImportFailure)
+
+
+def test_rejects_zstd_archive_with_clear_message() -> None:
+    """Portable .atif.tar.zst archives fail with an explicit extraction hint."""
+    items = list(parse(b"\x28\xb5\x2f\xfd\x00\x58\x00\x00", {}))
+    assert len(items) == 1
+    assert isinstance(items[0], ImportFailure)
+    assert ".atif.tar.zst" in items[0].error
+    assert ".atif.jsonl" in items[0].error
+
+
+def test_batch_deduplicates_identical_and_rejects_conflicting_external_ids() -> None:
+    """Identical batch copies dedupe; conflicting copies fail regardless of order."""
+    first = _trajectory()
+    first["trajectory_id"] = "dup-1"
+    other = _trajectory()
+    other["trajectory_id"] = "distinct-2"
+
+    exact_items = list(
+        parse(
+            json.dumps({"trajectories": [first, copy.deepcopy(first), other]}).encode(),
+            {},
+        )
+    )
+    assert [
+        item.external_id for item in exact_items if isinstance(item, ImportedSession)
+    ] == ["dup-1", "distinct-2"]
+    assert not any(isinstance(item, ImportFailure) for item in exact_items)
+
+    conflicting = copy.deepcopy(first)
+    conflicting["steps"][1]["message"] = "Different user request"
+    forward = list(
+        parse(json.dumps({"trajectories": [first, conflicting, other]}).encode(), {})
+    )
+    reversed_order = list(
+        parse(json.dumps({"trajectories": [other, conflicting, first]}).encode(), {})
+    )
+    for items in (forward, reversed_order):
+        sessions = [i for i in items if isinstance(i, ImportedSession)]
+        failures = [i for i in items if isinstance(i, ImportFailure)]
+        assert [s.external_id for s in sessions] == ["distinct-2"]
+        assert len(failures) == 1
+        assert failures[0].external_id == "dup-1"
+        assert "conflicting duplicate" in failures[0].error
+
+
+def test_v1_tool_is_error_and_conflicting_error_flags() -> None:
+    """Recognize fast-agent's extra.is_error and reject contradictory flags."""
+    source = _trajectory()
+    source["steps"][2]["observation"]["results"][0]["extra"] = {"is_error": True}
+    session = _parse_session(source)
+    tool = next(
+        n for n in flatten_nodes(session.nodes) if n.node_type is NodeType.TOOL_CALL
+    )
+    assert tool.status is NodeStatus.FAILED
+    assert tool.error == "ATIF observation reports is_error"
+    assert tool.metadata["status_source"] == "is_error"
+
+    contradictory = _trajectory()
+    contradictory["steps"][2]["observation"]["results"][0]["extra"] = {
+        "tool_result_is_error": False,
+        "is_error": True,
+    }
+    items = list(parse(json.dumps(contradictory).encode(), {}))
+    assert len(items) == 1
+    assert isinstance(items[0], ImportFailure)
+    assert "must agree" in items[0].error
+
+
+def test_harbor_v1_failure_preserves_source_id_and_bounds_error_size() -> None:
+    """Failed Harbor v1 entries report their derived external_id and bounded errors."""
+    bad = _trajectory()
+    bad["steps"] = []
+    payload = {
+        "trajectories": [
+            {
+                "source_id": "trial-42/agent/trajectory.json",
+                "trajectory": bad,
+                "harbor_result": {"id": "trial-42"},
+            }
+        ]
+    }
+    items = list(parse(json.dumps(payload).encode(), {}))
+    assert len(items) == 1
+    assert isinstance(items[0], ImportFailure)
+    assert items[0].external_id == "trial-42/agent/trajectory.json"
+
+    huge_id = "x" * 10_000
+    huge_payload = {
+        "trajectories": [{"source_id": huge_id, "trajectory": bad, "harbor_result": {}}]
+    }
+    huge_items = list(parse(json.dumps(huge_payload).encode(), {}))
+    assert len(huge_items) == 1
+    assert isinstance(huge_items[0], ImportFailure)
+    assert huge_items[0].external_id is not None
+    assert len(huge_items[0].external_id) <= 512
+    assert len(huge_items[0].error) <= 1024
+
+
+def test_long_ids_produce_bounded_node_external_ids() -> None:
+    """Huge trajectory and tool call IDs hash to bounded derived node IDs."""
+    source = _trajectory()
+    source["trajectory_id"] = "t" * 5_000
+    huge_call_id = "c" * 5_000
+    source["steps"][2]["tool_calls"][0]["tool_call_id"] = huge_call_id
+    source["steps"][2]["observation"]["results"][0]["source_call_id"] = huge_call_id
+    session = _parse_session(source)
+    nodes = flatten_nodes(session.nodes)
+    assert session.external_id == "t" * 5_000
+    assert all(len(node.external_id) <= 256 for node in nodes)
+    assert len({node.external_id for node in nodes}) == len(nodes)

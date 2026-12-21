@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Import archived ATIF v2.0 NDJSON and ATIF v1.0-v1.8 JSON documents."""
 
+import hashlib
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -23,6 +24,7 @@ from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.task.importer import ImportedSession, SessionImportError
 
 from ._common import (
+    format_external_id,
     get_list,
     get_object,
     get_string,
@@ -35,24 +37,33 @@ from ._v2 import EVENTS_STREAM_UNSUPPORTED_ERROR, parse_v2_ndjson, parse_v2_reco
 
 __all__ = ["parse"]
 
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+ARCHIVES_UNSUPPORTED_ERROR = (
+    "Portable ATIF archives (.atif.tar.zst / zstd) are not supported directly; "
+    "extract the archive and import the consolidated .atif.jsonl file inside."
+)
 
-def _detect_first_line_kind(text: str) -> str | None:
-    """Inspect only line 1 (LF-delimited) per ATIF v2.0 format detection rules."""
-    first_line = text.partition("\n")[0].removesuffix("\r")
+
+def _detect_first_line(text: str) -> tuple[str | None, dict[str, Any] | None]:
+    """Inspect line 1 (LF-delimited) per ATIF v2.0 detection; reuse single-line JSON."""
+    first_line, sep, rest = text.partition("\n")
+    first_line = first_line.removesuffix("\r")
     if not first_line.strip():
-        return None
+        return None, None
     try:
         first = json.loads(first_line)
     except (ValueError, TypeError, RecursionError):
-        return None
+        return None, None
     if not isinstance(first, dict):
-        return None
+        return None, None
     first_type = first.get("type")
     if first_type == "meta":
-        return "v2_meta"
+        return "v2_meta", None
     if first_type == "event":
-        return "v2_event"
-    return None
+        return "v2_event", None
+    if not sep or not rest.strip():
+        return "single_json", first
+    return None, None
 
 
 def _parse_batch_entry(
@@ -90,9 +101,17 @@ def _parse_batch_entry(
                 raise ValueError("trajectory envelope contains unsupported fields")
             if value.get("source_id") is not None:
                 source_id = get_string(value["source_id"], "source_id")
+                external_id = format_external_id(source_id, namespace)
             if value.get("harbor_result") is not None:
                 harbor = get_object(value["harbor_result"], "harbor_result")
             value = value["trajectory"]
+        if (
+            external_id is None
+            and isinstance(value, dict)
+            and isinstance(value.get("trajectory_id"), str)
+            and value["trajectory_id"].strip()
+        ):
+            external_id = format_external_id(value["trajectory_id"], namespace)
         session = build_v1_session(
             value,
             source_id=source_id,
@@ -142,6 +161,9 @@ def parse(
         namespace = params.get("namespace")
         if "namespace" in params:
             namespace = get_string(namespace, "namespace")
+        if payload.startswith(_ZSTD_MAGIC):
+            yield make_import_failure(1, ARCHIVES_UNSUPPORTED_ERROR)
+            return
         text = payload.decode("utf-8").removeprefix("\ufeff")
         if not text.strip():
             raise ValueError("payload cannot be empty")
@@ -149,7 +171,7 @@ def parse(
         yield make_import_failure(1, sanitize_error("Invalid ATIF payload", exc))
         return
 
-    kind = _detect_first_line_kind(text)
+    kind, predecoded = _detect_first_line(text)
     if kind == "v2_meta":
         yield from parse_v2_ndjson(text, namespace=namespace)
         return
@@ -158,7 +180,7 @@ def parse(
         return
 
     try:
-        decoded = json.loads(text)
+        decoded = predecoded if kind == "single_json" else json.loads(text)
         top = get_object(decoded, "payload")
         if "trajectories" in top:
             if top.keys() - {"trajectories"}:
@@ -172,5 +194,45 @@ def parse(
         yield make_import_failure(1, sanitize_error("Invalid ATIF payload", exc))
         return
 
+    if len(records) == 1:
+        yield from _parse_batch_entry(records[0], 1, namespace)
+        return
+
+    # Deduplicate identical batch sessions and reject conflicting duplicates so
+    # repeated external IDs never overwrite nodes of an earlier session.
+    ordered: list[tuple[str, Any]] = []
+    sessions_by_id: dict[str, tuple[int, ImportedSession, bytes]] = {}
+    conflicting_ids: dict[str, int] = {}
     for line, record in enumerate(records, 1):
-        yield from _parse_batch_entry(record, line, namespace)
+        for item in _parse_batch_entry(record, line, namespace):
+            if isinstance(item, ImportFailure):
+                ordered.append(("failure", item))
+                continue
+            ext_id = item.external_id
+            digest = hashlib.sha256(item.model_dump_json().encode("utf-8")).digest()
+            if ext_id in conflicting_ids:
+                continue
+            existing = sessions_by_id.get(ext_id)
+            if existing is None:
+                sessions_by_id[ext_id] = (line, item, digest)
+                ordered.append(("session", ext_id))
+            elif existing[2] != digest:
+                first_line = existing[0]
+                del sessions_by_id[ext_id]
+                conflicting_ids[ext_id] = first_line
+
+    emitted_conflicts: set[str] = set()
+    for kind_tag, payload_item in ordered:
+        if kind_tag == "failure":
+            yield payload_item
+        elif payload_item in conflicting_ids:
+            if payload_item not in emitted_conflicts:
+                emitted_conflicts.add(payload_item)
+                yield make_import_failure(
+                    conflicting_ids[payload_item],
+                    f"Invalid ATIF trajectory: conflicting duplicate external_id "
+                    f"'{payload_item}'",
+                    external_id=payload_item,
+                )
+        elif payload_item in sessions_by_id:
+            yield sessions_by_id[payload_item][1]

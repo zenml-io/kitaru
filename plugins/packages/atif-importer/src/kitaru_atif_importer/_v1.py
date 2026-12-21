@@ -18,7 +18,6 @@ import json
 import math
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote
 
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
@@ -29,6 +28,8 @@ from ._common import (
     format_external_id,
     get_argument_selector,
     get_list,
+    get_node_key_prefix,
+    get_node_key_segment,
     get_object,
     get_string,
     get_subagent_id,
@@ -229,12 +230,19 @@ def _validate_trajectory(value: Any, depth: int = 0) -> dict[str, Any]:
                 )
                 _validate_optional_fields(result)
                 result_extra = result.get("extra") or {}
-                if result_extra.get(
-                    "tool_result_is_error"
-                ) is not None and not isinstance(
-                    result_extra["tool_result_is_error"], bool
+                for error_key in ("tool_result_is_error", "is_error"):
+                    if result_extra.get(error_key) is not None and not isinstance(
+                        result_extra[error_key], bool
+                    ):
+                        raise ValueError(f"{error_key} must be a boolean")
+                if (
+                    result_extra.get("tool_result_is_error") is not None
+                    and result_extra.get("is_error") is not None
+                    and result_extra["tool_result_is_error"] != result_extra["is_error"]
                 ):
-                    raise ValueError("tool_result_is_error must be a boolean")
+                    raise ValueError(
+                        "tool_result_is_error and is_error must agree when both are set"
+                    )
                 if result.get("subagent_trajectory_ref") is not None:
                     for raw_ref in get_list(
                         result["subagent_trajectory_ref"], "subagent_trajectory_ref"
@@ -417,12 +425,24 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
         tool_nodes: dict[str, ImportedNode] = {}
         for call in step.get("tool_calls") or []:
             matching = grouped_results.get(call["tool_call_id"], [])
-            failed = any(
+            failed_by_tool_result = any(
                 (result.get("extra") or {}).get("tool_result_is_error") is True
                 for result in matching
             )
+            failed_by_is_error = any(
+                (result.get("extra") or {}).get("is_error") is True
+                for result in matching
+            )
+            failed = failed_by_tool_result or failed_by_is_error
+            error_source = (
+                "tool_result_is_error"
+                if failed_by_tool_result
+                else "is_error"
+                if failed_by_is_error
+                else None
+            )
             tool = ImportedNode(
-                external_id=f"{step_key}/tool/{quote(call['tool_call_id'], safe='')}",
+                external_id=f"{step_key}/tool/{get_node_key_segment(call['tool_call_id'])}",
                 node_type=NodeType.SPAN if copied else NodeType.TOOL_CALL,
                 name=call["function_name"],
                 tool_name=call["function_name"],
@@ -431,9 +451,7 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
                 else NodeStatus.COMPLETED
                 if matching
                 else NodeStatus.IN_PROGRESS,
-                error="ATIF observation reports tool_result_is_error"
-                if failed
-                else None,
+                error=f"ATIF observation reports {error_source}" if failed else None,
                 inputs=call["arguments"],
                 input_text_selector=get_argument_selector(call["arguments"]),
                 outputs={"results": matching},
@@ -457,8 +475,8 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
                         for field, value in call.items()
                         if field != "arguments"
                     },
-                    "status_source": "tool_result_is_error"
-                    if failed
+                    "status_source": error_source
+                    if error_source is not None
                     else "observation_present"
                     if matching
                     else "missing_observation",
@@ -494,7 +512,8 @@ def _build_trajectory_node(trajectory: dict[str, Any], key: str) -> ImportedNode
                     subagent.metadata["resolution"] = "embedded"
                     subagent.children.append(
                         _build_trajectory_node(
-                            target, f"{key}/trajectory/{quote(target_id, safe='')}"
+                            target,
+                            f"{key}/trajectory/{get_node_key_segment(target_id)}",
                         )
                     )
                 elif target is not None and target_id in attached:
@@ -541,7 +560,7 @@ def build_v1_session(
     """Validate and normalize one ATIF v1.0-v1.8 trajectory into an ImportedSession."""
     trajectory = _validate_trajectory(raw_trajectory)
     external_id = _get_v1_external_id(trajectory, source_id, namespace)
-    root = _build_trajectory_node(trajectory, external_id)
+    root = _build_trajectory_node(trajectory, get_node_key_prefix(external_id))
     messages = [
         {
             "step_id": step["step_id"],

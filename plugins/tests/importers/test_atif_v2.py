@@ -422,7 +422,7 @@ def test_accepts_minor_v2_version_unknown_record_types_and_protojson_ints() -> N
     session = items[0]
     assert isinstance(session, ImportedSession)
     assert session.name == "Protojson test"
-    assert session.external_id == '["eval-run","traj-proto"]'
+    assert session.external_id == '["ns","eval-run","traj-proto"]'
     step = next(
         n for n in flatten_nodes(session.nodes) if n.node_type is NodeType.LLM_CALL
     )

@@ -19,12 +19,15 @@ import math
 import re
 from datetime import datetime
 from typing import Any, NoReturn
+from urllib.parse import quote
 
 from kitaru.api_models.v1.imports import ImportFailure
-from kitaru.api_models.v1.session import SessionCreateRequest
-from kitaru.task.importer import ImportedSession, flatten_nodes
+from kitaru.task.importer import ImportedSession, flatten_nodes, session_request
 
 MAX_DEPTH = 32
+MAX_NODE_KEY_SEGMENT_LEN = 128
+MAX_FAILURE_ERROR_CHARS = 1024
+MAX_FAILURE_EXTERNAL_ID_CHARS = 512
 _DECIMAL_INT_RE = re.compile(r"^[0-9]+$")
 
 
@@ -164,13 +167,30 @@ def get_subagent_id(value: str | None) -> str | None:
     return value
 
 
+def get_node_key_prefix(external_id: str) -> str:
+    """Return a bounded prefix for derived child node external IDs."""
+    if len(external_id) > MAX_NODE_KEY_SEGMENT_LEN:
+        return "sha256:" + hashlib.sha256(external_id.encode("utf-8")).hexdigest()
+    return external_id
+
+
+def get_node_key_segment(value: str) -> str:
+    """Return a bounded, URL-escaped segment for a derived node external ID."""
+    encoded = quote(value, safe="")
+    if len(encoded) > MAX_NODE_KEY_SEGMENT_LEN:
+        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return encoded
+
+
 def format_external_id(identity: str, namespace: str | None) -> str:
     """Encode an identity with an optional namespace without separator collisions."""
-    return (
-        json.dumps([namespace, identity], ensure_ascii=True, separators=(",", ":"))
-        if namespace is not None
-        else identity
-    )
+    if namespace is not None:
+        return json.dumps(
+            ["ns", namespace, identity], ensure_ascii=True, separators=(",", ":")
+        )
+    if identity.startswith("["):
+        return json.dumps(["raw", identity], ensure_ascii=True, separators=(",", ":"))
+    return identity
 
 
 def format_v2_external_id(
@@ -180,12 +200,19 @@ def format_v2_external_id(
     namespace: str | None = None,
 ) -> str:
     """Derive a stable, collision-free external ID for an ATIF v2.0 trajectory."""
-    identity = (
-        json.dumps([source_id, trajectory_id], ensure_ascii=True, separators=(",", ":"))
-        if source_id is not None
-        else trajectory_id
-    )
-    return format_external_id(identity, namespace)
+    if namespace is not None and source_id is not None:
+        return json.dumps(
+            ["ns+src", namespace, source_id, trajectory_id],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+    if source_id is not None:
+        return json.dumps(
+            ["src", source_id, trajectory_id],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+    return format_external_id(trajectory_id, namespace)
 
 
 def parse_harbor_result(
@@ -215,10 +242,7 @@ def parse_harbor_result(
 
 def validate_session_export(session: ImportedSession) -> None:
     """Validate that an ImportedSession serializes cleanly for Kitaru ingestion."""
-    SessionCreateRequest.model_validate(
-        session.model_dump(exclude={"nodes"})
-        | {"origin": "imported", "imported_from": "atif"}
-    ).model_dump_json().encode("utf-8")
+    session_request(session, None, "atif").model_dump_json().encode("utf-8")
     for request in flatten_nodes(session.nodes):
         request.model_dump_json().encode("utf-8")
     session.model_dump_json().encode("utf-8")
@@ -229,17 +253,34 @@ def sanitize_text(text: str) -> str:
     return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
+def _truncate_text(text: str, max_chars: int, *, include_digest: bool = False) -> str:
+    if len(text) <= max_chars:
+        return text
+    if include_digest:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        suffix = f"... [sha256:{digest}]"
+    else:
+        suffix = "... (truncated)"
+    return text[: max(0, max_chars - len(suffix))] + suffix
+
+
 def sanitize_error(prefix: str, exc: Exception) -> str:
     """Format an error string guaranteed to encode cleanly as UTF-8."""
-    return sanitize_text(f"{prefix}: {exc}")
+    return _truncate_text(sanitize_text(f"{prefix}: {exc}"), MAX_FAILURE_ERROR_CHARS)
 
 
 def make_import_failure(
     line: int, error: str, *, external_id: str | None = None
 ) -> ImportFailure:
-    """Construct an ImportFailure with UTF-8-safe error text and external ID."""
-    return ImportFailure(
-        line=line,
-        external_id=sanitize_text(external_id) if external_id is not None else None,
-        error=sanitize_text(error),
+    """Construct an ImportFailure with bounded, UTF-8-safe text and external ID."""
+    safe_ext = (
+        _truncate_text(
+            sanitize_text(external_id),
+            MAX_FAILURE_EXTERNAL_ID_CHARS,
+            include_digest=True,
+        )
+        if external_id is not None
+        else None
     )
+    safe_error = _truncate_text(sanitize_text(error), MAX_FAILURE_ERROR_CHARS)
+    return ImportFailure(line=line, external_id=safe_ext, error=safe_error)

@@ -16,7 +16,6 @@
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote
 
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
@@ -26,6 +25,8 @@ from ._common import (
     MAX_DEPTH,
     format_v2_external_id,
     get_argument_selector,
+    get_node_key_prefix,
+    get_node_key_segment,
     get_subagent_id,
     parse_harbor_result,
     parse_nonneg_int,
@@ -237,7 +238,7 @@ def _build_action_node(
     arguments = action.get("arguments")
     act_output = action.get("output")
     is_tool = action.get("type") in {None, "tool"}
-    action_key = f"{step_key}/action/{quote(action_id, safe='')}"
+    action_key = f"{step_key}/action/{get_node_key_segment(action_id)}"
     act_cost = (
         Decimal(str(act_metrics["cost_usd"]))
         if act_metrics is not None
@@ -357,7 +358,11 @@ def _build_step_node(
     )
     outputs: dict[str, Any] = {"content": content}
     if step.get("actions") is not None:
-        outputs["actions"] = actions
+        # Action outputs live on their dedicated child action nodes; keep step
+        # outputs to action invocations so large tool outputs are not stored 3x.
+        outputs["actions"] = [
+            {k: v for k, v in action.items() if k != "output"} for action in actions
+        ]
     if step.get("citations") is not None:
         outputs["citations"] = step["citations"]
     if step.get("compaction") is not None:
@@ -534,17 +539,17 @@ def build_v2_trajectory_node(
                 anchor = anchor_node
 
         attached_subagent_ids.add(child_buf.trajectory_id)
+        child_seg = get_node_key_segment(child_buf.trajectory_id)
         child_node = build_v2_trajectory_node(
             child_buf,
-            f"{key}/trajectory/{quote(child_buf.trajectory_id, safe='')}",
+            f"{key}/trajectory/{child_seg}",
             children_by_parent,
             depth=depth + 1,
         )
         anchor.children.append(
             ImportedNode(
                 external_id=(
-                    f"{anchor.external_id}/subagent/{child_index}/"
-                    f"{quote(child_buf.trajectory_id, safe='')}"
+                    f"{anchor.external_id}/subagent/{child_index}/{child_seg}"
                 ),
                 node_type=NodeType.SUBAGENT_CALL,
                 name=child_buf.trajectory.get("title")
@@ -636,7 +641,9 @@ def build_v2_session(
     external_id = format_v2_external_id(
         buf.trajectory_id, source_id=source_id, namespace=namespace
     )
-    root = build_v2_trajectory_node(buf, external_id, children_by_parent)
+    root = build_v2_trajectory_node(
+        buf, get_node_key_prefix(external_id), children_by_parent
+    )
 
     trajectory = buf.trajectory
     messages: list[dict[str, Any]] = [

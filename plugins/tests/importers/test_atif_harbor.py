@@ -166,7 +166,10 @@ def test_collects_v2_atif_jsonl_and_prefers_v2_over_legacy_json(tmp_path: Path) 
     items = list(parse(json.dumps(envelope).encode("utf-8"), {}))
     assert len(items) == 1
     assert isinstance(items[0], ImportedSession)
-    assert items[0].external_id == '["v2-trial/agent/trajectory.atif.jsonl","traj-v2"]'
+    assert (
+        items[0].external_id
+        == '["src","v2-trial/agent/trajectory.atif.jsonl","traj-v2"]'
+    )
     assert items[0].framework == "harbor"
 
 
@@ -223,3 +226,37 @@ def test_collects_when_pointed_directly_at_agent_dir_with_unicode_separators(
     envelope = collect_trajectories(trial / "agent")
     assert len(envelope["trajectories"]) == 1
     assert envelope["trajectories"][0]["harbor_result"] == {}
+
+
+def test_rejects_portable_zst_archive_in_agent_dir(tmp_path: Path) -> None:
+    """Archive-only Harbor agent directories fail with a clear extraction hint."""
+    archive_dir = tmp_path / "archive-job" / "trial" / "agent"
+    archive_dir.mkdir(parents=True)
+    (archive_dir / "run.atif.tar.zst").write_bytes(b"\x28\xb5\x2f\xfd\x00")
+    with pytest.raises(ValueError, match="extract"):
+        collect_trajectories(tmp_path / "archive-job")
+
+
+def test_harbor_main_handles_deeply_nested_json_and_bad_step_results(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Harbor CLI exits with code 1 on RecursionError and non-list step_results."""
+    deep_root = tmp_path / "deep-job"
+    deep_agent = deep_root / "trial" / "agent"
+    deep_agent.mkdir(parents=True)
+    depth = 1500
+    (deep_agent / "trajectory.json").write_text("[" * depth + "]" * depth)
+    assert main([str(deep_root), "--output", str(tmp_path / "deep.json")]) == 1
+    assert "Cannot prepare Harbor import" in capsys.readouterr().err
+
+    bad_steps_root = tmp_path / "bad-steps-job"
+    step_agent = bad_steps_root / "trial" / "steps" / "step-1" / "agent"
+    step_agent.mkdir(parents=True)
+    (step_agent / "trajectory.json").write_text(json.dumps({"steps": []}))
+    (bad_steps_root / "trial" / "result.json").write_text(
+        json.dumps({"id": "trial-1", "step_results": 5})
+    )
+    assert (
+        main([str(bad_steps_root), "--output", str(tmp_path / "bad-steps.json")]) == 1
+    )
+    assert "step_results must be an array" in capsys.readouterr().err

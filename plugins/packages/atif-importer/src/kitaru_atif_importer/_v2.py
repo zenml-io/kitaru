@@ -301,6 +301,52 @@ def _validate_trajectory_steps_and_lineage(
             buf.error = (buf.line, str(exc))
 
 
+def _propagate_invalid_subagents_to_parents(
+    buffers: dict[str, V2TrajectoryBuffer],
+) -> None:
+    """Taint valid in-file parents when an attached in-file subagent is invalid.
+
+    An in-file subagent shares its parent's persistence unit: importing the
+    parent without a failed child would permanently strand an incomplete session
+    under the parent's external ID.
+    """
+    for start_id in sorted(buffers):
+        buf = buffers[start_id]
+        if buf.error is None or buf.trajectory.get("parent_reason") != "subagent":
+            continue
+        child_id = start_id
+        parent_id = buf.trajectory.get("parent_trajectory_id")
+        visited: set[str] = {start_id}
+        while (
+            parent_id is not None and parent_id in buffers and parent_id not in visited
+        ):
+            visited.add(parent_id)
+            parent_buf = buffers[parent_id]
+            if parent_buf.error is not None:
+                break
+            parent_buf.error = (
+                parent_buf.line,
+                f"in-file subagent trajectory '{child_id}' is invalid",
+            )
+            if parent_buf.trajectory.get("parent_reason") != "subagent":
+                break
+            child_id = parent_id
+            parent_id = parent_buf.trajectory.get("parent_trajectory_id")
+
+
+def _finalize_lineage(buffers: dict[str, V2TrajectoryBuffer]) -> None:
+    """Resolve subagent cycles, step/Delta validation, and parent/child taints."""
+    _reject_subagent_cycles(buffers)
+    while True:
+        before = sum(1 for buf in buffers.values() if buf.error is not None)
+        _validate_trajectory_steps_and_lineage(buffers)
+        _propagate_invalid_subagent_parents(buffers)
+        _propagate_invalid_subagents_to_parents(buffers)
+        after = sum(1 for buf in buffers.values() if buf.error is not None)
+        if after == before:
+            break
+
+
 def _partition_subagents(
     buffers: dict[str, V2TrajectoryBuffer],
 ) -> tuple[list[V2TrajectoryBuffer], dict[str, list[V2TrajectoryBuffer]]]:
@@ -337,6 +383,11 @@ def parse_v2_records(
 
     def failure_line(inner_line: int) -> int:
         return batch_line if batch_line is not None else inner_line
+
+    def annotate_error(inner_line: int, message: str) -> str:
+        if batch_line is not None:
+            return f"{message} (record line {inner_line})"
+        return message
 
     def failure_ext_id(traj_id: str | None) -> str | None:
         if traj_id is None:
@@ -379,7 +430,8 @@ def parse_v2_records(
         validate_extensions(meta.get("extensions"), "meta.extensions")
     except (ValueError, TypeError, OverflowError) as exc:
         yield make_import_failure(
-            failure_line(first_line), sanitize_error("Invalid ATIF v2.0 header", exc)
+            failure_line(first_line),
+            annotate_error(first_line, sanitize_error("Invalid ATIF v2.0 header", exc)),
         )
         return
 
@@ -388,7 +440,7 @@ def parse_v2_records(
     trajectory_extensions: dict[str, list[dict[str, Any]]] = {}
     document_extensions: list[dict[str, Any]] = []
     seen_session_ids_in_trajectories: set[str] = set()
-    premature_step_trajs: dict[str, int] = {}
+    premature_steps: dict[str, tuple[int, int]] = {}
     buffers: dict[str, V2TrajectoryBuffer] = {}
     orphan_failures: list[ImportFailure] = []
     trajectory_order = 0
@@ -401,7 +453,9 @@ def parse_v2_records(
             orphan_failures.append(
                 make_import_failure(
                     failure_line(line_no),
-                    sanitize_error("Invalid ATIF v2.0 record", exc),
+                    annotate_error(
+                        line_no, sanitize_error("Invalid ATIF v2.0 record", exc)
+                    ),
                 )
             )
             continue
@@ -412,14 +466,20 @@ def parse_v2_records(
         if rec_type == "meta":
             yield make_import_failure(
                 failure_line(line_no),
-                "Invalid ATIF v2.0 document: duplicate meta record after line 1",
+                annotate_error(
+                    line_no,
+                    "Invalid ATIF v2.0 document: duplicate meta record after line 1",
+                ),
             )
             return
         if rec_type == "event":
             yield make_import_failure(
                 failure_line(line_no),
-                "Invalid ATIF v2.0 document: event records are not allowed in "
-                "'trajectories' documents",
+                annotate_error(
+                    line_no,
+                    "Invalid ATIF v2.0 document: event records are not allowed in "
+                    "'trajectories' documents",
+                ),
             )
             return
 
@@ -438,7 +498,10 @@ def parse_v2_records(
                 orphan_failures.append(
                     make_import_failure(
                         failure_line(line_no),
-                        sanitize_error("Invalid ATIF v2.0 session record", exc),
+                        annotate_error(
+                            line_no,
+                            sanitize_error("Invalid ATIF v2.0 session record", exc),
+                        ),
                     )
                 )
             continue
@@ -462,7 +525,10 @@ def parse_v2_records(
                 orphan_failures.append(
                     make_import_failure(
                         failure_line(line_no),
-                        sanitize_error("Invalid ATIF v2.0 extension record", exc),
+                        annotate_error(
+                            line_no,
+                            sanitize_error("Invalid ATIF v2.0 extension record", exc),
+                        ),
                     )
                 )
             continue
@@ -473,8 +539,11 @@ def parse_v2_records(
                 orphan_failures.append(
                     make_import_failure(
                         failure_line(line_no),
-                        "Invalid ATIF v2.0 trajectory: trajectory_id must be "
-                        "a nonempty string",
+                        annotate_error(
+                            line_no,
+                            "Invalid ATIF v2.0 trajectory: trajectory_id must be "
+                            "a nonempty string",
+                        ),
                     )
                 )
                 continue
@@ -487,10 +556,26 @@ def parse_v2_records(
                     )
                 continue
             sess_id_raw = record.get("session_id")
+            raw_traj = record.get("trajectory")
+            raw_parent_ref = (
+                {
+                    key: raw_traj[key]
+                    for key in ("parent_trajectory_id", "parent_reason")
+                    if key in raw_traj
+                }
+                if isinstance(raw_traj, dict)
+                else {}
+            )
             try:
-                if traj_id in premature_step_trajs:
+                if traj_id in premature_steps:
+                    first_step_line, count = premature_steps.pop(traj_id)
+                    if count == 1:
+                        raise ValueError(
+                            f"step record on line {first_step_line} "
+                            f"preceded trajectory '{traj_id}'"
+                        )
                     raise ValueError(
-                        f"step record on line {premature_step_trajs[traj_id]} "
+                        f"{count} step records starting on line {first_step_line} "
                         f"preceded trajectory '{traj_id}'"
                     )
                 sess_id = (
@@ -500,18 +585,11 @@ def parse_v2_records(
                 )
                 if sess_id is not None:
                     seen_session_ids_in_trajectories.add(sess_id)
-                trajectory = validate_trajectory_payload(record.get("trajectory"))
+                trajectory = validate_trajectory_payload(raw_traj)
                 if trajectory.get("parent_trajectory_id") == traj_id:
                     raise ValueError(
                         "trajectory parent_trajectory_id cannot reference itself"
                     )
-                if trajectory.get("parent_steps_excluded") is True:
-                    parent_id = trajectory.get("parent_trajectory_id")
-                    if not parent_id or parent_id not in buffers:
-                        raise ValueError(
-                            "parent_steps_excluded requires an earlier in-file "
-                            "parent_trajectory_id"
-                        )
                 buffers[traj_id] = V2TrajectoryBuffer(
                     trajectory_id=traj_id,
                     line=line_no,
@@ -521,11 +599,23 @@ def parse_v2_records(
                 )
                 trajectory_order += 1
             except (ValueError, TypeError, OverflowError) as exc:
+                # Retain parent_trajectory_id / parent_reason on tainted buffers
+                # so an invalid in-file subagent still taints its enclosing parent.
+                tainted_traj: dict[str, Any] = {}
+                if (
+                    isinstance(raw_parent_ref.get("parent_trajectory_id"), str)
+                    and raw_parent_ref["parent_trajectory_id"].strip()
+                    and raw_parent_ref.get("parent_reason") == "subagent"
+                ):
+                    tainted_traj = {
+                        "parent_trajectory_id": raw_parent_ref["parent_trajectory_id"],
+                        "parent_reason": "subagent",
+                    }
                 buffers[traj_id] = V2TrajectoryBuffer(
                     trajectory_id=traj_id,
                     line=line_no,
                     session_id=sess_id_raw if isinstance(sess_id_raw, str) else None,
-                    trajectory={},
+                    trajectory=tainted_traj,
                     order=trajectory_order,
                     error=(line_no, str(exc)),
                 )
@@ -538,22 +628,21 @@ def parse_v2_records(
                 orphan_failures.append(
                     make_import_failure(
                         failure_line(line_no),
-                        "Invalid ATIF v2.0 step: trajectory_id must be "
-                        "a nonempty string",
+                        annotate_error(
+                            line_no,
+                            "Invalid ATIF v2.0 step: trajectory_id must be "
+                            "a nonempty string",
+                        ),
                     )
                 )
                 continue
             buf = buffers.get(traj_id_raw)
             if buf is None:
-                premature_step_trajs.setdefault(traj_id_raw, line_no)
-                orphan_failures.append(
-                    make_import_failure(
-                        failure_line(line_no),
-                        f"Invalid ATIF v2.0 step: trajectory '{traj_id_raw}' "
-                        "must appear before its steps",
-                        external_id=failure_ext_id(traj_id_raw),
-                    )
-                )
+                if traj_id_raw in premature_steps:
+                    first_step_line, count = premature_steps[traj_id_raw]
+                    premature_steps[traj_id_raw] = (first_step_line, count + 1)
+                else:
+                    premature_steps[traj_id_raw] = (line_no, 1)
                 continue
             if buf.error is not None:
                 continue
@@ -570,6 +659,25 @@ def parse_v2_records(
             except (ValueError, TypeError, OverflowError) as exc:
                 buf.error = (line_no, str(exc))
 
+    for orphan_traj_id, (first_step_line, count) in premature_steps.items():
+        if count == 1:
+            msg = (
+                f"Invalid ATIF v2.0 step: trajectory '{orphan_traj_id}' "
+                "must appear before its steps"
+            )
+        else:
+            msg = (
+                f"Invalid ATIF v2.0 step: {count} step records starting on line "
+                f"{first_step_line} reference undeclared trajectory '{orphan_traj_id}'"
+            )
+        orphan_failures.append(
+            make_import_failure(
+                failure_line(first_step_line),
+                annotate_error(first_step_line, msg),
+                external_id=failure_ext_id(orphan_traj_id),
+            )
+        )
+
     for ext_traj_id, exts in trajectory_extensions.items():
         if ext_traj_id in buffers:
             buffers[ext_traj_id].extensions.extend(exts)
@@ -578,15 +686,7 @@ def parse_v2_records(
                 {"trajectory_id": ext_traj_id, **ext} for ext in exts
             )
 
-    # Order of lineage passes:
-    # 1. Taint deterministic subagent cycles.
-    # 2. Validate step contiguity & Delta Mode chains (may taint delta children).
-    # 3. Propagate invalid in-file parent taints to in-file subagent children.
-    # 4. Re-validate Delta Mode children whose parent was tainted in pass 3.
-    _reject_subagent_cycles(buffers)
-    _validate_trajectory_steps_and_lineage(buffers)
-    _propagate_invalid_subagent_parents(buffers)
-    _validate_trajectory_steps_and_lineage(buffers)
+    _finalize_lineage(buffers)
     top_level, children_by_parent = _partition_subagents(buffers)
 
     yield from orphan_failures
@@ -598,7 +698,10 @@ def parse_v2_records(
             err_line, err_msg = buf.error
             yield make_import_failure(
                 failure_line(err_line),
-                sanitize_error("Invalid ATIF v2.0 trajectory", ValueError(err_msg)),
+                annotate_error(
+                    err_line,
+                    sanitize_error("Invalid ATIF v2.0 trajectory", ValueError(err_msg)),
+                ),
                 external_id=failure_ext_id(buf.trajectory_id),
             )
             emitted += 1
@@ -633,7 +736,9 @@ def parse_v2_records(
         ) as exc:
             yield make_import_failure(
                 failure_line(buf.line),
-                sanitize_error("Invalid ATIF v2.0 trajectory", exc),
+                annotate_error(
+                    buf.line, sanitize_error("Invalid ATIF v2.0 trajectory", exc)
+                ),
                 external_id=external_id or failure_ext_id(buf.trajectory_id),
             )
             emitted += 1

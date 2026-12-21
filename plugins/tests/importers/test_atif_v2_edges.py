@@ -170,9 +170,10 @@ def test_harbor_v2_identity_stays_stable_when_sibling_is_repaired() -> None:
     first_items = list(parse(json.dumps(broken_envelope).encode(), {}))
     first_session = next(i for i in first_items if isinstance(i, ImportedSession))
     first_failure = next(i for i in first_items if isinstance(i, ImportFailure))
-    assert first_session.external_id == '["trial-1/agent/run.atif.jsonl","A"]'
-    assert first_failure.external_id == '["trial-1/agent/run.atif.jsonl","B"]'
+    assert first_session.external_id == '["src","trial-1/agent/run.atif.jsonl","A"]'
+    assert first_failure.external_id == '["src","trial-1/agent/run.atif.jsonl","B"]'
     assert first_failure.line == 1
+    assert "(record line 5)" in first_failure.error
 
     fixed_envelope = {
         "trajectories": [
@@ -192,8 +193,8 @@ def test_harbor_v2_identity_stays_stable_when_sibling_is_repaired() -> None:
     second_items = list(parse(json.dumps(fixed_envelope).encode(), {}))
     second_sessions = [i for i in second_items if isinstance(i, ImportedSession)]
     assert [s.external_id for s in second_sessions] == [
-        '["trial-1/agent/run.atif.jsonl","A"]',
-        '["trial-1/agent/run.atif.jsonl","B"]',
+        '["src","trial-1/agent/run.atif.jsonl","A"]',
+        '["src","trial-1/agent/run.atif.jsonl","B"]',
     ]
 
 
@@ -442,8 +443,8 @@ def test_subagent_chain_beyond_python_recursion_limit_does_not_crash() -> None:
     items = list(parse(_ndjson(records), {}))
     sessions = [item for item in items if isinstance(item, ImportedSession)]
     failures = [item for item in items if isinstance(item, ImportFailure)]
-    assert {s.external_id for s in sessions} == {"unrelated", f"s-{chain_len:04d}"}
-    assert len(failures) == chain_len - 32
+    assert {s.external_id for s in sessions} == {"unrelated"}
+    assert len(failures) == chain_len + 1
     assert any("nesting exceeds" in f.error for f in failures)
 
 
@@ -502,8 +503,8 @@ def test_harbor_v2_envelope_assigns_unique_ids_for_multi_trajectory_trials() -> 
     assert all(isinstance(item, ImportedSession) for item in items)
     sessions = [item for item in items if isinstance(item, ImportedSession)]
     assert [s.external_id for s in sessions] == [
-        '["trial-1/agent/trajectory.atif.jsonl","traj-1"]',
-        '["trial-1/agent/trajectory.atif.jsonl","traj-1#retry-1"]',
+        '["src","trial-1/agent/trajectory.atif.jsonl","traj-1"]',
+        '["src","trial-1/agent/trajectory.atif.jsonl","traj-1#retry-1"]',
     ]
     assert all(s.framework == "harbor" for s in sessions)
     assert sessions[0].status is SessionStatus.COMPLETED
@@ -540,3 +541,245 @@ def test_v2_ndjson_unicode_and_id_property(
         json.loads(item.model_dump_json())
         if isinstance(item, ImportedSession):
             flatten_nodes(item.nodes)
+
+
+def test_alternating_subagent_and_delta_lineage_taints_to_fixed_point() -> None:
+    """Alternating subagent -> delta -> subagent chains propagate invalidity to end."""
+    records = [
+        _meta(),
+        # A fails -> B (subagent) -> C (delta) -> D (subagent).
+        {"type": "trajectory", "trajectory_id": "A", "trajectory": {"agent": {}}},
+        _traj("B", parent_trajectory_id="A", parent_reason="subagent"),
+        _step("B", 1, content=[{"type": "text", "text": "b1"}]),
+        _traj(
+            "C",
+            parent_trajectory_id="B",
+            parent_reason="retry",
+            parent_step_id=1,
+            parent_steps_excluded=True,
+        ),
+        _step("C", 2, content=[{"type": "text", "text": "c2"}]),
+        _traj("D", parent_trajectory_id="C", parent_reason="subagent"),
+        _step("D", 1, content=[{"type": "text", "text": "d1"}]),
+        _traj("independent"),
+        _step("independent", 1, content=[{"type": "text", "text": "ok"}]),
+    ]
+    items = list(parse(_ndjson(records), {}))
+    sessions = [i for i in items if isinstance(i, ImportedSession)]
+    failures = [i for i in items if isinstance(i, ImportFailure)]
+    assert [s.external_id for s in sessions] == ["independent"]
+    assert {f.external_id for f in failures} == {"A", "B", "C", "D"}
+
+
+def test_invalid_in_file_subagent_taints_parent_and_sibling() -> None:
+    """An invalid in-file subagent fails its parent so half-sessions never stick."""
+    records = [
+        _meta(),
+        _traj("root"),
+        _step("root", 1, content=[{"type": "text", "text": "parent"}]),
+        _traj("bad-sub", parent_trajectory_id="root", parent_reason="subagent"),
+        _step("bad-sub", 2, content=[{"type": "text", "text": "bad step id"}]),
+        _traj("good-sub", parent_trajectory_id="root", parent_reason="subagent"),
+        _step("good-sub", 1, content=[{"type": "text", "text": "good sibling sub"}]),
+        _traj("other-root"),
+        _step("other-root", 1, content=[{"type": "text", "text": "healthy"}]),
+    ]
+    items = list(parse(_ndjson(records), {}))
+    sessions = [i for i in items if isinstance(i, ImportedSession)]
+    failures = [i for i in items if isinstance(i, ImportFailure)]
+    assert [s.external_id for s in sessions] == ["other-root"]
+    assert {f.external_id for f in failures} == {"root", "bad-sub", "good-sub"}
+
+
+def test_many_premature_steps_collapse_into_single_failure() -> None:
+    """Hundreds of premature or orphan steps emit one failure per trajectory."""
+    records: list[dict[str, Any]] = [_meta()]
+    for idx in range(1, 51):
+        records.append(
+            _step("late-traj", idx, content=[{"type": "text", "text": f"s{idx}"}])
+        )
+    records.append(_traj("late-traj"))
+    for idx in range(1, 51):
+        records.append(
+            _step("ghost-traj", idx, content=[{"type": "text", "text": f"g{idx}"}])
+        )
+    items = list(parse(_ndjson(records), {}))
+    failures = [i for i in items if isinstance(i, ImportFailure)]
+    assert len(failures) == 2
+    by_id = {f.external_id: f for f in failures}
+    assert "50 step records" in by_id["late-traj"].error
+    assert "50 step records" in by_id["ghost-traj"].error
+
+
+def test_v2_external_ids_never_collide_across_namespace_source_id_and_raw() -> None:
+    """Namespace, Harbor source_id, ns+src, and raw JSON IDs stay distinct."""
+    standalone_ns = next(
+        parse(
+            _ndjson([_meta(), _traj("run"), _step("run", 1)]),
+            {"namespace": "job"},
+        )
+    )
+    harbor_src = next(
+        parse(
+            json.dumps(
+                {
+                    "trajectories": [
+                        {
+                            "source_id": "job",
+                            "records": [_meta(), _traj("run"), _step("run", 1)],
+                        }
+                    ]
+                }
+            ).encode(),
+            {},
+        )
+    )
+    harbor_ns_src = next(
+        parse(
+            json.dumps(
+                {
+                    "trajectories": [
+                        {
+                            "source_id": "job",
+                            "records": [_meta(), _traj("run"), _step("run", 1)],
+                        }
+                    ]
+                }
+            ).encode(),
+            {"namespace": "ns"},
+        )
+    )
+    raw_lookalike = next(
+        parse(
+            _ndjson(
+                [
+                    _meta(),
+                    _traj('["ns","job","run"]'),
+                    _step('["ns","job","run"]', 1),
+                ]
+            ),
+            {},
+        )
+    )
+    assert all(
+        isinstance(item, ImportedSession)
+        for item in (standalone_ns, harbor_src, harbor_ns_src, raw_lookalike)
+    )
+    ids = {
+        item.external_id
+        for item in (standalone_ns, harbor_src, harbor_ns_src, raw_lookalike)
+        if isinstance(item, ImportedSession)
+    }
+    assert len(ids) == 4
+
+
+def test_v2_step_outputs_omit_duplicate_action_output() -> None:
+    """Action outputs live on the action node instead of repeating in step outputs."""
+    records = [
+        _meta(),
+        _traj("t1"),
+        _step(
+            "t1",
+            1,
+            content=[{"type": "action", "action_id": "a1"}],
+            actions=[
+                {
+                    "action_id": "a1",
+                    "name": "bash",
+                    "arguments": {"command": "cat big.txt"},
+                    "output": [{"type": "text", "text": "LARGE_TOOL_OUTPUT"}],
+                }
+            ],
+        ),
+    ]
+    session = next(parse(_ndjson(records), {}))
+    assert isinstance(session, ImportedSession)
+    nodes = flatten_nodes(session.nodes)
+    step_node = next(n for n in nodes if n.name == "agent step 1")
+    action_node = next(n for n in nodes if n.node_type is NodeType.TOOL_CALL)
+    assert "output" not in step_node.outputs["actions"][0]
+    assert action_node.outputs == {
+        "output": [{"type": "text", "text": "LARGE_TOOL_OUTPUT"}]
+    }
+
+
+@given(
+    edges=st.lists(
+        st.tuples(
+            st.one_of(st.none(), st.integers(min_value=0, max_value=5)),
+            st.sampled_from(["subagent", "retry", "fork"]),
+            st.booleans(),
+            st.booleans(),
+        ),
+        min_size=1,
+        max_size=6,
+    )
+)
+def test_v2_lineage_graph_fuzz_invariants(
+    edges: list[tuple[int | None, str, bool, bool]],
+) -> None:
+    """Random ATIF v2.0 lineage graphs obey parse and failure-isolation invariants."""
+    records: list[dict[str, Any]] = [_meta()]
+    declared_subagents: dict[str, str] = {}
+    for idx, (parent_idx, reason, delta, corrupt_step) in enumerate(edges):
+        tid = f"t{idx}"
+        parent_id = (
+            f"t{parent_idx}"
+            if parent_idx is not None and parent_idx < len(edges)
+            else None
+        )
+        extra: dict[str, Any] = {}
+        if parent_id is not None:
+            extra["parent_trajectory_id"] = parent_id
+            extra["parent_reason"] = reason
+            if delta:
+                extra["parent_steps_excluded"] = True
+            if reason == "subagent":
+                declared_subagents[tid] = parent_id
+        records.append(_traj(tid, **extra))
+        step_id = 3 if corrupt_step else 1
+        records.append(_step(tid, step_id, content=[{"type": "text", "text": tid}]))
+
+    items = list(parse(_ndjson(records), {}))
+    assert items
+    session_ids: set[str] = set()
+    failed_ids: set[str] = set()
+    for item in items:
+        assert isinstance(item, (ImportedSession, ImportFailure))
+        json.loads(item.model_dump_json())
+        if isinstance(item, ImportedSession):
+            flatten_nodes(item.nodes)
+            session_ids.add(item.external_id)
+        elif item.external_id is not None:
+            failed_ids.add(item.external_id)
+
+    for child_id, parent_id in declared_subagents.items():
+        if parent_id in failed_ids:
+            assert child_id not in session_ids
+        if child_id in failed_ids:
+            assert parent_id not in session_ids
+
+
+def test_harbor_v2_batch_rejects_conflicting_duplicate_identities() -> None:
+    """Conflicting v2 batch entries with the same external_id fail cleanly."""
+    entry_a = {
+        "source_id": "trial-1/agent/run.atif.jsonl",
+        "records": [
+            _meta(),
+            _traj("t1"),
+            _step("t1", 1, content=[{"type": "text", "text": "version A"}]),
+        ],
+    }
+    entry_b = {
+        "source_id": "trial-1/agent/run.atif.jsonl",
+        "records": [
+            _meta(),
+            _traj("t1"),
+            _step("t1", 1, content=[{"type": "text", "text": "version B"}]),
+        ],
+    }
+    items = list(parse(json.dumps({"trajectories": [entry_a, entry_b]}).encode(), {}))
+    assert len(items) == 1
+    assert isinstance(items[0], ImportFailure)
+    assert items[0].external_id == '["src","trial-1/agent/run.atif.jsonl","t1"]'
+    assert "conflicting duplicate" in items[0].error

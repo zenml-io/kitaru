@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-from ._common import load_json_strict, split_ndjson_lines
+from ._common import get_list, load_json_strict, split_ndjson_lines
 
 MAX_BYTES = 90 * 1024 * 1024
 MAX_RECORDS = 10_000
@@ -59,6 +59,13 @@ def _select_agent_trajectory_files(parent: Path, files: list[str]) -> list[Path]
             f"Unconsolidated ATIF v2.0 event stream found in {parent}: "
             f"{', '.join(event_files)}; consolidate to .atif.jsonl first "
             "(for example with `atif consolidate`)"
+        )
+    archive_files = sorted(name for name in files if name.endswith(".atif.tar.zst"))
+    if archive_files:
+        raise ValueError(
+            f"Portable ATIF archive found in {parent}: "
+            f"{', '.join(archive_files)}; extract the consolidated .atif.jsonl "
+            "file first"
         )
     return []
 
@@ -147,7 +154,7 @@ def collect_trajectories(
         content = read_bytes_bounded(path)
         try:
             value = load_json_strict(content.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise ValueError(f"Invalid JSON in {path.relative_to(root)}") from exc
         if not isinstance(value, dict):
             raise ValueError(f"Expected JSON object in {path.relative_to(root)}")
@@ -170,7 +177,7 @@ def collect_trajectories(
                 )
             try:
                 value = load_json_strict(raw_line)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError(
                     f"Invalid JSON on line {line_no} in {path.relative_to(root)}"
                 ) from exc
@@ -216,9 +223,15 @@ def collect_trajectories(
             raw_result = results[result_path]
         result = {key: raw_result[key] for key in _RESULT_FIELDS if key in raw_result}
         if step_name is not None:
+            raw_step_results = raw_result.get("step_results")
+            step_results = (
+                get_list(raw_step_results, "result.step_results")
+                if raw_step_results is not None
+                else []
+            )
             matches = [
                 step
-                for step in (raw_result.get("step_results") or [])
+                for step in step_results
                 if isinstance(step, dict) and step.get("step_name") == step_name
             ]
             if len(matches) > 1:
