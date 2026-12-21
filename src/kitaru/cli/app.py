@@ -33,6 +33,7 @@ from kitaru.cli import (  # noqa: F401
     agent_commands,
     cohort_commands,
     connection_commands,
+    evaluator_auto_calibrate_commands,
     evaluator_calibration_commands,
     evaluator_calibration_run_commands,
     evaluator_draft_commands,
