@@ -39,6 +39,9 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
     SQLApiKeyRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.calibration_run_repository import (
+    SQLCalibrationRunRepository,
+)
 from kitaru.server.adapters.db.repositories.cohort_repository import (
     SQLCohortRepository,
 )
@@ -122,6 +125,9 @@ from kitaru.server.application.services.agent_version_service import (
 from kitaru.server.application.services.annotation_service import AnnotationService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.calibration_run_service import (
+    CalibrationRunService,
+)
 from kitaru.server.application.services.cohort_service import CohortService
 from kitaru.server.application.services.cohort_version_service import (
     CohortVersionService,
@@ -616,6 +622,23 @@ def get_evaluator_expectation_service(
         repository=SQLEvaluatorExpectationRepository(session),
         plugin_repository=SQLPluginRepository(session),
         session_repository=SQLSessionRepository(session, engine),
+    )
+
+
+def get_calibration_run_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationRunService:
+    """Return a calibration run service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration run service bound to the SQL repositories.
+    """
+    return CalibrationRunService(
+        repository=SQLCalibrationRunRepository(session),
+        plugin_repository=SQLPluginRepository(session),
     )
 
 

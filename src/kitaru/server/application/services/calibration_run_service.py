@@ -1,0 +1,303 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Calibration run use cases."""
+
+import uuid
+from datetime import datetime
+
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+from kitaru.server.application.interfaces.calibration_run_repository import (
+    CalibrationRunRepository,
+)
+from kitaru.server.application.interfaces.plugin_repository import PluginRepository
+from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.calibration_run import CalibrationRunFilter
+from kitaru.server.domain.calibration_comparison import (
+    SplitPairs,
+    SplitSummaries,
+    compare_calibration,
+    group_calibration_pairs,
+)
+from kitaru.server.domain.calibration_run import (
+    CalibrationLabelChange,
+    CalibrationRun,
+    CalibrationRunNotFound,
+    count_label_changes,
+    diff_run_labels,
+)
+from kitaru.server.domain.evaluator_expectation import (
+    DEFAULT_PARAMS_HASH,
+    EvaluatorCalibration,
+)
+from kitaru.server.domain.plugin import Plugin, PluginKind, PluginNotFound
+
+MAX_CALIBRATION_RUN_ROWS = 1000
+
+
+class CalibrationRunService:
+    """Calibration run use cases."""
+
+    def __init__(
+        self,
+        repository: CalibrationRunRepository,
+        plugin_repository: PluginRepository,
+    ) -> None:
+        """Initialize the service.
+
+        Args:
+            repository: Calibration run repository.
+            plugin_repository: Plugin repository, to resolve the evaluator
+                and its versions.
+        """
+        self._repository = repository
+        self._plugins = plugin_repository
+
+    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
+        """Load an evaluator by id.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+
+        Raises:
+            PluginNotFound: No evaluator has this id.
+
+        Returns:
+            Stored evaluator.
+        """
+        plugin = await self._plugins.get(evaluator_id)
+        if plugin.kind is not PluginKind.EVALUATOR:
+            raise PluginNotFound(evaluator_id)
+        return plugin
+
+    async def start_run(
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        split: ExpectationSplit,
+        created_job_ids: list[uuid.UUID],
+        in_flight_job_ids: list[uuid.UUID],
+        actor: AuthContext,
+    ) -> CalibrationRun:
+        """Record a calibration of an evaluator version on a set.
+
+        The run copies the confirmed expectations of the set, so its results
+        can later be read against the labels it scored rather than the
+        current ones. A call that created no jobs while the newest run of
+        the version on the set is still unfinished returns that run, since
+        it is waiting on the same scoring.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            split: Set the calibration scores.
+            created_job_ids: Ids of the jobs the calibration created.
+            in_flight_job_ids: Ids of earlier jobs still scoring sessions of
+                the set with the version.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No evaluator has this id.
+            PluginVersionNotFound: The evaluator has no version with this
+                number.
+
+        Returns:
+            Created calibration run, or the unfinished one it joins.
+        """
+        await self._get_evaluator(evaluator_id)
+        evaluator_version = await self._plugins.get_version(evaluator_id, version)
+        if not created_job_ids:
+            latest = await self._repository.get_latest_run(evaluator_version.id, split)
+            if latest is not None and not latest.finished:
+                return latest
+        run = await self._repository.create(
+            CalibrationRun(
+                owner_id=actor.account.id,
+                evaluator_id=evaluator_id,
+                evaluator_version_id=evaluator_version.id,
+                version=version,
+                compared_version=evaluator_version.calibrated_from,
+                split=split,
+                params_hash=DEFAULT_PARAMS_HASH,
+            ),
+            sorted({*created_job_ids, *in_flight_job_ids}),
+        )
+        labels = await self._repository.snapshot_labels(run)
+        previous = await self._repository.get_previous_run(run)
+        changes = (
+            count_label_changes(
+                diff_run_labels(
+                    await self._repository.list_labels(previous.id),
+                    await self._repository.list_labels(run.id),
+                )
+            )
+            if previous is not None
+            else None
+        )
+        run.record_snapshot(
+            labels, previous.id if previous is not None else None, changes
+        )
+        return await self._repository.update(run)
+
+    async def get_run(
+        self, evaluator_id: uuid.UUID, run_id: uuid.UUID, actor: AuthContext
+    ) -> CalibrationRun:
+        """Load a calibration run of an evaluator.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+            actor: Caller context.
+
+        Raises:
+            CalibrationRunNotFound: The evaluator has no calibration run with
+                this id.
+
+        Returns:
+            Stored calibration run.
+        """
+        _ = actor
+        run = await self._repository.get(run_id)
+        if run.evaluator_id != evaluator_id:
+            raise CalibrationRunNotFound(run_id)
+        return run
+
+    async def list_runs(
+        self, run_filter: CalibrationRunFilter, actor: AuthContext
+    ) -> tuple[list[CalibrationRun], str | None]:
+        """List the calibration runs of an evaluator matching a filter.
+
+        Args:
+            run_filter: Filter and pagination parameters.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No evaluator has the filter's evaluator id.
+
+        Returns:
+            Page of matching calibration runs and the next cursor.
+        """
+        _ = actor
+        await self._get_evaluator(run_filter.evaluator_id)
+        return await self._repository.query(run_filter)
+
+    async def _pair_snapshot(
+        self,
+        run: CalibrationRun,
+        evaluator_version_id: uuid.UUID,
+        created_before: datetime | None,
+        name: str | None,
+    ) -> tuple[list[str], SplitPairs, SplitSummaries]:
+        """Pair a run's snapshot with a version's evaluations and summarize it.
+
+        Args:
+            run: Stored calibration run.
+            evaluator_version_id: Id of the evaluator version.
+            created_before: Latest creation time of a paired evaluation,
+                None pairs evaluations of any time.
+            name: Evaluation name to keep, None keeps every name.
+
+        Returns:
+            Every name the snapshot covers, the confirmed pairs per set, and
+            the summary of each set.
+        """
+        pairs = await self._repository.list_label_pairs(
+            run, evaluator_version_id, created_before
+        )
+        names = sorted({pair.expectation.name for pair in pairs})
+        if name is not None:
+            pairs = [pair for pair in pairs if pair.expectation.name == name]
+        confirmed, summaries = group_calibration_pairs(pairs)
+        return names, confirmed, summaries
+
+    async def get_run_calibration(
+        self,
+        evaluator_id: uuid.UUID,
+        run_id: uuid.UUID,
+        name: str | None,
+        actor: AuthContext,
+    ) -> EvaluatorCalibration:
+        """Compare a run's version with its snapshot of expected results.
+
+        Labels edited after the run started do not change the result. The
+        version's evaluations count up to the time the run finished, and
+        the compared version's evaluations up to the time the run started,
+        so later scoring does not change it either. Until the run finishes,
+        the version's evaluations of any time count.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+            name: Evaluation name to calibrate, None covers every name.
+            actor: Caller context.
+
+        Raises:
+            CalibrationRunNotFound: The evaluator has no calibration run with
+                this id.
+
+        Returns:
+            Evaluator calibration of the run's set against its snapshot,
+            compared with the run's compared version.
+        """
+        run = await self.get_run(evaluator_id, run_id, actor=actor)
+        evaluator = await self._get_evaluator(evaluator_id)
+        names, confirmed, summary = await self._pair_snapshot(
+            run, run.evaluator_version_id, run.finished_at, name
+        )
+        summaries = {run.version: summary}
+        compared_version = run.compared_version
+        compared_confirmed = None
+        if compared_version is not None:
+            compared = await self._plugins.get_version(evaluator_id, compared_version)
+            (
+                _,
+                compared_confirmed,
+                summaries[compared_version],
+            ) = await self._pair_snapshot(run, compared.id, run.created, name)
+        return compare_calibration(
+            evaluator.name,
+            run.version,
+            run.split,
+            names,
+            confirmed,
+            summaries,
+            compared_version,
+            compared_confirmed,
+            MAX_CALIBRATION_RUN_ROWS,
+        )
+
+    async def list_label_changes(
+        self, evaluator_id: uuid.UUID, run_id: uuid.UUID, actor: AuthContext
+    ) -> tuple[CalibrationRun, list[CalibrationLabelChange]]:
+        """List how a run's snapshot differs from the previous run's.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            run_id: Id of the calibration run.
+            actor: Caller context.
+
+        Raises:
+            CalibrationRunNotFound: The evaluator has no calibration run with
+                this id.
+
+        Returns:
+            The run and its changed expected results in expectation id
+            order, none when it has no previous run.
+        """
+        run = await self.get_run(evaluator_id, run_id, actor=actor)
+        if run.previous_run_id is None:
+            return run, []
+        return run, diff_run_labels(
+            await self._repository.list_labels(run.previous_run_id),
+            await self._repository.list_labels(run.id),
+        )

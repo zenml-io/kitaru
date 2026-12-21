@@ -1,0 +1,376 @@
+#  Copyright (c) ZenML GmbH 2026. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at:
+#
+#       https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+#  or implied. See the License for the specific language governing
+#  permissions and limitations under the License.
+"""Tests for the calibration run service."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationLabelChangeKind,
+    CalibrationRunStatus,
+    ExpectationSplit,
+    ExpectationStatus,
+)
+from kitaru.api_models.v1.job import JobKind, JobStatus
+from kitaru.api_models.v1.session import SessionStatus
+from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.calibration_run import CalibrationRunFilter
+from kitaru.server.application.models.evaluator_expectation import (
+    EvaluatorExpectationCreate,
+    EvaluatorExpectationUpdate,
+)
+from kitaru.server.application.services.calibration_run_service import (
+    CalibrationRunService,
+)
+from kitaru.server.application.services.evaluator_expectation_service import (
+    EvaluatorExpectationService,
+)
+from kitaru.server.domain.account import Account
+from kitaru.server.domain.calibration_run import (
+    CalibrationLabelChangeCounts,
+    CalibrationRun,
+    CalibrationRunJob,
+    CalibrationRunNotFound,
+)
+from kitaru.server.domain.evaluation import Evaluation
+from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
+from kitaru.server.domain.job import Job
+from kitaru.server.domain.plugin import (
+    PackagePluginSource,
+    PluginKind,
+    PluginVersion,
+)
+from kitaru.server.utils import hash_params
+from kitaru_test_support import (
+    FakeCalibrationRunRepository,
+    FakeEvaluationRepository,
+    FakeEvaluatorExpectationRepository,
+    FakeJobRepository,
+    FakePluginRepository,
+    FakeSessionRepository,
+    create_plugin,
+    create_session,
+)
+
+ACCOUNT = Account(id=uuid.uuid4(), name="ann")
+ACTOR = AuthContext(account=ACCOUNT)
+SOURCE = PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score")
+SPLIT = ExpectationSplit.VALIDATION
+
+
+class Harness:
+    """Calibration run service over fake repositories."""
+
+    def __init__(self) -> None:
+        """Wire the fakes and the services."""
+        self.plugins = FakePluginRepository()
+        self.evaluations = FakeEvaluationRepository(self.plugins)
+        self.sessions = FakeSessionRepository(evaluations=self.evaluations)
+        self.jobs = FakeJobRepository()
+        self.expectation_repository = FakeEvaluatorExpectationRepository(
+            self.sessions, self.evaluations
+        )
+        self.runs = FakeCalibrationRunRepository(
+            self.expectation_repository, self.evaluations, self.jobs
+        )
+        self.expectations = EvaluatorExpectationService(
+            repository=self.expectation_repository,
+            plugin_repository=self.plugins,
+            session_repository=self.sessions,
+        )
+        self.service = CalibrationRunService(
+            repository=self.runs, plugin_repository=self.plugins
+        )
+
+    async def create_evaluator(self) -> uuid.UUID:
+        """Store an evaluator and return its id."""
+        plugin = await create_plugin(
+            self.plugins, ACCOUNT.id, PluginKind.EVALUATOR, "accuracy"
+        )
+        return plugin.id
+
+    async def create_version(
+        self, evaluator_id: uuid.UUID, calibrated_from: int | None = None
+    ) -> PluginVersion:
+        """Store a version of an evaluator."""
+        return await self.plugins.create_version(
+            evaluator_id, SOURCE, None, calibrated_from=calibrated_from
+        )
+
+    async def expect(
+        self, evaluator_id: uuid.UUID, passed: bool
+    ) -> EvaluatorExpectation:
+        """Store a confirmed verdict expectation on a new session."""
+        session = await create_session(
+            self.sessions,
+            ACCOUNT.id,
+            agent_id=uuid.uuid4(),
+            status=SessionStatus.COMPLETED,
+        )
+        return await self.expectations.create_expectation(
+            evaluator_id,
+            EvaluatorExpectationCreate(
+                session_id=session.id, name="accuracy", passed=passed, split=SPLIT
+            ),
+            ACTOR,
+        )
+
+    async def score(
+        self, version: PluginVersion, session_id: uuid.UUID, passed: bool
+    ) -> None:
+        """Store an evaluation of an evaluator version."""
+        result = EvaluationResult(name="accuracy", score=passed)
+        await self.evaluations.create_task_evaluations(
+            [
+                Evaluation(
+                    owner_id=ACCOUNT.id,
+                    evaluator_version_id=version.id,
+                    session_id=session_id,
+                    name=result.name,
+                    data_type=result.data_type,
+                    score=result.score,
+                    evaluator_params={},
+                    params_hash=hash_params({}),
+                )
+            ],
+            None,
+        )
+
+    async def create_job(self) -> Job:
+        """Store a pending evaluation job."""
+        return await self.jobs.create(Job(owner_id=ACCOUNT.id, kind=JobKind.EVALUATION))
+
+
+@pytest.fixture
+def harness() -> Harness:
+    """Provide the service over fresh fakes."""
+    return Harness()
+
+
+async def test_run_snapshots_the_confirmed_labels_of_its_set(
+    harness: Harness,
+) -> None:
+    """Copy confirmed expectations of the set only."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.expect(evaluator_id, True)
+    proposed = await harness.expect(evaluator_id, False)
+    await harness.expectations.update_expectation(
+        evaluator_id,
+        proposed.id,
+        EvaluatorExpectationUpdate(status=ExpectationStatus.PROPOSED),
+        ACTOR,
+    )
+    run = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert run.labels == 1
+    assert run.status is CalibrationRunStatus.COMPLETED
+    assert run.previous_run_id is None
+    assert run.label_changes is None
+    other = await harness.service.start_run(
+        evaluator_id, 1, ExpectationSplit.TEST, [], [], ACTOR
+    )
+    assert other.labels == 0
+    assert other.previous_run_id is None
+
+
+async def test_frozen_results_ignore_label_edits_after_the_run(
+    harness: Harness,
+) -> None:
+    """Keep an old run's numbers after a label it scored is edited."""
+    evaluator_id = await harness.create_evaluator()
+    first = await harness.create_version(evaluator_id)
+    second = await harness.create_version(evaluator_id, calibrated_from=1)
+    labels = [await harness.expect(evaluator_id, True) for _ in range(3)]
+    for label in labels:
+        await harness.score(first, label.session_id, False)
+        await harness.score(second, label.session_id, True)
+    run = await harness.service.start_run(evaluator_id, 2, SPLIT, [], [], ACTOR)
+    assert run.compared_version == 1
+    before = await harness.service.get_run_calibration(
+        evaluator_id, run.id, None, ACTOR
+    )
+    changes = before.splits[1].changes
+    assert changes is not None
+    assert changes.fixed == 3
+
+    await harness.expectations.update_expectation(
+        evaluator_id, labels[0].id, EvaluatorExpectationUpdate(passed=False), ACTOR
+    )
+    live = await harness.expectations.get_calibration(
+        evaluator_id, 2, None, SPLIT, None, ACTOR
+    )
+    live_changes = live.splits[1].changes
+    assert live_changes is not None
+    assert (live_changes.fixed, live_changes.regressed) == (2, 1)
+
+    after = await harness.service.get_run_calibration(evaluator_id, run.id, None, ACTOR)
+    assert after == before
+    assert after.rows[0].expectation.passed is True
+
+
+async def test_next_run_counts_the_label_changes(harness: Harness) -> None:
+    """Diff a run's snapshot against the previous run on the same set."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.create_version(evaluator_id, calibrated_from=1)
+    edited = await harness.expect(evaluator_id, True)
+    removed = await harness.expect(evaluator_id, True)
+    await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    await harness.expectations.update_expectation(
+        evaluator_id, edited.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+    )
+    await harness.expectations.update_expectation(
+        evaluator_id, edited.id, EvaluatorExpectationUpdate(note="why"), ACTOR
+    )
+    await harness.expectations.delete_expectation(evaluator_id, removed.id, ACTOR)
+    added = await harness.expect(evaluator_id, False)
+
+    second = await harness.service.start_run(evaluator_id, 2, SPLIT, [], [], ACTOR)
+    assert second.previous_run_id == first.id
+    assert second.label_changes == CalibrationLabelChangeCounts(
+        added=1, removed=1, changed=1
+    )
+    run, changes = await harness.service.list_label_changes(
+        evaluator_id, second.id, ACTOR
+    )
+    assert run.id == second.id
+    by_kind = {change.kind: change for change in changes}
+    assert by_kind[CalibrationLabelChangeKind.ADDED].expectation_id == added.id
+    assert by_kind[CalibrationLabelChangeKind.REMOVED].expectation_id == removed.id
+    edit = by_kind[CalibrationLabelChangeKind.CHANGED]
+    assert edit.expectation_id == edited.id
+    assert edit.before is not None and edit.before.passed is True
+    assert edit.after is not None and edit.after.passed is False
+    _, none = await harness.service.list_label_changes(evaluator_id, first.id, ACTOR)
+    assert none == []
+
+
+async def test_call_without_new_jobs_joins_the_unfinished_run(
+    harness: Harness,
+) -> None:
+    """Return the unfinished run instead of starting a second one."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.expect(evaluator_id, True)
+    job = await harness.create_job()
+    run = await harness.service.start_run(evaluator_id, 1, SPLIT, [job.id], [], ACTOR)
+    assert run.status is CalibrationRunStatus.PENDING
+    joined = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [job.id], ACTOR
+    )
+    assert joined.id == run.id
+
+    stored = await harness.jobs.get(job.id)
+    now = datetime.now(UTC)
+    stored.start(now)
+    stored.settle(JobStatus.COMPLETED, None, now)
+    await harness.jobs.update(stored)
+    finished = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert finished.status is CalibrationRunStatus.COMPLETED
+    fresh = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert fresh.id != run.id
+    assert fresh.previous_run_id == run.id
+    assert fresh.label_changes == CalibrationLabelChangeCounts()
+
+
+async def test_runs_list_newest_first_and_filter_by_version(
+    harness: Harness,
+) -> None:
+    """List an evaluator's runs, optionally of one version."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.create_version(evaluator_id, calibrated_from=1)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    second = await harness.service.start_run(evaluator_id, 2, SPLIT, [], [], ACTOR)
+    runs, _ = await harness.service.list_runs(
+        CalibrationRunFilter(evaluator_id=evaluator_id), ACTOR
+    )
+    assert [run.id for run in runs] == [second.id, first.id]
+    runs, _ = await harness.service.list_runs(
+        CalibrationRunFilter(evaluator_id=evaluator_id, version=1), ACTOR
+    )
+    assert [run.id for run in runs] == [first.id]
+
+
+async def test_run_is_addressed_through_its_evaluator(harness: Harness) -> None:
+    """Answer not found for a run of another evaluator."""
+    evaluator_id = await harness.create_evaluator()
+    other = await create_plugin(
+        harness.plugins, ACCOUNT.id, PluginKind.EVALUATOR, "tone"
+    )
+    await harness.create_version(evaluator_id)
+    run = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    with pytest.raises(CalibrationRunNotFound):
+        await harness.service.get_run(other.id, run.id, ACTOR)
+    with pytest.raises(CalibrationRunNotFound):
+        await harness.service.get_run_calibration(other.id, run.id, None, ACTOR)
+
+
+def _run_with(*statuses: JobStatus) -> CalibrationRun:
+    """Build a run waiting on jobs of the given statuses."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    return CalibrationRun(
+        owner_id=ACCOUNT.id,
+        evaluator_id=uuid.uuid4(),
+        evaluator_version_id=uuid.uuid4(),
+        version=1,
+        split=SPLIT,
+        params_hash="x",
+        created=start,
+        jobs=[
+            CalibrationRunJob(
+                job_id=uuid.uuid4(),
+                status=status,
+                started_at=None
+                if status is JobStatus.PENDING
+                else start + timedelta(minutes=index),
+                ended_at=start + timedelta(minutes=10 + index)
+                if status not in (JobStatus.PENDING, JobStatus.RUNNING)
+                else None,
+            )
+            for index, status in enumerate(statuses)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ((), CalibrationRunStatus.COMPLETED),
+        ((JobStatus.PENDING, JobStatus.PENDING), CalibrationRunStatus.PENDING),
+        ((JobStatus.PENDING, JobStatus.COMPLETED), CalibrationRunStatus.RUNNING),
+        ((JobStatus.RUNNING,), CalibrationRunStatus.RUNNING),
+        ((JobStatus.COMPLETED, JobStatus.FAILED), CalibrationRunStatus.FAILED),
+        ((JobStatus.CANCELED, JobStatus.COMPLETED), CalibrationRunStatus.CANCELED),
+        ((JobStatus.COMPLETED, JobStatus.COMPLETED), CalibrationRunStatus.COMPLETED),
+    ],
+)
+def test_status_derives_from_the_jobs(
+    statuses: tuple[JobStatus, ...], expected: CalibrationRunStatus
+) -> None:
+    """Derive the run's status and timing from its jobs."""
+    run = _run_with(*statuses)
+    assert run.status is expected
+    if not statuses:
+        assert run.started_at == run.finished_at == run.created
+    elif run.finished:
+        assert run.finished_at is not None
+        assert run.started_at is not None
+        assert run.started_at < run.finished_at
+    else:
+        assert run.finished_at is None

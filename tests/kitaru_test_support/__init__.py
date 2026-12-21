@@ -40,6 +40,7 @@ from kitaru_test_support.blobs_plugins import (
     create_blob,
     create_plugin,
 )
+from kitaru_test_support.calibration_runs import FakeCalibrationRunRepository
 from kitaru_test_support.cohorts_workers import (
     FakeCohortRepository,
     FakeCohortVersionRepository,
@@ -130,6 +131,7 @@ __all__ = [
     "FakeApiKeyRepository",
     "FakeBlobDataStore",
     "FakeBlobRepository",
+    "FakeCalibrationRunRepository",
     "FakeCohortRepository",
     "FakeCohortVersionRepository",
     "FakeConnectionRepository",

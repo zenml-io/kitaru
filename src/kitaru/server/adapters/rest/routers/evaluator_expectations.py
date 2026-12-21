@@ -33,8 +33,12 @@ from kitaru.api_models.v1.evaluator_expectation import (
 )
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    get_calibration_run_service,
     get_evaluator_expectation_service,
     get_job_service,
+)
+from kitaru.server.adapters.rest.mapping.calibration_runs import (
+    calibration_run_to_response,
 )
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
     evaluator_calibration_create_to_command,
@@ -49,6 +53,9 @@ from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent, read_only
 from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.calibration_run_service import (
+    CalibrationRunService,
+)
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
@@ -241,6 +248,7 @@ async def calibrate_evaluator_version(
         EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
     ],
     job_service: Annotated[JobService, Depends(get_job_service)],
+    run_service: Annotated[CalibrationRunService, Depends(get_calibration_run_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
     body: EvaluatorCalibrationCreateRequest | None = None,
 ) -> EvaluatorCalibrationRunResponse:
@@ -251,8 +259,12 @@ async def calibrate_evaluator_version(
     version still queued or running are scored, as one job per agent and
     per batch of at most the evaluation pair cap. Only evaluations and
     scoring without params count. The response also lists the earlier jobs
-    still scoring sessions of the set, which this run skips. A draft
-    version becomes tested, which locks its code. Clients observe HTTP 201
+    still scoring sessions of the set, which this run skips, and the
+    calibration run, which copies the set's confirmed expectations so its
+    results can be read later against the labels it scored. A call that
+    creates no jobs while the newest run of the version on the set is
+    unfinished returns that run instead of a new one. A draft version
+    becomes tested, which locks its code. Clients observe HTTP 201
     on success, with no created jobs when every expected session is scored
     or being scored, 404 when the evaluator, the version, or the connection
     does not exist, 409 when the version is still being written, and 422
@@ -263,12 +275,14 @@ async def calibrate_evaluator_version(
         version: Version number.
         service: Evaluator expectation service.
         job_service: Job service.
+        run_service: Calibration run service.
         actor: Caller context.
         body: Evaluator calibration create request, None scores the
             train set on the provider's default connection.
 
     Returns:
-        Created jobs, per agent and batch, and the jobs still in flight.
+        Created jobs, per agent and batch, the jobs still in flight, and
+        the calibration run.
     """
     split = body.split if body is not None else ExpectationSplit.TRAIN
     backlog = await service.get_calibration_backlog(
@@ -289,9 +303,20 @@ async def calibrate_evaluator_version(
         for start in range(0, len(session_ids), limit)
     ]
     in_flight = await job_service.get_jobs(backlog.scoring_job_ids, actor=actor)
+    # Created while the calibration lock is held, so a concurrent call sees
+    # this run as the newest one and the snapshot matches the backlog read.
+    run = await run_service.start_run(
+        evaluator_id,
+        version,
+        split,
+        [job.id for job in jobs],
+        backlog.scoring_job_ids,
+        actor=actor,
+    )
     return EvaluatorCalibrationRunResponse(
         jobs=[job_to_response(job) for job in jobs],
         in_flight_jobs=[job_to_response(job) for job in in_flight],
+        run=calibration_run_to_response(run),
     )
 
 

@@ -15,6 +15,7 @@
 
 import math
 import uuid
+from datetime import datetime
 from enum import StrEnum
 from typing import Self
 
@@ -23,6 +24,7 @@ from pydantic import Field, model_validator
 from kitaru.api_models.v1.base import (
     FiniteFloat,
     JsonValue,
+    ListParams,
     OwnedResponseModel,
     RequestModel,
     ResponseModel,
@@ -288,6 +290,114 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
         return self
 
 
+class CalibrationRunStatus(StrEnum):
+    """Progress of a calibration run, derived from its jobs."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class CalibrationLabelChangeKind(StrEnum):
+    """How an expected result differs between two calibration runs."""
+
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+
+
+class CalibrationRunListParams(ListParams):
+    """Calibration run list params."""
+
+    version: int | None = Field(
+        default=None, ge=1, le=2**31 - 1, description="Version number."
+    )
+    split: ExpectationSplit | None = Field(default=None, description="Set.")
+
+
+class CalibrationLabelChangeCounts(ResponseModel):
+    """Calibration label change counts."""
+
+    added: int = Field(description="Expected results only the run has.")
+    removed: int = Field(description="Expected results only the previous run has.")
+    changed: int = Field(description="Expected results both runs have, edited.")
+
+
+class CalibrationRunResponse(OwnedResponseModel):
+    """Calibration run response."""
+
+    id: uuid.UUID = Field(description="Calibration run id.")
+    evaluator_id: uuid.UUID = Field(description="Evaluator the run calibrates.")
+    version: int = Field(description="Calibrated version number.")
+    compared_version: int | None = Field(
+        default=None,
+        description="Version number the run's results compare against.",
+    )
+    split: ExpectationSplit = Field(description="Set the run scored.")
+    params_hash: str = Field(description="Hash of the params the run scored with.")
+    status: CalibrationRunStatus = Field(description="Status.")
+    started_at: datetime | None = Field(
+        default=None, description="Time the first job of the run started."
+    )
+    finished_at: datetime | None = Field(
+        default=None, description="Time the last job of the run ended."
+    )
+    job_ids: list[uuid.UUID] = Field(
+        description="Jobs whose scores the run waits on, created or in flight."
+    )
+    labels: int = Field(description="Expected results in the run's snapshot.")
+    previous_run_id: uuid.UUID | None = Field(
+        default=None,
+        description="Run of the evaluator on the same set just before this one.",
+    )
+    label_changes: CalibrationLabelChangeCounts | None = Field(
+        default=None,
+        description="Changes of the snapshot since the previous run.",
+    )
+
+
+class CalibrationExpectedResult(ResponseModel):
+    """Expected result as one calibration run copied it."""
+
+    score: FiniteFloat | None = Field(default=None, description="Expected score.")
+    value: str | None = Field(default=None, description="Expected label.")
+    passed: bool | None = Field(default=None, description="Expected verdict.")
+    tolerance: FiniteFloat | None = Field(
+        default=None, description="Allowed distance from the expected score."
+    )
+
+
+class CalibrationLabelChangeResponse(ResponseModel):
+    """Calibration label change response."""
+
+    expectation_id: uuid.UUID = Field(description="Evaluator expectation id.")
+    session_id: uuid.UUID = Field(description="Session the expectation is for.")
+    name: str = Field(description="Evaluation name.")
+    split: ExpectationSplit = Field(description="Set.")
+    kind: CalibrationLabelChangeKind = Field(description="Kind of change.")
+    before: CalibrationExpectedResult | None = Field(
+        default=None, description="Expected result in the previous run."
+    )
+    after: CalibrationExpectedResult | None = Field(
+        default=None, description="Expected result in this run."
+    )
+
+
+class CalibrationLabelChangesResponse(ResponseModel):
+    """Calibration label changes response."""
+
+    run_id: uuid.UUID = Field(description="Calibration run id.")
+    previous_run_id: uuid.UUID | None = Field(
+        default=None,
+        description="Run the snapshot is compared with, None for the first run.",
+    )
+    changes: list[CalibrationLabelChangeResponse] = Field(
+        description="Changed expected results in expectation id order."
+    )
+
+
 class EvaluatorCalibrationRunResponse(ResponseModel):
     """Evaluator calibration run response."""
 
@@ -298,6 +408,12 @@ class EvaluatorCalibrationRunResponse(ResponseModel):
         description=(
             "Earlier jobs still scoring expected sessions of the set with the "
             "version, whose sessions this run skipped."
+        )
+    )
+    run: CalibrationRunResponse = Field(
+        description=(
+            "Calibration run holding the snapshot of expected results the "
+            "scores are read against."
         )
     )
 

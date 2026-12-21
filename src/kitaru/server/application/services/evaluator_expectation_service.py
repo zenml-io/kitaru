@@ -70,7 +70,6 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
 }
 
 
-
 def _get_session_split(
     session_id: uuid.UUID,
     requested: ExpectationSplit | None,
@@ -582,8 +581,8 @@ class EvaluatorExpectationService:
             names.update(pair.expectation.name for pair in pairs)
             if name is not None:
                 pairs = [pair for pair in pairs if pair.expectation.name == name]
-            confirmed[item.version], summaries[item.version] = (
-                group_calibration_pairs(pairs)
+            confirmed[item.version], summaries[item.version] = group_calibration_pairs(
+                pairs
             )
         if compared_version is None:
             compared_version = max(
