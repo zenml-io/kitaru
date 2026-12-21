@@ -279,8 +279,22 @@ class CalibrationRootCauseService:
         """
         _ = actor
         await self._get_root_cause(evaluator_id, root_cause_id)
-        for change in await self._repository.list_root_cause_changes(root_cause_id):
-            version = await self._plugins.get_version_by_id(change.evaluator_version_id)
+        changes = await self._repository.list_root_cause_changes(root_cause_id)
+        numbers = sorted(
+            [
+                (
+                    await self._plugins.get_version_by_id(change.evaluator_version_id)
+                ).version
+                for change in changes
+            ]
+        )
+        # Lock each version, in number order, so a concurrent calibration
+        # cannot lock its code between the check and the cascading delete of
+        # its change line.
+        for number in numbers:
+            version = await self._plugins.get_version(
+                evaluator_id, number, exclusive=True
+            )
             if not version.is_editable():
                 raise RootCauseInUse(root_cause_id, version.version)
         await self._repository.delete(root_cause_id)

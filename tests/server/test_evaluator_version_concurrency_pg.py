@@ -20,10 +20,14 @@ from contextlib import asynccontextmanager
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from conftest import pg_session_with_engine, postgres_available
-from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSource,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -31,6 +35,9 @@ from kitaru.server.adapters.db.repositories.account_repository import (
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
 from kitaru.server.adapters.db.repositories.calibration_root_cause_repository import (
     SQLCalibrationRootCauseRepository,
+)
+from kitaru.server.adapters.db.repositories.calibration_run_repository import (
+    SQLCalibrationRunRepository,
 )
 from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
     SQLEvaluatorExpectationRepository,
@@ -42,10 +49,16 @@ from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
 )
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.calibration_root_cause import (
+    EvaluatorVersionChangeSet,
+)
 from kitaru.server.application.models.plugin import (
     PluginCreate,
     PluginDraftCreate,
     PluginVersionUpdate,
+)
+from kitaru.server.application.services.calibration_root_cause_service import (
+    CalibrationRootCauseService,
 )
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
@@ -206,6 +219,54 @@ async def test_decision_lock_does_not_block_key_share() -> None:
             assert referenced == plugin_id
             await referencing.rollback()
             await deciding.rollback()
+
+
+def _get_root_cause_service(session: AsyncSession) -> CalibrationRootCauseService:
+    """Build the root cause service over one transaction."""
+    return CalibrationRootCauseService(
+        SQLCalibrationRootCauseRepository(session),
+        SQLCalibrationRunRepository(session),
+        SQLPluginRepository(session),
+    )
+
+
+async def test_root_cause_delete_locks_versions_with_change_lines() -> None:
+    """Hold a draft's row while deleting its change line's root cause."""
+    async with _seed() as (factory, _, actor, plugin_id):
+        version = await _create_draft(factory, actor, plugin_id)
+        async with factory() as session:
+            service = _get_root_cause_service(session)
+            root_cause = await service.create_root_cause(
+                plugin_id, "Wrong lookup", None, ExpectationSource.HUMAN, actor
+            )
+            await service.update_version_changes(
+                plugin_id,
+                version,
+                [
+                    EvaluatorVersionChangeSet(
+                        root_cause_id=root_cause.id, change="Check the order"
+                    )
+                ],
+                actor,
+            )
+            await session.commit()
+        async with factory() as deleting, factory() as calibrating:
+            await _get_root_cause_service(deleting).delete_root_cause(
+                plugin_id, root_cause.id, actor
+            )
+            await calibrating.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            # Calibration locks the version before it locks the code, so it
+            # must wait until the delete commits or rolls back.
+            with pytest.raises(DBAPIError):
+                await calibrating.execute(
+                    text(
+                        "SELECT id FROM plugin_version WHERE plugin_id = :id "
+                        "AND version = :version FOR NO KEY UPDATE"
+                    ),
+                    {"id": plugin_id, "version": version},
+                )
+            await calibrating.rollback()
+            await deleting.rollback()
 
 
 async def test_calibrate_does_not_block_key_share() -> None:
