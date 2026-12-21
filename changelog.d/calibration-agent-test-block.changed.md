@@ -1,1 +1,2 @@
 - The `kitaru_workflow_start` MCP tool now refuses a calibration with `split: "test"`, so agents can no longer score evaluator versions on the held-out test set. People still calibrate on test from the UI, the CLI, and the REST API, and auto-calibrate still scores its best version on test on the server.
+- The `kitaru_registry_read` MCP tool no longer returns test set calibration results: `get_calibration` accepts only `split: "train"` or `"validation"` and leaves the test set out of its set and version summaries, and `get_calibration_run` refuses a test set run.

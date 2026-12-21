@@ -5,6 +5,8 @@
 
 from typing import TypeVar
 
+from pydantic import JsonValue
+
 from kitaru.api_models.v1.agent import AgentListParams
 from kitaru.api_models.v1.agent_version import AgentVersionListParams
 from kitaru.api_models.v1.analyzer import AnalyzerListParams
@@ -176,29 +178,53 @@ async def _get_version(
     )
 
 
+def _drop_test_splits(item: JsonValue) -> None:
+    """Drop the test set's entry from a dumped summary's split list.
+
+    Args:
+        item: Dumped calibration or version summary, changed in place.
+    """
+    if isinstance(item, dict) and isinstance(splits := item.get("splits"), list):
+        item["splits"] = [
+            entry
+            for entry in splits
+            if not (isinstance(entry, dict) and entry.get("split") == "test")
+        ]
+
+
+def _withhold_test_results(calibration: dict[str, JsonValue]) -> None:
+    """Drop the test set's summaries from a dumped calibration.
+
+    Args:
+        calibration: Dumped calibration, changed in place.
+    """
+    _drop_test_splits(calibration)
+    versions = calibration.get("versions")
+    for version in versions if isinstance(versions, list) else []:
+        _drop_test_splits(version)
+    calibration["test_results_withheld"] = True
+
+
 async def _get_calibration(
     state: MCPServerState, request: RegistryGetCalibrationRequest
 ) -> CalibrationRead:
-    """Read one set's calibration of an evaluator version.
+    """Read one train or validation calibration of an evaluator version.
 
-    Rows of the test set are withheld and only its summaries are returned.
+    Summaries of the test set are withheld.
     """
-    split = ExpectationSplit(request.split)
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
     )
     calibration = await state.client.evaluators.get_calibration(
         evaluator.id,
         request.version,
-        split=split,
+        split=ExpectationSplit(request.split),
         compare_to=request.compare_to,
     )
     dumped = calibration.model_dump(mode="json")
-    # Rows carry each expected result, and an agent that reads the held-out
-    # labels can tune an evaluator to them, which voids the test agreement.
-    if split is ExpectationSplit.TEST:
-        dumped["rows"] = []
-        dumped["rows_withheld"] = True
+    # An agent that sees how its versions score on the held-out test set can
+    # pick the one that fits it, which voids the test agreement.
+    _withhold_test_results(dumped)
     return CalibrationRead(calibration=dumped)
 
 
@@ -232,34 +258,38 @@ async def _list_calibration_runs(
 async def _get_calibration_run(
     state: MCPServerState, request: RegistryGetCalibrationRunRequest
 ) -> CalibrationRunRead:
-    """Read one calibration run's results and label changes.
+    """Read one train or validation calibration run's results and label changes.
 
-    A test set run returns summaries and change counts only.
+    Raises:
+        MCPToolError: The run scored the test set.
     """
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
     )
     resource = state.client.evaluators
     run = await resource.get_calibration_run(evaluator.id, request.run_id)
+    # Test results and labels are held out, so an agent cannot tune an
+    # evaluator to them.
+    if run.split is ExpectationSplit.TEST:
+        raise MCPToolError(
+            "permission_denied",
+            "Agents cannot read test set calibration runs; a person reads them "
+            "from the Kitaru UI or CLI.",
+            recovery="Read a train or validation run.",
+        )
     calibration = (
         await resource.get_calibration_run_calibration(
             evaluator.id, request.run_id, name=request.name
         )
     ).model_dump(mode="json")
-    changes = (
-        await resource.list_calibration_run_label_changes(evaluator.id, request.run_id)
-    ).model_dump(mode="json")
-    # Rows and label changes carry expected results, and an agent that reads
-    # the held-out labels can tune an evaluator to them.
-    if run.split is ExpectationSplit.TEST:
-        calibration["rows"] = []
-        calibration["rows_withheld"] = True
-        changes["changes"] = []
-        changes["changes_withheld"] = True
+    _withhold_test_results(calibration)
+    changes = await resource.list_calibration_run_label_changes(
+        evaluator.id, request.run_id
+    )
     return CalibrationRunRead(
         run=run.model_dump(mode="json"),
         calibration=calibration,
-        label_changes=changes,
+        label_changes=changes.model_dump(mode="json"),
     )
 
 

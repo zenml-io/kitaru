@@ -73,10 +73,10 @@ class RegistryGetCalibrationRequest(MCPModel):
     operation: Literal["get_calibration"]
     evaluator_reference: str = Field(min_length=1)
     version: int = Field(ge=1)
-    split: Literal["train", "validation", "test"] = Field(
+    split: Literal["train", "validation"] = Field(
         description=(
-            "Set to read. The test set returns summaries only; its rows, which "
-            "carry the held-out expected results, are withheld."
+            "Set to read. The test set is held out, so its rows and summaries "
+            "are not readable here."
         )
     )
     compare_to: int | None = Field(

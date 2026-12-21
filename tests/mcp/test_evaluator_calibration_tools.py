@@ -15,7 +15,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
-from kitaru.mcp.errors import success_result
+from kitaru.mcp.errors import MCPToolError, success_result
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
     EvaluatorsManageResult,
@@ -139,11 +139,13 @@ async def test_get_calibration_reads_one_set() -> None:
 
     assert calls == [(EVALUATOR_ID, 2, ExpectationSplit.TRAIN, 1)]
     envelope = success_result(RegistryReadResult, to_json_data(data))
-    assert envelope.model_dump(mode="json")["data"] == {"calibration": {"version": 2}}
+    assert envelope.model_dump(mode="json")["data"] == {
+        "calibration": {"version": 2, "test_results_withheld": True}
+    }
 
 
-async def test_get_calibration_withholds_test_set_rows() -> None:
-    """Return the test set's summaries but none of its expected results."""
+async def test_get_calibration_withholds_test_set_summaries() -> None:
+    """Drop the test set's summaries from every set and version list."""
 
     async def list_evaluators(params: Any) -> Any:
         return SimpleNamespace(
@@ -151,11 +153,16 @@ async def test_get_calibration_withholds_test_set_rows() -> None:
             next_cursor=None,
         )
 
+    splits = [
+        {"split": "train", "summary": {"agreement": 0.7}},
+        {"split": "test", "summary": {"agreement": 0.9}},
+    ]
+
     async def get_calibration(*_args: Any, **_kwargs: Any) -> Any:
         return SimpleNamespace(
             model_dump=lambda mode: {
-                "splits": [{"split": "test", "summary": {"agreement": 0.9}}],
-                "rows": [{"expectation": {"passed": True}}],
+                "splits": splits,
+                "versions": [{"version": 1, "splits": splits}],
             }
         )
 
@@ -169,7 +176,7 @@ async def test_get_calibration_withholds_test_set_rows() -> None:
             "operation": "get_calibration",
             "evaluator_reference": "returns-policy",
             "version": 2,
-            "split": "test",
+            "split": "train",
         }
     )
 
@@ -177,9 +184,24 @@ async def test_get_calibration_withholds_test_set_rows() -> None:
 
     envelope = success_result(RegistryReadResult, to_json_data(data))
     calibration = envelope.model_dump(mode="json")["data"]["calibration"]
-    assert calibration["rows"] == []
-    assert calibration["rows_withheld"] is True
-    assert calibration["splits"][0]["summary"] == {"agreement": 0.9}
+    assert [item["split"] for item in calibration["splits"]] == ["train"]
+    assert [item["split"] for item in calibration["versions"][0]["splits"]] == [
+        "train"
+    ]
+    assert calibration["test_results_withheld"] is True
+
+
+def test_get_calibration_rejects_the_test_set() -> None:
+    """Refuse to read the held-out set's calibration."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(RegistryReadRequest).validate_python(
+            {
+                "operation": "get_calibration",
+                "evaluator_reference": "returns-policy",
+                "version": 2,
+                "split": "test",
+            }
+        )
 
 
 def test_list_expectations_rejects_the_test_set() -> None:
@@ -457,12 +479,9 @@ async def test_list_calibration_runs_reads_one_page() -> None:
     assert body["page"]["has_more"] is True
 
 
-@pytest.mark.parametrize(("split", "withheld"), [("train", False), ("test", True)])
-async def test_get_calibration_run_withholds_test_set_labels(
-    split: str, withheld: bool
-) -> None:
-    """Return a test set run's summaries but none of its expected results."""
-    client, _ = _get_run_client(split)
+async def test_get_calibration_run_reads_a_train_run() -> None:
+    """Return a train run's rows and label changes."""
+    client, _ = _get_run_client("train")
     request = TypeAdapter(RegistryReadRequest).validate_python(
         {
             "operation": "get_calibration_run",
@@ -475,6 +494,22 @@ async def test_get_calibration_run_withholds_test_set_labels(
 
     envelope = success_result(RegistryReadResult, to_json_data(data))
     body = envelope.model_dump(mode="json")["data"]
-    assert (body["calibration"]["rows"] == []) is withheld
-    assert (body["label_changes"]["changes"] == []) is withheld
-    assert body["calibration"].get("rows_withheld", False) is withheld
+    assert body["calibration"]["rows"] == [{"expectation": {"passed": True}}]
+    assert body["label_changes"]["changes"] == [{"kind": "changed"}]
+
+
+async def test_get_calibration_run_refuses_a_test_run() -> None:
+    """Refuse a test set run, whose results and labels are held out."""
+    client, _ = _get_run_client("test")
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "get_calibration_run",
+            "evaluator_reference": "returns-policy",
+            "run_id": str(uuid.uuid4()),
+        }
+    )
+
+    with pytest.raises(MCPToolError) as error:
+        await handle_registry_read(_get_state(client), request)
+
+    assert error.value.code == "permission_denied"
