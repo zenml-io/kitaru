@@ -4,7 +4,7 @@
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -62,7 +62,7 @@ async def api_client(
 
     # The CLI runs its own event loop, so it gets its own client on the app.
     @asynccontextmanager
-    async def open_client() -> AsyncIterator[KitaruAPIClient]:
+    async def open_client() -> AsyncGenerator[KitaruAPIClient, None]:
         async with asgi_api_client(app) as cli_client:
             yield cli_client
 
