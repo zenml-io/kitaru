@@ -243,8 +243,9 @@ async def start_calibration_auto_run(
     """Start an auto run that writes and tests new versions hands-free.
 
     The start version becomes round 0, the baseline new versions are judged
-    against on validation. Nothing is accepted automatically: once the run
-    ends, a person accepts the best version or keeps the current one.
+    against on validation. The run never accepts a version on its own:
+    once it ends, a person accepts the best version or keeps the current
+    one, and an agent does so only when asked.
     Clients observe HTTP 201 on success, 404 when the evaluator, the
     version, or the connection does not exist, and 409 when a start check
     fails or the evaluator already has a running or paused auto run.
@@ -480,7 +481,8 @@ async def finish_calibration_auto_run(
 
     The run stops with stop reason finished_by_user, the round in progress
     is dropped, and the server starts scoring the best version on the test
-    set, as when a stop rule fires. Nothing is accepted automatically.
+    set, as when a stop rule fires. The run never accepts a version on its
+    own.
     Finishing a run a person already finished returns it unchanged.
     Clients observe HTTP 200 on success, 404 when the evaluator has no auto
     run with this id, and 409 when a stop rule stopped it.

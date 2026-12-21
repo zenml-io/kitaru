@@ -237,8 +237,8 @@ class CalibrationAutoRunsResource:
     ) -> CalibrationAutoRunResponse:
         """Finish a running or paused auto run with its best version so far.
 
-        The server then scores the best version on the test set. Nothing is
-        accepted automatically.
+        The server then scores the best version on the test set. The run
+        never accepts a version on its own.
 
         Args:
             evaluator_id: Id of the evaluator.

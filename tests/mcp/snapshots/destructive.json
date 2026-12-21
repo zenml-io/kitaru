@@ -26132,7 +26132,7 @@
         },
         "EvaluatorDraftAction": {
           "additionalProperties": false,
-          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted.",
+          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted. Accepting and rejecting are a person's decisions: call\naccept_version or reject_version only when asked.",
           "properties": {
             "description": {
               "anyOf": [

@@ -145,7 +145,8 @@ class EvaluatorDraftAction(MCPModel):
     confirms replacing the current version with one not drafted from it.
     reject_version: reject a version that has run. discard_version: discard
     a writing or draft version that never ran; it can never run or be
-    accepted.
+    accepted. Accepting and rejecting are a person's decisions: call
+    accept_version or reject_version only when asked.
     """
 
     operation: Literal[
