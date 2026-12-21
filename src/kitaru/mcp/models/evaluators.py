@@ -10,6 +10,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
+from kitaru.api_models.v1.calibration_auto_run import MAX_ROUNDS_LIMIT
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import (
     PluginSource,
@@ -225,7 +226,7 @@ class AutoCalibrationAction(MCPModel):
     evaluator_id: uuid.UUID
     auto_run_id: uuid.UUID | None = None
     version: int | None = Field(default=None, ge=1)
-    max_rounds: int | None = Field(default=None, ge=1, le=20)
+    max_rounds: int | None = Field(default=None, ge=1, le=MAX_ROUNDS_LIMIT)
     target_agreement: float | None = Field(default=None, gt=0, le=1)
     idempotency_key: str | None = None
 

@@ -8,6 +8,10 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
+from kitaru.api_models.v1.calibration_auto_run import (
+    DEFAULT_MAX_ROUNDS,
+    MAX_ROUNDS_LIMIT,
+)
 from kitaru.api_models.v1.filter import Filter
 from kitaru.mcp.models.common import MCPModel, PageOptions
 from kitaru.mcp.references import ParentKind
@@ -149,7 +153,7 @@ class RegistryGetAutoCalibrationRequest(MCPModel):
     evaluator_reference: str = Field(min_length=1)
     auto_run_id: uuid.UUID | None = None
     version: int | None = Field(default=None, ge=1)
-    max_rounds: int = Field(default=5, ge=1, le=20)
+    max_rounds: int = Field(default=DEFAULT_MAX_ROUNDS, ge=1, le=MAX_ROUNDS_LIMIT)
 
 
 RegistryReadRequest = Annotated[
