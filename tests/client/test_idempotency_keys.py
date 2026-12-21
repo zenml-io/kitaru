@@ -85,6 +85,10 @@ MAPPING = {
         "evaluators",
         "create_draft",
     ),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/root-causes"): (
+        "root_causes",
+        "create",
+    ),
     ("POST", "/api/v1/importers"): ("importers", "create"),
     ("POST", "/api/v1/importers/{importer_id}/versions"): (
         "importers",

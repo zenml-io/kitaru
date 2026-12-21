@@ -60,6 +60,7 @@ from kitaru.client.resources.insights import InsightsResource
 from kitaru.client.resources.investigations import InvestigationsResource
 from kitaru.client.resources.jobs import JobsResource
 from kitaru.client.resources.replays import ReplaysResource
+from kitaru.client.resources.root_causes import RootCausesResource
 from kitaru.client.resources.secrets import SecretsResource
 from kitaru.client.resources.service_accounts import ServiceAccountsResource
 from kitaru.client.resources.session_runs import SessionRunsResource
@@ -209,6 +210,7 @@ class KitaruAPIClient:
         self.investigations = InvestigationsResource(self)
         self.jobs = JobsResource(self)
         self.replays = ReplaysResource(self)
+        self.root_causes = RootCausesResource(self)
         self.secrets = SecretsResource(self)
         self.service_accounts = ServiceAccountsResource(self)
         self.session_runs = SessionRunsResource(self)
