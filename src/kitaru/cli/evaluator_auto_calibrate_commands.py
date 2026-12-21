@@ -14,12 +14,15 @@
 """Auto-calibrate commands."""
 
 import uuid
+from typing import Any
 
 from kitaru.api_models.v1.calibration_auto_run import (
     DEFAULT_MAX_ROUNDS,
     CalibrationAutoRunCreateRequest,
     CalibrationAutoRunListParams,
     CalibrationAutoRunNextRequest,
+    CalibrationAutoRunResponse,
+    CalibrationAutoRunStepResponse,
 )
 from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import (
@@ -34,6 +37,7 @@ from kitaru.cli.command_registry import (
 )
 from kitaru.cli.output import CommandResult
 from kitaru.cli.schema import CommandSpec, ParameterSpec
+from kitaru.client.held_out import withhold_test_results
 
 _LABEL = "Evaluator"
 _AUTO_RUN_ID = ParameterSpec(
@@ -49,6 +53,18 @@ _VERSION = ParameterSpec(
 _MAX_ROUNDS = ParameterSpec(
     "--max-rounds", "integer", "option", False, "Most new versions to write and test."
 )
+
+
+def _dump_auto_run(auto_run: CalibrationAutoRunResponse) -> dict[str, Any]:
+    """Dump an auto run without its test agreement, which only the UI shows."""
+    return withhold_test_results(auto_run).model_dump(mode="json")
+
+
+def _dump_step(step: CalibrationAutoRunStepResponse) -> dict[str, Any]:
+    """Dump a step without the auto run's test agreement."""
+    return step.model_copy(
+        update={"auto_run": withhold_test_results(step.auto_run)}
+    ).model_dump(mode="json")
 
 
 def _build_write_spec(action: str, description: str) -> CommandSpec:
@@ -148,7 +164,7 @@ async def evaluator_auto_calibrate_start(
         auto_run = await client.calibration_auto_runs.start(
             parent.id, request, idempotency_key=idempotency_key
         )
-    return CommandResult(item=auto_run.model_dump(mode="json"))
+    return CommandResult(item=_dump_auto_run(auto_run))
 
 
 @register_command(
@@ -168,7 +184,7 @@ async def evaluator_auto_calibrate_next(
             if version is not None
             else None,
         )
-    return CommandResult(item=step.model_dump(mode="json"))
+    return CommandResult(item=_dump_step(step))
 
 
 @register_command(
@@ -182,7 +198,7 @@ async def evaluator_auto_calibrate_pause(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         auto_run = await client.calibration_auto_runs.pause(parent.id, auto_run_id)
-    return CommandResult(item=auto_run.model_dump(mode="json"))
+    return CommandResult(item=_dump_auto_run(auto_run))
 
 
 @register_command(
@@ -196,7 +212,7 @@ async def evaluator_auto_calibrate_resume(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         step = await client.calibration_auto_runs.resume(parent.id, auto_run_id)
-    return CommandResult(item=step.model_dump(mode="json"))
+    return CommandResult(item=_dump_step(step))
 
 
 @register_command(
@@ -212,14 +228,14 @@ async def evaluator_auto_calibrate_finish(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         auto_run = await client.calibration_auto_runs.finish(parent.id, auto_run_id)
-    return CommandResult(item=auto_run.model_dump(mode="json"))
+    return CommandResult(item=_dump_auto_run(auto_run))
 
 
 @register_command(
     evaluator_auto_calibrate_app,
     build_spec(
         ("evaluator", "auto-calibrate", "get"),
-        "Show an auto-calibration's rounds, best version, and test result.",
+        "Show an auto-calibration's rounds, best version, and test status.",
         parameters=(EVALUATOR_PARAMETER, _AUTO_RUN_ID),
         errors=ASSET_READ_ERRORS,
     ),
@@ -231,7 +247,7 @@ async def evaluator_auto_calibrate_get(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         auto_run = await client.calibration_auto_runs.get(parent.id, auto_run_id)
-    return CommandResult(item=auto_run.model_dump(mode="json"))
+    return CommandResult(item=_dump_auto_run(auto_run))
 
 
 @register_command(
@@ -252,4 +268,9 @@ async def evaluator_auto_calibrate_list(
         page = await client.calibration_auto_runs.list(
             parent.id, CalibrationAutoRunListParams(size=size, cursor=cursor)
         )
-        return registration.page_result(page, size=size)
+    return registration.page_result(
+        page.model_copy(
+            update={"items": [withhold_test_results(item) for item in page.items]}
+        ),
+        size=size,
+    )

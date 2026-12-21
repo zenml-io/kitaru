@@ -16,6 +16,7 @@ from kitaru.api_models.v1.session import SessionStatus
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.client.held_out import TEST_RESULTS_IN_UI_ONLY
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_calibration_run_service,
@@ -55,7 +56,7 @@ ACTOR = AuthContext(account=ACCOUNT)
 
 @pytest.fixture
 async def run_ids(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[list[str], None]:
-    """Store two runs of evaluator 'judge' with one label edited between them."""
+    """Store two train runs of 'judge' with a label edited between, then a test run."""
     blobs = FakeBlobRepository()
     plugins = FakePluginRepository(blob_repository=blobs)
     evaluations = FakeEvaluationRepository(plugins)
@@ -100,6 +101,24 @@ async def run_ids(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[list[str], 
     second = await runs.start_run(
         evaluator.id, 1, ExpectationSplit.TRAIN, [], [], ACTOR
     )
+    held_out = await create_session(
+        sessions, ACCOUNT.id, agent_id=uuid.uuid4(), status=SessionStatus.COMPLETED
+    )
+    held_out_label = await expectations.create_expectation(
+        evaluator.id,
+        EvaluatorExpectationCreate(
+            session_id=held_out.id,
+            name="judge",
+            passed=True,
+            split=ExpectationSplit.TEST,
+        ),
+        ACTOR,
+    )
+    await runs.start_run(evaluator.id, 1, ExpectationSplit.TEST, [], [], ACTOR)
+    await expectations.update_expectation(
+        evaluator.id, held_out_label.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+    )
+    test = await runs.start_run(evaluator.id, 1, ExpectationSplit.TEST, [], [], ACTOR)
 
     app = create_app(
         APISettings(
@@ -120,7 +139,7 @@ async def run_ids(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[list[str], 
             yield cli_client
 
     monkeypatch.setattr(invocation_context, "open_asset_client", open_client)
-    yield [str(first.id), str(second.id)]
+    yield [str(first.id), str(second.id), str(test.id)]
 
 
 async def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> Any:
@@ -136,9 +155,20 @@ async def test_runs_list_get_and_changes(
     run_ids: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """List runs, read the first one frozen, and list the second's changes."""
-    first, second = run_ids
+    first, second, _ = run_ids
     listed = await _run(
-        ["evaluator", "calibration", "runs", "list", "judge", "--version", "1"], capsys
+        [
+            "evaluator",
+            "calibration",
+            "runs",
+            "list",
+            "judge",
+            "--version",
+            "1",
+            "--split",
+            "train",
+        ],
+        capsys,
     )
     shown = await _run(
         ["evaluator", "calibration", "runs", "get", "judge", first], capsys
@@ -155,3 +185,35 @@ async def test_runs_list_get_and_changes(
     ] == [True]
     assert changes["item"]["previous_run_id"] == first
     assert [item["kind"] for item in changes["item"]["changes"]] == ["changed"]
+
+
+async def test_test_runs_are_listed_without_results(
+    run_ids: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """List a test run without label changes and refuse to read it."""
+    test = run_ids[2]
+    listed = await _run(["evaluator", "calibration", "runs", "list", "judge"], capsys)
+    [listed_test] = [item for item in listed["items"] if item["id"] == test]
+    assert listed_test["split"] == "test"
+    assert listed_test["label_changes"] is None
+    assert all(
+        item["label_changes"] is not None
+        for item in listed["items"]
+        if item["split"] == "train" and item["previous_run_id"] is not None
+    )
+
+    for args in (
+        ["runs", "get", "judge", test],
+        ["runs", "changes", "judge", test],
+        ["runs", "list", "judge", "--split", "test"],
+    ):
+        code = await asyncio.to_thread(
+            app_module.main, ["evaluator", "calibration", *args, "--output", "json"]
+        )
+        captured = capsys.readouterr()
+        error = json.loads(captured.out or captured.err)["error"]
+        assert code != 0
+        assert (error["kind"], error["message"]) == (
+            "invalid_arguments",
+            TEST_RESULTS_IN_UI_ONLY,
+        )

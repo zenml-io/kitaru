@@ -81,6 +81,24 @@ async def test_auto_calibrate_commands(
     assert [item["id"] for item in listed["items"]] == [auto_run_id]
     finished = await _run([*command, "finish", "accuracy", auto_run_id], capsys)
     assert finished["item"]["stop_reason"] == "finished_by_user"
+    # The server scored the test set, but its agreement stays in the UI.
+    stopped = await _run([*command, "get", "accuracy", auto_run_id], capsys)
+    relisted = await _run([*command, "list", "accuracy"], capsys)
+    step = await _run([*command, "next", "accuracy", auto_run_id], capsys)
+    for auto_run in (
+        finished["item"],
+        stopped["item"],
+        relisted["items"][0],
+        step["item"]["auto_run"],
+    ):
+        assert auto_run["status"] == "completed"
+        assert auto_run["test"]["version"] == 2
+        assert (
+            auto_run["test"]["matches"],
+            auto_run["test"]["labels"],
+            auto_run["test"]["agreement"],
+        ) == (None, None, None)
+        assert auto_run["generalizes"] is None
 
 
 def test_auto_calibrate_start_checks_the_target_locally(

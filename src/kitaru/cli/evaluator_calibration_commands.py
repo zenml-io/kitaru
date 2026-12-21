@@ -56,6 +56,14 @@ _SPLIT = ParameterSpec(
     True,
     "Set to work on. There is no default, so a set is always chosen on purpose.",
 )
+_READ_SPLIT = ParameterSpec(
+    "--split",
+    "train|validation",
+    "option",
+    True,
+    "Set to read. Test results are only shown in the Kitaru UI, so they stay "
+    "a fair final check.",
+)
 _EXPECTED_PARAMETERS = (
     ParameterSpec("--passed/--failed", "boolean", "option", False, "Verdict."),
     ParameterSpec("--value", "string", "option", False, "Expected label."),
@@ -81,7 +89,7 @@ _PARAMS = ParameterSpec(
         "List an evaluator's expectations in one set.",
         parameters=(
             EVALUATOR_PARAMETER,
-            _SPLIT,
+            _READ_SPLIT,
             ParameterSpec(
                 "--status", "proposed|confirmed", "option", False, "Only this status."
             ),
@@ -279,7 +287,7 @@ async def evaluator_version_download(
         "Show how an evaluator version agrees with one set's expectations.",
         parameters=(
             _EVALUATOR_VERSION,
-            _SPLIT,
+            _READ_SPLIT,
             ParameterSpec("--name", "string", "option", False, "Only this result."),
             ParameterSpec(
                 "--compare-to",
@@ -361,7 +369,7 @@ async def evaluator_calibration_run(
             ParameterSpec(
                 "--entrypoint", "string", "option", True, "Script attribute."
             ),
-            _SPLIT,
+            _READ_SPLIT,
             _PARAMS,
             ParameterSpec(
                 "--compare-to",

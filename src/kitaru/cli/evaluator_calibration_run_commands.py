@@ -46,7 +46,12 @@ _LABEL = "Evaluator"
                 "--version", "integer", "option", False, "Only this version."
             ),
             ParameterSpec(
-                "--split", "train|validation|test", "option", False, "Only this set."
+                "--split",
+                "train|validation",
+                "option",
+                False,
+                "Only this set. Test runs are listed without label changes, "
+                "and their results are only shown in the Kitaru UI.",
             ),
             *LIST_PARAMETERS[:2],
         ),
@@ -63,6 +68,7 @@ async def evaluator_calibration_runs_list(
     cursor: str | None = None,
 ) -> CommandResult:
     """List one page of an evaluator's calibration runs."""
+    evaluator_calibration.reject_test_split(split)
     params = CalibrationRunListParams(size=size, cursor=cursor)
     if version is not None:
         params.version = version
@@ -71,7 +77,14 @@ async def evaluator_calibration_runs_list(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         page = await client.evaluators.list_calibration_runs(parent.id, params)
-        return registration.page_result(page, size=size)
+    # A test run's label changes would hint at its held-out labels.
+    items = [
+        run.model_copy(update={"label_changes": None})
+        if run.split is ExpectationSplit.TEST
+        else run
+        for run in page.items
+    ]
+    return registration.page_result(page.model_copy(update={"items": items}), size=size)
 
 
 @register_command(
@@ -94,6 +107,7 @@ async def evaluator_calibration_runs_get(
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
         run = await client.evaluators.get_calibration_run(parent.id, run_id)
+        evaluator_calibration.reject_test_split(run.split)
         calibration = await client.evaluators.get_calibration_run_calibration(
             parent.id, run_id, name=name
         )
@@ -122,6 +136,8 @@ async def evaluator_calibration_runs_changes(
     """List how a run's labels differ from the previous run's."""
     async with invocation_context.open_asset_client() as client:
         parent = await registration.resolve_asset(client.evaluators, evaluator, _LABEL)
+        run = await client.evaluators.get_calibration_run(parent.id, run_id)
+        evaluator_calibration.reject_test_split(run.split)
         changes = await client.evaluators.list_calibration_run_label_changes(
             parent.id, run_id
         )

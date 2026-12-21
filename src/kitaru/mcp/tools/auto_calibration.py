@@ -11,6 +11,7 @@ from kitaru.api_models.v1.calibration_auto_run import (
     CalibrationAutoRunNextRequest,
     CalibrationAutoRunResponse,
 )
+from kitaru.client.held_out import withhold_test_results
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import AutoCalibrationRead
@@ -25,12 +26,9 @@ def _dump_auto_run(auto_run: CalibrationAutoRunResponse) -> dict[str, JsonValue]
     An agent that sees how its versions score on the held-out test set can
     tune the next auto run to it, so only the test status stays visible.
     """
-    dumped = auto_run.model_dump(mode="json")
-    test = dumped.get("test")
-    if isinstance(test, dict):
-        test.update(matches=None, labels=None, agreement=None)
+    dumped = withhold_test_results(auto_run).model_dump(mode="json")
+    if auto_run.test is not None:
         dumped["test_results_withheld"] = True
-    dumped["generalizes"] = None
     return dumped
 
 
