@@ -48,6 +48,9 @@ def upgrade() -> None:
         sa.Column("labels_added", sa.Integer(), nullable=True),
         sa.Column("labels_removed", sa.Integer(), nullable=True),
         sa.Column("labels_changed", sa.Integer(), nullable=True),
+        sa.Column("status", sa.String(length=16), nullable=True),
+        sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(
             ["evaluator_id"],
             ["plugin.id"],
@@ -98,12 +101,9 @@ def upgrade() -> None:
         sa.Column("updated", sa.DateTime(timezone=True), nullable=False),
         sa.Column("run_id", sa.Uuid(), nullable=False),
         sa.Column("job_id", sa.Uuid(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["job_id"],
-            ["job.id"],
-            name="fk_calibration_run_job_job_id",
-            ondelete="CASCADE",
-        ),
+        sa.Column("status", sa.String(length=16), nullable=True),
+        sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(
             ["run_id"],
             ["calibration_run.id"],

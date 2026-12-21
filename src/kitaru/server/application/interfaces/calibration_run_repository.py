@@ -21,10 +21,20 @@ from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
 from kitaru.server.domain.calibration_run import CalibrationRun, CalibrationRunLabel
 from kitaru.server.domain.evaluator_expectation import CalibrationPair
+from kitaru.server.domain.job import Job
 
 
 class CalibrationRunRepository(Protocol):
     """Persistence for calibration runs and their label snapshots."""
+
+    async def lock_runs(self, evaluator_id: uuid.UUID, split: ExpectationSplit) -> None:
+        """Lock recording runs of an evaluator on a set until commit.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            split: Set the runs score.
+        """
+        ...
 
     async def create(
         self, run: CalibrationRun, job_ids: list[uuid.UUID]
@@ -41,7 +51,20 @@ class CalibrationRunRepository(Protocol):
             JobNotFound: No job has one of the ids.
 
         Returns:
-            Stored calibration run with timestamps and job progress set.
+            Stored calibration run with timestamps and job progress set,
+            carrying the outcome of every job already settled.
+        """
+        ...
+
+    async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
+        """Copy settled jobs' outcomes onto their runs and lock the unsettled runs.
+
+        Args:
+            jobs: Settled jobs.
+
+        Returns:
+            Unsettled runs waiting on one of the jobs in id order, locked
+            until commit and read after the copy.
         """
         ...
 
@@ -57,7 +80,7 @@ class CalibrationRunRepository(Protocol):
         ...
 
     async def update(self, run: CalibrationRun) -> CalibrationRun:
-        """Persist the snapshot summary of a calibration run.
+        """Persist the snapshot summary and settlement of a calibration run.
 
         Args:
             run: Calibration run with modified fields.

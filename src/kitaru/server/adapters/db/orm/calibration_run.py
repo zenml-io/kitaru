@@ -20,6 +20,7 @@ from sqlalchemy import DateTime, Double, ForeignKeyConstraint, Index, String, Te
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationRunStatus,
     ExpectationSource,
     ExpectationSplit,
 )
@@ -64,9 +65,6 @@ CALIBRATION_RUN_PREVIOUS_RUN_ID_INDEX = index_name(
 CALIBRATION_RUN_JOB_RUN_ID_FOREIGN_KEY = foreign_key_name(
     "calibration_run_job", ["run_id"]
 )
-CALIBRATION_RUN_JOB_JOB_ID_FOREIGN_KEY = foreign_key_name(
-    "calibration_run_job", ["job_id"]
-)
 CALIBRATION_RUN_JOB_JOB_ID_INDEX = index_name("calibration_run_job", ["job_id"])
 
 CALIBRATION_RUN_LABEL_RUN_ID_FOREIGN_KEY = foreign_key_name(
@@ -83,8 +81,8 @@ CALIBRATION_RUN_LABEL_SESSION_ID_INDEX = index_name(
 class CalibrationRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Calibration run table.
 
-    Status and timing are not stored: they are derived from the linked jobs,
-    which every job transition already keeps current.
+    Status and timing stay null until every job of the run ended, and are
+    derived from the linked jobs meanwhile.
     """
 
     __tablename__ = "calibration_run"
@@ -133,6 +131,9 @@ class CalibrationRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     labels_added: Mapped[int | None]
     labels_removed: Mapped[int | None]
     labels_changed: Mapped[int | None]
+    status: Mapped[str | None] = mapped_column(String(ENUM_LENGTH))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @classmethod
     def from_domain(cls, run: CalibrationRun) -> "CalibrationRunORM":
@@ -158,7 +159,7 @@ class CalibrationRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return row
 
     def apply(self, run: CalibrationRun) -> None:
-        """Copy a domain calibration run's snapshot summary onto this row.
+        """Copy a domain calibration run's snapshot summary and settlement.
 
         Args:
             run: Calibration run with modified fields.
@@ -169,6 +170,11 @@ class CalibrationRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         self.labels_added = changes.added if changes is not None else None
         self.labels_removed = changes.removed if changes is not None else None
         self.labels_changed = changes.changed if changes is not None else None
+        self.status = (
+            run.settled_status.value if run.settled_status is not None else None
+        )
+        self.started_at = run.settled_started_at
+        self.finished_at = run.settled_finished_at
 
     def to_domain(self, jobs: list[CalibrationRunJob]) -> CalibrationRun:
         """Build a domain calibration run from this row.
@@ -201,6 +207,11 @@ class CalibrationRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             previous_run_id=self.previous_run_id,
             label_changes=changes,
             jobs=jobs,
+            settled_status=(
+                CalibrationRunStatus(self.status) if self.status is not None else None
+            ),
+            settled_started_at=self.started_at,
+            settled_finished_at=self.finished_at,
             created=self.created,
             updated=self.updated,
         )
@@ -210,7 +221,8 @@ class CalibrationRunJobORM(TimestampMixin, Base):
     """Link of a calibration run to a job it waits on.
 
     Repository-managed. No domain model, the linked jobs load as the run's
-    job progress.
+    job progress. The job id carries no foreign key and the job's outcome is
+    copied here once it settles, so the link outlives a deleted job.
     """
 
     __tablename__ = "calibration_run_job"
@@ -221,17 +233,14 @@ class CalibrationRunJobORM(TimestampMixin, Base):
             name=CALIBRATION_RUN_JOB_RUN_ID_FOREIGN_KEY,
             ondelete="CASCADE",
         ),
-        ForeignKeyConstraint(
-            ["job_id"],
-            ["job.id"],
-            name=CALIBRATION_RUN_JOB_JOB_ID_FOREIGN_KEY,
-            ondelete="CASCADE",
-        ),
         Index(CALIBRATION_RUN_JOB_JOB_ID_INDEX, "job_id"),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     job_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    status: Mapped[str | None] = mapped_column(String(ENUM_LENGTH))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CalibrationRunLabelORM(Base):

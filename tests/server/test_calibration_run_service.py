@@ -27,6 +27,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 )
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.session import SessionStatus
+from kitaru.server.application.events import JobsSettled
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
 from kitaru.server.application.models.evaluator_expectation import (
@@ -35,6 +36,9 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.services.calibration_run_service import (
     CalibrationRunService,
+)
+from kitaru.server.application.services.calibration_run_settlement import (
+    settle_calibration_runs,
 )
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
@@ -153,6 +157,16 @@ class Harness:
     async def create_job(self) -> Job:
         """Store a pending evaluation job."""
         return await self.jobs.create(Job(owner_id=ACCOUNT.id, kind=JobKind.EVALUATION))
+
+    async def settle_job(self, job: Job, status: JobStatus) -> Job:
+        """Settle a job and publish its settlement to the calibration runs."""
+        stored = await self.jobs.get(job.id)
+        now = datetime.now(UTC)
+        stored.start(now)
+        stored.settle(status, None, now)
+        settled = await self.jobs.update(stored)
+        await settle_calibration_runs(JobsSettled(jobs=[settled]), self.runs)
+        return settled
 
 
 @pytest.fixture
@@ -388,6 +402,121 @@ async def test_new_or_unlinked_jobs_record_a_new_run(harness: Harness) -> None:
     )
     assert waiting.id != created.id
     assert {item.job_id for item in waiting.jobs} == {job.id, unlinked.id}
+
+
+async def test_settled_run_survives_rescoring_and_job_deletion(
+    harness: Harness,
+) -> None:
+    """Keep a finished run's status, timing, and results unchanged."""
+    evaluator_id = await harness.create_evaluator()
+    version = await harness.create_version(evaluator_id)
+    labeled = await harness.expect(evaluator_id, True)
+    job = await harness.create_job()
+    run = await harness.service.start_run(evaluator_id, 1, SPLIT, [job.id], [], ACTOR)
+    await harness.score(version, labeled.session_id, True)
+    settled_job = await harness.settle_job(job, JobStatus.COMPLETED)
+    finished = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert finished.settled
+    assert finished.status is CalibrationRunStatus.COMPLETED
+    assert finished.finished_at == settled_job.ended_at
+    before = await harness.service.get_run_calibration(
+        evaluator_id, run.id, None, ACTOR
+    )
+    assert before.splits[1].summary.matches == 1
+
+    # Re-score the set: a new label brings a new job, and the labeled
+    # session is scored again with the opposite verdict.
+    await harness.expect(evaluator_id, True)
+    rescoring = await harness.create_job()
+    rerun = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [rescoring.id], [], ACTOR
+    )
+    assert rerun.id != run.id
+    await harness.score(version, labeled.session_id, False)
+    await harness.settle_job(rescoring, JobStatus.FAILED)
+    await harness.jobs.delete(job.id)
+
+    after = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert after.status is CalibrationRunStatus.COMPLETED
+    assert (after.started_at, after.finished_at) == (
+        finished.started_at,
+        finished.finished_at,
+    )
+    assert after.jobs == finished.jobs
+    assert (
+        await harness.service.get_run_calibration(evaluator_id, run.id, None, ACTOR)
+        == before
+    )
+
+
+async def test_job_deleted_before_the_run_settles_keeps_its_outcome(
+    harness: Harness,
+) -> None:
+    """Settle on the copied outcome of a job deleted while another ran."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.expect(evaluator_id, True)
+    failed = await harness.create_job()
+    running = await harness.create_job()
+    run = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [failed.id, running.id], [], ACTOR
+    )
+    await harness.settle_job(failed, JobStatus.FAILED)
+    await harness.jobs.delete(failed.id)
+    unsettled = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert unsettled.status is CalibrationRunStatus.RUNNING
+    assert not unsettled.settled
+
+    await harness.settle_job(running, JobStatus.COMPLETED)
+    settled = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert settled.settled
+    assert settled.status is CalibrationRunStatus.FAILED
+
+
+async def test_run_waiting_on_settled_jobs_settles_at_once(
+    harness: Harness,
+) -> None:
+    """Copy the outcome of jobs that settled before the run was recorded."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.expect(evaluator_id, True)
+    job = await harness.create_job()
+    await harness.settle_job(job, JobStatus.CANCELED)
+    run = await harness.service.start_run(evaluator_id, 1, SPLIT, [job.id], [], ACTOR)
+    assert run.settled
+    assert run.status is CalibrationRunStatus.CANCELED
+    await harness.jobs.delete(job.id)
+    stored = await harness.service.get_run(evaluator_id, run.id, ACTOR)
+    assert stored.status is CalibrationRunStatus.CANCELED
+    assert stored.finished_at == run.finished_at
+
+
+async def test_label_edit_while_jobs_are_in_flight_records_a_linked_run(
+    harness: Harness,
+) -> None:
+    """Record a new run waiting on the in-flight jobs after a label edit."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    labeled = await harness.expect(evaluator_id, True)
+    job = await harness.create_job()
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [job.id], [], ACTOR)
+    await harness.expectations.update_expectation(
+        evaluator_id, labeled.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+    )
+    second = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [job.id], ACTOR
+    )
+    assert second.id != first.id
+    assert second.previous_run_id == first.id
+    assert second.label_changes == CalibrationLabelChangeCounts(changed=1)
+    assert [item.job_id for item in second.jobs] == [job.id]
+    assert second.status is CalibrationRunStatus.PENDING
+
+    await harness.settle_job(job, JobStatus.COMPLETED)
+    for run_id in (first.id, second.id):
+        settled = await harness.service.get_run(evaluator_id, run_id, ACTOR)
+        assert settled.settled
+        assert settled.status is CalibrationRunStatus.COMPLETED
 
 
 async def test_runs_list_newest_first_and_filter_by_version(

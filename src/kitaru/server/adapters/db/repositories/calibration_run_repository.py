@@ -18,7 +18,16 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, CursorResult, Select, insert, literal, select
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Select,
+    insert,
+    literal,
+    select,
+    text,
+    update,
+)
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -51,6 +60,7 @@ from kitaru.server.domain.evaluator_expectation import (
     DEFAULT_PARAMS_HASH,
     CalibrationPair,
 )
+from kitaru.server.domain.job import Job, JobNotFound
 from kitaru.server.domain.plugin import PluginNotFound, PluginVersionNotFound
 
 _LABEL_COLUMNS = (
@@ -69,6 +79,41 @@ _LABEL_COLUMNS = (
     "expectation_created",
     "expectation_updated",
 )
+
+
+def _to_run_job(
+    link: CalibrationRunJobORM,
+    status: str | None,
+    started_at: datetime | None,
+    ended_at: datetime | None,
+) -> CalibrationRunJob:
+    """Build a run's job progress from its link and the live job, if any.
+
+    Args:
+        link: Link row, carrying the job's outcome once it settled.
+        status: Status of the live job, None once deleted.
+        started_at: Start of the live job.
+        ended_at: End of the live job.
+
+    Returns:
+        The copied outcome when present, else the live job's progress. A
+        job deleted before its outcome was copied counts as canceled.
+    """
+    if link.status is not None:
+        return CalibrationRunJob(
+            job_id=link.job_id,
+            status=JobStatus(link.status),
+            started_at=link.started_at,
+            ended_at=link.ended_at,
+        )
+    if status is None:
+        return CalibrationRunJob(job_id=link.job_id, status=JobStatus.CANCELED)
+    return CalibrationRunJob(
+        job_id=link.job_id,
+        status=JobStatus(status),
+        started_at=started_at,
+        ended_at=ended_at,
+    )
 
 
 class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
@@ -100,30 +145,31 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         """
         jobs: dict[uuid.UUID, list[CalibrationRunJob]] = {row.id: [] for row in rows}
         if rows:
+            link = CalibrationRunJobORM
             statement = (
-                select(
-                    CalibrationRunJobORM.run_id,
-                    JobORM.id,
-                    JobORM.status,
-                    JobORM.started_at,
-                    JobORM.ended_at,
-                )
-                .join(JobORM, JobORM.id == CalibrationRunJobORM.job_id)
-                .where(CalibrationRunJobORM.run_id.in_(list(jobs)))
-                .order_by(JobORM.id)
+                select(link, JobORM.status, JobORM.started_at, JobORM.ended_at)
+                .outerjoin(JobORM, JobORM.id == link.job_id)
+                .where(link.run_id.in_(list(jobs)))
+                .order_by(link.job_id)
+                .execution_options(populate_existing=True)
             )
-            for run_id, job_id, status, started_at, ended_at in (
+            for row, status, started_at, ended_at in (
                 await self._session.execute(statement)
             ).all():
-                jobs[run_id].append(
-                    CalibrationRunJob(
-                        job_id=job_id,
-                        status=JobStatus(status),
-                        started_at=started_at,
-                        ended_at=ended_at,
-                    )
-                )
+                jobs[row.run_id].append(_to_run_job(row, status, started_at, ended_at))
         return [row.to_domain(jobs[row.id]) for row in rows]
+
+    async def lock_runs(self, evaluator_id: uuid.UUID, split: ExpectationSplit) -> None:
+        """Lock recording runs of an evaluator on a set until commit.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            split: Set the runs score.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"calibration-run:{evaluator_id}:{split.value}"},
+        )
 
     async def create(
         self, run: CalibrationRun, job_ids: list[uuid.UUID]
@@ -137,10 +183,28 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         Raises:
             PluginNotFound: No evaluator has the run's evaluator id.
             PluginVersionNotFound: No version has the run's version id.
+            JobNotFound: No job has one of the ids.
 
         Returns:
             Stored calibration run with timestamps and job progress set.
         """
+        # Share-lock the jobs until commit, so a job cannot settle unseen
+        # between this read and the commit: either it settled before and its
+        # outcome is copied here, or its settlement waits and then finds the
+        # committed run.
+        job_rows = {
+            job.id: job
+            for job in await self._session.scalars(
+                select(JobORM)
+                .where(JobORM.id.in_(job_ids))
+                .order_by(JobORM.id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        }
+        missing = [job_id for job_id in job_ids if job_id not in job_rows]
+        if missing:
+            raise JobNotFound(missing[0])
         row = CalibrationRunORM.from_domain(run)
         await self._add(
             row,
@@ -153,11 +217,64 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
                 ),
             },
         )
-        self._session.add_all(
-            CalibrationRunJobORM(run_id=row.id, job_id=job_id) for job_id in job_ids
-        )
+        links = []
+        for job_id in job_ids:
+            link = CalibrationRunJobORM(run_id=row.id, job_id=job_id)
+            job = job_rows[job_id].to_domain()
+            if job.settled:
+                link.status = job.status.value
+                link.started_at = job.started_at
+                link.ended_at = job.ended_at
+            links.append(link)
+        self._session.add_all(links)
         await self._flush()
         return (await self._to_domain([row]))[0]
+
+    async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
+        """Copy settled jobs' outcomes onto their runs and lock the unsettled runs.
+
+        Args:
+            jobs: Settled jobs.
+
+        Returns:
+            Unsettled runs waiting on one of the jobs in id order, locked
+            until commit and read after the copy.
+        """
+        if not jobs:
+            return []
+        job_ids = [job.id for job in jobs]
+        rows = list(
+            await self._session.scalars(
+                select(CalibrationRunORM)
+                .where(
+                    CalibrationRunORM.status.is_(None),
+                    CalibrationRunORM.id.in_(
+                        select(CalibrationRunJobORM.run_id).where(
+                            CalibrationRunJobORM.job_id.in_(job_ids)
+                        )
+                    ),
+                )
+                .order_by(CalibrationRunORM.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        if not rows:
+            return []
+        for job in jobs:
+            await self._session.execute(
+                update(CalibrationRunJobORM)
+                .where(
+                    CalibrationRunJobORM.job_id == job.id,
+                    CalibrationRunJobORM.run_id.in_([row.id for row in rows]),
+                )
+                .values(
+                    status=job.status.value,
+                    started_at=job.started_at,
+                    ended_at=job.ended_at,
+                )
+            )
+        return await self._to_domain(rows)
 
     def _select_confirmed_labels(self, run: CalibrationRun) -> Select[*tuple[Any, ...]]:
         """Build the query reading the labels a run copies, in snapshot columns.
@@ -228,7 +345,7 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         ]
 
     async def update(self, run: CalibrationRun) -> CalibrationRun:
-        """Persist the snapshot summary of a calibration run.
+        """Persist the snapshot summary and settlement of a calibration run.
 
         Args:
             run: Calibration run with modified fields.

@@ -25134,7 +25134,7 @@
           "type": "object"
         },
         "CalibrationRunStatus": {
-          "description": "Progress of a calibration run, derived from its jobs.",
+          "description": "Progress of a calibration run, derived from its jobs until they all end.",
           "enum": [
             "pending",
             "running",

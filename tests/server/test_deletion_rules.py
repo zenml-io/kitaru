@@ -97,7 +97,6 @@ EXPECTED_ONDELETE: dict[tuple[str, str], str | None] = {
     ("calibration_run", "evaluator_version_id"): "CASCADE",
     ("calibration_run", "previous_run_id"): "SET NULL",
     ("calibration_run_job", "run_id"): "CASCADE",
-    ("calibration_run_job", "job_id"): "CASCADE",
     ("calibration_run_label", "run_id"): "CASCADE",
     ("calibration_run_label", "session_id"): "CASCADE",
     ("evaluator_expectation", "owner_id"): None,

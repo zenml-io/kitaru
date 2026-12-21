@@ -2327,7 +2327,7 @@
         "type": "object"
       },
       "CalibrationRunStatus": {
-        "description": "Progress of a calibration run, derived from its jobs.",
+        "description": "Progress of a calibration run, derived from its jobs until they all end.",
         "enum": [
           "pending",
           "running",
@@ -24275,7 +24275,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-runs/{run_id}/calibration": {
       "get": {
-        "description": "Compare a run's version with the expected results the run copied.\n\nEvery expectation the run copied at its start is paired with the\nversion's newest evaluation of the same session and name, and with the\ncompared version's, so labels edited after the run started leave the\nresult unchanged. The version's evaluations count up to the time the\nrun finished and the compared version's up to the time it started.\nRows cover the run's set, ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. Versions list the run's version and its compared version only.\nClients observe HTTP 200 on success and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration run service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n\nReturns:\n    Evaluator calibration against the run's snapshot.",
+        "description": "Compare a run's version with the expected results the run copied.\n\nEvery expectation the run copied at its start is paired with the\nversion's newest evaluation of the same session and name, and with the\ncompared version's, so labels edited after the run started leave the\nresult unchanged. The version's evaluations count up to the time the\nrun finished and the compared version's up to the time it started.\nOnce every job of the run ended, its status and finish time are stored,\nso later scoring and deleting its jobs leave the result unchanged.\nDeleting a session removes its rows and evaluations from the result.\nRows cover the run's set, ordered regressions first, then other\nmismatches, incomparable, unscored, and matching ones, and capped at\n1000. Versions list the run's version and its compared version only.\nClients observe HTTP 200 on success and 404 when the evaluator has no\ncalibration run with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    run_id: Id of the calibration run.\n    service: Calibration run service.\n    actor: Caller context.\n    name: Evaluation name, None covers every name.\n\nReturns:\n    Evaluator calibration against the run's snapshot.",
         "operationId": "get_calibration_run_calibration_api_v1_evaluators__evaluator_id__calibration_runs__run_id__calibration_get",
         "parameters": [
           {

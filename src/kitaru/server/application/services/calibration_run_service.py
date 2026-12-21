@@ -93,10 +93,11 @@ class CalibrationRunService:
 
         The run copies the confirmed expectations of the set, so its results
         can later be read against the labels it scored rather than the
-        current ones. A call that created no jobs, waits on no job the
-        newest run of the version on the set does not already wait on, and
-        would copy the same expected results as that run returns that run
-        instead of recording an identical one.
+        current ones. A run whose jobs all ended settles at once. A call
+        that created no jobs, waits on no job the newest run of the version
+        on the set does not already wait on, and would copy the same
+        expected results as that run returns that run instead of recording
+        an identical one.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -117,6 +118,10 @@ class CalibrationRunService:
         """
         await self._get_evaluator(evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
+        # Serialize run recording per evaluator and set before reading the
+        # newest runs, so concurrent calibrations of different versions chain
+        # their runs in id order and each diffs against the run just before.
+        await self._repository.lock_runs(evaluator_id, split)
         if not created_job_ids:
             latest = await self._repository.get_latest_run(evaluator_version.id, split)
             if latest is not None and await self._repeats_run(
@@ -150,6 +155,7 @@ class CalibrationRunService:
         run.record_snapshot(
             labels, previous.id if previous is not None else None, changes
         )
+        run.settle()
         return await self._repository.update(run)
 
     async def _repeats_run(
@@ -258,8 +264,9 @@ class CalibrationRunService:
         Labels edited after the run started do not change the result. The
         version's evaluations count up to the time the run finished, and
         the compared version's evaluations up to the time the run started,
-        so later scoring does not change it either. Until the run finishes,
-        the version's evaluations of any time count.
+        so later scoring does not change it either, nor does deleting one of
+        its jobs. Deleting a session removes its rows. Until the run
+        finishes, the version's evaluations of any time count.
 
         Args:
             evaluator_id: Id of the evaluator.

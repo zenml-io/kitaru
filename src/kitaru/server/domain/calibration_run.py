@@ -48,7 +48,11 @@ class CalibrationRunNotFound(NotFoundError):
 
 
 class CalibrationRunJob(DomainModel):
-    """Progress of one job a calibration run waits on."""
+    """Progress of one job a calibration run waits on.
+
+    Once the job settles, its outcome is copied onto the run, so the
+    progress outlives a deleted job.
+    """
 
     job_id: uuid.UUID
     status: JobStatus
@@ -67,8 +71,9 @@ class CalibrationLabelChangeCounts(DomainModel):
 class CalibrationRun(DomainModel):
     """Calibration run of an evaluator version on one set.
 
-    Status and timing are derived from the jobs the run waits on, so they
-    can never disagree with the jobs themselves.
+    Until every job of the run ended, status and timing are derived from the
+    jobs. Once they all ended the run settles: status and timing are stored
+    and never change again, whatever happens to the jobs afterwards.
     """
 
     id: uuid.UUID = Field(default_factory=uuid7)
@@ -83,19 +88,33 @@ class CalibrationRun(DomainModel):
     previous_run_id: uuid.UUID | None = None
     label_changes: CalibrationLabelChangeCounts | None = None
     jobs: list[CalibrationRunJob] = Field(default_factory=list)
+    settled_status: CalibrationRunStatus | None = None
+    settled_started_at: datetime | None = None
+    settled_finished_at: datetime | None = None
     created: datetime | None = None
     updated: datetime | None = None
 
     @property
-    def status(self) -> CalibrationRunStatus:
-        """Status derived from the run's jobs.
+    def settled(self) -> bool:
+        """Whether the run stored its final status and timing.
 
         Returns:
-            Completed without jobs. Pending while every job is pending and
-            running while any other job is unfinished. Once every job
-            ended, failed when one failed, else canceled when one was
-            canceled, else completed.
+            Whether the run settled.
         """
+        return self.settled_status is not None
+
+    @property
+    def status(self) -> CalibrationRunStatus:
+        """Status of the run.
+
+        Returns:
+            Stored status once settled. Otherwise completed without jobs,
+            pending while every job is pending and running while any other
+            job is unfinished. Once every job ended, failed when one failed,
+            else canceled when one was canceled, else completed.
+        """
+        if self.settled_status is not None:
+            return self.settled_status
         statuses = {job.status for job in self.jobs}
         if statuses & _UNFINISHED_JOB_STATUSES:
             if statuses == {JobStatus.PENDING}:
@@ -124,9 +143,11 @@ class CalibrationRun(DomainModel):
         """Time the run started scoring.
 
         Returns:
-            Earliest job start, the creation time without jobs, None when no
-            job started yet.
+            Stored start once settled. Otherwise the earliest job start, the
+            creation time without jobs, None when no job started yet.
         """
+        if self.settled:
+            return self.settled_started_at
         if not self.jobs:
             return self.created
         return min(
@@ -139,9 +160,12 @@ class CalibrationRun(DomainModel):
         """Time the run finished scoring.
 
         Returns:
-            Latest job end once every job ended, the creation time without
-            jobs, None while a job is unfinished.
+            Stored finish once settled. Otherwise the latest job end once
+            every job ended, the creation time without jobs, None while a
+            job is unfinished.
         """
+        if self.settled:
+            return self.settled_finished_at
         if not self.jobs:
             return self.created
         if not self.finished:
@@ -150,6 +174,20 @@ class CalibrationRun(DomainModel):
             (job.ended_at for job in self.jobs if job.ended_at is not None),
             default=None,
         )
+
+    def settle(self) -> bool:
+        """Store the final status and timing once every job of the run ended.
+
+        Returns:
+            Whether this call settled the run.
+        """
+        if self.settled or not self.finished:
+            return False
+        started_at, finished_at = self.started_at, self.finished_at
+        self.settled_status = self.status
+        self.settled_started_at = started_at
+        self.settled_finished_at = finished_at
+        return True
 
     def record_snapshot(
         self,

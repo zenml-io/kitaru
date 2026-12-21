@@ -1652,6 +1652,9 @@ export interface paths {
          *     compared version's, so labels edited after the run started leave the
          *     result unchanged. The version's evaluations count up to the time the
          *     run finished and the compared version's up to the time it started.
+         *     Once every job of the run ended, its status and finish time are stored,
+         *     so later scoring and deleting its jobs leave the result unchanged.
+         *     Deleting a session removes its rows and evaluations from the result.
          *     Rows cover the run's set, ordered regressions first, then other
          *     mismatches, incomparable, unscored, and matching ones, and capped at
          *     1000. Versions list the run's version and its compared version only.
@@ -6152,7 +6155,7 @@ export interface components {
         };
         /**
          * CalibrationRunStatus
-         * @description Progress of a calibration run, derived from its jobs.
+         * @description Progress of a calibration run, derived from its jobs until they all end.
          * @enum {string}
          */
         CalibrationRunStatus: "pending" | "running" | "completed" | "failed" | "canceled";

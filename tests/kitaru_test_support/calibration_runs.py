@@ -20,6 +20,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.api_models.v1.job import JobStatus
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
 from kitaru.server.domain.calibration_run import (
     CalibrationRun,
@@ -31,12 +32,30 @@ from kitaru.server.domain.evaluator_expectation import (
     DEFAULT_PARAMS_HASH,
     CalibrationPair,
 )
+from kitaru.server.domain.job import Job
 from kitaru_test_support.common import _paginate_fake, _renewed_timestamp
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
 )
 from kitaru_test_support.jobs_tasks import FakeJobRepository
+
+
+def _to_run_job(job: Job) -> CalibrationRunJob:
+    """Build a run's job progress from a job.
+
+    Args:
+        job: Job the run waits on.
+
+    Returns:
+        Progress of the job.
+    """
+    return CalibrationRunJob(
+        job_id=job.id,
+        status=job.status,
+        started_at=job.started_at,
+        ended_at=job.ended_at,
+    )
 
 
 class FakeCalibrationRunRepository:
@@ -58,34 +77,57 @@ class FakeCalibrationRunRepository:
         """
         self._runs: dict[uuid.UUID, CalibrationRun] = {}
         self._job_ids: dict[uuid.UUID, list[uuid.UUID]] = {}
+        self._job_outcomes: dict[tuple[uuid.UUID, uuid.UUID], CalibrationRunJob] = {}
         self._labels: dict[uuid.UUID, list[CalibrationRunLabel]] = {}
         self._expectations = expectations
         self._evaluations = evaluations
         self._jobs = jobs
 
+    def _get_live_job(self, job_id: uuid.UUID) -> Job | None:
+        """Load a job of the fake job repository.
+
+        Args:
+            job_id: Id of the job.
+
+        Returns:
+            Stored job, None when absent.
+        """
+        if self._jobs is None:
+            return None
+        return self._jobs._jobs.get(job_id)
+
     def _hydrate(self, run: CalibrationRun) -> CalibrationRun:
-        """Copy a stored run with the current progress of its jobs.
+        """Copy a stored run with the progress of its jobs.
 
         Args:
             run: Stored calibration run.
 
         Returns:
-            Run copy carrying its jobs.
+            Run copy carrying its jobs, a copied outcome before the live job
+            and a deleted job without one counted as canceled.
         """
         jobs = []
         for job_id in self._job_ids[run.id]:
-            if self._jobs is None or job_id not in self._jobs._jobs:
+            outcome = self._job_outcomes.get((run.id, job_id))
+            if outcome is not None:
+                jobs.append(outcome.model_copy())
                 continue
-            job = self._jobs._jobs[job_id]
+            job = self._get_live_job(job_id)
             jobs.append(
-                CalibrationRunJob(
-                    job_id=job.id,
-                    status=job.status,
-                    started_at=job.started_at,
-                    ended_at=job.ended_at,
-                )
+                CalibrationRunJob(job_id=job_id, status=JobStatus.CANCELED)
+                if job is None
+                else _to_run_job(job)
             )
         return run.model_copy(update={"jobs": jobs}, deep=True)
+
+    async def lock_runs(self, evaluator_id: uuid.UUID, split: ExpectationSplit) -> None:
+        """Lock recording runs of an evaluator on a set, a no-op in memory.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            split: Set the runs score.
+        """
+        _ = evaluator_id, split
 
     async def create(
         self, run: CalibrationRun, job_ids: list[uuid.UUID]
@@ -104,7 +146,33 @@ class FakeCalibrationRunRepository:
         self._runs[stored.id] = stored
         self._job_ids[stored.id] = sorted(job_ids)
         self._labels[stored.id] = []
+        for job_id in job_ids:
+            job = self._get_live_job(job_id)
+            if job is not None and job.settled:
+                self._job_outcomes[(stored.id, job_id)] = _to_run_job(job)
         return self._hydrate(stored)
+
+    async def record_job_outcomes(self, jobs: list[Job]) -> list[CalibrationRun]:
+        """Copy settled jobs' outcomes onto their unsettled runs.
+
+        Args:
+            jobs: Settled jobs.
+
+        Returns:
+            Unsettled runs waiting on one of the jobs in id order.
+        """
+        runs = []
+        for run_id in sorted(self._runs):
+            run = self._runs[run_id]
+            if run.settled:
+                continue
+            linked = [job for job in jobs if job.id in self._job_ids[run_id]]
+            if not linked:
+                continue
+            for job in linked:
+                self._job_outcomes[(run_id, job.id)] = _to_run_job(job)
+            runs.append(self._hydrate(run))
+        return runs
 
     async def list_current_labels(
         self, run: CalibrationRun
@@ -178,6 +246,9 @@ class FakeCalibrationRunRepository:
                 "labels": run.labels,
                 "previous_run_id": run.previous_run_id,
                 "label_changes": run.label_changes,
+                "settled_status": run.settled_status,
+                "settled_started_at": run.settled_started_at,
+                "settled_finished_at": run.settled_finished_at,
                 "updated": _renewed_timestamp(stored.updated),
             }
         )

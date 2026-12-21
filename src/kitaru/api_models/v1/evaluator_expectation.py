@@ -291,7 +291,7 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
 
 
 class CalibrationRunStatus(StrEnum):
-    """Progress of a calibration run, derived from its jobs."""
+    """Progress of a calibration run, derived from its jobs until they all end."""
 
     PENDING = "pending"
     RUNNING = "running"

@@ -13,6 +13,8 @@
 #  permissions and limitations under the License.
 """Postgres-backed integration tests for the calibration run routes."""
 
+import asyncio
+import itertools
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -241,3 +243,92 @@ async def test_calibration_with_jobs_links_them_to_the_run(app: App) -> None:
     fetched = (await client.get(f"{base}/calibration-runs/{run['id']}")).json()
     assert fetched["status"] == "canceled"
     assert fetched["finished_at"] is not None
+
+
+async def test_settled_run_survives_job_and_session_deletion(app: App) -> None:
+    """Keep a settled run's status and results after its jobs are deleted."""
+    client = app.client
+    evaluator = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    base = f"/api/v1/evaluators/{evaluator['id']}"
+    version = (await client.post(f"{base}/versions", json=VERSION_BODY)).json()
+    session_ids = [await _create_session(client, f"agent-{n}") for n in range(2)]
+    for session_id in session_ids:
+        await client.post(
+            f"{base}/expectations",
+            json={
+                "session_id": session_id,
+                "name": "accuracy",
+                "passed": True,
+                "split": "train",
+            },
+        )
+    created = (await client.post(f"{base}/versions/1/calibrate")).json()
+    run = created["run"]
+    assert len(run["job_ids"]) == 2
+    for session_id in session_ids:
+        await _score(app, evaluator["owner_id"], version, session_id, passed=True)
+    for job_id in run["job_ids"]:
+        response = await client.post(f"/api/v1/jobs/{job_id}/cancel")
+        assert response.status_code == 200
+
+    run_path = f"{base}/calibration-runs/{run['id']}"
+    settled = (await client.get(run_path)).json()
+    assert settled["status"] == "canceled"
+    assert settled["finished_at"] is not None
+    before = (await client.get(f"{run_path}/calibration")).json()
+    assert before["splits"][0]["summary"]["matches"] == 2
+
+    for job_id in run["job_ids"]:
+        response = await client.delete(f"/api/v1/jobs/{job_id}")
+        assert response.status_code == 204
+    await _score(app, evaluator["owner_id"], version, session_ids[0], passed=False)
+    assert (await client.get(run_path)).json() == settled
+    assert (await client.get(f"{run_path}/calibration")).json() == before
+
+    response = await client.delete(f"/api/v1/sessions/{session_ids[0]}")
+    assert response.status_code == 204
+    assert (await client.get(run_path)).json() == settled
+    after = (await client.get(f"{run_path}/calibration")).json()
+    assert [row["expectation"]["session_id"] for row in after["rows"]] == [
+        session_ids[1]
+    ]
+    assert after["splits"][0]["summary"]["matches"] == 1
+
+
+async def test_concurrent_calibrations_chain_their_runs(app: App) -> None:
+    """Diff each of several concurrent runs against the run just before it."""
+    client = app.client
+    evaluator = (
+        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    ).json()
+    base = f"/api/v1/evaluators/{evaluator['id']}"
+    versions = 4
+    for _ in range(versions):
+        await client.post(f"{base}/versions", json=VERSION_BODY)
+    session_id = await _create_session(client, "assistant")
+    await client.post(
+        f"{base}/expectations",
+        json={
+            "session_id": session_id,
+            "name": "accuracy",
+            "passed": True,
+            "split": "train",
+        },
+    )
+    responses = await asyncio.gather(
+        *(
+            client.post(f"{base}/versions/{number}/calibrate")
+            for number in range(1, versions + 1)
+        )
+    )
+    assert [response.status_code for response in responses] == [201] * versions
+    listed = (await client.get(f"{base}/calibration-runs")).json()["items"]
+    runs = sorted(listed, key=lambda item: item["id"])
+    assert len(runs) == versions
+    assert runs[0]["previous_run_id"] is None
+    assert runs[0]["label_changes"] is None
+    for previous, run in itertools.pairwise(runs):
+        assert run["previous_run_id"] == previous["id"]
+        assert run["label_changes"] == {"added": 0, "removed": 0, "changed": 0}
