@@ -461,13 +461,11 @@ class EvaluatorExpectationService:
             evaluator_version = await self._plugins.get_version(
                 evaluator_id, version, exclusive=True
             )
-            if evaluator_version.is_editable():
-                evaluator_version.lock_for_calibration()
-                evaluator_version = await self._plugins.update_version(
-                    evaluator_version
-                )
-        # Refuse a discarded version; a locked one stays as it is.
+        was_editable = evaluator_version.is_editable()
+        # Refuses a discarded version; a locked one stays as it is.
         evaluator_version.lock_for_calibration()
+        if was_editable:
+            evaluator_version = await self._plugins.update_version(evaluator_version)
         # Lock before reading the backlog and hold the lock until the caller's
         # jobs commit, so a concurrent calibration sees them as in flight
         # instead of scoring the same sessions again.

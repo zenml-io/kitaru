@@ -16,14 +16,11 @@
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import ValidationError
-
 from kitaru.api_models.v1.evaluator import (
     EvaluatorDraftCreateRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
-from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import (
     ASSET_WRITE_ERRORS,
@@ -33,6 +30,7 @@ from kitaru.cli.command_registry import (
     register_command,
 )
 from kitaru.cli.output import CLIError, CommandResult
+from kitaru.cli.plugins import EVALUATOR_SPEC_PARAMETER
 from kitaru.cli.schema import CommandSpec, ParameterSpec
 from kitaru.client.api_client import KitaruAPIClient
 
@@ -56,14 +54,7 @@ _DRAFT_CODE_PARAMETERS = (
         False,
         "Script attribute or module reference, required with --script or --package.",
     ),
-    ParameterSpec(
-        "--spec",
-        "path",
-        "option",
-        False,
-        "YAML or JSON file declaring the results. For --script, falls back to a "
-        "top-level SPEC literal.",
-    ),
+    EVALUATOR_SPEC_PARAMETER,
     ParameterSpec(
         "--version-description",
         "string",
@@ -122,13 +113,9 @@ async def _build_code_fields(
     elif entrypoint is not None:
         raise CLIError("invalid_arguments", "--entrypoint needs --script or --package.")
     elif spec is not None:
-        document = registration.load_spec_document(spec, "Spec file")
-        try:
-            fields["spec"] = DeclaredEvaluatorSpec.model_validate(document)
-        except ValidationError as error:
-            raise CLIError(
-                "invalid_arguments", f"Invalid evaluator spec: {error}"
-            ) from error
+        fields["spec"] = registration.validate_evaluator_spec(
+            registration.load_spec_document(spec, "Spec file")
+        )
     if version_description is not None:
         fields["description"] = version_description
     return fields
@@ -223,6 +210,14 @@ async def evaluator_version_edit(
     version_description: str | None = None,
 ) -> CommandResult:
     """Change a writing or draft evaluator version in place."""
+    if all(
+        option is None
+        for option in (script, package, entrypoint, spec, version_description)
+    ):
+        raise CLIError(
+            "invalid_arguments",
+            "Pass --script, --package, --spec, or --version-description.",
+        )
     async with invocation_context.open_asset_client() as client:
         evaluator, version = await registration.get_plugin_version(
             client.evaluators, evaluator_version, _LABEL
@@ -235,11 +230,6 @@ async def evaluator_version_edit(
             spec=spec,
             version_description=version_description,
         )
-        if not fields:
-            raise CLIError(
-                "invalid_arguments",
-                "Pass --script, --package, --spec, or --version-description.",
-            )
         updated = await client.evaluators.update_version(
             evaluator.id, version.version, EvaluatorVersionUpdateRequest(**fields)
         )

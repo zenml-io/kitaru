@@ -215,8 +215,7 @@ class PluginService:
         plugin.check_modify()
         plugin.check_version_spec(spec)
         plugin.check_calibrated_from(calibrated_from)
-        if isinstance(source, ScriptPluginSource):
-            await self._blob_repository.get(source.blob_id)
+        await self._check_source(source)
         version = await self._repository.create_version(
             plugin_id, source, display_version, spec, description, calibrated_from
         )
@@ -360,8 +359,9 @@ class PluginService:
         plugin.check_drafts_allowed()
         base = await self._repository.get_version(plugin_id, command.calibrated_from)
         base.check_draft_base()
+        if command.source is not None:
+            await self._check_source(command.source)
         source = command.source if command.source is not None else base.source
-        await self._check_source(source)
         if command.spec is not None:
             plugin.check_version_spec(command.spec)
             spec, spec_origin = command.spec, EvaluatorSpecOrigin.DECLARED
