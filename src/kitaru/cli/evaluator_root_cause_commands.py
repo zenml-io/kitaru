@@ -26,6 +26,7 @@ from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
     ASSET_WRITE_ERRORS,
+    EVALUATOR_PARAMETER,
     IDEMPOTENCY_KEY_PARAMETER,
     LIST_PARAMETERS,
     build_spec,
@@ -33,12 +34,10 @@ from kitaru.cli.command_registry import (
     register_command,
 )
 from kitaru.cli.output import CLIError, CommandResult
+from kitaru.cli.plugins import reject_set_and_clear
 from kitaru.cli.schema import ParameterSpec
 
 _LABEL = "Evaluator"
-_EVALUATOR = ParameterSpec(
-    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
-)
 _ROOT_CAUSE_ID = ParameterSpec(
     "ROOT_CAUSE_ID", "UUID", "argument", True, "Root cause id."
 )
@@ -76,7 +75,7 @@ def _get_reference(
     build_spec(
         ("evaluator", "root-cause", "list"),
         "List the root causes an evaluator's disagreements are grouped by.",
-        parameters=(_EVALUATOR, *LIST_PARAMETERS[:2]),
+        parameters=(EVALUATOR_PARAMETER, *LIST_PARAMETERS[:2]),
         errors=ASSET_READ_ERRORS,
     ),
 )
@@ -98,7 +97,7 @@ async def evaluator_root_cause_list(
         ("evaluator", "root-cause", "create"),
         "Create a root cause of an evaluator's disagreements.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("--title", "string", "option", True, "Root cause title."),
             ParameterSpec(
                 "--description", "string", "option", False, "Longer explanation."
@@ -136,7 +135,7 @@ async def evaluator_root_cause_create(
         ("evaluator", "root-cause", "update"),
         "Rename a root cause or change its description.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             _ROOT_CAUSE_ID,
             _TITLE,
             ParameterSpec(
@@ -166,10 +165,7 @@ async def evaluator_root_cause_update(
     clear_description: bool = False,
 ) -> CommandResult:
     """Update one root cause."""
-    if clear_description and description is not None:
-        raise CLIError(
-            "invalid_arguments", "--clear-description conflicts with --description."
-        )
+    reject_set_and_clear(description, clear_description, "description")
     fields: dict[str, object] = {}
     if title is not None:
         fields["title"] = title
@@ -192,7 +188,7 @@ async def evaluator_root_cause_update(
     build_spec(
         ("evaluator", "root-cause", "delete"),
         "Delete a root cause with its assignments and draft change lines.",
-        parameters=(_EVALUATOR, _ROOT_CAUSE_ID),
+        parameters=(EVALUATOR_PARAMETER, _ROOT_CAUSE_ID),
         read_only=False,
         side_effects=("mutates_remote_state", "deletes_remote_state"),
         idempotency="not_found after first removal",
@@ -215,7 +211,7 @@ async def evaluator_root_cause_delete(
         ("evaluator", "root-cause", "assign"),
         "Assign disagreements of a calibration run to one root cause.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("RUN_ID", "UUID", "argument", True, "Calibration run id."),
             ParameterSpec(
                 "--title",
@@ -265,7 +261,7 @@ async def evaluator_root_cause_assign(
     build_spec(
         ("evaluator", "root-cause", "changes"),
         "Show the one-line change a version made for each root cause.",
-        parameters=(_EVALUATOR, _VERSION),
+        parameters=(EVALUATOR_PARAMETER, _VERSION),
         errors=ASSET_READ_ERRORS,
     ),
 )
@@ -285,7 +281,7 @@ async def evaluator_root_cause_changes(
         ("evaluator", "root-cause", "set-change"),
         "Set or clear a draft's one-line change for a root cause.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             _VERSION,
             _TITLE,
             _ROOT_CAUSE,

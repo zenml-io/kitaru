@@ -432,6 +432,9 @@ WAIT_PARAMETERS = (
         "Local wait timeout; requires --wait.",
     ),
 )
+EVALUATOR_PARAMETER = ParameterSpec(
+    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
+)
 IDEMPOTENCY_KEY_PARAMETER = ParameterSpec(
     "--idempotency-key",
     "string",

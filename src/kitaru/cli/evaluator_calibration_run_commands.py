@@ -22,6 +22,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.cli import evaluator_calibration, invocation_context, registration
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
+    EVALUATOR_PARAMETER,
     LIST_PARAMETERS,
     build_spec,
     evaluator_calibration_runs_app,
@@ -30,9 +31,6 @@ from kitaru.cli.command_registry import (
 from kitaru.cli.output import CommandResult
 from kitaru.cli.schema import ParameterSpec
 
-_EVALUATOR = ParameterSpec(
-    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
-)
 _RUN_ID = ParameterSpec("RUN_ID", "UUID", "argument", True, "Calibration run id.")
 _LABEL = "Evaluator"
 
@@ -43,7 +41,7 @@ _LABEL = "Evaluator"
         ("evaluator", "calibration", "runs", "list"),
         "List an evaluator's calibration runs, newest first.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec(
                 "--version", "integer", "option", False, "Only this version."
             ),
@@ -82,7 +80,7 @@ async def evaluator_calibration_runs_list(
         ("evaluator", "calibration", "runs", "get"),
         "Show a run and its results against the labels it scored.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             _RUN_ID,
             ParameterSpec("--name", "string", "option", False, "Only this result."),
         ),
@@ -114,7 +112,7 @@ async def evaluator_calibration_runs_get(
     build_spec(
         ("evaluator", "calibration", "runs", "changes"),
         "List the labels a run scored differently from the previous run.",
-        parameters=(_EVALUATOR, _RUN_ID),
+        parameters=(EVALUATOR_PARAMETER, _RUN_ID),
         errors=ASSET_READ_ERRORS,
     ),
 )

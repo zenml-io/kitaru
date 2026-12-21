@@ -28,6 +28,7 @@ from kitaru.cli import evaluator_calibration
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
     ASSET_WRITE_ERRORS,
+    EVALUATOR_PARAMETER,
     IDEMPOTENCY_KEY_PARAMETER,
     JOB_WAIT_ERRORS,
     LIST_PARAMETERS,
@@ -41,9 +42,6 @@ from kitaru.cli.command_registry import (
 from kitaru.cli.output import CommandResult
 from kitaru.cli.schema import ParameterSpec
 
-_EVALUATOR = ParameterSpec(
-    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
-)
 _EVALUATOR_VERSION = ParameterSpec(
     "EVALUATOR@VERSION",
     "reference",
@@ -82,7 +80,7 @@ _PARAMS = ParameterSpec(
         ("evaluator", "expectation", "list"),
         "List an evaluator's expectations in one set.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             _SPLIT,
             ParameterSpec(
                 "--status", "proposed|confirmed", "option", False, "Only this status."
@@ -115,7 +113,7 @@ async def evaluator_expectation_list(
         ("evaluator", "expectation", "create"),
         "Record the result an evaluator should return for a session.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("--session", "UUID", "option", True, "Session."),
             ParameterSpec("--name", "string", "option", True, "Result name."),
             *_EXPECTED_PARAMETERS,
@@ -183,7 +181,7 @@ async def evaluator_expectation_create(
         ("evaluator", "expectation", "update"),
         "Update selected fields of one expectation.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("EXPECTATION", "UUID", "argument", True, "Expectation."),
             *_EXPECTED_PARAMETERS,
             ParameterSpec(
@@ -232,7 +230,7 @@ async def evaluator_expectation_update(
         ("evaluator", "expectation", "confirm"),
         "Confirm proposed expectations as a person's judgment.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("EXPECTATION", "UUID[]", "argument", True, "Expectations."),
         ),
         read_only=False,
@@ -358,7 +356,7 @@ async def evaluator_calibration_run(
         ("evaluator", "calibration", "local"),
         "Score a local evaluator file on one set without registering it.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             ParameterSpec("--script", "path", "option", True, "Evaluator script."),
             ParameterSpec(
                 "--entrypoint", "string", "option", True, "Script attribute."

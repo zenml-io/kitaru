@@ -25,6 +25,7 @@ from kitaru.cli import invocation_context, registration
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
     ASSET_WRITE_ERRORS,
+    EVALUATOR_PARAMETER,
     IDEMPOTENCY_KEY_PARAMETER,
     LIST_PARAMETERS,
     build_spec,
@@ -35,9 +36,6 @@ from kitaru.cli.output import CommandResult
 from kitaru.cli.schema import CommandSpec, ParameterSpec
 
 _LABEL = "Evaluator"
-_EVALUATOR = ParameterSpec(
-    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
-)
 _AUTO_RUN_ID = ParameterSpec(
     "AUTO_RUN_ID", "UUID", "argument", True, "Auto-calibration id."
 )
@@ -58,7 +56,7 @@ def _build_write_spec(action: str, description: str) -> CommandSpec:
     return build_spec(
         ("evaluator", "auto-calibrate", action),
         description,
-        parameters=(_EVALUATOR, _AUTO_RUN_ID)
+        parameters=(EVALUATOR_PARAMETER, _AUTO_RUN_ID)
         + (
             (
                 ParameterSpec(
@@ -85,7 +83,7 @@ def _build_write_spec(action: str, description: str) -> CommandSpec:
     build_spec(
         ("evaluator", "auto-calibrate", "preflight"),
         "Check whether auto-calibration may start and estimate its scorings.",
-        parameters=(_EVALUATOR, _VERSION, _MAX_ROUNDS),
+        parameters=(EVALUATOR_PARAMETER, _VERSION, _MAX_ROUNDS),
         errors=ASSET_READ_ERRORS,
     ),
 )
@@ -111,7 +109,7 @@ async def evaluator_auto_calibrate_preflight(
         ("evaluator", "auto-calibrate", "start"),
         "Start auto-calibration from a calibrated version.",
         parameters=(
-            _EVALUATOR,
+            EVALUATOR_PARAMETER,
             _VERSION,
             _MAX_ROUNDS,
             ParameterSpec(
@@ -222,7 +220,7 @@ async def evaluator_auto_calibrate_finish(
     build_spec(
         ("evaluator", "auto-calibrate", "get"),
         "Show an auto-calibration's rounds, best version, and test result.",
-        parameters=(_EVALUATOR, _AUTO_RUN_ID),
+        parameters=(EVALUATOR_PARAMETER, _AUTO_RUN_ID),
         errors=ASSET_READ_ERRORS,
     ),
 )
@@ -241,7 +239,7 @@ async def evaluator_auto_calibrate_get(
     build_spec(
         ("evaluator", "auto-calibrate", "list"),
         "List an evaluator's auto-calibrations, newest first.",
-        parameters=(_EVALUATOR, *LIST_PARAMETERS[:2]),
+        parameters=(EVALUATOR_PARAMETER, *LIST_PARAMETERS[:2]),
         errors=ASSET_READ_ERRORS,
     ),
 )
