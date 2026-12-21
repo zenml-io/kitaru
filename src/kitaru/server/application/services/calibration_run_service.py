@@ -93,9 +93,10 @@ class CalibrationRunService:
 
         The run copies the confirmed expectations of the set, so its results
         can later be read against the labels it scored rather than the
-        current ones. A call that created no jobs while the newest run of
-        the version on the set is still unfinished returns that run, since
-        it is waiting on the same scoring.
+        current ones. A call that created no jobs, waits on no job the
+        newest run of the version on the set does not already wait on, and
+        would copy the same expected results as that run returns that run
+        instead of recording an identical one.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -112,13 +113,15 @@ class CalibrationRunService:
                 number.
 
         Returns:
-            Created calibration run, or the unfinished one it joins.
+            Created calibration run, or the latest one it repeats.
         """
         await self._get_evaluator(evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
         if not created_job_ids:
             latest = await self._repository.get_latest_run(evaluator_version.id, split)
-            if latest is not None and not latest.finished:
+            if latest is not None and await self._repeats_run(
+                latest, in_flight_job_ids
+            ):
                 return latest
         run = await self._repository.create(
             CalibrationRun(
@@ -148,6 +151,29 @@ class CalibrationRunService:
             labels, previous.id if previous is not None else None, changes
         )
         return await self._repository.update(run)
+
+    async def _repeats_run(
+        self, run: CalibrationRun, in_flight_job_ids: list[uuid.UUID]
+    ) -> bool:
+        """Tell whether a calibration without new jobs would repeat a run.
+
+        Args:
+            run: Newest run of the version on the set.
+            in_flight_job_ids: Ids of earlier jobs still scoring sessions of
+                the set with the version.
+
+        Returns:
+            Whether the run waits on every in-flight job, scores without
+            params, and copied the same expected results the set holds now.
+        """
+        if run.params_hash != DEFAULT_PARAMS_HASH:
+            return False
+        if not set(in_flight_job_ids) <= {job.job_id for job in run.jobs}:
+            return False
+        return not diff_run_labels(
+            await self._repository.list_labels(run.id),
+            await self._repository.list_current_labels(run),
+        )
 
     async def get_run(
         self, evaluator_id: uuid.UUID, run_id: uuid.UUID, actor: AuthContext

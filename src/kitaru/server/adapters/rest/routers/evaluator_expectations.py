@@ -262,8 +262,9 @@ async def calibrate_evaluator_version(
     still scoring sessions of the set, which this run skips, and the
     calibration run, which copies the set's confirmed expectations so its
     results can be read later against the labels it scored. A call that
-    creates no jobs while the newest run of the version on the set is
-    unfinished returns that run instead of a new one. A draft version
+    creates no jobs, waits on no job outside the newest run of the version
+    on the set, and would copy the same labels as that run returns that run
+    instead of recording an identical one. A draft version
     becomes tested, which locks its code. Clients observe HTTP 201
     on success, with no created jobs when every expected session is scored
     or being scored, 404 when the evaluator, the version, or the connection

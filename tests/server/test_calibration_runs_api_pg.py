@@ -151,6 +151,11 @@ async def test_label_edit_leaves_an_old_run_unchanged(app: App) -> None:
     assert before["splits"][0]["changes"]["fixed"] == 3
     assert [item["version"] for item in before["versions"]] == [1, 2]
 
+    repeated = (
+        await client.post(f"{base}/versions/2/calibrate", json={"split": "validation"})
+    ).json()
+    assert repeated["run"] == run
+
     response = await client.patch(
         f"{base}/expectations/{expectations[0]['id']}", json={"passed": False}
     )

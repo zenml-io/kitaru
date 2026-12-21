@@ -282,10 +282,112 @@ async def test_call_without_new_jobs_joins_the_unfinished_run(
     await harness.jobs.update(stored)
     finished = await harness.service.get_run(evaluator_id, run.id, ACTOR)
     assert finished.status is CalibrationRunStatus.COMPLETED
-    fresh = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
-    assert fresh.id != run.id
-    assert fresh.previous_run_id == run.id
-    assert fresh.label_changes == CalibrationLabelChangeCounts()
+    again = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert again.id == run.id
+
+
+async def test_identical_calibration_returns_the_latest_run(
+    harness: Harness,
+) -> None:
+    """Return the version's latest run while its labels are unchanged."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.create_version(evaluator_id, calibrated_from=1)
+    labeled = await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    other_version = await harness.service.start_run(
+        evaluator_id, 2, SPLIT, [], [], ACTOR
+    )
+    assert other_version.id != first.id
+
+    # Notes and proposals do not decide agreement, so they change nothing.
+    await harness.expectations.update_expectation(
+        evaluator_id, labeled.id, EvaluatorExpectationUpdate(note="why"), ACTOR
+    )
+    proposed = await harness.expect(evaluator_id, False)
+    await harness.expectations.update_expectation(
+        evaluator_id,
+        proposed.id,
+        EvaluatorExpectationUpdate(status=ExpectationStatus.PROPOSED),
+        ACTOR,
+    )
+    same = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert same.id == first.id
+    runs, _ = await harness.service.list_runs(
+        CalibrationRunFilter(evaluator_id=evaluator_id), ACTOR
+    )
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize("edit", ["add", "remove", "change"])
+async def test_label_change_records_a_new_run(harness: Harness, edit: str) -> None:
+    """Record a new run once a label of the set was added, removed, or changed."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    labeled = await harness.expect(evaluator_id, True)
+    await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    if edit == "add":
+        await harness.expect(evaluator_id, False)
+    elif edit == "remove":
+        await harness.expectations.delete_expectation(evaluator_id, labeled.id, ACTOR)
+    else:
+        await harness.expectations.update_expectation(
+            evaluator_id, labeled.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+        )
+    second = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert second.id != first.id
+    assert second.previous_run_id == first.id
+    assert second.label_changes == CalibrationLabelChangeCounts(
+        added=int(edit == "add"),
+        removed=int(edit == "remove"),
+        changed=int(edit == "change"),
+    )
+
+
+async def test_replacing_a_removed_label_records_a_new_run(
+    harness: Harness,
+) -> None:
+    """Compare expectation ids, not only the expected results they carry."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    labeled = await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    await harness.expectations.update_expectation(
+        evaluator_id,
+        labeled.id,
+        EvaluatorExpectationUpdate(status=ExpectationStatus.PROPOSED),
+        ACTOR,
+    )
+    await harness.expect(evaluator_id, True)
+    second = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert second.id != first.id
+    assert second.label_changes == CalibrationLabelChangeCounts(added=1, removed=1)
+
+
+async def test_new_or_unlinked_jobs_record_a_new_run(harness: Harness) -> None:
+    """Record a new run when scoring the latest run does not wait on happens."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    job = await harness.create_job()
+    created = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [job.id], [], ACTOR
+    )
+    assert created.id != first.id
+    assert created.label_changes == CalibrationLabelChangeCounts()
+
+    unlinked = await harness.create_job()
+    joined = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [job.id], ACTOR
+    )
+    assert joined.id == created.id
+    waiting = await harness.service.start_run(
+        evaluator_id, 1, SPLIT, [], [job.id, unlinked.id], ACTOR
+    )
+    assert waiting.id != created.id
+    assert {item.job_id for item in waiting.jobs} == {job.id, unlinked.id}
 
 
 async def test_runs_list_newest_first_and_filter_by_version(

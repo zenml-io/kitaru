@@ -106,16 +106,19 @@ class FakeCalibrationRunRepository:
         self._labels[stored.id] = []
         return self._hydrate(stored)
 
-    async def snapshot_labels(self, run: CalibrationRun) -> int:
-        """Copy the confirmed expectations of the run's evaluator and set.
+    async def list_current_labels(
+        self, run: CalibrationRun
+    ) -> list[CalibrationRunLabel]:
+        """Read the labels a snapshot of the run would copy now, without storing.
 
         Args:
-            run: Stored calibration run.
+            run: Calibration run.
 
         Returns:
-            Number of expectations copied.
+            Confirmed expectations of the run's evaluator and set as copies
+            attributed to the run.
         """
-        labels = [
+        return [
             CalibrationRunLabel(
                 run_id=run.id,
                 expectation_id=expectation.id,
@@ -141,6 +144,17 @@ class FakeCalibrationRunRepository:
             and expectation.created is not None
             and expectation.updated is not None
         ]
+
+    async def snapshot_labels(self, run: CalibrationRun) -> int:
+        """Copy the confirmed expectations of the run's evaluator and set.
+
+        Args:
+            run: Stored calibration run.
+
+        Returns:
+            Number of expectations copied.
+        """
+        labels = await self.list_current_labels(run)
         self._labels[run.id] = labels
         return len(labels)
 

@@ -16,8 +16,9 @@
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import ColumnElement, CursorResult, insert, literal, select
+from sqlalchemy import ColumnElement, CursorResult, Select, insert, literal, select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -158,17 +159,18 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
         await self._flush()
         return (await self._to_domain([row]))[0]
 
-    async def snapshot_labels(self, run: CalibrationRun) -> int:
-        """Copy the confirmed expectations of the run's evaluator and set.
+    def _select_confirmed_labels(self, run: CalibrationRun) -> Select[*tuple[Any, ...]]:
+        """Build the query reading the labels a run copies, in snapshot columns.
 
         Args:
-            run: Stored calibration run.
+            run: Calibration run.
 
         Returns:
-            Number of expectations copied.
+            Query over the confirmed expectations of the run's evaluator and
+            set, one column per entry of `_LABEL_COLUMNS`.
         """
         expectation = EvaluatorExpectationORM
-        source = select(
+        return select(
             literal(run.id, CalibrationRunLabelORM.run_id.type),
             expectation.id,
             expectation.owner_id,
@@ -188,10 +190,42 @@ class SQLCalibrationRunRepository(BaseSQLRepository[CalibrationRunORM]):
             expectation.split == run.split.value,
             expectation.status == ExpectationStatus.CONFIRMED.value,
         )
+
+    async def snapshot_labels(self, run: CalibrationRun) -> int:
+        """Copy the confirmed expectations of the run's evaluator and set.
+
+        Args:
+            run: Stored calibration run.
+
+        Returns:
+            Number of expectations copied.
+        """
         result = await self._session.execute(
-            insert(CalibrationRunLabelORM).from_select(list(_LABEL_COLUMNS), source)
+            insert(CalibrationRunLabelORM).from_select(
+                list(_LABEL_COLUMNS), self._select_confirmed_labels(run)
+            )
         )
         return result.rowcount if isinstance(result, CursorResult) else 0
+
+    async def list_current_labels(
+        self, run: CalibrationRun
+    ) -> list[CalibrationRunLabel]:
+        """Read the labels a snapshot of the run would copy now, without storing.
+
+        Args:
+            run: Calibration run.
+
+        Returns:
+            Confirmed expectations of the run's evaluator and set as copies
+            attributed to the run.
+        """
+        rows = await self._session.execute(self._select_confirmed_labels(run))
+        return [
+            CalibrationRunLabel.model_validate(
+                dict(zip(_LABEL_COLUMNS, row, strict=True))
+            )
+            for row in rows
+        ]
 
     async def update(self, run: CalibrationRun) -> CalibrationRun:
         """Persist the snapshot summary of a calibration run.

@@ -247,6 +247,9 @@ async def test_snapshot_copies_confirmed_labels_of_the_set(setup: Setup) -> None
     await _expect(setup, 3, split=ExpectationSplit.TEST)
     run = await setup.repository.create(_run(setup), [])
     assert await setup.repository.snapshot_labels(run) == 1
+    assert await setup.repository.list_current_labels(
+        run
+    ) == await setup.repository.list_labels(run.id)
 
     await setup.expectations.update(kept.update_expected(None, "x", None, None))
     labels = await setup.repository.list_labels(run.id)

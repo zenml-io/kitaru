@@ -97,6 +97,20 @@ class CalibrationRunRepository(Protocol):
         """
         ...
 
+    async def list_current_labels(
+        self, run: CalibrationRun
+    ) -> list[CalibrationRunLabel]:
+        """Read the labels a snapshot of the run would copy now, without storing.
+
+        Args:
+            run: Calibration run.
+
+        Returns:
+            Confirmed expectations of the run's evaluator and set as copies
+            attributed to the run.
+        """
+        ...
+
     async def get_latest_run(
         self, evaluator_version_id: uuid.UUID, split: ExpectationSplit
     ) -> CalibrationRun | None:
