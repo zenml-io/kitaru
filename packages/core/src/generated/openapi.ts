@@ -8151,7 +8151,7 @@ export interface components {
         ExpectationChange: "fixed" | "regressed" | "still_wrong" | "still_right" | "newly_scored";
         /**
          * ExpectationSource
-         * @description Who wrote an expectation's expected result first.
+         * @description Who wrote an expectation's stored expected result.
          * @enum {string}
          */
         ExpectationSource: "human" | "agent";

@@ -438,6 +438,7 @@ async def test_confirm_rejects_a_hidden_test_proposal(harness: Harness) -> None:
         EvaluatorExpectationUpdate(status=ExpectationStatus.CONFIRMED),
         EvaluatorExpectationUpdate(note="agree"),
         EvaluatorExpectationUpdate(tolerance=0.1),
+        EvaluatorExpectationUpdate(passed=True, status=ExpectationStatus.PROPOSED),
     ):
         with pytest.raises(HiddenProposalNotConfirmable):
             await harness.service.update_expectation(

@@ -70,7 +70,7 @@ class ExpectationStatus(StrEnum):
 
 
 class ExpectationSource(StrEnum):
-    """Who wrote an expectation's expected result first."""
+    """Who wrote an expectation's stored expected result."""
 
     HUMAN = "human"
     AGENT = "agent"

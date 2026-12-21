@@ -540,10 +540,9 @@ async def test_test_proposal_is_hidden_until_labeled(
         f"{base}/confirm", json={"expectation_ids": [expectation_id]}
     )
     assert response.status_code == 409
-    response = await client.patch(
-        f"{base}/{expectation_id}", json={"status": "confirmed"}
-    )
-    assert response.status_code == 409
+    for body in ({"status": "confirmed"}, {"passed": True, "status": "proposed"}):
+        response = await client.patch(f"{base}/{expectation_id}", json=body)
+        assert response.status_code == 409
 
     response = await client.patch(
         f"{base}/{expectation_id}", json={"passed": True, "status": "confirmed"}
@@ -557,6 +556,36 @@ async def test_test_proposal_is_hidden_until_labeled(
         "confirmed",
         "human",
     ]
+
+
+async def test_confirm_with_a_hidden_proposal_confirms_nothing(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Leave every proposal of a batch proposed when one of them is hidden."""
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    ids = []
+    for name, split in (("validation-agent", "validation"), ("test-agent", "test")):
+        response = await client.post(
+            base,
+            json={
+                "session_id": await _create_session(client, name),
+                "name": "accuracy",
+                "passed": True,
+                "status": "proposed",
+                "source": "agent",
+                "split": split,
+            },
+        )
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+
+    response = await client.post(f"{base}/confirm", json={"expectation_ids": ids})
+
+    assert response.status_code == 409
+    statuses = {
+        item["id"]: item["status"] for item in (await client.get(base)).json()["items"]
+    }
+    assert [statuses[item] for item in ids] == ["proposed", "proposed"]
 
 
 async def test_list_sessions_without_an_expectation_for_an_evaluator(

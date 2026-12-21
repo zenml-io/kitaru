@@ -350,7 +350,7 @@ class EvaluatorExpectationService:
                 incomplete.
             HiddenProposalNotConfirmable: The expectation is a hidden
                 proposal and the command sets none of score, value, and
-                passed.
+                passed, or keeps it a proposal.
 
         Returns:
             Updated evaluator expectation.
@@ -363,7 +363,12 @@ class EvaluatorExpectationService:
         )
         fields = command.model_fields_set
         if expectation.proposal_hidden:
-            if not fields & {"score", "value", "passed"}:
+            # A replacement is always a person's confirmed label; keeping it a
+            # proposal would store new values that nobody can see.
+            if (
+                not fields & {"score", "value", "passed"}
+                or command.status is ExpectationStatus.PROPOSED
+            ):
                 raise HiddenProposalNotConfirmable(expectation_id)
             return await self._repository.update(
                 expectation.replace_hidden_proposal(

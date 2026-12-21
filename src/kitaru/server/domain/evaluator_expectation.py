@@ -95,8 +95,8 @@ class HiddenProposalNotConfirmable(ConflictError):
         super().__init__(
             f"Evaluator expectation {expectation_id} is a proposal on the test "
             f"set, which stays hidden so people label test sessions on their "
-            f"own; update it with your own expected result instead of "
-            f"confirming it"
+            f"own; update it with your own confirmed expected result, or "
+            f"delete it"
         )
 
 

@@ -6421,7 +6421,7 @@
         "type": "string"
       },
       "ExpectationSource": {
-        "description": "Who wrote an expectation's expected result first.",
+        "description": "Who wrote an expectation's stored expected result.",
         "enum": [
           "human",
           "agent"
