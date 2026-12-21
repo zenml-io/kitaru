@@ -40,22 +40,21 @@ def test_intervals_overlap_at_a_shared_bound() -> None:
     assert not intervals_overlap((0.1, 0.4), (0.5, 0.9))
 
 
+def _overlap_after(first_rate: float, second_rate: float, total: int) -> bool:
+    """Check whether the intervals of two rates over the same total overlap."""
+    first = get_wilson_interval(first_rate, total)
+    second = get_wilson_interval(second_rate, total)
+    assert first is not None
+    assert second is not None
+    return intervals_overlap(first, second)
+
+
 def test_trials_to_separate_is_the_first_separating_count() -> None:
     """Return the smallest count after which the intervals no longer overlap."""
     added = get_trials_to_separate(6 / 9, 9, 3 / 9, 9, 200)
     assert added == 26
-    before = (
-        get_wilson_interval(6 / 9, 9 + added - 1),
-        get_wilson_interval(3 / 9, 9 + added - 1),
-    )
-    after = (
-        get_wilson_interval(6 / 9, 9 + added),
-        get_wilson_interval(3 / 9, 9 + added),
-    )
-    assert before[0] is not None and before[1] is not None
-    assert after[0] is not None and after[1] is not None
-    assert intervals_overlap(*before)
-    assert not intervals_overlap(*after)
+    assert _overlap_after(6 / 9, 3 / 9, 9 + added - 1)
+    assert not _overlap_after(6 / 9, 3 / 9, 9 + added)
     assert get_trials_to_separate(3 / 9, 9, 6 / 9, 9, 200) == added
 
 

@@ -74,7 +74,10 @@ def get_trials_to_separate(
     for added in range(limit + 1):
         first = get_wilson_interval(first_rate, first_total + added)
         second = get_wilson_interval(second_rate, second_total + added)
-        if first is not None and second is not None:
-            if not intervals_overlap(first, second):
-                return added
+        if (
+            first is not None
+            and second is not None
+            and not intervals_overlap(first, second)
+        ):
+            return added
     return None
