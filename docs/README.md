@@ -28,7 +28,6 @@ From the **repo root** (recommended):
 ```bash
 just docs           # Start FumaDocs reference dev server at localhost:3000
 just docs-build     # Build the static reference app into docs/out/
-just docs-validate  # Validate the static export
 just generate-docs  # Generate CLI reference + changelog + SDK reference
 ```
 
@@ -68,8 +67,8 @@ The GitBook docs in `book/` are synced by GitBook Git Sync.
 
 The FumaDocs reference app is built from `docs/` and deployed separately as the SDK/reference docs surface. CI regenerates the CLI and SDK reference before building; it does not run the local changelog generator. Locally, run `just generate-docs` before `just docs-build` when generated content may have changed; that local recipe also materializes the gitignored changelog page.
 
-To build and validate the reference app locally:
+To build the reference app locally:
 
 ```bash
-just generate-docs && just docs-build && just docs-validate
+just generate-docs && just docs-build
 ```

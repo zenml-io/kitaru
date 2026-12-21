@@ -12,7 +12,7 @@ Use this when editing or reviewing Kitaru documentation, examples, generated ref
 Kitaru docs live on three surfaces:
 
 1. Hand-written docs are plain Markdown in `docs/book/`, published to `docs.zenml.io/kitaru` through GitBook Git Sync. Navigation is `docs/book/toc.md`, configuration is `docs/book/.gitbook.yaml`, and authoring conventions live in `docs/book/AGENTS.md`.
-2. Generated SDK and CLI reference docs live in the FumaDocs app under `docs/`, with output under `docs/content/docs/reference/` served from `sdkdocs.kitaru.ai`. `scripts/generate_sdk_docs.py` extracts the allowlisted Python API, and `scripts/generate_cli_docs.py` reads the offline `kitaru schema` contract. Run both through `just generate-docs`.
+2. Generated SDK and CLI reference docs live in the FumaDocs app under `docs/`, with SDK output under `docs/content/docs/reference/` and CLI output under `docs/content/docs/cli/`, both served from `sdkdocs.kitaru.ai`. `scripts/generate_sdk_docs.py` extracts the allowlisted Python API, and `scripts/generate_cli_docs.py` reads the offline `kitaru schema` contract. Run both through `just generate-docs`.
 3. `kitaru.ai/docs/*` redirects are handled by `docs/worker/redirect.mjs` and `wrangler.redirect.toml`.
 
 Do not add hand-written pages to `docs/content/docs/`. The public changelog is owned by the changelog repository at `docs.zenml.io/changelog`. This repository may generate a gitignored `docs/content/docs/changelog.mdx` for local reference builds, but agents should not hand-edit or commit it.
