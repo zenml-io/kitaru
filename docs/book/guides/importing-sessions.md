@@ -7,7 +7,7 @@ icon: file-import
 
 Kitaru importers convert exported trace data into session graphs. Provider importers decode source records, join related traces into sessions, order turns, reconstruct node relationships, and project common fields for the UI while preserving source inputs and outputs.
 
-Use a provider importer for Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, or MLflow data. For Mastra full trace exports, follow the registration and import workflow in the [Mastra guide](../adapters/mastra.md); that importer is not a server default. Use the `kitaru-jsonl` importer when your producer already emits the Kitaru session and node contract.
+Use a provider importer for Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, or MLflow data. For Mastra full trace exports, follow the registration and import workflow in the [Mastra guide](../adapters/mastra.md); for ATIF v2.0, ATIF v1.x, and Harbor rollouts, follow the [ATIF and Harbor guide](import-atif-traces.md) — neither is a server default. Use the `kitaru-jsonl` importer when your producer already emits the Kitaru session and node contract.
 
 ## The portable session contract
 
@@ -241,6 +241,7 @@ Provider importers apply the same output contract to different source formats:
 | LangSmith | Run-query and bulk-export JSON or JSONL | Known thread metadata paths, then `trace_id` |
 | Braintrust | Project-log and UI JSON exports | Known session or conversation fields, then trace ID |
 | Mastra | Full `getTrace` JSON response or an array of responses | No grouping; each trace is one invocation |
+| ATIF & Harbor | Consolidated ATIF v2.0 `.atif.jsonl`, ATIF v1.0–v1.8 JSON, or Harbor batch bundle | Explicit trajectory boundaries; in-file subagents nest under their parent |
 | Kitaru | One portable Kitaru session per JSONL line | No grouping; each line is one session |
 
 Normalization includes source identity, parent-child graph reconstruction, deterministic ordering, status and error mapping, model fields, token counts, cost, tool arguments and results, text selectors, reasoning selectors, and framework detection. Source payloads remain in `inputs` and `outputs`. Session metadata reports normalization warnings and source completeness.
