@@ -14,6 +14,7 @@
 """Postgres-backed tests for the evaluator draft and version decision routes."""
 
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import httpx
 import pytest
@@ -56,7 +57,9 @@ async def _create_evaluator(client: httpx.AsyncClient) -> str:
     return created["id"]
 
 
-async def _get_evaluator(client: httpx.AsyncClient, evaluator_id: str) -> dict:
+async def _get_evaluator(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> dict[str, Any]:
     """Fetch an evaluator."""
     response = await client.get(f"/api/v1/evaluators/{evaluator_id}")
     assert response.status_code == 200
