@@ -17,6 +17,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.calibration_auto_run import (
@@ -41,6 +42,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_calibration_run_service,
     get_evaluator_expectation_service,
     get_job_service,
+    get_session,
 )
 from kitaru.server.adapters.rest.mapping.calibration_auto_runs import (
     calibration_auto_run_create_to_command,
@@ -62,6 +64,7 @@ from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
 from kitaru.server.application.services.job_service import JobService
+from kitaru.server.domain.base import DomainError
 from kitaru.server.domain.calibration_auto_run import CalibrationAutoRun
 
 router = APIRouter(route_class=KitaruAPIRoute)
@@ -75,10 +78,12 @@ ExpectationService = Annotated[
 JobServiceDependency = Annotated[JobService, Depends(get_job_service)]
 RunService = Annotated[CalibrationRunService, Depends(get_calibration_run_service)]
 Actor = Annotated[AuthContext, Depends(authorize)]
+DatabaseSession = Annotated[AsyncSession, Depends(get_session)]
 
 
 async def _start_test_run(
     auto_run: CalibrationAutoRun,
+    session: AsyncSession,
     service: CalibrationAutoRunService,
     expectation_service: EvaluatorExpectationService,
     job_service: JobService,
@@ -89,6 +94,7 @@ async def _start_test_run(
 
     Args:
         auto_run: Auto run after the step that may have stopped it.
+        session: Request-scoped database session.
         service: Calibration auto run service.
         expectation_service: Evaluator expectation service.
         job_service: Job service.
@@ -97,29 +103,45 @@ async def _start_test_run(
     """
     if not auto_run.needs_test_run():
         return
-    # The server scores the test set itself, in the transaction that
-    # stopped the run, so agents never start a test calibration and a
-    # concurrent step finds the test run already linked.
-    _, _, test_run = await calibrate_version(
-        auto_run.evaluator_id,
-        auto_run.best_version,
-        EvaluatorCalibrationCreateRequest(
-            split=ExpectationSplit.TEST, connection_id=auto_run.connection_id
-        ),
-        expectation_service,
-        job_service,
-        run_service,
-        actor,
+    # Commit the stop on its own, so a test calibration that can never start,
+    # for example on a deleted connection, does not roll it back and leave
+    # the run active forever.
+    await session.commit()
+    # The server scores the test set itself, so agents never start a test
+    # calibration. The lock makes a concurrent step wait and then find the
+    # test run linked or the error recorded.
+    locked = await service.lock_for_test_run(
+        auto_run.evaluator_id, auto_run.id, actor=actor
     )
-    await service.update_test_run_id(
-        auto_run.evaluator_id, auto_run.id, test_run.id, actor=actor
-    )
+    if locked is None:
+        return
+    try:
+        _, _, test_run = await calibrate_version(
+            locked.evaluator_id,
+            locked.best_version,
+            EvaluatorCalibrationCreateRequest(
+                split=ExpectationSplit.TEST, connection_id=locked.connection_id
+            ),
+            expectation_service,
+            job_service,
+            run_service,
+            actor,
+        )
+        await service.update_test_run_id(
+            locked.evaluator_id, locked.id, test_run.id, actor=actor
+        )
+    except DomainError as error:
+        await session.rollback()
+        await service.record_test_error(
+            locked.evaluator_id, locked.id, str(error), actor=actor
+        )
 
 
 async def _advance(
     evaluator_id: uuid.UUID,
     auto_run_id: uuid.UUID,
     version: int | None,
+    session: AsyncSession,
     service: CalibrationAutoRunService,
     expectation_service: EvaluatorExpectationService,
     job_service: JobService,
@@ -133,6 +155,7 @@ async def _advance(
         auto_run_id: Id of the auto run.
         version: Version written this round, None asks for the current
             instruction.
+        session: Request-scoped database session.
         service: Calibration auto run service.
         expectation_service: Evaluator expectation service.
         job_service: Job service.
@@ -146,7 +169,13 @@ async def _advance(
         evaluator_id, auto_run_id, version, actor=actor
     )
     await _start_test_run(
-        auto_run, service, expectation_service, job_service, run_service, actor
+        auto_run,
+        session,
+        service,
+        expectation_service,
+        job_service,
+        run_service,
+        actor,
     )
     report = await service.get_report(evaluator_id, auto_run_id, actor=actor)
     return calibration_auto_run_step_to_response(decision, report)
@@ -307,6 +336,7 @@ async def next_calibration_auto_run_step(
     expectation_service: ExpectationService,
     job_service: JobServiceDependency,
     run_service: RunService,
+    session: DatabaseSession,
     actor: Actor,
     body: CalibrationAutoRunNextRequest | None = None,
 ) -> CalibrationAutoRunStepResponse:
@@ -334,6 +364,7 @@ async def next_calibration_auto_run_step(
         expectation_service: Evaluator expectation service.
         job_service: Job service.
         run_service: Calibration run service.
+        session: Request-scoped database session.
         actor: Caller context.
         body: Auto run next request, None asks for the current instruction.
 
@@ -344,6 +375,7 @@ async def next_calibration_auto_run_step(
         evaluator_id,
         auto_run_id,
         body.version if body is not None else None,
+        session,
         service,
         expectation_service,
         job_service,
@@ -392,6 +424,7 @@ async def resume_calibration_auto_run(
     expectation_service: ExpectationService,
     job_service: JobServiceDependency,
     run_service: RunService,
+    session: DatabaseSession,
     actor: Actor,
 ) -> CalibrationAutoRunStepResponse:
     """Resume a paused auto run and return the instruction to continue it.
@@ -409,6 +442,7 @@ async def resume_calibration_auto_run(
         expectation_service: Evaluator expectation service.
         job_service: Job service.
         run_service: Calibration run service.
+        session: Request-scoped database session.
         actor: Caller context.
 
     Returns:
@@ -419,6 +453,7 @@ async def resume_calibration_auto_run(
         evaluator_id,
         auto_run_id,
         None,
+        session,
         service,
         expectation_service,
         job_service,
@@ -438,6 +473,7 @@ async def finish_calibration_auto_run(
     expectation_service: ExpectationService,
     job_service: JobServiceDependency,
     run_service: RunService,
+    session: DatabaseSession,
     actor: Actor,
 ) -> CalibrationAutoRunResponse:
     """Finish a running or paused auto run with its best version so far.
@@ -456,6 +492,7 @@ async def finish_calibration_auto_run(
         expectation_service: Evaluator expectation service.
         job_service: Job service.
         run_service: Calibration run service.
+        session: Request-scoped database session.
         actor: Caller context.
 
     Returns:
@@ -463,7 +500,13 @@ async def finish_calibration_auto_run(
     """
     auto_run = await service.finish(evaluator_id, auto_run_id, actor=actor)
     await _start_test_run(
-        auto_run, service, expectation_service, job_service, run_service, actor
+        auto_run,
+        session,
+        service,
+        expectation_service,
+        job_service,
+        run_service,
+        actor,
     )
     report = await service.get_report(evaluator_id, auto_run_id, actor=actor)
     return calibration_auto_run_to_response(report)

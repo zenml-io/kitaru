@@ -15,7 +15,7 @@
 
 import uuid
 
-from sqlalchemy import Double, ForeignKeyConstraint, Index, String, text
+from sqlalchemy import Double, ForeignKeyConstraint, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kitaru.api_models.v1.calibration_auto_run import (
@@ -147,6 +147,7 @@ class CalibrationAutoRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     best_version: Mapped[int]
     stop_reason: Mapped[str | None] = mapped_column(String(ENUM_LENGTH))
     test_run_id: Mapped[uuid.UUID | None]
+    test_error: Mapped[str | None] = mapped_column(Text)
 
     @classmethod
     def from_domain(cls, auto_run: CalibrationAutoRun) -> "CalibrationAutoRunORM":
@@ -182,6 +183,7 @@ class CalibrationAutoRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             auto_run.stop_reason.value if auto_run.stop_reason is not None else None
         )
         self.test_run_id = auto_run.test_run_id
+        self.test_error = auto_run.test_error
 
     def to_domain(self, rounds: list[CalibrationAutoRunRound]) -> CalibrationAutoRun:
         """Build a domain auto run from this row.
@@ -206,6 +208,7 @@ class CalibrationAutoRunORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             if self.stop_reason is not None
             else None,
             test_run_id=self.test_run_id,
+            test_error=self.test_error,
             rounds=rounds,
             created=self.created,
             updated=self.updated,

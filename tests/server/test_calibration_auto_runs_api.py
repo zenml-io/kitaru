@@ -20,7 +20,33 @@ import httpx
 import pytest
 from test_calibration_auto_run_service import Harness
 
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.plugin import PluginVersionState
+from kitaru.api_models.v1.session import SessionStatus
+from kitaru.server.adapters.rest.dependencies import get_job_service
+from kitaru.server.application.models.evaluator_expectation import (
+    EvaluatorExpectationCreate,
+)
+from kitaru.server.domain.connection import ConnectionNotFound
+from kitaru.server.domain.job import Job
+from kitaru_test_support.calibration_auto_runs import AUTO_RUN_ACTOR
+from kitaru_test_support.sessions import create_session
+
+
+class _FailingJobService:
+    """Job service whose evaluation jobs can never be created."""
+
+    evaluation_pair_limit = 100
+
+    async def create_evaluations(self, *args: object, **kwargs: object) -> Job:
+        """Fail as a deleted connection does."""
+        _ = args, kwargs
+        raise ConnectionNotFound(uuid.uuid4())
+
+    async def get_jobs(self, *args: object, **kwargs: object) -> list[Job]:
+        """Return no in-flight jobs."""
+        _ = args, kwargs
+        return []
 
 
 @pytest.fixture
@@ -123,3 +149,48 @@ async def test_finish_scores_the_best_version_so_far_on_test(
     assert again.json()["test"]["run_id"] == finished["test"]["run_id"]
     missing = await client.post(f"{base}/{uuid.uuid4()}/finish")
     assert missing.status_code == 404
+
+
+async def test_test_scoring_that_cannot_start_stops_the_run_as_failed(
+    harness: Harness,
+) -> None:
+    """Commit the stop and show the error when the test jobs cannot be created."""
+    app = harness.build_app()
+    app.dependency_overrides[get_job_service] = lambda: _FailingJobService()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        base = f"/api/v1/evaluators/{harness.evaluator_id}/calibration-auto-runs"
+        created = (await client.post(base, json={"max_rounds": 1})).json()
+        await harness.tested_version(
+            1, train_wrong=3, validation_right=12, test_right=5
+        )
+        # A test label the best version has not scored needs a scoring job.
+        session = await create_session(
+            harness.sessions,
+            AUTO_RUN_ACTOR.account.id,
+            agent_id=uuid.uuid4(),
+            status=SessionStatus.COMPLETED,
+        )
+        await harness.expectations.create_expectation(
+            harness.evaluator_id,
+            EvaluatorExpectationCreate(
+                session_id=session.id,
+                name="accuracy",
+                passed=True,
+                split=ExpectationSplit.TEST,
+            ),
+            AUTO_RUN_ACTOR,
+        )
+
+        step = await client.post(f"{base}/{created['id']}/next", json={"version": 2})
+        assert step.status_code == 200, step.text
+        auto_run = step.json()["auto_run"]
+        assert auto_run["status"] == "failed"
+        assert auto_run["test"] is None
+        assert "was not found" in auto_run["test_error"]
+
+        again = await client.post(f"{base}/{created['id']}/next")
+        assert again.status_code == 200, again.text
+        assert again.json()["auto_run"]["test_error"] == auto_run["test_error"]
+        restarted = await client.post(base, json={"max_rounds": 1})
+        assert restarted.status_code == 201, restarted.text

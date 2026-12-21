@@ -1722,6 +1722,7 @@ export interface paths {
          *         expectation_service: Evaluator expectation service.
          *         job_service: Job service.
          *         run_service: Calibration run service.
+         *         session: Request-scoped database session.
          *         actor: Caller context.
          *
          *     Returns:
@@ -1769,6 +1770,7 @@ export interface paths {
          *         expectation_service: Evaluator expectation service.
          *         job_service: Job service.
          *         run_service: Calibration run service.
+         *         session: Request-scoped database session.
          *         actor: Caller context.
          *         body: Auto run next request, None asks for the current instruction.
          *
@@ -1840,6 +1842,7 @@ export interface paths {
          *         expectation_service: Evaluator expectation service.
          *         job_service: Job service.
          *         run_service: Calibration run service.
+         *         session: Request-scoped database session.
          *         actor: Caller context.
          *
          *     Returns:
@@ -6698,6 +6701,11 @@ export interface components {
             /** @description Final test scoring once the run stopped. */
             test?: components["schemas"]["CalibrationAutoRunTestResponse"] | null;
             /**
+             * Test Error
+             * @description Why the test scoring of the best version could not start, set instead of test when the run failed that way.
+             */
+            test_error?: string | null;
+            /**
              * Updated
              * Format: date-time
              * @description Last modification time.
@@ -6771,7 +6779,8 @@ export interface components {
          *
          *     ``stopped`` while the best version is scored on the test set after a
          *     stop rule fired or a person finished the run, then ``completed`` once
-         *     that scoring ended, or ``failed`` when it failed or was canceled.
+         *     that scoring ended, or ``failed`` when it failed, was canceled, or could
+         *     not start.
          * @enum {string}
          */
         CalibrationAutoRunStatus: "running" | "paused" | "stopped" | "completed" | "failed";

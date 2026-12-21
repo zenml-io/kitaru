@@ -46,6 +46,7 @@ def upgrade() -> None:
         sa.Column("best_version", sa.Integer(), nullable=False),
         sa.Column("stop_reason", sa.String(length=16), nullable=True),
         sa.Column("test_run_id", sa.Uuid(), nullable=True),
+        sa.Column("test_error", sa.Text(), nullable=True),
         sa.ForeignKeyConstraint(
             ["connection_id"],
             ["connection.id"],

@@ -195,6 +195,7 @@ def calibration_auto_run_to_response(
         )
         if test is not None
         else None,
+        test_error=auto_run.test_error,
         generalizes=report.generalizes,
         created=auto_run.created,
         updated=auto_run.updated,

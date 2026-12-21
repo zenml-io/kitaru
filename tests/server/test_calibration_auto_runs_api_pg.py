@@ -20,11 +20,13 @@ from dataclasses import dataclass, field
 
 import httpx
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, lifespan_client
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
+from kitaru.server.adapters.db.orm.session import SessionORM
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.utils import hash_params
@@ -273,3 +275,63 @@ async def test_unknown_version_and_foreign_draft(app: App) -> None:
     assert response.status_code == 422
     missing = f"{app.base}/calibration-auto-runs/{uuid.uuid4()}"
     assert (await app.client.get(missing)).status_code == 404
+
+
+async def test_test_scoring_that_cannot_start_still_stops_the_run(app: App) -> None:
+    """Commit the stop, record the error, and let a new auto run start."""
+    await _write_version(app, None, train_wrong=4, validation_right=10)
+    first = (await app.client.get(f"/api/v1/sessions/{app.sessions['test'][0]}")).json()
+    running = (
+        await app.client.post(
+            "/api/v1/sessions",
+            json={
+                "agent_id": first["agent_id"],
+                "origin": "recorded",
+                "status": "completed",
+                "inputs": {},
+                "outputs": None,
+                "metadata": {},
+            },
+        )
+    ).json()
+    response = await app.client.post(
+        f"{app.base}/expectations",
+        json={
+            "session_id": running["id"],
+            "name": "accuracy",
+            "passed": True,
+            "split": "test",
+        },
+    )
+    assert response.status_code == 201, response.text
+    # A session back in progress cannot be scored, so the test jobs fail.
+    async with async_sessionmaker(app.engine)() as session, session.begin():
+        await session.execute(
+            update(SessionORM)
+            .where(SessionORM.id == uuid.UUID(running["id"]))
+            .values(status="in_progress")
+        )
+    created = await app.client.post(
+        f"{app.base}/calibration-auto-runs", json={"max_rounds": 1}
+    )
+    assert created.status_code == 201, created.text
+    path = f"{app.base}/calibration-auto-runs/{created.json()['id']}"
+    version = await _write_version(app, 1, train_wrong=3, validation_right=12)
+
+    step = await app.client.post(f"{path}/next", json={"version": version})
+    assert step.status_code == 200, step.text
+    assert step.json()["reason"] == "budget"
+    stored = (await app.client.get(path)).json()
+    assert stored["status"] == "failed"
+    assert stored["stop_reason"] == "budget"
+    assert stored["test"] is None
+    assert stored["test_error"]
+    test_runs = (
+        await app.client.get(f"{app.base}/calibration-runs", params={"split": "test"})
+    ).json()
+    assert test_runs["items"] == []
+
+    restarted = await app.client.post(
+        f"{app.base}/calibration-auto-runs", json={"max_rounds": 1}
+    )
+    assert restarted.status_code == 201, restarted.text

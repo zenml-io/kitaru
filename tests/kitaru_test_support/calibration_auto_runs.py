@@ -32,6 +32,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_calibration_run_service,
     get_evaluator_expectation_service,
     get_job_service,
+    get_session,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -187,6 +188,7 @@ class FakeCalibrationAutoRunRepository:
                     "best_version": auto_run.best_version,
                     "stop_reason": auto_run.stop_reason,
                     "test_run_id": auto_run.test_run_id,
+                    "test_error": auto_run.test_error,
                     "rounds": rounds,
                     "updated": _renewed_timestamp(stored.updated),
                 }
@@ -248,6 +250,16 @@ class FakeCalibrationAutoRunRepository:
             ):
                 counts[expectation.split] += 1
         return counts
+
+
+class _NoDatabaseSession:
+    """Request session stand-in for routes whose services all use fakes."""
+
+    async def commit(self) -> None:
+        """Commit nothing, since the fakes store every write at once."""
+
+    async def rollback(self) -> None:
+        """Roll back nothing, since the fakes keep no transaction."""
 
 
 AUTO_RUN_ACCOUNT = Account(id=uuid.uuid4(), name="ann")
@@ -420,6 +432,7 @@ class CalibrationAutoRunHarness:
             self.expectations
         )
         app.dependency_overrides[get_job_service] = lambda: job_service
+        app.dependency_overrides[get_session] = _NoDatabaseSession
         app.dependency_overrides[authorize] = lambda: AUTO_RUN_ACTOR
         override_idempotency(app, AUTO_RUN_ACCOUNT)
         return app

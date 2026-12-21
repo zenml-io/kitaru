@@ -350,6 +350,59 @@ class CalibrationAutoRunService:
         decision = auto_run.decide()
         return await self._repository.update(auto_run), decision
 
+    async def lock_for_test_run(
+        self, evaluator_id: uuid.UUID, auto_run_id: uuid.UUID, actor: AuthContext
+    ) -> CalibrationAutoRun | None:
+        """Lock an auto run until the transaction ends if it needs its test scoring.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            auto_run_id: Id of the auto run.
+            actor: Caller context.
+
+        Raises:
+            CalibrationAutoRunNotFound: The evaluator has no auto run with
+                this id.
+
+        Returns:
+            Locked auto run when it stopped without a test run or a test
+            error, None otherwise.
+        """
+        _ = actor
+        auto_run = await self._get_auto_run(evaluator_id, auto_run_id, exclusive=True)
+        return auto_run if auto_run.needs_test_run() else None
+
+    async def record_test_error(
+        self,
+        evaluator_id: uuid.UUID,
+        auto_run_id: uuid.UUID,
+        error: str,
+        actor: AuthContext,
+    ) -> CalibrationAutoRun:
+        """Record why a stopped auto run's test scoring could not start.
+
+        A run that meanwhile got a test run or an error keeps it.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            auto_run_id: Id of the auto run.
+            error: Reason the test calibration failed to start.
+            actor: Caller context.
+
+        Raises:
+            CalibrationAutoRunNotFound: The evaluator has no auto run with
+                this id.
+
+        Returns:
+            Auto run, failed when this call recorded the error.
+        """
+        _ = actor
+        auto_run = await self._get_auto_run(evaluator_id, auto_run_id, exclusive=True)
+        if not auto_run.needs_test_run():
+            return auto_run
+        auto_run.record_test_error(error)
+        return await self._repository.update(auto_run)
+
     async def update_test_run_id(
         self,
         evaluator_id: uuid.UUID,

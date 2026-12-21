@@ -349,6 +349,7 @@ class CalibrationAutoRun(DomainModel):
     best_version: int
     stop_reason: CalibrationAutoRunStopReason | None = None
     test_run_id: uuid.UUID | None = None
+    test_error: str | None = None
     rounds: list[CalibrationAutoRunRound] = Field(default_factory=list)
     created: datetime | None = None
     updated: datetime | None = None
@@ -548,10 +549,13 @@ class CalibrationAutoRun(DomainModel):
         """Tell whether the stopped run still needs its final test scoring.
 
         Returns:
-            Whether the run stopped and has no test run yet.
+            Whether the run stopped, has no test run yet, and its test
+            scoring did not fail to start.
         """
         return (
-            self.status is CalibrationAutoRunStatus.STOPPED and self.test_run_id is None
+            self.status is CalibrationAutoRunStatus.STOPPED
+            and self.test_run_id is None
+            and self.test_error is None
         )
 
     def update_test_run_id(self, test_run_id: uuid.UUID) -> None:
@@ -562,6 +566,15 @@ class CalibrationAutoRun(DomainModel):
         """
         assert self.needs_test_run()
         self.test_run_id = test_run_id
+
+    def record_test_error(self, error: str) -> None:
+        """Record why the test scoring of the best version could not start.
+
+        Args:
+            error: Reason the test calibration failed to start.
+        """
+        assert self.needs_test_run()
+        self.test_error = error
 
     def check_generalizes(self, test: CalibrationScore) -> bool | None:
         """Tell whether the best version holds up on the test set.
@@ -631,11 +644,16 @@ class CalibrationAutoRunReport(DomainModel):
         """Status, completed or failed once a stopped run's test scoring ended.
 
         Returns:
-            Stored status, or the outcome of the finished test scoring.
+            Stored status, or the outcome of the finished test scoring,
+            failed when the test scoring could not start.
         """
         status = self.auto_run.status
         test = self.test
-        if status is not CalibrationAutoRunStatus.STOPPED or test is None:
+        if status is not CalibrationAutoRunStatus.STOPPED:
+            return status
+        if test is None:
+            if self.auto_run.test_error is not None:
+                return CalibrationAutoRunStatus.FAILED
             return status
         if test.status is CalibrationRunStatus.COMPLETED:
             return CalibrationAutoRunStatus.COMPLETED

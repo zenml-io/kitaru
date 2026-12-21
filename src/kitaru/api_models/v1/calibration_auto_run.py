@@ -37,7 +37,8 @@ class CalibrationAutoRunStatus(StrEnum):
 
     ``stopped`` while the best version is scored on the test set after a
     stop rule fired or a person finished the run, then ``completed`` once
-    that scoring ended, or ``failed`` when it failed or was canceled.
+    that scoring ended, or ``failed`` when it failed, was canceled, or could
+    not start.
     """
 
     RUNNING = "running"
@@ -260,6 +261,11 @@ class CalibrationAutoRunResponse(OwnedResponseModel):
     )
     test: CalibrationAutoRunTestResponse | None = Field(
         default=None, description="Final test scoring once the run stopped."
+    )
+    test_error: str | None = Field(
+        default=None,
+        description="Why the test scoring of the best version could not start, "
+        "set instead of test when the run failed that way.",
     )
     generalizes: bool | None = Field(
         default=None,
