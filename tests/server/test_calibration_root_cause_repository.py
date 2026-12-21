@@ -162,7 +162,9 @@ def _root_cause(setup: Setup, title: str) -> CalibrationRootCause:
     )
 
 
-async def _run_with_labels(setup: Setup, count: int) -> tuple[CalibrationRun, list]:
+async def _run_with_labels(
+    setup: Setup, count: int
+) -> tuple[CalibrationRun, list[EvaluatorExpectation]]:
     """Store labels and a run whose snapshot copies them."""
     labels = []
     for number in range(count):
