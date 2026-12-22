@@ -256,6 +256,12 @@ class _ToolObservation:
     result: object
 
 
+@dataclass(frozen=True)
+class _HandoffObservation:
+    source_agent: str
+    target_agent: str
+
+
 @dataclass
 class RunRecorder:
     """Store one OpenAI invocation as one isolated Kitaru session."""
@@ -273,6 +279,7 @@ class RunRecorder:
         default_factory=list
     )
     observed_tool_outputs: list[_ToolObservation] = field(default_factory=list)
+    observed_handoffs: list[_HandoffObservation] = field(default_factory=list)
     closed: bool = False
     _seen: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
@@ -336,67 +343,94 @@ class RunRecorder:
         return RecordingRunHooks(self, caller, run_config)
 
     def has_observed_steps(self) -> bool:
-        """Report whether run hooks captured model or tool completions."""
-        return bool(self.observed_responses or self.observed_tool_outputs)
+        """Report whether run hooks captured model, tool, or handoff completions."""
+        return bool(
+            self.observed_responses
+            or self.observed_tool_outputs
+            or self.observed_handoffs
+        )
 
     async def reconcile_observed(self) -> None:
         """Reconcile steps captured by run hooks when ``run_data`` is absent."""
-        raw_responses = [response for _, response in self.observed_responses]
-        new_items: list[Any] = []
-        seen_call_ids: set[str] = set()
-        for agent, response in self.observed_responses:
-            for output_item in response.output[:MAX_COLLECTION_ITEMS]:
-                if isinstance(output_item, ResponseFunctionToolCall):
-                    new_items.append(ToolCallItem(agent=agent, raw_item=output_item))
-                    if output_item.call_id:
-                        seen_call_ids.add(output_item.call_id)
-        for position, obs in enumerate(self.observed_tool_outputs):
-            call_id = obs.call_id or f"observed-tool-{position}"
-            if call_id not in seen_call_ids:
-                raw_item: Any = (
-                    obs.raw_call
-                    if obs.raw_call is not None
-                    else {
-                        "type": "function_call",
-                        "call_id": call_id,
-                        "name": obs.tool_name,
-                    }
-                )
-                new_items.append(ToolCallItem(agent=obs.agent, raw_item=raw_item))
-                seen_call_ids.add(call_id)
-            new_items.append(
-                ToolCallOutputItem(
-                    agent=obs.agent,
-                    raw_item={
-                        "type": "function_call_output",
-                        "call_id": call_id,
-                        "output": "",
-                    },
-                    output=obs.result,
-                )
-            )
-        await self._reconcile_parts(raw_responses, new_items)
-
-    async def reconcile(self, result: RunResult | RunErrorDetails) -> None:
-        """Translate public result objects into stable buffered nodes."""
-        await self._reconcile_parts(result.raw_responses, result.new_items)
-
-    async def _reconcile_parts(
-        self,
-        all_raw_responses: list[ModelResponse],
-        all_new_items: list[Any],
-    ) -> None:
-        """Translate model responses and run items into stable buffered nodes."""
         if self.started_at is None:
             raise RuntimeError("Recorder session was not started")
         run_started_at = self.started_at
-        raw_responses = all_raw_responses[:MAX_COLLECTION_ITEMS]
-        new_items = all_new_items[:MAX_COLLECTION_ITEMS]
+        raw_responses = [response for _, response in self.observed_responses]
+        (
+            tool_parent_external_ids,
+            model_started_at,
+        ) = await self._reconcile_model_responses(raw_responses, run_started_at)
+        raw_calls_by_id: dict[str, ResponseFunctionToolCall] = {}
+        for response in raw_responses[:MAX_COLLECTION_ITEMS]:
+            for output_item in response.output[:MAX_COLLECTION_ITEMS]:
+                if (
+                    isinstance(output_item, ResponseFunctionToolCall)
+                    and output_item.call_id
+                ):
+                    raw_calls_by_id[output_item.call_id] = output_item
+
+        for position, obs in enumerate(
+            self.observed_tool_outputs[:MAX_COLLECTION_ITEMS]
+        ):
+            call_id = obs.call_id or f"observed-tool-{position}"
+            if ("tool", call_id) in self._seen:
+                continue
+            self._seen.add(("tool", call_id))
+            raw_item: Any = (
+                obs.raw_call
+                or raw_calls_by_id.get(call_id)
+                or {
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": obs.tool_name,
+                }
+            )
+            call = ToolCallItem(agent=obs.agent, raw_item=raw_item)
+            tool_inputs, tool_attributes = _capture_tool_input(call)
+            parent_external_id = tool_parent_external_ids.get(call_id, ROOT_EXTERNAL_ID)
+            await self._append_node(
+                node_type=NodeType.TOOL_CALL,
+                name=call.tool_name or obs.tool_name or "hosted_tool",
+                parent_external_id=parent_external_id,
+                external_id=call.call_id or _raw_id(call.raw_item) or call_id,
+                started_at=model_started_at.get(parent_external_id, run_started_at),
+                ended_at=None,
+                inputs=tool_inputs,
+                outputs=_capture(obs.result),
+                tool_name=call.tool_name or obs.tool_name,
+                attributes=tool_attributes,
+            )
+
+        for position, handoff in enumerate(
+            self.observed_handoffs[:MAX_COLLECTION_ITEMS]
+        ):
+            identity = f"handoff-{position}"
+            if ("handoff", identity) in self._seen:
+                continue
+            self._seen.add(("handoff", identity))
+            await self._append_node(
+                node_type=NodeType.SUBAGENT_CALL,
+                name="handoff",
+                parent_external_id=ROOT_EXTERNAL_ID,
+                external_id=identity,
+                started_at=run_started_at,
+                ended_at=None,
+                inputs={"source_agent": handoff.source_agent},
+                outputs={"target_agent": handoff.target_agent},
+                subagent_id=handoff.target_agent,
+            )
+
+    async def _reconcile_model_responses(
+        self,
+        raw_responses: list[ModelResponse],
+        run_started_at: datetime,
+    ) -> tuple[dict[str, str], dict[str, datetime]]:
+        """Append LLM nodes for model responses and return tool-parent lookup maps."""
         tool_parent_external_ids: dict[str, str] = {}
         # Result items carry no timing, so a node takes the start of the
         # model call that produced it, or of the run.
         model_started_at: dict[str, datetime] = {}
-        for position, response in enumerate(raw_responses):
+        for position, response in enumerate(raw_responses[:MAX_COLLECTION_ITEMS]):
             identity = response.response_id or f"model-{position}"
             if ("model", identity) in self._seen:
                 continue
@@ -446,6 +480,19 @@ class RunRecorder:
                 output_id = _raw_id(output_item)
                 if output_id is not None:
                     tool_parent_external_ids[output_id] = identity
+        return tool_parent_external_ids, model_started_at
+
+    async def reconcile(self, result: RunResult | RunErrorDetails) -> None:
+        """Translate public result objects into stable buffered nodes."""
+        if self.started_at is None:
+            raise RuntimeError("Recorder session was not started")
+        run_started_at = self.started_at
+        raw_responses = result.raw_responses[:MAX_COLLECTION_ITEMS]
+        new_items = result.new_items[:MAX_COLLECTION_ITEMS]
+        (
+            tool_parent_external_ids,
+            model_started_at,
+        ) = await self._reconcile_model_responses(raw_responses, run_started_at)
 
         calls: list[ToolCallItem] = [
             item for item in new_items if isinstance(item, ToolCallItem)
@@ -524,8 +571,8 @@ class RunRecorder:
                 attributes={"item_type": identity.rsplit(":", 1)[0]},
             )
 
-        omitted_responses = len(all_raw_responses) - len(raw_responses)
-        omitted_items = len(all_new_items) - len(new_items)
+        omitted_responses = len(result.raw_responses) - len(raw_responses)
+        omitted_items = len(result.new_items) - len(new_items)
         if omitted_responses or omitted_items:
             await self._append_node(
                 node_type=NodeType.SPAN,
@@ -735,6 +782,13 @@ class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
         from_agent: Agent[TContext],
         to_agent: Agent[TContext],
     ) -> None:
+        if len(self._recorder.observed_handoffs) < MAX_COLLECTION_ITEMS:
+            self._recorder.observed_handoffs.append(
+                _HandoffObservation(
+                    source_agent=from_agent.name,
+                    target_agent=to_agent.name,
+                )
+            )
         if self._caller is not None:
             await self._caller.on_handoff(context, from_agent, to_agent)
 
