@@ -14038,6 +14038,496 @@
     }
   },
   {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/insight-view.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Open a structured insight report in an interactive viewer.\n\nPass `insight_id` for one report, `agent_id` (id or name) for an agent's\nnewest report, or nothing for the newest report; optional `status` filters\nthe pick. Returns a plain-language summary alongside the visual report.",
+    "inputSchema": {
+      "$defs": {
+        "InsightViewRequest": {
+          "additionalProperties": false,
+          "description": "Open an insight report as an interactive view.\n\nWith no arguments, opens the newest insight report.",
+          "properties": {
+            "agent_id": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Agent id or exact name; opens its newest insight report.",
+              "title": "Agent Id"
+            },
+            "insight_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Insight report id to open.",
+              "title": "Insight Id"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "new",
+                    "reviewed",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Filter by report status when choosing the newest report.",
+              "title": "Status"
+            }
+          },
+          "title": "InsightViewRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/InsightViewRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "insight_view_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_insight_view",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Insight view envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "context, agent, reports, and insight.",
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "InsightViewResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/insight-view.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Read insight reports or a cited session's transcript and evaluations for the insight viewer.",
+    "inputSchema": {
+      "$defs": {
+        "InsightDetailRead": {
+          "additionalProperties": false,
+          "description": "Read one full insight report and its switcher list.",
+          "properties": {
+            "agent_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent Id"
+            },
+            "insight_id": {
+              "format": "uuid",
+              "title": "Insight Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "insight_detail",
+              "title": "Operation",
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "new",
+                    "reviewed",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Status"
+            }
+          },
+          "required": [
+            "operation",
+            "insight_id"
+          ],
+          "title": "InsightDetailRead",
+          "type": "object"
+        },
+        "InsightListRead": {
+          "additionalProperties": false,
+          "description": "List recent insight reports, optionally filtered by agent or status.",
+          "properties": {
+            "agent_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent Id"
+            },
+            "operation": {
+              "const": "list_insights",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "new",
+                    "reviewed",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Status"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "title": "InsightListRead",
+          "type": "object"
+        },
+        "InsightSessionDetailRead": {
+          "additionalProperties": false,
+          "description": "Read one cited session's summary, transcript snippet, and evaluations.",
+          "properties": {
+            "insight_id": {
+              "format": "uuid",
+              "title": "Insight Id",
+              "type": "string"
+            },
+            "node_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Node Id"
+            },
+            "operation": {
+              "const": "session_detail",
+              "title": "Operation",
+              "type": "string"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "insight_id",
+            "session_id"
+          ],
+          "title": "InsightSessionDetailRead",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "insight_detail": "#/$defs/InsightDetailRead",
+              "list_insights": "#/$defs/InsightListRead",
+              "session_detail": "#/$defs/InsightSessionDetailRead"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/InsightListRead"
+            },
+            {
+              "$ref": "#/$defs/InsightDetailRead"
+            },
+            {
+              "$ref": "#/$defs/InsightSessionDetailRead"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "insight_data_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_insight_data",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Insight view drill-down envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "InsightDataResult",
+      "type": "object"
+    }
+  },
+  {
     "annotations": {
       "destructiveHint": false,
       "idempotentHint": false,
