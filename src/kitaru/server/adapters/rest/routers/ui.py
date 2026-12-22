@@ -16,7 +16,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.analytics.source import analytics_event_context
@@ -268,6 +268,46 @@ async def list_evaluator_calibration_statuses(
         evaluator_calibration_status_to_response(item, activity)
         for item, activity in zip(statuses, activities, strict=True)
     ]
+
+
+@router.get(
+    "/evaluators/{evaluator_id}/versions/{version}/calibration-status",
+    responses=error_responses(404),
+)
+@read_only
+async def get_evaluator_version_calibration_status(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    activity_service: Annotated[
+        CalibrationActivityService, Depends(get_calibration_activity_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorCalibrationStatusResponse:
+    """Work out how far one version of an evaluator is calibrated.
+
+    Uses the same rules as the evaluator status list, for any version rather
+    than the current one, so older versions and drafts can show their band.
+    The pending fields stay null. Clients observe HTTP 200 on success and 404
+    when the evaluator or version does not exist.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator expectation service.
+        activity_service: Calibration activity service.
+        actor: Caller context.
+
+    Returns:
+        Calibration status of the version.
+    """
+    status_ = await service.get_version_calibration_status(
+        evaluator_id, version, actor=actor
+    )
+    (activity,) = await activity_service.list_activities([evaluator_id], actor=actor)
+    return evaluator_calibration_status_to_response(status_, activity)
 
 
 @router.get("/evaluators/{evaluator_id}/calibration", responses=error_responses(404))

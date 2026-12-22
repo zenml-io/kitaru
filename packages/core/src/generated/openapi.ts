@@ -5077,6 +5077,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/evaluators/{evaluator_id}/versions/{version}/calibration-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evaluator Version Calibration Status
+         * @description Work out how far one version of an evaluator is calibrated.
+         *
+         *     Uses the same rules as the evaluator status list, for any version rather
+         *     than the current one, so older versions and drafts can show their band.
+         *     The pending fields stay null. Clients observe HTTP 200 on success and 404
+         *     when the evaluator or version does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         version: Version number.
+         *         service: Evaluator expectation service.
+         *         activity_service: Calibration activity service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Calibration status of the version.
+         */
+        get: operations["get_evaluator_version_calibration_status_api_v1_ui_evaluators__evaluator_id__versions__version__calibration_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/experiment-runs/{experiment_run_id}/evaluation-aggregates": {
         parameters: {
             query?: never;
@@ -29497,6 +29532,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluatorCalibrationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_evaluator_version_calibration_status_api_v1_ui_evaluators__evaluator_id__versions__version__calibration_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluatorCalibrationStatusResponse"];
                 };
             };
             /** @description Unauthorized */

@@ -531,6 +531,29 @@ class EvaluatorExpectationService:
             statuses.append(status)
         return statuses
 
+    async def get_version_calibration_status(
+        self, evaluator_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> EvaluatorCalibrationStatus:
+        """Work out how far one version of an evaluator is calibrated.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No evaluator has this id.
+            PluginVersionNotFound: The evaluator has no version with this
+                number.
+
+        Returns:
+            Calibration status of the version.
+        """
+        _ = actor
+        await get_evaluator(self._plugins, evaluator_id)
+        plugin_version = await self._plugins.get_version(evaluator_id, version)
+        return await self._get_version_status(evaluator_id, plugin_version)
+
     async def _get_version_status(
         self, evaluator_id: uuid.UUID, version: PluginVersion | None
     ) -> EvaluatorCalibrationStatus:

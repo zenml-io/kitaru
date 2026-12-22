@@ -731,6 +731,11 @@ async def test_calibration_status_per_evaluator(
     assert tested["pending_state"] == "needs_labels"
     assert tested["activity"]["scoring"] is True
     assert tested["activity"]["writing_version"] is None
+    by_version = f"/api/v1/ui/evaluators/{evaluator_id}/versions"
+    older = (await client.get(f"{by_version}/2/calibration-status")).json()
+    assert (older["version"], older["state"]) == (2, "needs_labels")
+    assert older["activity"]["scoring"] is True
+    assert (await client.get(f"{by_version}/9/calibration-status")).status_code == 404
 
     missing = await client.get(path, params={"evaluator_id": str(uuid.uuid4())})
     assert missing.status_code == 404

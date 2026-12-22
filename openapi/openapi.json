@@ -39059,6 +39059,101 @@
         ]
       }
     },
+    "/api/v1/ui/evaluators/{evaluator_id}/versions/{version}/calibration-status": {
+      "get": {
+        "description": "Work out how far one version of an evaluator is calibrated.\n\nUses the same rules as the evaluator status list, for any version rather\nthan the current one, so older versions and drafts can show their band.\nThe pending fields stay null. Clients observe HTTP 200 on success and 404\nwhen the evaluator or version does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    Calibration status of the version.",
+        "operationId": "get_evaluator_version_calibration_status_api_v1_ui_evaluators__evaluator_id__versions__version__calibration_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorCalibrationStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Evaluator Version Calibration Status",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/api/v1/ui/experiment-runs/{experiment_run_id}/evaluation-aggregates": {
       "get": {
         "description": "Aggregate the evaluations linked to an experiment run's replays.\n\nThe input set is the evaluations linked to the run's replays, grouped by\nname, evaluator version, and data type. Baseline and result sessions are\naggregated separately, and each aggregate carries the per-replay\nevaluation values of the 50 most recent replays. Clients observe HTTP\n200 on success and 404 when no experiment run has this id.\n\nArgs:\n    experiment_run_id: Id of the experiment run.\n    service: Experiment run evaluation service.\n    actor: Caller context.\n\nReturns:\n    One aggregate per evaluation name, evaluator version, and data\n    type, sorted by name.",
