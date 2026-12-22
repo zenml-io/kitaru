@@ -174,6 +174,64 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         row.apply_domain(node)
         return row
 
+    @staticmethod
+    def get_column_values(node: SessionNode) -> dict[str, Any]:
+        """Build the mutable column values of a domain node.
+
+        Args:
+            node: Session node to store.
+
+        Returns:
+            Values keyed by column name.
+        """
+        tokens = node.tokens
+        inputs, inputs_blob_id = split_payload(node.inputs)
+        outputs, outputs_blob_id = split_payload(node.outputs)
+        attributes, attributes_blob_id = split_payload(node.attributes)
+        return {
+            "session_id": node.session_id,
+            "external_id": node.external_id,
+            "parent_external_id": node.parent_external_id,
+            "links": [link.model_dump() for link in node.links],
+            "trace_id": node.trace_id,
+            "node_type": node.node_type.value,
+            "name": node.name,
+            "status": node.status.value,
+            "error": node.error,
+            "started_at": node.started_at,
+            "ended_at": node.ended_at,
+            "input_text_selector": node.input_text_selector,
+            "output_text_selector": node.output_text_selector,
+            "system_prompt_selector": node.system_prompt_selector,
+            "reasoning_selectors": node.reasoning_selectors,
+            "inputs": inputs,
+            "inputs_blob_id": inputs_blob_id,
+            "outputs": outputs,
+            "outputs_blob_id": outputs_blob_id,
+            "requested_model": node.requested_model,
+            "model": node.model,
+            "model_provider": node.model_provider,
+            "input_tokens": tokens.input_tokens if tokens is not None else None,
+            "output_tokens": tokens.output_tokens if tokens is not None else None,
+            "cached_input_tokens": (
+                tokens.cached_input_tokens if tokens is not None else None
+            ),
+            "cache_write_input_tokens": (
+                tokens.cache_write_input_tokens if tokens is not None else None
+            ),
+            "reasoning_tokens": (
+                tokens.reasoning_tokens if tokens is not None else None
+            ),
+            "cost": node.cost,
+            "model_params": node.model_params,
+            "tool_name": node.tool_name,
+            "cache_key": node.cache_key,
+            "subagent_id": node.subagent_id,
+            "attributes": attributes,
+            "attributes_blob_id": attributes_blob_id,
+            "metadata": node.metadata,
+        }
+
     def apply_domain(self, node: SessionNode) -> None:
         """Copy every mutable field of a domain node onto this row.
 
@@ -186,49 +244,8 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Args:
             node: Session node carrying the desired field values.
         """
-        tokens = node.tokens
-        inputs, inputs_blob_id = split_payload(node.inputs)
-        outputs, outputs_blob_id = split_payload(node.outputs)
-        attributes, attributes_blob_id = split_payload(node.attributes)
-        self.session_id = node.session_id
-        self.external_id = node.external_id
-        self.parent_external_id = node.parent_external_id
-        self.links = [link.model_dump() for link in node.links]
-        self.trace_id = node.trace_id
-        self.node_type = node.node_type.value
-        self.name = node.name
-        self.status = node.status.value
-        self.error = node.error
-        self.started_at = node.started_at
-        self.ended_at = node.ended_at
-        self.input_text_selector = node.input_text_selector
-        self.output_text_selector = node.output_text_selector
-        self.system_prompt_selector = node.system_prompt_selector
-        self.reasoning_selectors = node.reasoning_selectors
-        self.inputs = inputs
-        self.inputs_blob_id = inputs_blob_id
-        self.outputs = outputs
-        self.outputs_blob_id = outputs_blob_id
-        self.requested_model = node.requested_model
-        self.model = node.model
-        self.model_provider = node.model_provider
-        self.input_tokens = tokens.input_tokens if tokens is not None else None
-        self.output_tokens = tokens.output_tokens if tokens is not None else None
-        self.cached_input_tokens = (
-            tokens.cached_input_tokens if tokens is not None else None
-        )
-        self.cache_write_input_tokens = (
-            tokens.cache_write_input_tokens if tokens is not None else None
-        )
-        self.reasoning_tokens = tokens.reasoning_tokens if tokens is not None else None
-        self.cost = node.cost
-        self.model_params = node.model_params
-        self.tool_name = node.tool_name
-        self.cache_key = node.cache_key
-        self.subagent_id = node.subagent_id
-        self.attributes = attributes
-        self.attributes_blob_id = attributes_blob_id
-        self.metadata_ = node.metadata
+        for column, value in self.get_column_values(node).items():
+            setattr(self, "metadata_" if column == "metadata" else column, value)
 
     def to_domain(self, exclude: set[str]) -> SessionNode:
         """Build a domain session node from this row.

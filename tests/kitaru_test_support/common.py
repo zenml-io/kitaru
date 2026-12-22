@@ -14,7 +14,8 @@
 """Pagination, filtering, and auth helpers shared by the in-memory fakes."""
 
 import uuid
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypeVar
 
@@ -313,3 +314,16 @@ def _refuse_unresolvable_fields(
         raise NotImplementedError(
             f"The fake cannot resolve the {expression.field} filter"
         )
+
+
+class NullTransactionScope:
+    """Transaction scope of in-memory fakes, which have nothing to roll back."""
+
+    @asynccontextmanager
+    async def savepoint(self) -> AsyncGenerator[None]:
+        """Open no savepoint.
+
+        Yields:
+            Nothing.
+        """
+        yield

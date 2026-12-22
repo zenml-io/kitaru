@@ -94,7 +94,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
-        sessions = SQLSessionRepository(session, engine)
+        sessions = SQLSessionRepository(session)
         input_session_ids = [
             (
                 await sessions.create(

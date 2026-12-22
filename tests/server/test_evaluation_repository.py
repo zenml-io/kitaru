@@ -171,7 +171,7 @@ async def _create_session_row(
     Returns:
         Id of the stored session.
     """
-    stored = await SQLSessionRepository(session, engine).create(
+    stored = await SQLSessionRepository(session).create(
         Session(owner_id=owner_id, agent_id=agent_id, number=number, origin="recorded")
     )
     return stored.id

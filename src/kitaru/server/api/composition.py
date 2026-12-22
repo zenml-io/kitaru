@@ -194,7 +194,7 @@ def build_event_dispatcher(
         experiment_repository=SQLExperimentRepository(session),
         experiment_run_repository=SQLExperimentRunRepository(session),
         evaluation_repository=SQLEvaluationRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=SQLSessionRepository(session),
         import_repository=SQLImportRepository(session),
         insight_repository=SQLInsightRepository(session),
         analytics=analytics,

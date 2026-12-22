@@ -41,12 +41,12 @@ async def test_group_follows_session_and_job_deletes() -> None:
     """Drop a deleted session from its group, and the group with its job."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
         )
-        sessions = SQLSessionRepository(session, engine)
+        sessions = SQLSessionRepository(session)
         jobs = SQLJobRepository(session)
         kept, deleted, outside = [
             await sessions.create(
@@ -92,12 +92,12 @@ async def test_create_group_rejects_a_missing_session() -> None:
     """Refuse a group naming a missing session and keep the transaction usable."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         job = await SQLJobRepository(session).create(
             Job(owner_id=owner.id, kind=JobKind.ANALYSIS, status=JobStatus.PENDING)
         )
-        sessions = SQLSessionRepository(session, engine)
+        sessions = SQLSessionRepository(session)
         with pytest.raises(SessionNotFound):
             await sessions.create_group(job.id, [uuid.uuid4()])
         # The failed insert must leave the surrounding transaction usable.

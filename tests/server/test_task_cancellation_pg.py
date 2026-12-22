@@ -90,7 +90,7 @@ def _build_task_service(
 ) -> TaskService:
     """Build a task service on the SQL repositories of one session."""
     policy = TaskPolicy()
-    sessions = SQLSessionRepository(session, engine)
+    sessions = SQLSessionRepository(session)
     spec_builder = TaskSpecBuilder(
         agent_version_repository=SQLAgentVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),

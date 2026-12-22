@@ -45,7 +45,10 @@ from kitaru.api_models.v1.session_node import (
     NodeLink,
     NodeStatus,
     NodeType,
+    SessionIngestBatchRequest,
+    SessionIngestOutcome,
     SessionIngestRequest,
+    SessionIngestResult,
     SessionNodeBatchRequest,
     SessionNodeCreateRequest,
 )
@@ -85,6 +88,8 @@ __all__ = [
 ]
 
 NODE_BATCH_SIZE = 200
+SESSION_BATCH_SIZE = 25
+SESSION_BATCH_MAX_NODES = 2000
 MAX_RATE_LIMIT_RETRIES = 10
 
 T = TypeVar("T")
@@ -541,6 +546,13 @@ async def ingest_session(
         session=session_request(parsed, agent_id, provider, origin),
         nodes=flatten_nodes(parsed.nodes),
     )
+    return await _post_ingest(client, request)
+
+
+async def _post_ingest(
+    client: KitaruAPIClient, request: SessionIngestRequest
+) -> SessionResponse | None:
+    """Post one session ingest request, mapping a duplicate to None."""
     try:
         return await client.sessions.ingest(request)
     except APIError as exc:
@@ -555,6 +567,58 @@ async def ingest_session(
             ):
                 return None
         raise
+
+
+async def _ingest_session_batch(
+    client: KitaruAPIClient, requests: list[SessionIngestRequest]
+) -> list[SessionIngestResult] | None:
+    """Create several sessions and all their initial nodes in one request.
+
+    Args:
+        client: API client.
+        requests: Sessions with their complete initial nodes.
+
+    Raises:
+        APIError: The request failed for a reason other than a server without
+            the batch endpoint.
+
+    Returns:
+        Result per session in request order, None when the server has no
+        batch endpoint.
+    """
+    try:
+        response = await client.sessions.ingest_batch(
+            SessionIngestBatchRequest(sessions=requests)
+        )
+    except APIError as exc:
+        if exc.status_code in (httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED):
+            return None
+        raise
+    return response.results
+
+
+async def _ingest_sessions_individually(
+    client: KitaruAPIClient, requests: list[SessionIngestRequest]
+) -> list[SessionIngestResult]:
+    """Create sessions one request each, reporting failures as results."""
+    results: list[SessionIngestResult] = []
+    for request in requests:
+        try:
+            session = await _post_ingest(client, request)
+        except APIError as exc:
+            results.append(
+                SessionIngestResult(outcome=SessionIngestOutcome.FAILED, error=str(exc))
+            )
+            continue
+        if session is None:
+            results.append(SessionIngestResult(outcome=SessionIngestOutcome.DUPLICATE))
+        else:
+            results.append(
+                SessionIngestResult(
+                    outcome=SessionIngestOutcome.CREATED, session_id=session.id
+                )
+            )
+    return results
 
 
 async def _ingest_nodes(
@@ -662,6 +726,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     limit_reached = False
     failures: list[ImportFailure] = []
     line = 0
+    # Entries keep the line order of failures, a parse failure carries no request.
+    pending: list[tuple[int, ImportedItem, SessionIngestRequest | None]] = []
+    pending_ids: set[str] = set()
+    pending_nodes = 0
+    batch_supported = True
 
     def _record_failure(failure: ImportFailure) -> None:
         nonlocal failed
@@ -678,6 +747,48 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             limit_reached=limit_reached,
         )
 
+    async def _flush() -> None:
+        nonlocal created, skipped, pending_nodes, batch_supported
+        entries = list(pending)
+        pending.clear()
+        pending_ids.clear()
+        pending_nodes = 0
+        requests = [request for _, _, request in entries if request is not None]
+        results: list[SessionIngestResult] | None = None
+        if requests and batch_supported:
+            try:
+                results = await _ingest_session_batch(client, requests)
+            except APIError:
+                # Retried one session at a time below, so a rejected batch
+                # still reports each session on its own.
+                results = None
+            else:
+                batch_supported = results is not None
+        if results is None:
+            results = await _ingest_sessions_individually(client, requests)
+        result_iterator = iter(results)
+        for entry_line, entry, request in entries:
+            if request is None:
+                assert isinstance(entry, ImportFailure)
+                _record_failure(entry)
+                continue
+            assert isinstance(entry, ImportedSession)
+            result = next(result_iterator)
+            if result.outcome == SessionIngestOutcome.FAILED:
+                _record_failure(
+                    ImportFailure(
+                        line=entry_line,
+                        external_id=entry.external_id,
+                        error=result.error or "",
+                    )
+                )
+            elif result.outcome == SessionIngestOutcome.DUPLICATE:
+                skipped += 1
+            else:
+                assert result.session_id is not None
+                created += 1
+                session_ids[entry.external_id] = result.session_id
+
     try:
         # Close the generators explicitly on an early stop so a fetcher
         # cancels its in-flight requests before the result is written.
@@ -689,43 +800,60 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     async for item in items:
                         line += 1
                         if isinstance(item, ImportFailure):
-                            _record_failure(item)
+                            pending.append((line, item, None))
+                            if len(pending) >= SESSION_BATCH_SIZE:
+                                await _flush()
                             continue
+                        # Pending sessions may still turn out to be duplicates
+                        # or failures, so the limit is only judged on stored ones.
                         if (
                             details.max_sessions is not None
-                            and created >= details.max_sessions
+                            and created + len(pending_ids) >= details.max_sessions
                         ):
-                            limit_reached = True
-                            break
-                        try:
-                            # A session this run already created takes the
-                            # nodes of a repeated item instead of being created
-                            # again.
-                            session_id = session_ids.get(item.external_id)
-                            if session_id is not None:
+                            await _flush()
+                            if created >= details.max_sessions:
+                                limit_reached = True
+                                break
+                        # A session this run already created takes the
+                        # nodes of a repeated item instead of being created
+                        # again.
+                        if item.external_id in pending_ids:
+                            await _flush()
+                        session_id = session_ids.get(item.external_id)
+                        if session_id is not None:
+                            await _flush()
+                            try:
                                 await _ingest_nodes(client, session_id, item.nodes)
-                                skipped += 1
-                                continue
-                            session = await ingest_session(
-                                client, item, details.agent_id, details.provider
-                            )
-                        except APIError as exc:
-                            _record_failure(
-                                ImportFailure(
-                                    line=line,
-                                    external_id=item.external_id,
-                                    error=str(exc),
+                            except APIError as exc:
+                                _record_failure(
+                                    ImportFailure(
+                                        line=line,
+                                        external_id=item.external_id,
+                                        error=str(exc),
+                                    )
                                 )
-                            )
-                            continue
-                        if session is None:
+                                continue
                             skipped += 1
-                        else:
-                            created += 1
-                            session_ids[item.external_id] = session.id
+                            continue
+                        request = SessionIngestRequest(
+                            session=session_request(
+                                item, details.agent_id, details.provider
+                            ),
+                            nodes=flatten_nodes(item.nodes),
+                        )
+                        pending.append((line, item, request))
+                        pending_ids.add(item.external_id)
+                        pending_nodes += len(request.nodes)
+                        if (
+                            len(pending) >= SESSION_BATCH_SIZE
+                            or pending_nodes >= SESSION_BATCH_MAX_NODES
+                        ):
+                            await _flush()
                 if limit_reached:
                     break
+        await _flush()
     except SessionImportError as exc:
+        await _flush()
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
         write_task_result(_stats())
         raise

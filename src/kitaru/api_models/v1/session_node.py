@@ -184,6 +184,40 @@ class SessionIngestRequest(SessionNodeBatchRequest):
     )
 
 
+class SessionIngestBatchRequest(RequestModel):
+    """Session ingest batch request."""
+
+    sessions: list[SessionIngestRequest] = Field(
+        min_length=1,
+        max_length=100,
+        description="Sessions with their complete initial nodes.",
+    )
+
+
+class SessionIngestOutcome(StrEnum):
+    """Outcome of one session in an ingest batch."""
+
+    CREATED = "created"
+    DUPLICATE = "duplicate"
+    FAILED = "failed"
+
+
+class SessionIngestResult(ResponseModel):
+    """Session ingest result."""
+
+    outcome: SessionIngestOutcome = Field(description="Outcome of the session.")
+    session_id: uuid.UUID | None = Field(
+        default=None, description="Id of the created session."
+    )
+    error: str | None = Field(default=None, description="Error of a failed session.")
+
+
+class SessionIngestBatchResponse(ResponseModel):
+    """Session ingest batch response."""
+
+    results: list[SessionIngestResult] = Field(description="Results in request order.")
+
+
 class SessionNodeResponse(ResponseModel):
     """Session node response."""
 
