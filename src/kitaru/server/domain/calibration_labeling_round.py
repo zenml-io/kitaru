@@ -58,6 +58,23 @@ class ActiveCalibrationLabelingRound(ConflictError):
         )
 
 
+class TooFewCalibrationSessions(ConflictError):
+    """Raised when an agent has too few finished sessions to calibrate on."""
+
+    def __init__(self, agent_id: uuid.UUID, sessions: int, needed: int) -> None:
+        """Initialize the error.
+
+        Args:
+            agent_id: Id of the agent.
+            sessions: Finished sessions the agent has.
+            needed: Finished sessions a calibration needs.
+        """
+        super().__init__(
+            f"Calibration needs at least {needed} finished sessions; agent "
+            f"{agent_id} has {sessions}"
+        )
+
+
 class CalibrationLabelingRound(DomainModel):
     """An agent's round of proposing expected results for an evaluator."""
 

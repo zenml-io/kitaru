@@ -33,6 +33,9 @@ from kitaru.server.adapters.rest.dependencies import (
 from kitaru.server.application.models.calibration_labeling_round import (
     CalibrationLabelingRoundFilter,
 )
+from kitaru.server.application.models.calibration_session import (
+    CalibrationSessionFilter,
+)
 from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationCreate,
 )
@@ -44,6 +47,10 @@ from kitaru.server.domain.calibration_labeling_round import (
     CalibrationLabelingRound,
     CalibrationLabelingRoundNotFound,
     CalibrationLabelingRoundProgress,
+)
+from kitaru.server.domain.calibration_session import (
+    CalibrationSession,
+    CalibrationSessionCounts,
 )
 from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
 from kitaru_test_support.calibration_auto_runs import (
@@ -204,6 +211,38 @@ class FakeCalibrationLabelingRoundRepository:
         )
 
 
+class FakeCalibrationSessionRepository:
+    """Calibration session repository that only counts a set number of sessions."""
+
+    def __init__(self) -> None:
+        """Start with enough sessions to calibrate on."""
+        self.total = 20
+
+    async def query(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID | None,
+        agent_id: uuid.UUID,
+        session_filter: CalibrationSessionFilter,
+    ) -> tuple[list[CalibrationSession], str | None]:
+        """Refuse to list, as only the count is faked.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError
+
+    async def count(
+        self,
+        evaluator_id: uuid.UUID,
+        evaluator_version_id: uuid.UUID | None,
+        agent_id: uuid.UUID,
+        session_filter: CalibrationSessionFilter,
+    ) -> CalibrationSessionCounts:
+        """Return the set number of sessions, none of them labeled."""
+        return CalibrationSessionCounts(total=self.total, labeled=0, passed=0, failed=0)
+
+
 class LabelingRoundHarness(CalibrationAutoRunHarness):
     """Labeling round service over the auto run harness's fakes."""
 
@@ -213,8 +252,11 @@ class LabelingRoundHarness(CalibrationAutoRunHarness):
         self.labeling_rounds = FakeCalibrationLabelingRoundRepository(
             self.expectation_repository
         )
+        self.calibration_sessions = FakeCalibrationSessionRepository()
         self.round_service = CalibrationLabelingRoundService(
-            repository=self.labeling_rounds, plugin_repository=self.plugins
+            repository=self.labeling_rounds,
+            plugin_repository=self.plugins,
+            session_repository=self.calibration_sessions,
         )
 
     async def propose(

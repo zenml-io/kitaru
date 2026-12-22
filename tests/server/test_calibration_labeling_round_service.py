@@ -33,6 +33,7 @@ from kitaru.server.domain.calibration_labeling_round import (
     ActiveCalibrationLabelingRound,
     CalibrationLabelingRound,
     CalibrationLabelingRoundNotFound,
+    TooFewCalibrationSessions,
 )
 from kitaru.server.domain.plugin import PluginNotFound
 from kitaru_test_support import AUTO_RUN_ACTOR, LabelingRoundHarness
@@ -132,6 +133,24 @@ async def test_one_running_round_per_evaluator(harness: LabelingRoundHarness) ->
         second.labeling_round.id,
         first.labeling_round.id,
     ]
+
+
+async def test_a_round_needs_enough_sessions(harness: LabelingRoundHarness) -> None:
+    """Refuse a round at 19 sessions of the evaluator's agent, start one at 20."""
+    command = CalibrationLabelingRoundCreate(target=20)
+    evaluator = harness.plugins._plugins[harness.evaluator_id]
+    harness.plugins._plugins[evaluator.id] = evaluator.model_copy(
+        update={"agent_id": uuid.uuid4()}
+    )
+    harness.calibration_sessions.total = 19
+    with pytest.raises(TooFewCalibrationSessions, match=r"at least 20 .* has 19"):
+        await harness.round_service.start(harness.evaluator_id, command, AUTO_RUN_ACTOR)
+
+    harness.calibration_sessions.total = 20
+    report = await harness.round_service.start(
+        harness.evaluator_id, command, AUTO_RUN_ACTOR
+    )
+    assert report.labeling_round.should_stop is False
 
 
 async def test_rounds_belong_to_their_evaluator(harness: LabelingRoundHarness) -> None:

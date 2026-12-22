@@ -2262,7 +2262,8 @@ export interface paths {
          *     the round between proposals, and stops once should_stop is true.
          *     Progress counts the evaluator's expectations created while the round
          *     runs. Clients observe HTTP 201 on success, 404 when the evaluator does
-         *     not exist, and 409 when the evaluator already has a running round.
+         *     not exist, and 409 when the evaluator already has a running round or its
+         *     agent has fewer than 20 finished sessions.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.

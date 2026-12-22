@@ -18,18 +18,27 @@ import uuid
 from kitaru.server.application.interfaces.calibration_labeling_round_repository import (
     CalibrationLabelingRoundRepository,
 )
+from kitaru.server.application.interfaces.calibration_session_repository import (
+    CalibrationSessionRepository,
+)
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.calibration_labeling_round import (
     CalibrationLabelingRoundCreate,
     CalibrationLabelingRoundFilter,
 )
+from kitaru.server.application.models.calibration_session import (
+    CalibrationSessionFilter,
+)
 from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.calibration_labeling_round import (
     CalibrationLabelingRound,
     CalibrationLabelingRoundNotFound,
     CalibrationLabelingRoundReport,
+    TooFewCalibrationSessions,
 )
+from kitaru.server.domain.calibration_status import MIN_CALIBRATION_LABELS
+from kitaru.server.domain.plugin import Plugin
 
 
 class CalibrationLabelingRoundService:
@@ -44,15 +53,41 @@ class CalibrationLabelingRoundService:
         self,
         repository: CalibrationLabelingRoundRepository,
         plugin_repository: PluginRepository,
+        session_repository: CalibrationSessionRepository,
     ) -> None:
         """Initialize the service.
 
         Args:
             repository: Calibration labeling round repository.
             plugin_repository: Plugin repository, to resolve the evaluator.
+            session_repository: Calibration session repository, to count the
+                sessions there are to label.
         """
         self._repository = repository
         self._plugins = plugin_repository
+        self._sessions = session_repository
+
+    async def _check_sessions(self, evaluator: Plugin) -> None:
+        """Refuse an evaluator whose agent cannot reach enough labels.
+
+        Args:
+            evaluator: Evaluator to label for.
+
+        Raises:
+            TooFewCalibrationSessions: The evaluator's agent has fewer finished
+                sessions than a result needs labels.
+        """
+        # An evaluator scoped to no agent does not say whose sessions the
+        # round labels, so there is no pool to count.
+        if evaluator.agent_id is None:
+            return
+        counts = await self._sessions.count(
+            evaluator.id, None, evaluator.agent_id, CalibrationSessionFilter()
+        )
+        if counts.total < MIN_CALIBRATION_LABELS:
+            raise TooFewCalibrationSessions(
+                evaluator.agent_id, counts.total, MIN_CALIBRATION_LABELS
+            )
 
     async def _get_round(
         self, evaluator_id: uuid.UUID, round_id: uuid.UUID, exclusive: bool = False
@@ -114,11 +149,13 @@ class CalibrationLabelingRoundService:
             PluginNotFound: No evaluator has this id.
             ActiveCalibrationLabelingRound: The evaluator already has a
                 running labeling round.
+            TooFewCalibrationSessions: The evaluator's agent has too few
+                finished sessions to calibrate on.
 
         Returns:
             Started labeling round.
         """
-        await get_evaluator(self._plugins, evaluator_id)
+        await self._check_sessions(await get_evaluator(self._plugins, evaluator_id))
         labeling_round = await self._repository.create(
             CalibrationLabelingRound(
                 owner_id=actor.account.id,

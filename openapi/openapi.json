@@ -28204,7 +28204,7 @@
         ]
       },
       "post": {
-        "description": "Start a round in which an agent proposes expected results.\n\nThe agent names how many sessions it plans to propose labels for, reads\nthe round between proposals, and stops once should_stop is true.\nProgress counts the evaluator's expectations created while the round\nruns. Clients observe HTTP 201 on success, 404 when the evaluator does\nnot exist, and 409 when the evaluator already has a running round.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Labeling round create request.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Started labeling round.",
+        "description": "Start a round in which an agent proposes expected results.\n\nThe agent names how many sessions it plans to propose labels for, reads\nthe round between proposals, and stops once should_stop is true.\nProgress counts the evaluator's expectations created while the round\nruns. Clients observe HTTP 201 on success, 404 when the evaluator does\nnot exist, and 409 when the evaluator already has a running round or its\nagent has fewer than 20 finished sessions.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Labeling round create request.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Started labeling round.",
         "operationId": "start_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds_post",
         "parameters": [
           {
