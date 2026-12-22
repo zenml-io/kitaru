@@ -18,15 +18,15 @@ from kitaru.mcp.settings import CapabilityMode, MCPSettings
 SNAPSHOT_DIRECTORY = Path(__file__).parents[1] / "tests" / "mcp" / "snapshots"
 METRICS_PATH = SNAPSHOT_DIRECTORY / "metrics.json"
 EXPECTED_TOOL_COUNTS = {
-    CapabilityMode.READ_ONLY: 11,
-    CapabilityMode.STANDARD: 20,
-    CapabilityMode.DESTRUCTIVE: 22,
+    CapabilityMode.READ_ONLY: 13,
+    CapabilityMode.STANDARD: 22,
+    CapabilityMode.DESTRUCTIVE: 24,
 }
 # Hosts that support MCP Apps keep app-only tools out of the model's tool list,
 # so the context budgets below count only the tools the model sees.
-MAX_MODEL_TOOLS = 19
+MAX_MODEL_TOOLS = 20
 MAX_TOOL_SCHEMA_BYTES = 104 * 1024
-MAX_DESTRUCTIVE_MODEL_DISCOVERY_BYTES = 391 * 1024
+MAX_DESTRUCTIVE_MODEL_DISCOVERY_BYTES = 395 * 1024
 
 
 def _canonical_bytes(value: object) -> bytes:

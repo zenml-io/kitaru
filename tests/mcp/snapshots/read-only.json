@@ -14559,5 +14559,425 @@
       "title": "ViewerReadResult",
       "type": "object"
     }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/experiment-view.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Show an experiment run's evaluation results as an interactive view.\n\nFor each evaluation the run pinned, the result compares the recorded\nbaseline sessions with the result sessions the replays produced: mean or\npass rate on each side and the change. Pass `experiment_id` (id or name)\nfor an experiment's newest run, `experiment_run_id` for one run, or\nnothing for the newest run anywhere. Pass `compare_run_id`, another run\nof the same experiment, to measure the opened run against it over the\nrecordings both replayed.",
+    "inputSchema": {
+      "$defs": {
+        "ExperimentViewRequest": {
+          "additionalProperties": false,
+          "description": "Open an experiment run with its pinned evaluation aggregates.\n\nWith no arguments the newest run of any experiment opens. The run in\n`experiment_run_id` is the candidate; `compare_run_id` names the run it is\nmeasured against.",
+          "properties": {
+            "compare_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Second run of the same experiment, used as the baseline the opened run is compared against.",
+              "title": "Compare Run Id"
+            },
+            "experiment_id": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Experiment id or exact name. Its newest run opens unless experiment_run_id names one.",
+              "title": "Experiment Id"
+            },
+            "experiment_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Run to open, the candidate when comparing.",
+              "title": "Experiment Run Id"
+            }
+          },
+          "title": "ExperimentViewRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/ExperimentViewRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "experiment_view_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_experiment_view",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Experiment view envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "experiment, runs, run (the opened run with evaluations and replays), compare_run, and comparison (overlap, shared, all).",
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ExperimentViewResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/experiment-view.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Read experiments, a run, or one replay's sessions and evaluations for the experiment view.",
+    "inputSchema": {
+      "$defs": {
+        "ExperimentListRead": {
+          "additionalProperties": false,
+          "description": "List recent experiments, each with its newest run.",
+          "properties": {
+            "operation": {
+              "const": "list_experiments",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "title": "ExperimentListRead",
+          "type": "object"
+        },
+        "ExperimentReplayDetailRead": {
+          "additionalProperties": false,
+          "description": "Read one replay's two sessions and the evaluations pinned to it.",
+          "properties": {
+            "operation": {
+              "const": "replay_detail",
+              "title": "Operation",
+              "type": "string"
+            },
+            "replay_id": {
+              "format": "uuid",
+              "title": "Replay Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "replay_id"
+          ],
+          "title": "ExperimentReplayDetailRead",
+          "type": "object"
+        },
+        "ExperimentRunDetailRead": {
+          "additionalProperties": false,
+          "description": "Read one run, optionally compared against a second run.",
+          "properties": {
+            "compare_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Compare Run Id"
+            },
+            "experiment_run_id": {
+              "format": "uuid",
+              "title": "Experiment Run Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "run_detail",
+              "title": "Operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "experiment_run_id"
+          ],
+          "title": "ExperimentRunDetailRead",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "list_experiments": "#/$defs/ExperimentListRead",
+              "replay_detail": "#/$defs/ExperimentReplayDetailRead",
+              "run_detail": "#/$defs/ExperimentRunDetailRead"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExperimentListRead"
+            },
+            {
+              "$ref": "#/$defs/ExperimentRunDetailRead"
+            },
+            {
+              "$ref": "#/$defs/ExperimentReplayDetailRead"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "experiment_data_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_experiment_data",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Experiment view drill-down envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ExperimentDataResult",
+      "type": "object"
+    }
   }
 ]

@@ -10,10 +10,11 @@ from functools import cache
 from importlib.resources import files
 from typing import Any
 
-from mcp.server.apps import Apps, Visibility
+from mcp.server.apps import Apps, ResourceCsp, Visibility
 
 FAILURE_MATRIX_URI = "ui://kitaru/failure-matrix.html"
 SESSION_VIEWER_URI = "ui://kitaru/session-viewer.html"
+EXPERIMENT_VIEW_URI = "ui://kitaru/experiment-view.html"
 
 
 def _get_logo_data_uri() -> str:
@@ -44,33 +45,78 @@ def load_session_viewer_html() -> str:
     )
 
 
+@cache
+def load_experiment_view_html() -> str:
+    """Read the experiment view page."""
+    return (files("kitaru.mcp") / "ui" / "experiment_view.html").read_text(
+        encoding="utf-8"
+    )
+
+
 @dataclass(frozen=True, slots=True)
-class _View:
-    load: Callable[[], str]
+class ViewSpec:
+    """One MCP Apps view this server serves.
+
+    Attributes:
+        uri: The `ui://` resource address tools link to.
+        name: Resource name.
+        title: Title a host shows for the view.
+        description: What the view shows.
+        load: Returns the view's complete HTML. Scripts, styles, and images
+            are inline; the page fetches nothing beyond what `csp` allows.
+        csp: Origins the view loads from, declared as the resource's
+            `_meta.ui.csp`. `None` keeps the host's default policy.
+    """
+
+    uri: str
     name: str
     title: str
     description: str
+    load: Callable[[], str]
+    csp: ResourceCsp | None = None
 
 
 # Every view inlines its scripts and styles, which the default MCP Apps content
-# security policy allows, so none declares external domains. The session viewer
-# mounts custom viewers it reads through a tool call, so they run under the
-# same policy: inline code only, no network.
-_VIEWS = {
-    FAILURE_MATRIX_URI: _View(
-        load_failure_matrix_html,
+# security policy allows. The experiment view also declares the Google Fonts
+# origin for the kit's brand fonts; without it the kit's fallback faces apply.
+# The session viewer mounts custom viewers it reads through a tool call, so they
+# run under the same policy: inline code only, no network.
+_VIEW_SPECS = (
+    ViewSpec(
+        FAILURE_MATRIX_URI,
         "failure_matrix_view",
         "Transition failure matrix",
         "Heatmap of where sessions first go wrong.",
+        load_failure_matrix_html,
     ),
-    SESSION_VIEWER_URI: _View(
-        load_session_viewer_html,
+    ViewSpec(
+        SESSION_VIEWER_URI,
         "session_viewer_view",
         "Session viewer",
         "Shows one session in a built-in or custom trace viewer and saves the "
         "reviewer's notes and answers to Kitaru.",
+        load_session_viewer_html,
     ),
-}
+    ViewSpec(
+        EXPERIMENT_VIEW_URI,
+        "experiment_view",
+        "Experiment view",
+        "Shows an experiment run's evaluation aggregates and replays, alone or "
+        "compared with another run.",
+        load_experiment_view_html,
+        ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
+    ),
+)
+_VIEWS = {view.uri: view for view in _VIEW_SPECS}
+
+
+def list_views() -> tuple[ViewSpec, ...]:
+    """Return every MCP Apps view this server serves.
+
+    A host that serves Kitaru's tools registers each of these as a resource,
+    so a view added here reaches it without the host naming the view.
+    """
+    return _VIEW_SPECS
 
 
 def ui_meta(
@@ -101,12 +147,13 @@ def is_model_visible(meta: Mapping[str, Any] | None) -> bool:
 def build_apps_extension() -> Apps:
     """Build the MCP Apps extension carrying every Kitaru view resource."""
     apps = Apps()
-    for uri, view in _VIEWS.items():
+    for view in list_views():
         apps.add_html_resource(
-            uri,
+            view.uri,
             view.load(),
             name=view.name,
             title=view.title,
             description=view.description,
+            csp=view.csp,
         )
     return apps

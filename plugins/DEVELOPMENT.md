@@ -269,6 +269,7 @@ Use the package directory and distribution name from this table:
 
 | Package input | Distribution | Tag format |
 |---|---|---|
+| `atif-importer` | `kitaru-atif-importer` | `python/kitaru-atif-importer/vX.Y.Z` |
 | `braintrust-importer` | `kitaru-braintrust-importer` | `python/kitaru-braintrust-importer/vX.Y.Z` |
 | `claude-agent-sdk` | `kitaru-claude-agent-sdk` | `python/kitaru-claude-agent-sdk/vX.Y.Z` |
 | `elevenlabs-importer` | `kitaru-elevenlabs-importer` | `python/kitaru-elevenlabs-importer/vX.Y.Z` |
