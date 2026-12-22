@@ -9,7 +9,7 @@ import os
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -66,6 +66,14 @@ class MCPSettings(BaseModel):
     # finds its sessions. A server that keeps matrices answers cells from its
     # copy, which the restart that rotates the key has already dropped.
     previous_label_keys: tuple[Annotated[SecretStr, Field(min_length=32)], ...] = ()
+    # Hosted multi-workspace metadata supplied by `zenml-labs-mcp` for the
+    # shared MCP App `context` envelope and host-aware read-only copy.
+    hosted: bool = False
+    multi_workspace: bool = False
+    access_level: Literal["read", "write", "full"] | None = None
+    brand_url: str | None = None
+    is_pro: bool | None = None
+    read_only_server: bool = False
 
     @field_validator("server_url")
     @classmethod

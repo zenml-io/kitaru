@@ -145,6 +145,7 @@ class ViewerCapabilities(MCPModel):
 
     mode: str
     can_write: bool
+    hosted: bool = False
 
 
 class InvestigationPosition(MCPModel):
@@ -227,12 +228,14 @@ class SessionViewResult(ToolResult):
     """Session view result."""
 
     data: SessionViewOpened | None = None
+    context: dict[str, JsonValue] | None = None
 
 
 class ViewerReadResult(ToolResult):
     """Viewer read result."""
 
     data: SessionViewData | ViewerSource | ViewerNodesPage | None = None
+    context: dict[str, JsonValue] | None = None
 
 
 class ViewerWriteResult(ToolResult):

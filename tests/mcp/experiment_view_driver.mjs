@@ -70,7 +70,7 @@ const replayData = (replayId) => ({
 
 // Opens the page. `host` holds the arguments a host adds beside `request`.
 // Answers to the operations in `hold` wait until release() is called.
-async function openPage({ search = "", toolName = "kitaru_experiment_view", host = {}, textOnly = false, standalone = false, hold = [] } = {}) {
+async function openPage({ search = "", toolName = "kitaru_experiment_view", host = {}, context = null, textOnly = false, standalone = false, hold = [] } = {}) {
   const sent = [];
   const held = [];
   const { document, Node } = createDocument();
@@ -126,7 +126,9 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
     receive({ method: "ui/notifications/tool-input", params: { arguments: { ...args, request } } });
     receive({
       method: "ui/notifications/tool-result",
-      params: textOnly ? { content: [{ type: "text", text: "Experiment refund-policy." }] } : { structuredContent: { ok: true, data: viewData(14) } },
+      params: textOnly
+        ? { content: [{ type: "text", text: "Experiment refund-policy." }] }
+        : { structuredContent: { ok: true, data: viewData(14), ...(context ? { context } : {}) } },
     });
     await settle(() => text().includes("refund-policy"));
   };
@@ -164,6 +166,8 @@ async function hosted(options) {
   await page.choose("pick-run", "run-13", "Run #13");
   await page.choose("pick-compare", "run-12", "Cohort overlap");
   const brand = page.$("brand");
+  const brandHref = brand.getAttribute("href");
+  const brandRole = brand.getAttribute("role");
   brand.click();
   return {
     handshake,
@@ -177,6 +181,8 @@ async function hosted(options) {
     contexts: page.contexts(),
     messages: page.sent.filter((m) => m.method === "ui/message").map((m) => m.params.content[0].text),
     links: page.sent.filter((m) => m.method === "ui/open-link").map((m) => m.params.url),
+    brandHref,
+    brandRole,
     sizeReported: page.sent.some((m) => m.method === "ui/notifications/size-changed"),
   };
 }
@@ -457,10 +463,22 @@ async function demo(search, { standalone = true } = {}) {
   };
 }
 
+const HOSTED_CTX = {
+  is_pro: true, server_version: "0.29.0", features: [], access_level: "read",
+  can_write: false, hosted: true, multi_workspace: true,
+  dashboard_url: "https://cloud.zenml.io/workspaces/ops", brand_url: "https://cloud.zenml.io",
+};
+const LOCAL_CTX = {
+  is_pro: false, server_version: "0.29.0", features: [], access_level: "write",
+  can_write: true, hosted: false, multi_workspace: false,
+  dashboard_url: null, brand_url: null,
+};
+const localResult = await hosted({ context: LOCAL_CTX });
 console.log(JSON.stringify({
-  hosted: await hosted({ host: { workspace: "ops" } }),
-  prefixed: (await hosted({ toolName: "labs__kitaru_experiment_view", host: { workspace: "ops" } })).calls.map((call) => call.name),
-  local: (await hosted({})).calls,
+  hosted: await hosted({ host: { workspace: "ops" }, context: HOSTED_CTX }),
+  prefixed: (await hosted({ toolName: "labs__kitaru_experiment_view", host: { workspace: "ops" }, context: HOSTED_CTX })).calls.map((call) => call.name),
+  local: localResult.calls,
+  localBrand: { href: localResult.brandHref, role: localResult.brandRole, links: localResult.links },
   textOnly: await textOnly(),
   rapidPicks: await rapidPicks(),
   emptyWhileBusy: await emptyWhileBusy(),
