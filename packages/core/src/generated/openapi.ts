@@ -2614,8 +2614,9 @@ export interface paths {
          *     Any other version replaces the current one without building on it, so
          *     the body must set rollback to true. Clients observe HTTP 200 on success,
          *     403 when the evaluator is server-managed, 404 when the version does not
-         *     exist, and 409 when the version has not run, was discarded, or would
-         *     replace the current version without rollback.
+         *     exist, and 409 when the version has not run, was discarded, would
+         *     replace the current version without rollback, or the current version is
+         *     no longer `expected_current_version`.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -9798,6 +9799,11 @@ export interface components {
          * @description Evaluator version accept request.
          */
         EvaluatorVersionAcceptRequest: {
+            /**
+             * Expected Current Version
+             * @description Current version number the caller read; the accept is refused with 409 when another decision changed it since.
+             */
+            expected_current_version?: number | null;
             /**
              * Rollback
              * @description Confirm replacing the current version with one that was not drafted from it, such as an older accepted or rejected version.

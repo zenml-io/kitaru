@@ -7682,6 +7682,19 @@
         "additionalProperties": false,
         "description": "Evaluator version accept request.",
         "properties": {
+          "expected_current_version": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current version number the caller read; the accept is refused with 409 when another decision changed it since.",
+            "title": "Expected Current Version"
+          },
           "rollback": {
             "default": false,
             "description": "Confirm replacing the current version with one that was not drafted from it, such as an older accepted or rejected version.",
@@ -29438,7 +29451,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept": {
       "post": {
-        "description": "Accept an evaluator version and make it the evaluator's current version.\n\nAccepts a tested, accepted, or rejected version. A version drafted from\nthe current version, or the current version itself, is accepted as is.\nAny other version replaces the current one without building on it, so\nthe body must set rollback to true. Clients observe HTTP 200 on success,\n403 when the evaluator is server-managed, 404 when the version does not\nexist, and 409 when the version has not run, was discarded, or would\nreplace the current version without rollback.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version accept request, omitted means no rollback.\n\nReturns:\n    Accepted version.",
+        "description": "Accept an evaluator version and make it the evaluator's current version.\n\nAccepts a tested, accepted, or rejected version. A version drafted from\nthe current version, or the current version itself, is accepted as is.\nAny other version replaces the current one without building on it, so\nthe body must set rollback to true. Clients observe HTTP 200 on success,\n403 when the evaluator is server-managed, 404 when the version does not\nexist, and 409 when the version has not run, was discarded, would\nreplace the current version without rollback, or the current version is\nno longer `expected_current_version`.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version accept request, omitted means no rollback.\n\nReturns:\n    Accepted version.",
         "operationId": "accept_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__accept_post",
         "parameters": [
           {

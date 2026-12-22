@@ -42,6 +42,7 @@ from kitaru.server.domain.plugin import (
     PluginVersion,
     PluginVersionNotFound,
     ScriptPluginSource,
+    StalePluginCurrentVersion,
     UnconfirmedPluginVersionRollback,
 )
 from kitaru_test_support import (
@@ -325,6 +326,35 @@ async def test_mark_ready_is_idempotent_and_locked_after_run(
     assert again.state is PluginVersionState.DRAFT
     with pytest.raises(InvalidPluginVersionState):
         await service.mark_version_ready(plugin.id, 1, actor=ACTOR)
+
+
+async def test_accept_refuses_a_stale_expected_current_version(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Refuse a decision made on a current version that changed since."""
+    plugin = await _create_evaluator(service)
+    first = await _create_tested_draft(service, repository, plugin)
+    second = await _create_tested_draft(service, repository, plugin)
+    await service.accept_version(
+        plugin.id, first.version, actor=ACTOR, expected_current_version=1
+    )
+
+    with pytest.raises(StalePluginCurrentVersion):
+        await service.accept_version(
+            plugin.id,
+            second.version,
+            actor=ACTOR,
+            rollback=True,
+            expected_current_version=1,
+        )
+    accepted = await service.accept_version(
+        plugin.id,
+        second.version,
+        actor=ACTOR,
+        rollback=True,
+        expected_current_version=first.version,
+    )
+    assert accepted.state is PluginVersionState.ACCEPTED
 
 
 async def test_request_changes_blocks_calibration_until_ready(

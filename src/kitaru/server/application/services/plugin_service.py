@@ -473,6 +473,7 @@ class PluginService:
         version: int,
         actor: AuthContext,
         rollback: bool = False,
+        expected_current_version: int | None = None,
     ) -> PluginVersion:
         """Accept a version that has run and make it the current version.
 
@@ -482,6 +483,8 @@ class PluginService:
             actor: Caller context.
             rollback: Confirm replacing the current version with one that
                 was not drafted from it.
+            expected_current_version: Current version number the caller read,
+                checked under the lock; None skips the check.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -491,12 +494,15 @@ class PluginService:
                 discarded.
             UnconfirmedPluginVersionRollback: The version does not build on
                 the current version and rollback is False.
+            StalePluginCurrentVersion: The current version is no longer the
+                expected one.
 
         Returns:
             Accepted version.
         """
         _ = actor
         plugin, plugin_version = await self._lock_version(plugin_id, version)
+        plugin.check_current_version(expected_current_version)
         plugin.check_acceptance(plugin_version, rollback)
         plugin_version.accept()
         plugin.update_current_version(plugin_version)

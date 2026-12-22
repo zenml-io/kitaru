@@ -200,6 +200,12 @@ class EvaluatorVersionAcceptRequest(RequestModel):
             "drafted from it, such as an older accepted or rejected version."
         ),
     )
+    expected_current_version: int | None = Field(
+        default=None,
+        ge=0,
+        description="Current version number the caller read; the accept is "
+        "refused with 409 when another decision changed it since.",
+    )
 
 
 class EvaluatorVersionResponse(TimestampedResponseModel):

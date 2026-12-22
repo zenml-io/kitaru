@@ -254,6 +254,25 @@ class UnconfirmedPluginVersionRollback(ConflictError):
         )
 
 
+class StalePluginCurrentVersion(ConflictError):
+    """Raised when the current version changed since the caller read it."""
+
+    def __init__(
+        self, plugin_id: uuid.UUID, expected_version: int, current_version: int
+    ) -> None:
+        """Initialize the error.
+
+        Args:
+            plugin_id: Id of the plugin.
+            expected_version: Current version number the caller read.
+            current_version: Current version number now.
+        """
+        super().__init__(
+            f"The current version of plugin {plugin_id} is now {current_version}, "
+            f"not {expected_version}. Read the evaluator again before deciding"
+        )
+
+
 class InvalidPluginRequirement(ValidationError):
     """Raised when a package plugin requirement fails validation."""
 
@@ -509,6 +528,21 @@ class Plugin(DomainModel):
                 "become the current version",
             )
         self.current_version = plugin_version.version
+
+    def check_current_version(self, expected_version: int | None) -> None:
+        """Require the current version a caller read before deciding.
+
+        Args:
+            expected_version: Current version number the caller read, None
+                skips the check.
+
+        Raises:
+            StalePluginCurrentVersion: The current version changed since.
+        """
+        if expected_version is not None and expected_version != self.current_version:
+            raise StalePluginCurrentVersion(
+                self.id, expected_version, self.current_version
+            )
 
     def check_acceptance(self, plugin_version: "PluginVersion", rollback: bool) -> None:
         """Require a confirmed rollback for an acceptance that drops newer work.

@@ -428,8 +428,9 @@ async def accept_evaluator_version(
     Any other version replaces the current one without building on it, so
     the body must set rollback to true. Clients observe HTTP 200 on success,
     403 when the evaluator is server-managed, 404 when the version does not
-    exist, and 409 when the version has not run, was discarded, or would
-    replace the current version without rollback.
+    exist, and 409 when the version has not run, was discarded, would
+    replace the current version without rollback, or the current version is
+    no longer `expected_current_version`.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -441,9 +442,12 @@ async def accept_evaluator_version(
     Returns:
         Accepted version.
     """
-    rollback = body is not None and body.rollback
     plugin_version = await service.accept_version(
-        evaluator_id, version, actor=actor, rollback=rollback
+        evaluator_id,
+        version,
+        actor=actor,
+        rollback=body is not None and body.rollback,
+        expected_current_version=body.expected_current_version if body else None,
     )
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
 

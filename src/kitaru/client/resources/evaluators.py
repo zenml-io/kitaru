@@ -451,7 +451,11 @@ class EvaluatorsResource:
         )
 
     async def accept_version(
-        self, evaluator_id: uuid.UUID, version: int, rollback: bool = False
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        rollback: bool = False,
+        expected_current_version: int | None = None,
     ) -> EvaluatorVersionResponse:
         """Accept a version that has run and make it the current version.
 
@@ -460,6 +464,8 @@ class EvaluatorsResource:
             version: Version number.
             rollback: Confirm replacing the current version with one that was
                 not drafted from it, such as an older accepted version.
+            expected_current_version: Current version number the caller read;
+                the server refuses with 409 when it changed since.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -469,7 +475,9 @@ class EvaluatorsResource:
         Returns:
             Accepted version.
         """
-        request = EvaluatorVersionAcceptRequest(rollback=rollback)
+        request = EvaluatorVersionAcceptRequest(
+            rollback=rollback, expected_current_version=expected_current_version
+        )
         return await self._transition_version(
             evaluator_id, version, "accept", request.model_dump(mode="json")
         )
