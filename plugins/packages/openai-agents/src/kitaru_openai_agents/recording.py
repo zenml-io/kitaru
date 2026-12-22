@@ -260,6 +260,7 @@ class _ToolObservation:
 class _HandoffObservation:
     source_agent: str
     target_agent: str
+    started_at: datetime
 
 
 @dataclass
@@ -369,9 +370,15 @@ class RunRecorder:
                 ):
                     raw_calls_by_id[output_item.call_id] = output_item
 
-        for position, obs in enumerate(
-            self.observed_tool_outputs[:MAX_COLLECTION_ITEMS]
-        ):
+        call_order = {call_id: idx for idx, call_id in enumerate(raw_calls_by_id)}
+        ordered_tool_outputs = sorted(
+            enumerate(self.observed_tool_outputs[:MAX_COLLECTION_ITEMS]),
+            key=lambda pair: (
+                call_order.get(pair[1].call_id or "", len(call_order)),
+                pair[0],
+            ),
+        )
+        for position, obs in ordered_tool_outputs:
             call_id = obs.call_id or f"observed-tool-{position}"
             if ("tool", call_id) in self._seen:
                 continue
@@ -413,7 +420,7 @@ class RunRecorder:
                 name="handoff",
                 parent_external_id=ROOT_EXTERNAL_ID,
                 external_id=identity,
-                started_at=run_started_at,
+                started_at=handoff.started_at,
                 ended_at=None,
                 inputs={"source_agent": handoff.source_agent},
                 outputs={"target_agent": handoff.target_agent},
@@ -787,6 +794,7 @@ class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
                 _HandoffObservation(
                     source_agent=from_agent.name,
                     target_agent=to_agent.name,
+                    started_at=datetime.now(UTC),
                 )
             )
         if self._caller is not None:

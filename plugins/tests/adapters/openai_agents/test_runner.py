@@ -608,6 +608,9 @@ async def test_handoff_before_failure_without_run_data_records_subagent_call() -
         NodeType.SPAN,
     ]
     assert nodes[3].name == "handoff"
+    assert nodes[3].started_at is not None
+    assert nodes[1].started_at is not None
+    assert nodes[3].started_at >= nodes[1].started_at
     assert nodes[3].inputs == {"source_agent": "triage"}
     assert nodes[3].outputs == {"target_agent": "specialist"}
     assert nodes[3].subagent_id == "specialist"
