@@ -81,6 +81,9 @@ from kitaru.server.adapters.db.repositories.insight_repository import (
 from kitaru.server.adapters.db.repositories.investigation_repository import (
     SQLInvestigationRepository,
 )
+from kitaru.server.adapters.db.repositories.labeling_round_repository import (
+    SQLCalibrationLabelingRoundRepository,
+)
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
@@ -136,6 +139,9 @@ from kitaru.server.application.services.calibration_activity_service import (
 )
 from kitaru.server.application.services.calibration_auto_run_service import (
     CalibrationAutoRunService,
+)
+from kitaru.server.application.services.calibration_labeling_round_service import (
+    CalibrationLabelingRoundService,
 )
 from kitaru.server.application.services.calibration_root_cause_service import (
     CalibrationRootCauseService,
@@ -858,4 +864,21 @@ def get_idempotency_key_repository(
     """
     return SQLIdempotencyKeyRepository(
         session, AesGcmCipher(settings.SECRET_ENCRYPTION_KEY)
+    )
+
+
+def get_calibration_labeling_round_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationLabelingRoundService:
+    """Return a calibration labeling round service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration labeling round service bound to the SQL repositories.
+    """
+    return CalibrationLabelingRoundService(
+        repository=SQLCalibrationLabelingRoundRepository(session),
+        plugin_repository=SQLPluginRepository(session),
     )

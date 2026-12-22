@@ -93,6 +93,10 @@ from kitaru_test_support.jobs_tasks import (
     create_import_task,
     create_job,
 )
+from kitaru_test_support.labeling_rounds import (
+    FakeCalibrationLabelingRoundRepository,
+    LabelingRoundHarness,
+)
 from kitaru_test_support.secrets_agents import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
@@ -144,6 +148,7 @@ __all__ = [
     "FakeBlobDataStore",
     "FakeBlobRepository",
     "FakeCalibrationAutoRunRepository",
+    "FakeCalibrationLabelingRoundRepository",
     "FakeCalibrationRootCauseRepository",
     "FakeCalibrationRunRepository",
     "FakeCohortRepository",
@@ -172,6 +177,7 @@ __all__ = [
     "FakeTaskRepository",
     "FakeWorkerRepository",
     "JobAndTaskServices",
+    "LabelingRoundHarness",
     "ListItemT",
     "PayloadStoreFakes",
     "ReplayServices",

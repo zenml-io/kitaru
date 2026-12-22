@@ -25,6 +25,9 @@ from kitaru.server.adapters.db.orm.calibration_auto_run import (
     CalibrationAutoRunORM,
     CalibrationAutoRunRoundORM,
 )
+from kitaru.server.adapters.db.orm.calibration_labeling_round import (
+    CalibrationLabelingRoundORM,
+)
 from kitaru.server.adapters.db.orm.calibration_root_cause import (
     CalibrationRootCauseAssignmentORM,
     CalibrationRootCauseORM,
@@ -82,6 +85,7 @@ __all__ = [
     "BlobORM",
     "CalibrationAutoRunORM",
     "CalibrationAutoRunRoundORM",
+    "CalibrationLabelingRoundORM",
     "CalibrationRootCauseAssignmentORM",
     "CalibrationRootCauseORM",
     "CalibrationRunJobORM",

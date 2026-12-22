@@ -2912,6 +2912,140 @@
         "title": "CalibrationLabelChangesResponse",
         "type": "object"
       },
+      "CalibrationLabelingRoundCreateRequest": {
+        "additionalProperties": false,
+        "description": "Calibration labeling round create request.",
+        "properties": {
+          "target": {
+            "description": "Number of sessions the agent plans to propose labels for.",
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Target",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "CalibrationLabelingRoundCreateRequest",
+        "type": "object"
+      },
+      "CalibrationLabelingRoundResponse": {
+        "description": "Calibration labeling round response.",
+        "properties": {
+          "confirmed": {
+            "description": "Those of the proposed that are confirmed.",
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "created": {
+            "description": "Creation time.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "evaluator_id": {
+            "description": "Evaluator the labels are for.",
+            "format": "uuid",
+            "title": "Evaluator Id",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the round stopped or was done.",
+            "title": "Finished At"
+          },
+          "id": {
+            "description": "Labeling round id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_id": {
+            "description": "Id of the owning account.",
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "proposed": {
+            "description": "Expectations of the evaluator created while the round ran, proposed or confirmed, in any set, hidden test proposals included.",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "should_stop": {
+            "description": "Whether the agent stops proposing labels, true once the round is no longer running.",
+            "title": "Should Stop",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CalibrationLabelingRoundStatus",
+            "description": "Status."
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationLabelingRoundStopReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the round ended."
+          },
+          "target": {
+            "description": "Number of sessions the agent plans to propose labels for.",
+            "title": "Target",
+            "type": "integer"
+          },
+          "updated": {
+            "description": "Last modification time.",
+            "format": "date-time",
+            "title": "Updated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "owner_id",
+          "id",
+          "evaluator_id",
+          "target",
+          "status",
+          "proposed",
+          "confirmed",
+          "should_stop"
+        ],
+        "title": "CalibrationLabelingRoundResponse",
+        "type": "object"
+      },
+      "CalibrationLabelingRoundStatus": {
+        "description": "Status of a calibration labeling round.",
+        "enum": [
+          "running",
+          "stopped",
+          "done"
+        ],
+        "title": "CalibrationLabelingRoundStatus",
+        "type": "string"
+      },
+      "CalibrationLabelingRoundStopReason": {
+        "description": "Why a calibration labeling round ended.",
+        "enum": [
+          "stopped_by_user",
+          "done"
+        ],
+        "title": "CalibrationLabelingRoundStopReason",
+        "type": "string"
+      },
       "CalibrationQuality": {
         "description": "Band of an evaluator result's agreement on held-out expectations.",
         "enum": [
@@ -11749,6 +11883,36 @@
           "next_cursor"
         ],
         "title": "Page[CalibrationAutoRunResponse]",
+        "type": "object"
+      },
+      "Page_CalibrationLabelingRoundResponse_": {
+        "properties": {
+          "items": {
+            "description": "Items on this page.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationLabelingRoundResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page, null on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[CalibrationLabelingRoundResponse]",
         "type": "object"
       },
       "Page_CalibrationRootCauseResponse_": {
@@ -27721,6 +27885,535 @@
           }
         },
         "summary": "Update Evaluator Expectation",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds": {
+      "get": {
+        "description": "List the labeling rounds of an evaluator, newest first by default.\n\nThe first item of a page of size 1 is the newest round; it is the\nactive one when its status is running. Clients observe HTTP 200 on\nsuccess and 404 when the evaluator does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    params: Labeling round list params.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Page of labeling rounds.",
+        "operationId": "list_labeling_rounds_api_v1_evaluators__evaluator_id__labeling_rounds_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from the previous page.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page.",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort field and direction, as field:asc or field:desc.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "created:desc",
+              "description": "Sort field and direction, as field:asc or field:desc.",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_CalibrationLabelingRoundResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Labeling Rounds",
+        "tags": [
+          "evaluators"
+        ]
+      },
+      "post": {
+        "description": "Start a round in which an agent proposes expected results.\n\nThe agent names how many sessions it plans to propose labels for, reads\nthe round between proposals, and stops once should_stop is true.\nProgress counts the evaluator's expectations created while the round\nruns. Clients observe HTTP 201 on success, 404 when the evaluator does\nnot exist, and 409 when the evaluator already has a running round.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Labeling round create request.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Started labeling round.",
+        "operationId": "start_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationLabelingRoundCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationLabelingRoundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start Labeling Round",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}": {
+      "get": {
+        "description": "Get a labeling round with its progress.\n\nClients observe HTTP 200 on success and 404 when the evaluator has no\nlabeling round with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    round_id: Id of the labeling round.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Labeling round.",
+        "operationId": "get_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "round_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Round Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationLabelingRoundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Labeling Round",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}/done": {
+      "post": {
+        "description": "Mark a running labeling round done once the agent proposed all it planned.\n\nMarking a round that already ended returns it unchanged, so a person's\nstop is kept. Clients observe HTTP 200 on success and 404 when the\nevaluator has no labeling round with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    round_id: Id of the labeling round.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Done labeling round.",
+        "operationId": "complete_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__done_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "round_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Round Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationLabelingRoundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Complete Labeling Round",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}/stop": {
+      "post": {
+        "description": "Stop a running labeling round; the agent stops proposing on its next read.\n\nThe round ends with stop reason stopped_by_user. Proposals already made\nstay. Stopping a round that already ended returns it unchanged.\nClients observe HTTP 200 on success and 404 when the evaluator has no\nlabeling round with this id.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    round_id: Id of the labeling round.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Stopped labeling round.",
+        "operationId": "stop_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "round_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Round Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationLabelingRoundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Stop Labeling Round",
         "tags": [
           "evaluators"
         ]

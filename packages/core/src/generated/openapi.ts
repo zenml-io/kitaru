@@ -2228,6 +2228,157 @@ export interface paths {
         patch: operations["update_evaluator_expectation_api_v1_evaluators__evaluator_id__expectations__expectation_id__patch"];
         trace?: never;
     };
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Labeling Rounds
+         * @description List the labeling rounds of an evaluator, newest first by default.
+         *
+         *     The first item of a page of size 1 is the newest round; it is the
+         *     active one when its status is running. Clients observe HTTP 200 on
+         *     success and 404 when the evaluator does not exist.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         params: Labeling round list params.
+         *         service: Calibration labeling round service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Page of labeling rounds.
+         */
+        get: operations["list_labeling_rounds_api_v1_evaluators__evaluator_id__labeling_rounds_get"];
+        put?: never;
+        /**
+         * Start Labeling Round
+         * @description Start a round in which an agent proposes expected results.
+         *
+         *     The agent names how many sessions it plans to propose labels for, reads
+         *     the round between proposals, and stops once should_stop is true.
+         *     Progress counts the evaluator's expectations created while the round
+         *     runs. Clients observe HTTP 201 on success, 404 when the evaluator does
+         *     not exist, and 409 when the evaluator already has a running round.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         body: Labeling round create request.
+         *         service: Calibration labeling round service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Started labeling round.
+         */
+        post: operations["start_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Labeling Round
+         * @description Get a labeling round with its progress.
+         *
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     labeling round with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         round_id: Id of the labeling round.
+         *         service: Calibration labeling round service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Labeling round.
+         */
+        get: operations["get_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Labeling Round
+         * @description Mark a running labeling round done once the agent proposed all it planned.
+         *
+         *     Marking a round that already ended returns it unchanged, so a person's
+         *     stop is kept. Clients observe HTTP 200 on success and 404 when the
+         *     evaluator has no labeling round with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         round_id: Id of the labeling round.
+         *         service: Calibration labeling round service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Done labeling round.
+         */
+        post: operations["complete_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__done_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluators/{evaluator_id}/labeling-rounds/{round_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Labeling Round
+         * @description Stop a running labeling round; the agent stops proposing on its next read.
+         *
+         *     The round ends with stop reason stopped_by_user. Proposals already made
+         *     stay. Stopping a round that already ended returns it unchanged.
+         *     Clients observe HTTP 200 on success and 404 when the evaluator has no
+         *     labeling round with this id.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         round_id: Id of the labeling round.
+         *         service: Calibration labeling round service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stopped labeling round.
+         */
+        post: operations["stop_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evaluators/{evaluator_id}/root-causes": {
         parameters: {
             query?: never;
@@ -7035,6 +7186,94 @@ export interface components {
             run_id: string;
         };
         /**
+         * CalibrationLabelingRoundCreateRequest
+         * @description Calibration labeling round create request.
+         */
+        CalibrationLabelingRoundCreateRequest: {
+            /**
+             * Target
+             * @description Number of sessions the agent plans to propose labels for.
+             */
+            target: number;
+        };
+        /**
+         * CalibrationLabelingRoundResponse
+         * @description Calibration labeling round response.
+         */
+        CalibrationLabelingRoundResponse: {
+            /**
+             * Confirmed
+             * @description Those of the proposed that are confirmed.
+             */
+            confirmed: number;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Evaluator Id
+             * Format: uuid
+             * @description Evaluator the labels are for.
+             */
+            evaluator_id: string;
+            /**
+             * Finished At
+             * @description When the round stopped or was done.
+             */
+            finished_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Labeling round id.
+             */
+            id: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /**
+             * Proposed
+             * @description Expectations of the evaluator created while the round ran, proposed or confirmed, in any set, hidden test proposals included.
+             */
+            proposed: number;
+            /**
+             * Should Stop
+             * @description Whether the agent stops proposing labels, true once the round is no longer running.
+             */
+            should_stop: boolean;
+            /** @description Status. */
+            status: components["schemas"]["CalibrationLabelingRoundStatus"];
+            /** @description Why the round ended. */
+            stop_reason?: components["schemas"]["CalibrationLabelingRoundStopReason"] | null;
+            /**
+             * Target
+             * @description Number of sessions the agent plans to propose labels for.
+             */
+            target: number;
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * CalibrationLabelingRoundStatus
+         * @description Status of a calibration labeling round.
+         * @enum {string}
+         */
+        CalibrationLabelingRoundStatus: "running" | "stopped" | "done";
+        /**
+         * CalibrationLabelingRoundStopReason
+         * @description Why a calibration labeling round ended.
+         * @enum {string}
+         */
+        CalibrationLabelingRoundStopReason: "stopped_by_user" | "done";
+        /**
          * CalibrationQuality
          * @description Band of an evaluator result's agreement on held-out expectations.
          * @enum {string}
@@ -11726,6 +11965,19 @@ export interface components {
              * @description Items on this page.
              */
             items: components["schemas"]["CalibrationAutoRunResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /** Page[CalibrationLabelingRoundResponse] */
+        Page_CalibrationLabelingRoundResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["CalibrationLabelingRoundResponse"][];
             /**
              * Next Cursor
              * @description Cursor for the next page, null on the last page.
@@ -21614,6 +21866,366 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_labeling_rounds_api_v1_evaluators__evaluator_id__labeling_rounds_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_CalibrationLabelingRoundResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationLabelingRoundCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationLabelingRoundResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationLabelingRoundResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    complete_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__done_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationLabelingRoundResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    stop_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds__round_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluator_id: string;
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationLabelingRoundResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
