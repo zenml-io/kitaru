@@ -204,6 +204,28 @@ async def test_budget_stops_after_max_rounds(harness: Harness) -> None:
     assert step.reason is CalibrationAutoRunReason.BUDGET
 
 
+async def test_finish_closes_the_round_in_progress(harness: Harness) -> None:
+    """Discard the unrun draft of the round a person finished in the middle of."""
+    await harness.tested_version(None, train_wrong=6, validation_right=10)
+    auto_run_id = await harness.start()
+    await harness.tested_version(1, train_wrong=5, validation_right=14)
+    await harness.next(auto_run_id, 2)
+    draft = await harness.plugins.create_version(
+        harness.evaluator_id,
+        SOURCE,
+        None,
+        calibrated_from=2,
+        state=PluginVersionState.WRITING,
+    )
+
+    await harness.service.finish(harness.evaluator_id, auto_run_id, ACTOR)
+
+    closed = await harness.plugins.get_version(harness.evaluator_id, draft.version)
+    assert closed.state is PluginVersionState.DISCARDED
+    best = await harness.plugins.get_version(harness.evaluator_id, 2)
+    assert best.state is PluginVersionState.TESTED
+
+
 async def test_unfinished_calibration_waits(harness: Harness) -> None:
     """Wait until the reported version's train and validation runs completed."""
     await harness.tested_version(None, train_wrong=6, validation_right=10)

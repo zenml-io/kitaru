@@ -503,8 +503,45 @@ class CalibrationAutoRunService:
         was_stopped = auto_run.status is CalibrationAutoRunStatus.STOPPED
         auto_run.finish()
         if not was_stopped:
+            await self._close_round_in_progress(auto_run)
             await self._reject_losing_rounds(auto_run)
         return await self._repository.update(auto_run)
+
+    async def _close_round_in_progress(self, auto_run: CalibrationAutoRun) -> None:
+        """Close the version an auto run finished in the middle of.
+
+        Left open, the round's draft would read as one a person made by hand.
+        An unrun draft is discarded and one that already ran is rejected; both
+        stay in the history.
+
+        Args:
+            auto_run: Auto run a person just finished.
+        """
+        versions = await self._list_versions(auto_run.evaluator_id)
+        tested = {item.version for item in auto_run.rounds}
+        open_numbers = sorted(
+            item.version
+            for item in versions.values()
+            if item.version > max(tested)
+            and item.calibrated_from in tested
+            and item.state in _OPEN_STATES
+        )
+        if not open_numbers:
+            return
+        # Same lock order as a person's decision: the evaluator, then its
+        # versions in number order.
+        plugin = await self._plugins.get(auto_run.evaluator_id, exclusive=True)
+        for number in open_numbers:
+            version = await self._plugins.get_version(
+                auto_run.evaluator_id, number, exclusive=True
+            )
+            if version.is_editable():
+                version.discard()
+            elif version.state is PluginVersionState.TESTED:
+                version.reject(plugin.current_version)
+            else:
+                continue
+            await self._plugins.update_version(version)
 
     async def _reject_losing_rounds(self, auto_run: CalibrationAutoRun) -> None:
         """Reject the tested versions the stopped auto run did not pick.
