@@ -93,6 +93,10 @@ MAPPING = {
         "calibration_auto_runs",
         "start",
     ),
+    ("POST", "/api/v1/evaluators/{evaluator_id}/labeling-rounds"): (
+        "labeling_rounds",
+        "start",
+    ),
     ("POST", "/api/v1/importers"): ("importers", "create"),
     ("POST", "/api/v1/importers/{importer_id}/versions"): (
         "importers",

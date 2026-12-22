@@ -60,6 +60,7 @@ from kitaru.client.resources.info import InfoResource
 from kitaru.client.resources.insights import InsightsResource
 from kitaru.client.resources.investigations import InvestigationsResource
 from kitaru.client.resources.jobs import JobsResource
+from kitaru.client.resources.labeling_rounds import LabelingRoundsResource
 from kitaru.client.resources.replays import ReplaysResource
 from kitaru.client.resources.root_causes import RootCausesResource
 from kitaru.client.resources.secrets import SecretsResource
@@ -197,6 +198,7 @@ class KitaruAPIClient:
         self.auth = AuthResource(self)
         self.blobs = BlobsResource(self)
         self.calibration_auto_runs = CalibrationAutoRunsResource(self)
+        self.labeling_rounds = LabelingRoundsResource(self)
         self.cohorts = CohortsResource(self)
         self.cohort_versions = CohortVersionsResource(self)
         self.connections = ConnectionsResource(self)
