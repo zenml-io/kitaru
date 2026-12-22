@@ -26543,6 +26543,59 @@
           "title": "ExpectationCreate",
           "type": "object"
         },
+        "LabelingRoundAction": {
+          "additionalProperties": false,
+          "description": "Start (target) before proposing; get, halt on should_stop; then complete.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "enum": [
+                "start_labeling_round",
+                "get_labeling_round",
+                "complete_labeling_round",
+                "stop_labeling_round"
+              ],
+              "title": "Operation",
+              "type": "string"
+            },
+            "round_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Round Id"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Target"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id"
+          ],
+          "title": "LabelingRoundAction",
+          "type": "object"
+        },
         "PackagePluginSource": {
           "additionalProperties": false,
           "description": "Package plugin source.",
@@ -26863,12 +26916,14 @@
             "mapping": {
               "accept_version": "#/$defs/EvaluatorDraftAction",
               "assign_root_causes": "#/$defs/RootCauseAssign",
+              "complete_labeling_round": "#/$defs/LabelingRoundAction",
               "create": "#/$defs/EvaluatorCreate",
               "create_draft": "#/$defs/EvaluatorDraftAction",
               "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
               "discard_version": "#/$defs/EvaluatorDraftAction",
               "finish_auto_calibration": "#/$defs/AutoCalibrationAction",
+              "get_labeling_round": "#/$defs/LabelingRoundAction",
               "mark_ready": "#/$defs/EvaluatorDraftAction",
               "next_auto_calibration": "#/$defs/AutoCalibrationAction",
               "pause_auto_calibration": "#/$defs/AutoCalibrationAction",
@@ -26876,6 +26931,8 @@
               "resume_auto_calibration": "#/$defs/AutoCalibrationAction",
               "set_version_changes": "#/$defs/VersionChangesSet",
               "start_auto_calibration": "#/$defs/AutoCalibrationAction",
+              "start_labeling_round": "#/$defs/LabelingRoundAction",
+              "stop_labeling_round": "#/$defs/LabelingRoundAction",
               "update": "#/$defs/EvaluatorUpdate",
               "update_draft": "#/$defs/EvaluatorDraftAction",
               "update_root_cause": "#/$defs/RootCauseUpdate",
@@ -26913,6 +26970,9 @@
             },
             {
               "$ref": "#/$defs/AutoCalibrationAction"
+            },
+            {
+              "$ref": "#/$defs/LabelingRoundAction"
             }
           ],
           "title": "Request"
@@ -27466,6 +27526,22 @@
           "title": "ExpectationWrite",
           "type": "object"
         },
+        "LabelingRoundRead": {
+          "additionalProperties": false,
+          "description": "Labeling round.",
+          "properties": {
+            "labeling_round": {
+              "additionalProperties": true,
+              "title": "Labeling Round",
+              "type": "object"
+            }
+          },
+          "required": [
+            "labeling_round"
+          ],
+          "title": "LabelingRoundRead",
+          "type": "object"
+        },
         "PackagePluginSource": {
           "additionalProperties": false,
           "description": "Package plugin source.",
@@ -27641,6 +27717,9 @@
             },
             {
               "$ref": "#/$defs/AutoCalibrationRead"
+            },
+            {
+              "$ref": "#/$defs/LabelingRoundRead"
             },
             {
               "type": "null"

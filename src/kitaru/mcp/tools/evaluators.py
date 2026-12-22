@@ -34,11 +34,13 @@ from kitaru.mcp.models.evaluators import (
     EvaluatorUpdate,
     EvaluatorVersionCreate,
     ExpectationCreate,
+    LabelingRoundAction,
     RootCauseAssign,
     RootCauseUpdate,
     VersionChangesSet,
 )
 from kitaru.mcp.tools.auto_calibration import handle_auto_calibration_action
+from kitaru.mcp.tools.labeling_rounds import handle_labeling_round_action
 from kitaru.mcp.tools.sources import check_script_blob
 
 
@@ -119,6 +121,8 @@ async def handle_evaluators_manage(
         return await _handle_root_cause_write(state, request)
     if isinstance(request, AutoCalibrationAction):
         return await handle_auto_calibration_action(state, request)
+    if isinstance(request, LabelingRoundAction):
+        return await handle_labeling_round_action(state, request)
     display_version = None if request.clear_display_version else request.display_version
     return await state.client.evaluators.update_version(
         request.evaluator_id,

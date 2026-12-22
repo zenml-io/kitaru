@@ -180,6 +180,12 @@ class AutoCalibrationRead(MCPModel):
     auto_calibration: dict[str, JsonValue]
 
 
+class LabelingRoundRead(MCPModel):
+    """Labeling round."""
+
+    labeling_round: dict[str, JsonValue]
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
@@ -304,6 +310,7 @@ class EvaluatorsManageResult(ToolResult):
         | ExpectationWrite
         | RootCauseWrite
         | AutoCalibrationRead
+        | LabelingRoundRead
         | None
     ) = None
 

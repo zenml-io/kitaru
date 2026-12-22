@@ -254,6 +254,33 @@ class AutoCalibrationAction(MCPModel):
         return self
 
 
+class LabelingRoundAction(MCPModel):
+    """Start (target) before proposing; get, halt on should_stop; then complete."""
+
+    operation: Literal[
+        "start_labeling_round",
+        "get_labeling_round",
+        "complete_labeling_round",
+        "stop_labeling_round",
+    ]
+    evaluator_id: uuid.UUID
+    round_id: uuid.UUID | None = None
+    target: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "LabelingRoundAction":
+        starts = self.operation == "start_labeling_round"
+        if starts != (self.target is not None):
+            raise ValueError(
+                "target is required for, and only for, start_labeling_round"
+            )
+        if self.operation in ("complete_labeling_round", "stop_labeling_round") and (
+            self.round_id is None
+        ):
+            raise ValueError(f"{self.operation} requires round_id")
+        return self
+
+
 class ExpectationCreate(MCPModel):
     """Propose an expected result for a person to confirm."""
 
@@ -358,6 +385,7 @@ EvaluatorsManageRequest = Annotated[
     | RootCauseAssign
     | RootCauseUpdate
     | VersionChangesSet
-    | AutoCalibrationAction,
+    | AutoCalibrationAction
+    | LabelingRoundAction,
     Field(discriminator="operation"),
 ]
