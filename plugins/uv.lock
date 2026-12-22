@@ -27,6 +27,7 @@ ty = false
 
 [manifest]
 members = [
+    "kitaru-atif-importer",
     "kitaru-braintrust-importer",
     "kitaru-claude-agent-sdk",
     "kitaru-elevenlabs-importer",
@@ -50,6 +51,7 @@ dev = [
     { name = "coverage", specifier = ">=7.10" },
     { name = "hypothesis", specifier = ">=6.165" },
     { name = "kitaru", extras = ["server"], editable = "../" },
+    { name = "kitaru-atif-importer", editable = "packages/atif-importer" },
     { name = "kitaru-braintrust-importer", extras = ["adapter"], editable = "packages/braintrust-importer" },
     { name = "kitaru-claude-agent-sdk", editable = "packages/claude-agent-sdk" },
     { name = "kitaru-elevenlabs-importer", editable = "packages/elevenlabs-importer" },
@@ -1456,6 +1458,17 @@ dev = [
 fuzz = [{ name = "schemathesis", specifier = ">=4.25,<5" }]
 
 [[package]]
+name = "kitaru-atif-importer"
+version = "0.1.0"
+source = { editable = "packages/atif-importer" }
+dependencies = [
+    { name = "kitaru" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kitaru", editable = "../" }]
+
+[[package]]
 name = "kitaru-braintrust-importer"
 version = "0.5.0"
 source = { editable = "packages/braintrust-importer" }
@@ -2288,7 +2301,7 @@ wheels = [
 
 [[package]]
 name = "openai-agents"
-version = "0.27.0"
+version = "0.28.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -2305,9 +2318,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fb/d6/2500adfcf008bcc8ec0a08ad6fcb1287abbc7ae8be7bb27e0542bf207352/openai_agents-0.27.0.tar.gz", hash = "sha256:0156cdb28f363b097b13fc975323326d39fa15c1030c7b5d0fbd0140df189ec3", size = 7272165, upload-time = "2026-12-09T18:31:09.169Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/ef/71558e24857a97d43803abdbb9ac1b99118494eeec8d9c9d02c8446eb3a8/openai_agents-0.28.0.tar.gz", hash = "sha256:926307da412151c7eaaa265c52c85b981b692eeef93c832bf1bc42a95bfc222d", size = 7448554, upload-time = "2026-12-18T17:10:24.461Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/41/0665854e7599247e0e02468b482c30e6a76f8291a9f8677a84dbe66109f2/openai_agents-0.27.0-py3-none-any.whl", hash = "sha256:8cc6728294a5d76ef2d1aa84f447c131928c5a1fd321e21866e287a3d0118c47", size = 1263589, upload-time = "2026-12-09T18:31:07.272Z" },
+    { url = "https://files.pythonhosted.org/packages/43/ab/505319f79626e644816458806fe8157c50a4090c021726eab8536a4119b7/openai_agents-0.28.0-py3-none-any.whl", hash = "sha256:5889af1399ebde27968b377fc46651f10431a6fe1a6e4ec539c7927e21802bf0", size = 1299877, upload-time = "2026-12-18T17:10:22.742Z" },
 ]
 
 [[package]]
