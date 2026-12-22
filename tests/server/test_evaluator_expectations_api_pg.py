@@ -702,7 +702,17 @@ async def test_calibration_status_per_evaluator(
         "writing_version": None,
         "auto_run_id": None,
         "auto_run_status": None,
+        "labeling_round_id": None,
     }
+    labeling = (
+        await client.post(
+            f"/api/v1/evaluators/{evaluator_id}/labeling-rounds", json={"target": 5}
+        )
+    ).json()
+    (labeling_status,) = (
+        await client.get(path, params={"evaluator_id": evaluator_id})
+    ).json()
+    assert labeling_status["activity"]["labeling_round_id"] == labeling["id"]
 
     await client.post(
         f"/api/v1/evaluators/{evaluator_id}/drafts", json={"calibrated_from": 1}

@@ -102,6 +102,10 @@ class CalibrationActivityResponse(ResponseModel):
     auto_run_status: CalibrationAutoRunStatus | None = Field(
         description="Status of that auto-calibrate run."
     )
+    labeling_round_id: uuid.UUID | None = Field(
+        description="Running labeling round, whose progress the labeling "
+        "rounds endpoint reports."
+    )
 
 
 class EvaluatorCalibrationStatusResponse(ResponseModel):

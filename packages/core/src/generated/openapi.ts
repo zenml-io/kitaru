@@ -6657,6 +6657,11 @@ export interface components {
             /** @description Status of that auto-calibrate run. */
             auto_run_status: components["schemas"]["CalibrationAutoRunStatus"] | null;
             /**
+             * Labeling Round Id
+             * @description Running labeling round, whose progress the labeling rounds endpoint reports.
+             */
+            labeling_round_id: string | null;
+            /**
              * Scoring
              * @description A calibration run is still scoring.
              */

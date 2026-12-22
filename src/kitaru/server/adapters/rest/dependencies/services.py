@@ -698,6 +698,7 @@ def get_calibration_activity_service(
         plugin_repository=SQLPluginRepository(session),
         calibration_run_repository=SQLCalibrationRunRepository(session),
         auto_run_repository=SQLCalibrationAutoRunRepository(session),
+        labeling_round_repository=SQLCalibrationLabelingRoundRepository(session),
     )
 
 

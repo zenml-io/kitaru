@@ -423,6 +423,7 @@ def evaluator_calibration_status_to_response(
             writing_version=activity.writing_version,
             auto_run_id=activity.auto_run_id,
             auto_run_status=activity.auto_run_status,
+            labeling_round_id=activity.labeling_round_id,
         ),
         results=[
             ResultCalibrationStatusResponse(

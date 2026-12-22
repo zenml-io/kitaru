@@ -15,16 +15,25 @@
 
 import uuid
 
+from kitaru.api_models.v1.calibration_labeling_round import (
+    CalibrationLabelingRoundStatus,
+)
 from kitaru.api_models.v1.evaluator_expectation import CalibrationRunStatus
 from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.application.interfaces.calibration_auto_run_repository import (
     CalibrationAutoRunRepository,
+)
+from kitaru.server.application.interfaces.calibration_labeling_round_repository import (
+    CalibrationLabelingRoundRepository,
 )
 from kitaru.server.application.interfaces.calibration_run_repository import (
     CalibrationRunRepository,
 )
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.calibration_labeling_round import (
+    CalibrationLabelingRoundFilter,
+)
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
 from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.plugin_resolution import get_evaluator
@@ -45,6 +54,7 @@ class CalibrationActivityService:
         plugin_repository: PluginRepository,
         calibration_run_repository: CalibrationRunRepository,
         auto_run_repository: CalibrationAutoRunRepository,
+        labeling_round_repository: CalibrationLabelingRoundRepository,
     ) -> None:
         """Initialize the service.
 
@@ -55,10 +65,13 @@ class CalibrationActivityService:
                 unfinished runs.
             auto_run_repository: Calibration auto run repository, to find
                 the active auto run.
+            labeling_round_repository: Calibration labeling round
+                repository, to find the running labeling round.
         """
         self._plugins = plugin_repository
         self._runs = calibration_run_repository
         self._auto_runs = auto_run_repository
+        self._labeling_rounds = labeling_round_repository
 
     async def list_activities(
         self, evaluator_ids: list[uuid.UUID], actor: AuthContext
@@ -97,6 +110,17 @@ class CalibrationActivityService:
             CalibrationRunFilter(evaluator_id=evaluator_id, size=_RECENT_RUNS)
         )
         auto_run = await self._auto_runs.get_active(evaluator_id)
+        newest_rounds, _ = await self._labeling_rounds.query(
+            CalibrationLabelingRoundFilter(evaluator_id=evaluator_id, size=1)
+        )
+        labeling_round = next(
+            (
+                item
+                for item in newest_rounds
+                if item.status is CalibrationLabelingRoundStatus.RUNNING
+            ),
+            None,
+        )
         return CalibrationActivity(
             scoring=any(run.status in _IN_FLIGHT for run in runs),
             writing_version=max(
@@ -105,4 +129,5 @@ class CalibrationActivityService:
             ),
             auto_run_id=auto_run.id if auto_run else None,
             auto_run_status=auto_run.status if auto_run else None,
+            labeling_round_id=labeling_round.id if labeling_round else None,
         )

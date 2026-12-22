@@ -102,6 +102,7 @@ class CalibrationActivity(DomainModel):
     writing_version: int | None = None
     auto_run_id: uuid.UUID | None = None
     auto_run_status: CalibrationAutoRunStatus | None = None
+    labeling_round_id: uuid.UUID | None = None
 
 
 def is_measurement(result: EvaluatorResultSpec) -> bool:
