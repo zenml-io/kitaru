@@ -150,6 +150,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/ui/evaluators/calibration-status",
         "/api/v1/ui/evaluators/{evaluator_id}/versions/{version}/calibration-status",
         "/api/v1/ui/evaluators/{evaluator_id}/calibration",
+        "/api/v1/ui/evaluators/{evaluator_id}/calibration-sessions",
         "/api/v1/ui/experiment-runs/{experiment_run_id}/evaluation-aggregates",
         "/api/v1/ui/sample-data",
         "/api/v1/ui/sessions",

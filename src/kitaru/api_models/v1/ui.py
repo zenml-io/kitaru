@@ -14,10 +14,11 @@
 """UI API models."""
 
 import uuid
+from datetime import datetime
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
-from kitaru.api_models.v1.base import RequestModel, ResponseModel
+from kitaru.api_models.v1.base import CursorParams, RequestModel, ResponseModel
 from kitaru.api_models.v1.calibration_auto_run import CalibrationAutoRunStatus
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -25,6 +26,8 @@ from kitaru.api_models.v1.evaluator_expectation import (
     CalibrationQuality,
     CalibrationState,
     ExpectationSplit,
+    SessionLabelStatus,
+    SessionVerdict,
 )
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateResponse as EvaluationAggregateResponse,
@@ -140,6 +143,82 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
     )
     activity: CalibrationActivityResponse = Field(
         description="What is under way in the evaluator's calibration."
+    )
+
+
+class CalibrationSessionListParams(CursorParams):
+    """Calibration session list params."""
+
+    size: int = Field(default=50, ge=1, le=200, description="Items per page.")
+    agent_id: uuid.UUID | None = Field(
+        default=None,
+        description="Agent whose sessions to list, required for an evaluator "
+        "scoped to no agent and, for one scoped to an agent, that agent.",
+    )
+    verdict: SessionVerdict | None = Field(
+        default=None,
+        description="Keep the sessions the current version gave this verdict.",
+    )
+    tag: str | None = Field(
+        default=None, description="Keep the sessions carrying this tag."
+    )
+    labeled: bool | None = Field(
+        default=None,
+        description="Keep the sessions whose label status is confirmed (true) "
+        "or not (false).",
+    )
+
+
+class CalibrationSessionResponse(ResponseModel):
+    """Session a person can label for an evaluator."""
+
+    session_id: uuid.UUID = Field(description="Session id.")
+    title: str | None = Field(description="Session name, null when unnamed.")
+    number: int = Field(description="Session number within the agent.")
+    created: datetime = Field(description="When the session was stored.")
+    split: ExpectationSplit | None = Field(
+        description="Set of the session's expectations, null when it has none."
+    )
+    label_status: SessionLabelStatus = Field(
+        description="none without expectations, proposed while one awaits a "
+        "person's review, confirmed when every one is confirmed."
+    )
+    verdict: SessionVerdict | None = Field(
+        description="Verdict of the evaluator's current version: fail when "
+        "the newest evaluation of any result failed, pass when every one "
+        "carrying a verdict passed, null when none carries a verdict."
+    )
+
+
+class CalibrationSessionCountsResponse(ResponseModel):
+    """Counts over every session matching the filters."""
+
+    # Name the verdict counts by alias because pass is a Python keyword.
+    model_config = ConfigDict(protected_namespaces=(), populate_by_name=True)
+
+    total: int = Field(description="Number of matching sessions.")
+    labeled: int = Field(description="Number of those whose labels are confirmed.")
+    passed: int = Field(
+        alias="pass",
+        description="Number of those the current version passed.",
+    )
+    failed: int = Field(
+        alias="fail",
+        description="Number of those the current version failed.",
+    )
+
+
+class CalibrationSessionPageResponse(ResponseModel):
+    """Page of calibration sessions with counts over every page."""
+
+    items: list[CalibrationSessionResponse] = Field(
+        description="Sessions on this page, newest first."
+    )
+    next_cursor: str | None = Field(
+        description="Cursor for the next page, null on the last page."
+    )
+    counts: CalibrationSessionCountsResponse = Field(
+        description="Counts over every session matching the filters."
     )
 
 

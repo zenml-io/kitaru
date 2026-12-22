@@ -134,6 +134,21 @@ class CalibrationDifference(StrEnum):
     NEEDS_TOO_MANY_LABELS = "needs_too_many_labels"
 
 
+class SessionLabelStatus(StrEnum):
+    """How far a session's expectations of an evaluator are labeled."""
+
+    NONE = "none"
+    PROPOSED = "proposed"
+    CONFIRMED = "confirmed"
+
+
+class SessionVerdict(StrEnum):
+    """Pass or fail verdict of an evaluator version on a session."""
+
+    PASS = "pass"
+    FAIL = "fail"
+
+
 class EvaluatorExpectationCreateRequest(RequestModel):
     """Evaluator expectation create request."""
 

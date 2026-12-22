@@ -48,6 +48,9 @@ from kitaru.server.adapters.db.repositories.calibration_root_cause_repository im
 from kitaru.server.adapters.db.repositories.calibration_run_repository import (
     SQLCalibrationRunRepository,
 )
+from kitaru.server.adapters.db.repositories.calibration_session_repository import (
+    SQLCalibrationSessionRepository,
+)
 from kitaru.server.adapters.db.repositories.cohort_repository import (
     SQLCohortRepository,
 )
@@ -148,6 +151,9 @@ from kitaru.server.application.services.calibration_root_cause_service import (
 )
 from kitaru.server.application.services.calibration_run_service import (
     CalibrationRunService,
+)
+from kitaru.server.application.services.calibration_session_service import (
+    CalibrationSessionService,
 )
 from kitaru.server.application.services.cohort_service import CohortService
 from kitaru.server.application.services.cohort_version_service import (
@@ -644,6 +650,23 @@ def get_evaluator_expectation_service(
         plugin_repository=SQLPluginRepository(session),
         session_repository=SQLSessionRepository(session, engine),
         root_cause_repository=SQLCalibrationRootCauseRepository(session),
+    )
+
+
+def get_calibration_session_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationSessionService:
+    """Return a calibration session service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration session service bound to the SQL repositories.
+    """
+    return CalibrationSessionService(
+        repository=SQLCalibrationSessionRepository(session),
+        plugin_repository=SQLPluginRepository(session),
     )
 
 

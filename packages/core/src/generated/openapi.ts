@@ -5078,6 +5078,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/evaluators/{evaluator_id}/calibration-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Calibration Sessions
+         * @description List the finished sessions a person can label for an evaluator.
+         *
+         *     The pool is the finished sessions of the evaluator's agent, or of the
+         *     agent_id parameter for an evaluator scoped to no agent, newest first.
+         *     Each session carries its set and label status for the evaluator and the
+         *     current version's verdict; a hidden test proposal shows only as a
+         *     proposed status. The counts cover every session matching the filters,
+         *     not only the page. Clients observe HTTP 200 on success, 404 when no
+         *     evaluator has this id, and 422 for invalid parameters, a missing
+         *     agent_id on an evaluator scoped to no agent, or an agent_id other than
+         *     the evaluator's agent.
+         *
+         *     Args:
+         *         evaluator_id: Id of the evaluator.
+         *         service: Calibration session service.
+         *         actor: Caller context.
+         *         params: Calibration session list params.
+         *
+         *     Returns:
+         *         Page of sessions with counts over every page.
+         */
+        get: operations["list_calibration_sessions_api_v1_ui_evaluators__evaluator_id__calibration_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/evaluators/{evaluator_id}/versions/{version}/calibration-status": {
         parameters: {
             query?: never;
@@ -7588,6 +7627,83 @@ export interface components {
          * @enum {string}
          */
         CalibrationRunStatus: "pending" | "running" | "completed" | "failed" | "canceled";
+        /**
+         * CalibrationSessionCountsResponse
+         * @description Counts over every session matching the filters.
+         */
+        CalibrationSessionCountsResponse: {
+            /**
+             * Fail
+             * @description Number of those the current version failed.
+             */
+            fail: number;
+            /**
+             * Labeled
+             * @description Number of those whose labels are confirmed.
+             */
+            labeled: number;
+            /**
+             * Pass
+             * @description Number of those the current version passed.
+             */
+            pass: number;
+            /**
+             * Total
+             * @description Number of matching sessions.
+             */
+            total: number;
+        };
+        /**
+         * CalibrationSessionPageResponse
+         * @description Page of calibration sessions with counts over every page.
+         */
+        CalibrationSessionPageResponse: {
+            counts: components["schemas"]["CalibrationSessionCountsResponse"];
+            /**
+             * Items
+             * @description Sessions on this page, newest first.
+             */
+            items: components["schemas"]["CalibrationSessionResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
+        /**
+         * CalibrationSessionResponse
+         * @description Session a person can label for an evaluator.
+         */
+        CalibrationSessionResponse: {
+            /**
+             * Created
+             * Format: date-time
+             * @description When the session was stored.
+             */
+            created: string;
+            /** @description none without expectations, proposed while one awaits a person's review, confirmed when every one is confirmed. */
+            label_status: components["schemas"]["SessionLabelStatus"];
+            /**
+             * Number
+             * @description Session number within the agent.
+             */
+            number: number;
+            /**
+             * Session Id
+             * Format: uuid
+             * @description Session id.
+             */
+            session_id: string;
+            /** @description Set of the session's expectations, null when it has none. */
+            split: components["schemas"]["ExpectationSplit"] | null;
+            /**
+             * Title
+             * @description Session name, null when unnamed.
+             */
+            title: string | null;
+            /** @description Verdict of the evaluator's current version: fail when the newest evaluation of any result failed, pass when every one carrying a verdict passed, null when none carries a verdict. */
+            verdict: components["schemas"]["SessionVerdict"] | null;
+        };
         /**
          * CalibrationState
          * @description How far an evaluator result's calibration has come.
@@ -13495,6 +13611,12 @@ export interface components {
             session: components["schemas"]["SessionCreateRequest"];
         };
         /**
+         * SessionLabelStatus
+         * @description How far a session's expectations of an evaluator are labeled.
+         * @enum {string}
+         */
+        SessionLabelStatus: "none" | "proposed" | "confirmed";
+        /**
          * SessionNodeBatchRequest
          * @description Session node batch request.
          */
@@ -14056,6 +14178,12 @@ export interface components {
             /** @description New session status. */
             status?: components["schemas"]["SessionStatus"] | null;
         };
+        /**
+         * SessionVerdict
+         * @description Pass or fail verdict of an evaluator version on a session.
+         * @enum {string}
+         */
+        SessionVerdict: "pass" | "fail";
         /**
          * SessionWithEvaluationsResponse
          * @description Session with evaluations response.
@@ -29538,6 +29666,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluatorCalibrationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_calibration_sessions_api_v1_ui_evaluators__evaluator_id__calibration_sessions_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Agent whose sessions to list, required for an evaluator scoped to no agent and, for one scoped to an agent, that agent. */
+                agent_id?: string | null;
+                /** @description Keep the sessions the current version gave this verdict. */
+                verdict?: components["schemas"]["SessionVerdict"] | null;
+                /** @description Keep the sessions carrying this tag. */
+                tag?: string | null;
+                /** @description Keep the sessions whose label status is confirmed (true) or not (false). */
+                labeled?: boolean | null;
+            };
+            header?: never;
+            path: {
+                evaluator_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationSessionPageResponse"];
                 };
             };
             /** @description Unauthorized */

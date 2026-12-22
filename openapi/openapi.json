@@ -3531,6 +3531,145 @@
         "title": "CalibrationRunStatus",
         "type": "string"
       },
+      "CalibrationSessionCountsResponse": {
+        "description": "Counts over every session matching the filters.",
+        "properties": {
+          "fail": {
+            "description": "Number of those the current version failed.",
+            "title": "Fail",
+            "type": "integer"
+          },
+          "labeled": {
+            "description": "Number of those whose labels are confirmed.",
+            "title": "Labeled",
+            "type": "integer"
+          },
+          "pass": {
+            "description": "Number of those the current version passed.",
+            "title": "Pass",
+            "type": "integer"
+          },
+          "total": {
+            "description": "Number of matching sessions.",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "labeled",
+          "pass",
+          "fail"
+        ],
+        "title": "CalibrationSessionCountsResponse",
+        "type": "object"
+      },
+      "CalibrationSessionPageResponse": {
+        "description": "Page of calibration sessions with counts over every page.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CalibrationSessionCountsResponse"
+          },
+          "items": {
+            "description": "Sessions on this page, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/CalibrationSessionResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page, null on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "counts"
+        ],
+        "title": "CalibrationSessionPageResponse",
+        "type": "object"
+      },
+      "CalibrationSessionResponse": {
+        "description": "Session a person can label for an evaluator.",
+        "properties": {
+          "created": {
+            "description": "When the session was stored.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "label_status": {
+            "$ref": "#/components/schemas/SessionLabelStatus",
+            "description": "none without expectations, proposed while one awaits a person's review, confirmed when every one is confirmed."
+          },
+          "number": {
+            "description": "Session number within the agent.",
+            "title": "Number",
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "Session id.",
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectationSplit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set of the session's expectations, null when it has none."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Session name, null when unnamed.",
+            "title": "Title"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Verdict of the evaluator's current version: fail when the newest evaluation of any result failed, pass when every one carrying a verdict passed, null when none carries a verdict."
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "number",
+          "created",
+          "split",
+          "label_status",
+          "verdict"
+        ],
+        "title": "CalibrationSessionResponse",
+        "type": "object"
+      },
       "CalibrationState": {
         "description": "How far an evaluator result's calibration has come.",
         "enum": [
@@ -14837,6 +14976,16 @@
         "title": "SessionIngestRequest",
         "type": "object"
       },
+      "SessionLabelStatus": {
+        "description": "How far a session's expectations of an evaluator are labeled.",
+        "enum": [
+          "none",
+          "proposed",
+          "confirmed"
+        ],
+        "title": "SessionLabelStatus",
+        "type": "string"
+      },
       "SessionNodeBatchRequest": {
         "additionalProperties": false,
         "description": "Session node batch request.",
@@ -15919,6 +16068,15 @@
         },
         "title": "SessionUpdateRequest",
         "type": "object"
+      },
+      "SessionVerdict": {
+        "description": "Pass or fail verdict of an evaluator version on a session.",
+        "enum": [
+          "pass",
+          "fail"
+        ],
+        "title": "SessionVerdict",
+        "type": "string"
       },
       "SessionWithEvaluationsResponse": {
         "description": "Session with evaluations response.",
@@ -39067,6 +39225,195 @@
           }
         },
         "summary": "Get Evaluator Calibration",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/api/v1/ui/evaluators/{evaluator_id}/calibration-sessions": {
+      "get": {
+        "description": "List the finished sessions a person can label for an evaluator.\n\nThe pool is the finished sessions of the evaluator's agent, or of the\nagent_id parameter for an evaluator scoped to no agent, newest first.\nEach session carries its set and label status for the evaluator and the\ncurrent version's verdict; a hidden test proposal shows only as a\nproposed status. The counts cover every session matching the filters,\nnot only the page. Clients observe HTTP 200 on success, 404 when no\nevaluator has this id, and 422 for invalid parameters, a missing\nagent_id on an evaluator scoped to no agent, or an agent_id other than\nthe evaluator's agent.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration session service.\n    actor: Caller context.\n    params: Calibration session list params.\n\nReturns:\n    Page of sessions with counts over every page.",
+        "operationId": "list_calibration_sessions_api_v1_ui_evaluators__evaluator_id__calibration_sessions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from the previous page.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Items per page.",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Agent whose sessions to list, required for an evaluator scoped to no agent and, for one scoped to an agent, that agent.",
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent whose sessions to list, required for an evaluator scoped to no agent and, for one scoped to an agent, that agent.",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "description": "Keep the sessions the current version gave this verdict.",
+            "in": "query",
+            "name": "verdict",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionVerdict"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the sessions the current version gave this verdict.",
+              "title": "Verdict"
+            }
+          },
+          {
+            "description": "Keep the sessions carrying this tag.",
+            "in": "query",
+            "name": "tag",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the sessions carrying this tag.",
+              "title": "Tag"
+            }
+          },
+          {
+            "description": "Keep the sessions whose label status is confirmed (true) or not (false).",
+            "in": "query",
+            "name": "labeled",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep the sessions whose label status is confirmed (true) or not (false).",
+              "title": "Labeled"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationSessionPageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Calibration Sessions",
         "tags": [
           "ui"
         ]
