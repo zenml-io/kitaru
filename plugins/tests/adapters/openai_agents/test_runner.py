@@ -28,6 +28,8 @@ from agents import (
     AgentHooks,
     FunctionTool,
     MaxTurnsExceeded,
+    Model,
+    ModelBehaviorError,
     ModelResponse,
     RunConfig,
     RunContextWrapper,
@@ -40,6 +42,7 @@ from agents import (
     Session,
     Usage,
     UserError,
+    function_tool,
 )
 from agents.items import ToolCallItem, ToolCallOutputItem
 from openai.types.responses import ResponseFunctionToolCall
@@ -413,6 +416,84 @@ async def test_native_agents_failure_records_partial_model_and_tool_evidence(
     assert nodes[1].external_id == "response-1"
     assert nodes[2].external_id == "call-1"
     assert nodes[2].outputs == {"forecast": "sunny"}
+    assert client.sessions.updated[-1].status is SessionStatus.FAILED
+    assert client.closed
+
+
+async def test_native_failure_without_run_data_records_hook_observed_steps() -> None:
+    """Record model and tool nodes from hooks when 0.28 leaves run_data as None."""
+
+    class _InvalidToolArgsModel(Model):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            return ModelResponse(
+                output=[
+                    ResponseFunctionToolCall(
+                        arguments='{"city":"Paris"}',
+                        call_id="call-ok",
+                        name="ok_tool",
+                        type="function_call",
+                        id="fc-ok",
+                        status="completed",
+                    ),
+                    ResponseFunctionToolCall(
+                        arguments="not-json",
+                        call_id="call-bad",
+                        name="strict_tool",
+                        type="function_call",
+                        id="fc-bad",
+                        status="completed",
+                    ),
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15),
+                response_id="response-1",
+            )
+
+        def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Non-streaming test model must not stream")
+
+    @function_tool
+    def ok_tool(city: str) -> str:
+        return f"sunny in {city}"
+
+    @function_tool(failure_error_function=None)
+    def strict_tool(city: str) -> str:
+        return f"strict {city}"
+
+    agent = Agent[None](
+        name="strict-agent",
+        model=_InvalidToolArgsModel(),
+        tools=[ok_tool, strict_tool],
+    )
+
+    with pytest.raises(ModelBehaviorError) as raised:
+        await KitaruRunner(agent_id=uuid.uuid4()).run(
+            agent,
+            "hello",
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    assert raised.value.run_data is None
+    client = _RunnerFakeClient.instances[0]
+    nodes = _recorded_nodes(client)
+    assert [node.node_type for node in nodes] == [
+        NodeType.SPAN,
+        NodeType.LLM_CALL,
+        NodeType.TOOL_CALL,
+        NodeType.TOOL_CALL,
+        NodeType.SPAN,
+    ]
+    assert nodes[1].external_id == "response-1"
+    assert nodes[1].tokens is not None
+    assert nodes[1].tokens.input_tokens == 10
+    assert nodes[2].external_id == "call-ok"
+    assert nodes[2].parent_external_id == "response-1"
+    assert nodes[2].inputs == {"city": "Paris"}
+    assert nodes[2].outputs == "sunny in Paris"
+    assert nodes[3].external_id == "call-bad"
+    assert nodes[3].parent_external_id == "response-1"
+    assert nodes[3].inputs is None
+    assert nodes[3].outputs is None
+    assert nodes[3].attributes == {"kitaru.tool_arguments": "invalid_json"}
     assert client.sessions.updated[-1].status is SessionStatus.FAILED
     assert client.closed
 

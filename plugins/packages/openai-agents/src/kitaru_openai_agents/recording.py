@@ -17,14 +17,12 @@ import asyncio
 import contextlib
 import inspect
 import json
-import math
 import os
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from itertools import islice
 from typing import Any, Generic, TypeVar
 
 from agents import (
@@ -49,13 +47,8 @@ from agents import (
     TResponseInputItem,
 )
 from agents.models import get_default_model
-from openai.types.responses import (
-    ResponseFunctionToolCall,
-    ResponseOutputMessage,
-    ResponseOutputRefusal,
-    ResponseOutputText,
-    ResponseReasoningItem,
-)
+from agents.tool_context import ToolContext
+from openai.types.responses import ResponseFunctionToolCall
 
 from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.api_models.v1.session import (
@@ -75,11 +68,33 @@ from kitaru.api_models.v1.session_node import (
 from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.client import KitaruAPIClient
 
-from .inputs import (
-    contains_capture_marker,
-    normalize_openai_input,
-    parse_tool_arguments,
+from .capture import (
+    MAX_COLLECTION_ITEMS,
+    MAX_DEPTH,
+    MAX_STRING_BYTES,
 )
+from .capture import (
+    capture_error as _capture_error,
+)
+from .capture import (
+    capture_model_response as _capture_model_response,
+)
+from .capture import (
+    capture_tool_input as _capture_tool_input,
+)
+from .capture import (
+    capture_usage as _capture_usage,
+)
+from .capture import (
+    capture_value as _capture,
+)
+from .capture import (
+    get_raw_id as _raw_id,
+)
+from .capture import (
+    get_raw_type as _raw_type,
+)
+from .inputs import normalize_openai_input
 from .pricing import estimate_cost
 
 TContext = TypeVar("TContext")
@@ -88,10 +103,25 @@ SessionObserver = Callable[[SessionResponse], Awaitable[None] | None]
 FRAMEWORK = "openai-agents"
 ADAPTER_VERSION = "0.19"
 ROOT_EXTERNAL_ID = "root"
-MAX_STRING_BYTES = 16 * 1024
-MAX_DEPTH = 8
-MAX_COLLECTION_ITEMS = 100
 FINALIZATION_TIMEOUT_SECONDS = 2.0
+
+__all__ = [
+    "ADAPTER_VERSION",
+    "FINALIZATION_TIMEOUT_SECONDS",
+    "FRAMEWORK",
+    "MAX_COLLECTION_ITEMS",
+    "MAX_DEPTH",
+    "MAX_STRING_BYTES",
+    "ROOT_EXTERNAL_ID",
+    "KitaruRecordingError",
+    "RecordingRunHooks",
+    "ResolvedRunInput",
+    "RunRecorder",
+    "SessionObserver",
+    "UnsupportedInterruptionError",
+    "finalize_failure",
+    "resolve_run_input",
+]
 
 
 def _mint_external_id() -> str:
@@ -217,6 +247,15 @@ class _ModelObservation:
     ended_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class _ToolObservation:
+    agent: Agent[Any]
+    tool_name: str
+    call_id: str | None
+    raw_call: ResponseFunctionToolCall | None
+    result: object
+
+
 @dataclass
 class RunRecorder:
     """Store one OpenAI invocation as one isolated Kitaru session."""
@@ -230,6 +269,10 @@ class RunRecorder:
     buffer: list[SessionNodeCreateRequest] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     model_observations: list[_ModelObservation] = field(default_factory=list)
+    observed_responses: list[tuple[Agent[Any], ModelResponse]] = field(
+        default_factory=list
+    )
+    observed_tool_outputs: list[_ToolObservation] = field(default_factory=list)
     closed: bool = False
     _seen: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
@@ -292,13 +335,63 @@ class RunRecorder:
         """Compose recorder bookkeeping with caller-owned run hooks."""
         return RecordingRunHooks(self, caller, run_config)
 
+    def has_observed_steps(self) -> bool:
+        """Report whether run hooks captured model or tool completions."""
+        return bool(self.observed_responses or self.observed_tool_outputs)
+
+    async def reconcile_observed(self) -> None:
+        """Reconcile steps captured by run hooks when ``run_data`` is absent."""
+        raw_responses = [response for _, response in self.observed_responses]
+        new_items: list[Any] = []
+        seen_call_ids: set[str] = set()
+        for agent, response in self.observed_responses:
+            for output_item in response.output[:MAX_COLLECTION_ITEMS]:
+                if isinstance(output_item, ResponseFunctionToolCall):
+                    new_items.append(ToolCallItem(agent=agent, raw_item=output_item))
+                    if output_item.call_id:
+                        seen_call_ids.add(output_item.call_id)
+        for position, obs in enumerate(self.observed_tool_outputs):
+            call_id = obs.call_id or f"observed-tool-{position}"
+            if call_id not in seen_call_ids:
+                raw_item: Any = (
+                    obs.raw_call
+                    if obs.raw_call is not None
+                    else {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": obs.tool_name,
+                    }
+                )
+                new_items.append(ToolCallItem(agent=obs.agent, raw_item=raw_item))
+                seen_call_ids.add(call_id)
+            new_items.append(
+                ToolCallOutputItem(
+                    agent=obs.agent,
+                    raw_item={
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": "",
+                    },
+                    output=obs.result,
+                )
+            )
+        await self._reconcile_parts(raw_responses, new_items)
+
     async def reconcile(self, result: RunResult | RunErrorDetails) -> None:
         """Translate public result objects into stable buffered nodes."""
+        await self._reconcile_parts(result.raw_responses, result.new_items)
+
+    async def _reconcile_parts(
+        self,
+        all_raw_responses: list[ModelResponse],
+        all_new_items: list[Any],
+    ) -> None:
+        """Translate model responses and run items into stable buffered nodes."""
         if self.started_at is None:
             raise RuntimeError("Recorder session was not started")
         run_started_at = self.started_at
-        raw_responses = result.raw_responses[:MAX_COLLECTION_ITEMS]
-        new_items = result.new_items[:MAX_COLLECTION_ITEMS]
+        raw_responses = all_raw_responses[:MAX_COLLECTION_ITEMS]
+        new_items = all_new_items[:MAX_COLLECTION_ITEMS]
         tool_parent_external_ids: dict[str, str] = {}
         # Result items carry no timing, so a node takes the start of the
         # model call that produced it, or of the run.
@@ -431,8 +524,8 @@ class RunRecorder:
                 attributes={"item_type": identity.rsplit(":", 1)[0]},
             )
 
-        omitted_responses = len(result.raw_responses) - len(raw_responses)
-        omitted_items = len(result.new_items) - len(new_items)
+        omitted_responses = len(all_raw_responses) - len(raw_responses)
+        omitted_items = len(all_new_items) - len(new_items)
         if omitted_responses or omitted_items:
             await self._append_node(
                 node_type=NodeType.SPAN,
@@ -674,6 +767,8 @@ class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
             if observation.ended_at is None:
                 observation.ended_at = datetime.now(UTC)
                 break
+        if len(self._recorder.observed_responses) < MAX_COLLECTION_ITEMS:
+            self._recorder.observed_responses.append((agent, response))
         if self._caller is not None:
             await self._caller.on_llm_end(context, agent, response)
 
@@ -693,6 +788,24 @@ class RecordingRunHooks(RunHooks[TContext], Generic[TContext]):
         tool: Tool,
         result: object,
     ) -> None:
+        if len(self._recorder.observed_tool_outputs) < MAX_COLLECTION_ITEMS:
+            if isinstance(context, ToolContext):
+                call_id: str | None = context.tool_call_id
+                raw_call = context.tool_call
+                tool_name = context.tool_name or tool.name
+            else:
+                call_id = None
+                raw_call = None
+                tool_name = tool.name
+            self._recorder.observed_tool_outputs.append(
+                _ToolObservation(
+                    agent=agent,
+                    tool_name=tool_name,
+                    call_id=call_id,
+                    raw_call=raw_call,
+                    result=result,
+                )
+            )
         if self._caller is not None:
             await self._caller.on_tool_end(context, agent, tool, result)
 
@@ -739,222 +852,3 @@ def _consume_task_exception(task: asyncio.Task[None]) -> None:
     """Retrieve a detached task result so it cannot emit a warning."""
     with contextlib.suppress(BaseException):
         task.result()
-
-
-def _capture(value: Any, *, depth: int = 0) -> Any:
-    if isinstance(value, float) and not math.isfinite(value):
-        return {"_kitaru_unsupported_type": "non_finite_float"}
-    if value is None or isinstance(value, bool | int | float):
-        return value
-    if isinstance(value, str):
-        bounded_value = value[:MAX_STRING_BYTES]
-        encoded = bounded_value.encode("utf-8")
-        if len(encoded) <= MAX_STRING_BYTES:
-            if len(value) == len(bounded_value):
-                return value
-            return {
-                "value": bounded_value,
-                "_kitaru_truncated": {
-                    "reason": "max_characters",
-                    "original_characters": len(value),
-                },
-            }
-        shortened = encoded[:MAX_STRING_BYTES].decode("utf-8", errors="ignore")
-        return {
-            "value": shortened,
-            "_kitaru_truncated": {
-                "reason": "max_bytes",
-                "original_characters": len(value),
-            },
-        }
-    if depth >= MAX_DEPTH:
-        return {"_kitaru_truncated": {"reason": "max_depth"}}
-    if isinstance(value, dict):
-        captured: dict[str, Any] = {}
-        omitted = 0
-        for key, item in islice(value.items(), MAX_COLLECTION_ITEMS):
-            if not isinstance(key, str):
-                omitted += 1
-                continue
-            captured[key] = _capture(item, depth=depth + 1)
-        omitted += max(0, len(value) - MAX_COLLECTION_ITEMS)
-        if omitted:
-            captured["_kitaru_truncated"] = {
-                "reason": "max_items_or_non_string_keys",
-                "omitted": omitted,
-            }
-        return captured
-    if isinstance(value, list | tuple):
-        captured = [
-            _capture(item, depth=depth + 1) for item in value[:MAX_COLLECTION_ITEMS]
-        ]
-        if len(value) > MAX_COLLECTION_ITEMS:
-            captured.append(
-                {
-                    "_kitaru_truncated": {
-                        "reason": "max_items",
-                        "omitted": len(value) - MAX_COLLECTION_ITEMS,
-                    }
-                }
-            )
-        return captured
-    value_type = type(value)
-    return {
-        "_kitaru_unsupported_type": (
-            f"{value_type.__module__}.{value_type.__qualname__}"
-        )
-    }
-
-
-def _capture_error(error: BaseException) -> str:
-    text = f"{type(error).__name__}: {error}"
-    captured = _capture(text)
-    if isinstance(captured, str):
-        return captured
-    return captured["value"]
-
-
-def _get_text_pointer(pointer: str, captured: Any) -> str:
-    """Point at a captured string, inside its truncation wrapper when it has one."""
-    return f"{pointer}/value" if isinstance(captured, dict) else pointer
-
-
-def _capture_model_response(
-    response: ModelResponse,
-) -> tuple[Any, str | None, list[str]]:
-    """Capture model output items and pointers to their reply and reasoning text.
-
-    One pointer selects one string, so a response whose reply is spread over
-    several text or refusal parts gets no reply pointer rather than a pointer
-    to only part of it.
-    """
-    output: list[Any] = []
-    text_selectors: list[str] = []
-    reasoning_selectors: list[str] = []
-    for item in response.output[:MAX_COLLECTION_ITEMS]:
-        if isinstance(item, ResponseReasoningItem):
-            # Encrypted reasoning is opaque to readers and can be large.
-            summary = [_capture(part.text) for part in item.summary]
-            content = [_capture(part.text) for part in item.content or []]
-            index = len(output)
-            reasoning_selectors.extend(
-                _get_text_pointer(f"/{index}/{key}/{position}", text)
-                for key, texts in (("summary", summary), ("content", content))
-                for position, text in enumerate(texts)
-            )
-            output.append(
-                {
-                    "id": item.id,
-                    "type": "reasoning",
-                    "summary": summary,
-                    "content": content,
-                }
-            )
-            continue
-        if not isinstance(item, ResponseOutputMessage):
-            output.append({"type": _raw_type(item) or type(item).__name__})
-            continue
-        content: list[Any] = []
-        for part in item.content[:MAX_COLLECTION_ITEMS]:
-            if isinstance(part, ResponseOutputText):
-                key, text = "text", _capture(part.text)
-            elif isinstance(part, ResponseOutputRefusal):
-                key, text = "refusal", _capture(part.refusal)
-            else:
-                content.append({"type": type(part).__name__})
-                continue
-            pointer = f"/{len(output)}/content/{len(content)}/{key}"
-            text_selectors.append(_get_text_pointer(pointer, text))
-            content.append({"type": part.type, key: text})
-        output.append(
-            {
-                "id": item.id,
-                "type": "message",
-                "role": item.role,
-                "status": item.status,
-                "content": content,
-            }
-        )
-        if len(item.content) > MAX_COLLECTION_ITEMS:
-            content.append(
-                {
-                    "_kitaru_truncated": {
-                        "reason": "max_items",
-                        "omitted": len(item.content) - MAX_COLLECTION_ITEMS,
-                    }
-                }
-            )
-    if len(response.output) > MAX_COLLECTION_ITEMS:
-        output.append(
-            {
-                "_kitaru_truncated": {
-                    "reason": "max_items",
-                    "omitted": len(response.output) - MAX_COLLECTION_ITEMS,
-                }
-            }
-        )
-    text_selector = text_selectors[0] if len(text_selectors) == 1 else None
-    return output, text_selector, reasoning_selectors
-
-
-def _capture_usage(response: ModelResponse) -> TokenUsage:
-    usage = response.usage
-    return TokenUsage(
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        cached_input_tokens=usage.input_tokens_details.cached_tokens,
-        # OpenAI Python before 2.45 has no `cache_write_tokens` attribute, so a
-        # dump reads the count wherever the installed version keeps it.
-        cache_write_input_tokens=usage.input_tokens_details.model_dump().get(
-            "cache_write_tokens"
-        ),
-        reasoning_tokens=usage.output_tokens_details.reasoning_tokens,
-    )
-
-
-def _capture_tool_input(item: ToolCallItem) -> tuple[Any, dict[str, str]]:
-    raw = item.raw_item
-    if isinstance(raw, ResponseFunctionToolCall):
-        try:
-            arguments = parse_tool_arguments(raw.arguments)
-        except RecursionError:
-            return None, {"kitaru.tool_arguments": "capture_loss"}
-        except (ValueError, TypeError):
-            return None, {"kitaru.tool_arguments": "invalid_json"}
-        try:
-            captured = _capture(arguments)
-        except UnicodeEncodeError:
-            return None, {"kitaru.tool_arguments": "capture_loss"}
-        if contains_capture_marker(captured):
-            return None, {"kitaru.tool_arguments": "capture_loss"}
-        return captured, {}
-    if isinstance(raw, dict):
-        return (
-            {
-                key: _capture(raw[key])
-                for key in ("arguments", "action", "query")
-                if key in raw
-            },
-            {},
-        )
-    arguments = getattr(raw, "arguments", None)
-    return (
-        ({"arguments": _capture(arguments)} if arguments is not None else None),
-        {},
-    )
-
-
-def _raw_id(value: Any) -> str | None:
-    if isinstance(value, dict):
-        raw_id = value.get("call_id") or value.get("id")
-    else:
-        raw_id = getattr(value, "call_id", None) or getattr(value, "id", None)
-    return raw_id if isinstance(raw_id, str) else None
-
-
-def _raw_type(value: Any) -> str | None:
-    if isinstance(value, dict):
-        raw_type = value.get("type")
-    else:
-        raw_type = getattr(value, "type", None)
-    return raw_type if isinstance(raw_type, str) else None

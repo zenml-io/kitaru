@@ -232,15 +232,17 @@ class KitaruRunner(Generic[TContext]):
         )
         try:
             result = await Runner.run(run_agent, run_input, **options)
-        except AgentsException as error:
-            if error.run_data is not None:
-                try:
+        except Exception as error:
+            try:
+                if isinstance(error, AgentsException) and error.run_data is not None:
                     await recorder.reconcile(error.run_data)
-                except asyncio.CancelledError as cancellation:
-                    await _finalize_failure_and_close(recorder, cancellation)
-                    raise
-                except BaseException:
-                    _add_failure_note(error, _PARTIAL_RECONCILIATION_FAILURE_NOTE)
+                elif recorder.has_observed_steps():
+                    await recorder.reconcile_observed()
+            except asyncio.CancelledError as cancellation:
+                await _finalize_failure_and_close(recorder, cancellation)
+                raise
+            except BaseException:
+                _add_failure_note(error, _PARTIAL_RECONCILIATION_FAILURE_NOTE)
             await _finalize_failure_and_close(recorder, error)
             raise
         except BaseException as error:
