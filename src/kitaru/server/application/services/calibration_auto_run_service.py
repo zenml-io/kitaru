@@ -347,7 +347,10 @@ class CalibrationAutoRunService:
             if isinstance(loaded, CalibrationAutoRunReason):
                 return auto_run, auto_run.wait(loaded)
             auto_run.record_round(loaded)
+        was_stopped = auto_run.status is CalibrationAutoRunStatus.STOPPED
         decision = auto_run.decide()
+        if not was_stopped and auto_run.status is CalibrationAutoRunStatus.STOPPED:
+            await self._reject_losing_rounds(auto_run)
         return await self._repository.update(auto_run), decision
 
     async def lock_for_test_run(
@@ -497,8 +500,39 @@ class CalibrationAutoRunService:
         """
         _ = actor
         auto_run = await self._get_auto_run(evaluator_id, auto_run_id, exclusive=True)
+        was_stopped = auto_run.status is CalibrationAutoRunStatus.STOPPED
         auto_run.finish()
+        if not was_stopped:
+            await self._reject_losing_rounds(auto_run)
         return await self._repository.update(auto_run)
+
+    async def _reject_losing_rounds(self, auto_run: CalibrationAutoRun) -> None:
+        """Reject the tested versions the stopped auto run did not pick.
+
+        Rejected versions stay acceptable, so a person can still use one of
+        them. The start version and the best version are left alone.
+
+        Args:
+            auto_run: Auto run that just stopped.
+        """
+        losing = sorted(
+            item.version
+            for item in auto_run.rounds
+            if item.version not in (auto_run.start_version, auto_run.best_version)
+        )
+        if not losing:
+            return
+        # Lock the evaluator before its versions, in number order, the same
+        # order a person's accept or reject takes, so the two cannot deadlock.
+        plugin = await self._plugins.get(auto_run.evaluator_id, exclusive=True)
+        for number in losing:
+            version = await self._plugins.get_version(
+                auto_run.evaluator_id, number, exclusive=True
+            )
+            if version.state is not PluginVersionState.TESTED:
+                continue
+            version.reject(plugin.current_version)
+            await self._plugins.update_version(version)
 
     async def _list_versions(self, evaluator_id: uuid.UUID) -> dict[int, PluginVersion]:
         """Load every version of an evaluator.

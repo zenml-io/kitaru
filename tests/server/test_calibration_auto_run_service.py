@@ -154,6 +154,16 @@ async def test_loop_stops_without_progress_and_scores_test_on_best(
     assert auto_run.rounds_done == 3
     assert [item.validation_matches for item in auto_run.rounds] == [10, 14, 14, 13]
     assert report.versions[2].description == "change from 1"
+    states = {
+        number: (await harness.plugins.get_version(harness.evaluator_id, number)).state
+        for number in (1, 2, 3, 4)
+    }
+    # The start version and the best one wait for a person; the losers are
+    # rejected so they do not wait for a decision.
+    assert states[2] is PluginVersionState.TESTED
+    assert states[3] is PluginVersionState.REJECTED
+    assert states[4] is PluginVersionState.REJECTED
+    assert states[1] is not PluginVersionState.REJECTED
 
 
 async def test_target_reached_flags_a_result_that_does_not_generalize(
