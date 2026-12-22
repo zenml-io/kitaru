@@ -21,6 +21,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationStatus,
 )
 from kitaru.api_models.v1.evaluator_spec import EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.application.interfaces.calibration_root_cause_repository import (
     CalibrationRootCauseRepository,
 )
@@ -512,21 +513,48 @@ class EvaluatorExpectationService:
                 if evaluator.current_version
                 else None
             )
-            pairs = await self._repository.list_calibration_pairs(
-                evaluator_id, version.id if version else None
+            status = await self._get_version_status(evaluator_id, version)
+            pending = max(
+                (
+                    item
+                    for item in await self._list_versions(evaluator_id)
+                    if item.state is PluginVersionState.TESTED
+                ),
+                key=lambda item: item.version,
+                default=None,
             )
-            statuses.append(
-                get_evaluator_calibration_status(
-                    evaluator_id,
-                    version.version if version else None,
-                    version.spec.results if version and version.spec else [],
-                    pairs,
-                    results_declared=version is not None
-                    and version.spec is not None
-                    and version.spec_origin is EvaluatorSpecOrigin.DECLARED,
-                )
-            )
+            if pending is not None:
+                pending_status = await self._get_version_status(evaluator_id, pending)
+                status.pending_version = pending.version
+                status.pending_state = pending_status.state
+                status.pending_quality = pending_status.quality
+            statuses.append(status)
         return statuses
+
+    async def _get_version_status(
+        self, evaluator_id: uuid.UUID, version: PluginVersion | None
+    ) -> EvaluatorCalibrationStatus:
+        """Work out how far one version of an evaluator is calibrated.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version, None for an evaluator without one.
+
+        Returns:
+            Calibration status of the version.
+        """
+        pairs = await self._repository.list_calibration_pairs(
+            evaluator_id, version.id if version else None
+        )
+        return get_evaluator_calibration_status(
+            evaluator_id,
+            version.version if version else None,
+            version.spec.results if version and version.spec else [],
+            pairs,
+            results_declared=version is not None
+            and version.spec is not None
+            and version.spec_origin is EvaluatorSpecOrigin.DECLARED,
+        )
 
     async def get_calibration(
         self,

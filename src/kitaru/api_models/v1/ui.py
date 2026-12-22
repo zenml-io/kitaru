@@ -18,6 +18,7 @@ import uuid
 from pydantic import Field
 
 from kitaru.api_models.v1.base import RequestModel, ResponseModel
+from kitaru.api_models.v1.calibration_auto_run import CalibrationAutoRunStatus
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator_expectation import (
     CalibrationGap,
@@ -88,6 +89,21 @@ class ResultCalibrationStatusResponse(ResponseModel):
     )
 
 
+class CalibrationActivityResponse(ResponseModel):
+    """What is under way in an evaluator's calibration."""
+
+    scoring: bool = Field(description="A calibration run is still scoring.")
+    writing_version: int | None = Field(
+        description="Newest draft still being written or not yet run."
+    )
+    auto_run_id: uuid.UUID | None = Field(
+        description="Running or paused auto-calibrate run."
+    )
+    auto_run_status: CalibrationAutoRunStatus | None = Field(
+        description="Status of that auto-calibrate run."
+    )
+
+
 class EvaluatorCalibrationStatusResponse(ResponseModel):
     """Calibration status of an evaluator's current version."""
 
@@ -106,6 +122,20 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
     results: list[ResultCalibrationStatusResponse] = Field(
         description="Status of each result the version declares or has "
         "expectations for, by name."
+    )
+    pending_version: int | None = Field(
+        default=None,
+        description="Newest tested version waiting for a person to use or "
+        "keep it, null when none waits.",
+    )
+    pending_state: CalibrationState | None = Field(
+        default=None, description="Calibration state of the pending version."
+    )
+    pending_quality: CalibrationQuality | None = Field(
+        default=None, description="Quality band of the pending version."
+    )
+    activity: CalibrationActivityResponse = Field(
+        description="What is under way in the evaluator's calibration."
     )
 
 

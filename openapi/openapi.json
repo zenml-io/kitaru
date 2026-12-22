@@ -1958,6 +1958,60 @@
         "title": "Body_upload_blob_api_v1_blobs_post",
         "type": "object"
       },
+      "CalibrationActivityResponse": {
+        "description": "What is under way in an evaluator's calibration.",
+        "properties": {
+          "auto_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Running or paused auto-calibrate run.",
+            "title": "Auto Run Id"
+          },
+          "auto_run_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationAutoRunStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Status of that auto-calibrate run."
+          },
+          "scoring": {
+            "description": "A calibration run is still scoring.",
+            "title": "Scoring",
+            "type": "boolean"
+          },
+          "writing_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest draft still being written or not yet run.",
+            "title": "Writing Version"
+          }
+        },
+        "required": [
+          "scoring",
+          "writing_version",
+          "auto_run_id",
+          "auto_run_status"
+        ],
+        "title": "CalibrationActivityResponse",
+        "type": "object"
+      },
       "CalibrationAutoRunAction": {
         "description": "What the agent driving a calibration auto run does next.",
         "enum": [
@@ -5946,11 +6000,49 @@
       "EvaluatorCalibrationStatusResponse": {
         "description": "Calibration status of an evaluator's current version.",
         "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/CalibrationActivityResponse",
+            "description": "What is under way in the evaluator's calibration."
+          },
           "evaluator_id": {
             "description": "Id of the evaluator.",
             "format": "uuid",
             "title": "Evaluator Id",
             "type": "string"
+          },
+          "pending_quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationQuality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quality band of the pending version."
+          },
+          "pending_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Calibration state of the pending version."
+          },
+          "pending_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest tested version waiting for a person to use or keep it, null when none waits.",
+            "title": "Pending Version"
           },
           "quality": {
             "anyOf": [
@@ -5993,7 +6085,8 @@
           "version",
           "state",
           "quality",
-          "results"
+          "results",
+          "activity"
         ],
         "title": "EvaluatorCalibrationStatusResponse",
         "type": "object"
@@ -38013,7 +38106,7 @@
     },
     "/api/v1/ui/evaluators/calibration-status": {
       "get": {
-        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the current version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the current version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nEach status also names the newest tested version waiting for a person's\ndecision (pending_version) and what is under way (activity): a run still\nscoring, a draft being written, or an active auto-calibrate run.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
         "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
         "parameters": [
           {

@@ -131,6 +131,9 @@ from kitaru.server.application.services.agent_version_service import (
 from kitaru.server.application.services.annotation_service import AnnotationService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.calibration_activity_service import (
+    CalibrationActivityService,
+)
 from kitaru.server.application.services.calibration_auto_run_service import (
     CalibrationAutoRunService,
 )
@@ -671,6 +674,24 @@ def get_calibration_root_cause_service(
         repository=SQLCalibrationRootCauseRepository(session),
         run_repository=SQLCalibrationRunRepository(session),
         plugin_repository=SQLPluginRepository(session),
+    )
+
+
+def get_calibration_activity_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationActivityService:
+    """Return a calibration activity service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration activity service bound to the SQL repositories.
+    """
+    return CalibrationActivityService(
+        plugin_repository=SQLPluginRepository(session),
+        calibration_run_repository=SQLCalibrationRunRepository(session),
+        auto_run_repository=SQLCalibrationAutoRunRepository(session),
     )
 
 

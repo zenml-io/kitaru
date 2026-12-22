@@ -37,6 +37,7 @@ from kitaru.api_models.v1.ui import (
 )
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    get_calibration_activity_service,
     get_evaluation_service,
     get_evaluator_expectation_service,
     get_experiment_run_evaluation_service,
@@ -64,6 +65,9 @@ from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.calibration_activity_service import (
+    CalibrationActivityService,
+)
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
@@ -230,6 +234,9 @@ async def list_evaluator_calibration_statuses(
     service: Annotated[
         EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
     ],
+    activity_service: Annotated[
+        CalibrationActivityService, Depends(get_calibration_activity_service)
+    ],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> list[EvaluatorCalibrationStatusResponse]:
     """Work out how far each evaluator's current version is calibrated.
@@ -240,19 +247,27 @@ async def list_evaluator_calibration_statuses(
     validation set. A code result that never sets a verdict and returns
     only numbers or free text is not applicable until someone labels it. An
     evaluator takes the status of its least calibrated applicable result.
+    Each status also names the newest tested version waiting for a person's
+    decision (pending_version) and what is under way (activity): a run still
+    scoring, a draft being written, or an active auto-calibrate run.
     Clients observe HTTP 200 on success, 404 when no evaluator has one of
     the ids, and 422 for no id or more than 100.
 
     Args:
         evaluator_id: Ids of the evaluators.
         service: Evaluator expectation service.
+        activity_service: Calibration activity service.
         actor: Caller context.
 
     Returns:
         One status per id, in the order given.
     """
     statuses = await service.list_calibration_statuses(evaluator_id, actor=actor)
-    return [evaluator_calibration_status_to_response(item) for item in statuses]
+    activities = await activity_service.list_activities(evaluator_id, actor=actor)
+    return [
+        evaluator_calibration_status_to_response(item, activity)
+        for item, activity in zip(statuses, activities, strict=True)
+    ]
 
 
 @router.get("/evaluators/{evaluator_id}/calibration", responses=error_responses(404))

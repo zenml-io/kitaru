@@ -35,6 +35,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
 )
 from kitaru.api_models.v1.ui import (
+    CalibrationActivityResponse,
     EvaluatorCalibrationStatusResponse,
     ResultCalibrationStatusResponse,
 )
@@ -50,7 +51,10 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.job import EvaluationBatchCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
-from kitaru.server.domain.calibration_status import EvaluatorCalibrationStatus
+from kitaru.server.domain.calibration_status import (
+    CalibrationActivity,
+    EvaluatorCalibrationStatus,
+)
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationSplitSummary,
     CalibrationSummary,
@@ -395,12 +399,13 @@ def evaluator_calibration_to_response(
 
 
 def evaluator_calibration_status_to_response(
-    status: EvaluatorCalibrationStatus,
+    status: EvaluatorCalibrationStatus, activity: CalibrationActivity
 ) -> EvaluatorCalibrationStatusResponse:
     """Convert an evaluator calibration status to its response DTO.
 
     Args:
         status: Evaluator calibration status.
+        activity: What is under way in the evaluator's calibration.
 
     Returns:
         Evaluator calibration status response.
@@ -410,6 +415,15 @@ def evaluator_calibration_status_to_response(
         version=status.version,
         state=status.state,
         quality=status.quality,
+        pending_version=status.pending_version,
+        pending_state=status.pending_state,
+        pending_quality=status.pending_quality,
+        activity=CalibrationActivityResponse(
+            scoring=activity.scoring,
+            writing_version=activity.writing_version,
+            auto_run_id=activity.auto_run_id,
+            auto_run_status=activity.auto_run_status,
+        ),
         results=[
             ResultCalibrationStatusResponse(
                 name=result.name,

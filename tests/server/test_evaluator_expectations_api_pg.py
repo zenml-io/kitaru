@@ -696,6 +696,31 @@ async def test_calibration_status_per_evaluator(
         "agreement": None,
         "quality": None,
     }
+    assert second["pending_version"] is None
+    assert second["activity"] == {
+        "scoring": False,
+        "writing_version": None,
+        "auto_run_id": None,
+        "auto_run_status": None,
+    }
+
+    await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/drafts", json={"calibrated_from": 1}
+    )
+    versions = f"/api/v1/evaluators/{evaluator_id}/versions"
+    writing = (await client.get(path, params={"evaluator_id": evaluator_id})).json()
+    assert writing[0]["activity"]["writing_version"] == 2
+    await client.post(f"{versions}/2/ready")
+    response = await client.post(
+        f"{versions}/2/calibrate", json={"split": "validation"}
+    )
+    assert response.status_code == 201
+    (tested,) = (await client.get(path, params={"evaluator_id": evaluator_id})).json()
+    # The current version keeps the badge; the tested draft waits for a decision.
+    assert (tested["version"], tested["pending_version"]) == (1, 2)
+    assert tested["pending_state"] == "needs_labels"
+    assert tested["activity"]["scoring"] is True
+    assert tested["activity"]["writing_version"] is None
 
     missing = await client.get(path, params={"evaluator_id": str(uuid.uuid4())})
     assert missing.status_code == 404

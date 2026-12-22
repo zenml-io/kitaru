@@ -4858,12 +4858,16 @@ export interface paths {
          *     validation set. A code result that never sets a verdict and returns
          *     only numbers or free text is not applicable until someone labels it. An
          *     evaluator takes the status of its least calibrated applicable result.
+         *     Each status also names the newest tested version waiting for a person's
+         *     decision (pending_version) and what is under way (activity): a run still
+         *     scoring, a draft being written, or an active auto-calibrate run.
          *     Clients observe HTTP 200 on success, 404 when no evaluator has one of
          *     the ids, and 422 for no id or more than 100.
          *
          *     Args:
          *         evaluator_id: Ids of the evaluators.
          *         service: Evaluator expectation service.
+         *         activity_service: Calibration activity service.
          *         actor: Caller context.
          *
          *     Returns:
@@ -6488,6 +6492,29 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /**
+         * CalibrationActivityResponse
+         * @description What is under way in an evaluator's calibration.
+         */
+        CalibrationActivityResponse: {
+            /**
+             * Auto Run Id
+             * @description Running or paused auto-calibrate run.
+             */
+            auto_run_id: string | null;
+            /** @description Status of that auto-calibrate run. */
+            auto_run_status: components["schemas"]["CalibrationAutoRunStatus"] | null;
+            /**
+             * Scoring
+             * @description A calibration run is still scoring.
+             */
+            scoring: boolean;
+            /**
+             * Writing Version
+             * @description Newest draft still being written or not yet run.
+             */
+            writing_version: number | null;
         };
         /**
          * CalibrationAutoRunAction
@@ -8712,12 +8739,23 @@ export interface components {
          * @description Calibration status of an evaluator's current version.
          */
         EvaluatorCalibrationStatusResponse: {
+            /** @description What is under way in the evaluator's calibration. */
+            activity: components["schemas"]["CalibrationActivityResponse"];
             /**
              * Evaluator Id
              * Format: uuid
              * @description Id of the evaluator.
              */
             evaluator_id: string;
+            /** @description Quality band of the pending version. */
+            pending_quality?: components["schemas"]["CalibrationQuality"] | null;
+            /** @description Calibration state of the pending version. */
+            pending_state?: components["schemas"]["CalibrationState"] | null;
+            /**
+             * Pending Version
+             * @description Newest tested version waiting for a person to use or keep it, null when none waits.
+             */
+            pending_version?: number | null;
             /** @description Quality band of the least calibrated result. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /**
