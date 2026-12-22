@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Support `arize-phoenix-client` 4 and 5 in the `api` and `adapter` extras.
+- Support `arize-phoenix-client` 4.x and 5.0–5.1 in the `api` and `adapter` extras.
 
 ## 0.5.0 - 2026-11-25
 
