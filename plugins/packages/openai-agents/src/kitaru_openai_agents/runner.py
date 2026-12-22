@@ -23,6 +23,8 @@ from typing import Any, Generic, TypeVar
 from agents import (
     Agent,
     AgentsException,
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
     RunConfig,
     RunErrorHandlers,
     RunHooks,
@@ -30,6 +32,8 @@ from agents import (
     RunResult,
     RunState,
     Session,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
     TResponseInputItem,
 )
 
@@ -51,6 +55,12 @@ _PARTIAL_RECONCILIATION_FAILURE_NOTE = (
 )
 _FAILURE_FINALIZATION_FAILURE_NOTE = "Kitaru could not finalize the failed recording."
 _CLIENT_CLOSE_FAILURE_NOTE = "Kitaru could not close the recording client."
+_GUARDRAIL_TRIPWIRE_EXCEPTIONS = (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+)
 
 
 class KitaruRunner(Generic[TContext]):
@@ -236,7 +246,10 @@ class KitaruRunner(Generic[TContext]):
             try:
                 if isinstance(error, AgentsException) and error.run_data is not None:
                     await recorder.reconcile(error.run_data)
-                elif recorder.has_observed_steps():
+                elif (
+                    not isinstance(error, _GUARDRAIL_TRIPWIRE_EXCEPTIONS)
+                    and recorder.has_observed_steps()
+                ):
                     await recorder.reconcile_observed()
             except asyncio.CancelledError as cancellation:
                 await _finalize_failure_and_close(recorder, cancellation)
