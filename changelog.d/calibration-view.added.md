@@ -1,0 +1,1 @@
+- Added the `kitaru_calibration_view` MCP App (`ui://kitaru/calibration-view.html`) and app-only `kitaru_calibration_data` / `kitaru_calibration_write` tools for interactive evaluator calibration review, human labeling, and version decisions on Kitaru `>= 0.32.0`.

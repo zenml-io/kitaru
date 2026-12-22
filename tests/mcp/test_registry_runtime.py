@@ -61,6 +61,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_calibration_view",
+        "kitaru_calibration_data",
     ],
     CapabilityMode.STANDARD: [
         "kitaru_registry_read",
@@ -76,6 +78,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_calibration_view",
+        "kitaru_calibration_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -85,6 +89,7 @@ EXPECTED = {
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
         "kitaru_viewer_write",
+        "kitaru_calibration_write",
     ],
     CapabilityMode.DESTRUCTIVE: [
         "kitaru_registry_read",
@@ -100,6 +105,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_calibration_view",
+        "kitaru_calibration_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -109,6 +116,7 @@ EXPECTED = {
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
         "kitaru_viewer_write",
+        "kitaru_calibration_write",
         "kitaru_workflow_cancel",
         "kitaru_delete",
     ],
@@ -142,6 +150,8 @@ async def test_exact_capability_filtered_inventories_and_annotations() -> None:
                     "kitaru_viewer_read",
                     "kitaru_experiment_view",
                     "kitaru_experiment_data",
+                    "kitaru_calibration_view",
+                    "kitaru_calibration_data",
                 }
             )
 

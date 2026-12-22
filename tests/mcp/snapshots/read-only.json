@@ -14979,5 +14979,633 @@
       "title": "ExperimentDataResult",
       "type": "object"
     }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/calibration-view.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Open an evaluator's interactive calibration workbench.\n\nShows version history, agreement with Wilson confidence intervals,\nwhat calibration needs next, disagreements grouped by root cause,\nsession transcripts, and human review/labeling controls. Pass\n`evaluator_id` (id or name), optional `version`, and optional `tab`.\nHeld-out Test-set agreement and labels stay inside the interactive view.",
+    "inputSchema": {
+      "$defs": {
+        "CalibrationViewRequest": {
+          "additionalProperties": false,
+          "description": "Open the interactive calibration workbench for an evaluator.\n\nWith no arguments the newest evaluator opens on its current or newest\nversion. Held-out test-set agreement and labels stay inside the interactive\nworkbench so the model never tunes against the test set.",
+          "properties": {
+            "evaluator_id": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Evaluator id or exact name. Opens the newest evaluator when omitted.",
+              "title": "Evaluator Id"
+            },
+            "tab": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "overview",
+                    "review",
+                    "disagreements",
+                    "draft",
+                    "results"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Workbench section to open on: overview, review, disagreements, draft, or results.",
+              "title": "Tab"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Evaluator version number to inspect. Opens the current or newest version when omitted.",
+              "title": "Version"
+            }
+          },
+          "title": "CalibrationViewRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/CalibrationViewRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "calibration_view_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_calibration_view",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Calibration workbench opening envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Capability context, selected evaluator and version, calibration needs per result, and active calibration work.",
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "CalibrationViewResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/calibration-view.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Read evaluators, calibration metrics, session transcripts, and version code diffs for the calibration workbench.",
+    "inputSchema": {
+      "$defs": {
+        "CalibrationEvaluatorsListRead": {
+          "additionalProperties": false,
+          "description": "List evaluators with their calibration status for the picker.",
+          "properties": {
+            "operation": {
+              "const": "list_evaluators",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "title": "CalibrationEvaluatorsListRead",
+          "type": "object"
+        },
+        "CalibrationSessionDetailRead": {
+          "additionalProperties": false,
+          "description": "Read one session's transcript, non-text outputs, failure, and labels.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "session_detail",
+              "title": "Operation",
+              "type": "string"
+            },
+            "session_id": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "session_id"
+          ],
+          "title": "CalibrationSessionDetailRead",
+          "type": "object"
+        },
+        "CalibrationSessionsRead": {
+          "additionalProperties": false,
+          "description": "List finished sessions that can be labeled or reviewed for an evaluator.",
+          "properties": {
+            "agent_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent Id"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "labeled": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Labeled"
+            },
+            "operation": {
+              "const": "calibration_sessions",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "verdict": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionVerdict"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id"
+          ],
+          "title": "CalibrationSessionsRead",
+          "type": "object"
+        },
+        "CalibrationVersionDiffRead": {
+          "additionalProperties": false,
+          "description": "Read a unified code or requirement diff for an evaluator version.",
+          "properties": {
+            "base_version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Base Version"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "version_diff",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version"
+          ],
+          "title": "CalibrationVersionDiffRead",
+          "type": "object"
+        },
+        "CalibrationWorkbenchRead": {
+          "additionalProperties": false,
+          "description": "Read the full calibration workbench state for one evaluator version.",
+          "properties": {
+            "compare_to": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Compare To"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "operation": {
+              "const": "workbench",
+              "title": "Operation",
+              "type": "string"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExpectationSplit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id"
+          ],
+          "title": "CalibrationWorkbenchRead",
+          "type": "object"
+        },
+        "ExpectationSplit": {
+          "description": "Set an expectation belongs to.",
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ],
+          "title": "ExpectationSplit",
+          "type": "string"
+        },
+        "SessionVerdict": {
+          "description": "Pass or fail verdict of an evaluator version on a session.",
+          "enum": [
+            "pass",
+            "fail"
+          ],
+          "title": "SessionVerdict",
+          "type": "string"
+        }
+      },
+      "properties": {
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "calibration_sessions": "#/$defs/CalibrationSessionsRead",
+              "list_evaluators": "#/$defs/CalibrationEvaluatorsListRead",
+              "session_detail": "#/$defs/CalibrationSessionDetailRead",
+              "version_diff": "#/$defs/CalibrationVersionDiffRead",
+              "workbench": "#/$defs/CalibrationWorkbenchRead"
+            },
+            "propertyName": "operation"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CalibrationEvaluatorsListRead"
+            },
+            {
+              "$ref": "#/$defs/CalibrationWorkbenchRead"
+            },
+            {
+              "$ref": "#/$defs/CalibrationSessionsRead"
+            },
+            {
+              "$ref": "#/$defs/CalibrationSessionDetailRead"
+            },
+            {
+              "$ref": "#/$defs/CalibrationVersionDiffRead"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "calibration_data_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_calibration_data",
+    "outputSchema": {
+      "$defs": {
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Calibration workbench app-only read envelope.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "CalibrationDataResult",
+      "type": "object"
+    }
   }
 ]
