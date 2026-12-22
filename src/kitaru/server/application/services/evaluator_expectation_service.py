@@ -52,6 +52,7 @@ from kitaru.server.domain.calibration_comparison import (
     group_calibration_pairs,
 )
 from kitaru.server.domain.calibration_status import (
+    MIN_CALIBRATION_LABELS,
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
 )
@@ -77,13 +78,40 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
     ExpectationSplit.TEST: 30,
 }
 
+# Test sessions an evaluator needs before its measured agreement says much.
+MIN_TEST_SESSIONS = MIN_CALIBRATION_LABELS
+
+
+def _pick_split(session_counts: dict[ExpectationSplit, int]) -> ExpectationSplit:
+    """Pick the set of a session no caller named one for.
+
+    Args:
+        session_counts: Sessions with an expectation of the evaluator, per set.
+
+    Returns:
+        Test once the evaluator has enough sessions to calibrate on but too
+        few of them in test, else a set at random weighted by
+        DEFAULT_SPLIT_WEIGHTS.
+    """
+    # The first sessions are drawn at random so every set gets some. No
+    # version has learned from a session added later, so it can go to test.
+    if (
+        sum(session_counts.values()) >= MIN_CALIBRATION_LABELS
+        and session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_SESSIONS
+    ):
+        return ExpectationSplit.TEST
+    return random.choices(
+        list(DEFAULT_SPLIT_WEIGHTS),
+        weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
+    )[0]
+
 
 def _get_session_split(
     session_id: uuid.UUID,
     requested: ExpectationSplit | None,
     existing: ExpectationSplit | None,
-) -> ExpectationSplit:
-    """Pick the set of a new expectation for a session.
+) -> ExpectationSplit | None:
+    """Get the set a new expectation for a session has to go in.
 
     Args:
         session_id: Id of the session.
@@ -96,8 +124,7 @@ def _get_session_split(
             session's.
 
     Returns:
-        The session's set, else the named set, else one at random weighted
-        by DEFAULT_SPLIT_WEIGHTS.
+        The session's set, else the named set, None when neither is known.
     """
     if existing is not None:
         if requested is not None and requested is not existing:
@@ -107,12 +134,7 @@ def _get_session_split(
                 f"set, so it cannot go in the {requested.value} set"
             )
         return existing
-    if requested is not None:
-        return requested
-    return random.choices(
-        list(DEFAULT_SPLIT_WEIGHTS),
-        weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
-    )[0]
+    return requested
 
 
 class EvaluatorExpectationService:
@@ -176,9 +198,10 @@ class EvaluatorExpectationService:
         """Create an expectation of an evaluator for a session.
 
         Every expectation of the evaluator for one session belongs to the
-        same set. The first one for a session takes the command's set, or
-        one at random weighted by DEFAULT_SPLIT_WEIGHTS when the command
-        names none, and later ones take the session's set.
+        same set. The first one for a session takes the command's set, and
+        later ones take the session's set. When the command names none, the
+        set is drawn at random until the evaluator has enough sessions to
+        calibrate on, then it is test until that set has enough too.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -217,6 +240,10 @@ class EvaluatorExpectationService:
             command.split,
             await self._repository.get_session_split(evaluator_id, command.session_id),
         )
+        if split is None:
+            split = _pick_split(
+                await self._repository.count_split_sessions(evaluator_id)
+            )
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,
             evaluator_id=evaluator_id,

@@ -16,7 +16,7 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -220,6 +220,28 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         )
         split = (await self._session.execute(statement)).scalar_one_or_none()
         return ExpectationSplit(split) if split is not None else None
+
+    async def count_split_sessions(
+        self, evaluator_id: uuid.UUID
+    ) -> dict[ExpectationSplit, int]:
+        """Count the sessions with an expectation of an evaluator per set.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+
+        Returns:
+            Distinct sessions per set, sets without any left out.
+        """
+        statement = (
+            select(
+                EvaluatorExpectationORM.split,
+                func.count(EvaluatorExpectationORM.session_id.distinct()),
+            )
+            .where(EvaluatorExpectationORM.evaluator_id == evaluator_id)
+            .group_by(EvaluatorExpectationORM.split)
+        )
+        rows = await self._session.execute(statement)
+        return {ExpectationSplit(split): count for split, count in rows.tuples()}
 
     async def lock_calibration(
         self, evaluator_version_id: uuid.UUID, split: ExpectationSplit

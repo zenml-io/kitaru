@@ -14,6 +14,7 @@
 """In-memory fakes for experiment runs and evaluations."""
 
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -764,6 +765,24 @@ class FakeEvaluatorExpectationRepository:
             ),
             None,
         )
+
+    async def count_split_sessions(
+        self, evaluator_id: uuid.UUID
+    ) -> dict[ExpectationSplit, int]:
+        """Count the sessions with an expectation of an evaluator per set.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+
+        Returns:
+            Distinct sessions per set, sets without any left out.
+        """
+        sessions = {
+            (expectation.split, expectation.session_id)
+            for expectation in self._expectations.values()
+            if expectation.evaluator_id == evaluator_id
+        }
+        return dict(Counter(split for split, _ in sessions))
 
     async def update(self, expectation: EvaluatorExpectation) -> EvaluatorExpectation:
         """Persist changes to an existing evaluator expectation.

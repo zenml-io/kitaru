@@ -116,6 +116,19 @@ class EvaluatorExpectationRepository(Protocol):
         """
         ...
 
+    async def count_split_sessions(
+        self, evaluator_id: uuid.UUID
+    ) -> dict[ExpectationSplit, int]:
+        """Count the sessions with an expectation of an evaluator per set.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+
+        Returns:
+            Distinct sessions per set, sets without any left out.
+        """
+        ...
+
     async def lock_calibration(
         self, evaluator_version_id: uuid.UUID, split: ExpectationSplit
     ) -> None:

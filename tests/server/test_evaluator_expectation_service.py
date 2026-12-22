@@ -688,6 +688,35 @@ async def test_create_draws_one_set_for_a_new_session(
     assert len(draws) == 2
 
 
+async def test_create_fills_test_after_the_first_sessions(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Send sessions to test once enough are labeled, until test has enough."""
+    monkeypatch.setattr(
+        evaluator_expectation_service.random,
+        "choices",
+        lambda population, weights: [ExpectationSplit.TRAIN],
+    )
+    evaluator = await harness.create_evaluator()
+    splits = [
+        (
+            await harness.service.create_expectation(
+                evaluator.id,
+                EvaluatorExpectationCreate(
+                    session_id=await harness.create_session(),
+                    name="accuracy",
+                    passed=True,
+                ),
+                ACTOR,
+            )
+        ).split
+        for _ in range(41)
+    ]
+    assert splits[:20] == [ExpectationSplit.TRAIN] * 20
+    assert splits[20:40] == [ExpectationSplit.TEST] * 20
+    assert splits[40] is ExpectationSplit.TRAIN
+
+
 async def test_create_follows_the_earliest_set_of_a_mixed_session(
     harness: Harness,
 ) -> None:
