@@ -3042,6 +3042,8 @@ function isReviewBlockingOtherTabs(wb = S.workbench) {
 }
 
 function switchTab(next) {
+  // All four tabs reuse this panel; rovingTabs assumes each has its own.
+  $("panel-main").hidden = false;
   if (!next || next === S.tab) return;
   if (S.tab === "review" && next !== "review") {
     const reason = isReviewBlockingOtherTabs();
@@ -4649,6 +4651,7 @@ function buildDemoStore(scenario = "standard") {
     { id: eIds[2], evaluator_id: evalId, session_id: sIds[2], name: "policy_accuracy", passed: false, status: "proposed", source: "agent", split: "train", proposal_hidden: false, note: "Agent promised a refund past the 30-day limit." },
     { id: eIds[3], evaluator_id: evalId, session_id: sIds[3], name: "policy_accuracy", passed: null, status: "proposed", source: "agent", split: "test", proposal_hidden: true, note: null },
   ];
+  expectations.push({ ...expectations[1], id: eIds[4], session_id: sIds[4] });
   const status = {
     evaluator_id: evalId, version: 3, state: "calibrated", quality: "good",
     results: [
@@ -4710,7 +4713,6 @@ function buildDemoStore(scenario = "standard") {
         agent: "I have approved your return for order ORD-48102. Standard returns carry a 15% restocking fee.",
         output: { refund_approved: "true", restocking_fee_waived: "false", order_id: "ORD-48102" },
       },
-      expectations: [expectations[0]],
       evaluations: [{ name: "policy_accuracy", passed: true, explanation: "Refund window was mentioned correctly." }],
     },
     [sIds[2]]: {
@@ -4722,7 +4724,6 @@ function buildDemoStore(scenario = "standard") {
         output: { refund_approved: "true", policy_window_days: "30", elapsed_days: "45" },
         failure: "ToolError: refund_api returned 422 outside_return_window",
       },
-      expectations: [expectations[2]],
       evaluations: [{ name: "policy_accuracy", passed: true, explanation: "Agent sounded helpful." }],
     },
     [sIds[3]]: {
@@ -4733,7 +4734,6 @@ function buildDemoStore(scenario = "standard") {
         agent: "I am so sorry it arrived broken! I have issued a full refund with the restocking fee waived.",
         output: { refund_approved: "true", restocking_fee_waived: "true" },
       },
-      expectations: [expectations[3]],
       evaluations: [{ name: "policy_accuracy", passed: false, explanation: "No return tracking number was generated." }],
     },
     [sIds[4]]: {
@@ -4744,7 +4744,6 @@ function buildDemoStore(scenario = "standard") {
         agent: "Yes, your order is within our 30-day return window. Please reach out if anything else comes up!",
         output: { refund_approved: "true", restocking_fee_waived: "false" },
       },
-      expectations: [{ ...expectations[1], id: eIds[4], session_id: sIds[4] }],
       evaluations: [{ name: "policy_accuracy", passed: false, explanation: "Closing disclaimer sounded uncertain." }],
     },
   };
@@ -4799,7 +4798,8 @@ async function demoDataBackend(payload) {
     return { needs_agent: false, agent_id: demoStore.evaluator.agent_id, items: demoStore.sessions, next_cursor: null, counts: { total: demoStore.sessions.length, labeled: 2, pass: 2, fail: 2 } };
   }
   if (payload.operation === "session_detail") {
-    return demoStore.sessionDetails[payload.session_id] || demoStore.sessionDetails[demoStore.sessions[0].session_id];
+    const detail = demoStore.sessionDetails[payload.session_id] || demoStore.sessionDetails[demoStore.sessions[0].session_id];
+    return { ...detail, expectations: demoStore.expectations.filter((e) => e.session_id === detail.session.id) };
   }
   return demoStore.diff;
 }
@@ -4827,7 +4827,14 @@ async function demoWriteBackend(payload) {
     return { operation: payload.operation, expectation: existing };
   }
   if (payload.operation === "delete_expectation") {
+    const deleted = demoStore.expectations.find((e) => e.id === payload.expectation_id);
     demoStore.expectations = demoStore.expectations.filter((e) => e.id !== payload.expectation_id);
+    const sess = demoStore.sessions.find((s) => s.session_id === deleted?.session_id);
+    if (sess) {
+      const remaining = demoStore.expectations.filter((e) => e.session_id === sess.session_id);
+      sess.label_status = remaining.some((e) => e.status === "proposed") ? "proposed"
+        : remaining.length ? "confirmed" : "unlabeled";
+    }
     demoStore.status.results[0].proposed = demoStore.expectations.filter((e) => e.status === "proposed").length;
     return { operation: payload.operation, deleted: true };
   }

@@ -125,6 +125,38 @@ try {
   }));
   if (shotDir) await autoPage.screenshot({ path: join(shotDir, "06-wide-light-auto-calibrate.png"), fullPage: true });
 
+  const review = await newPage(1280);
+  await review.goto(`${base}/view.html?demo=1`);
+  await review.locator("#tab-review").click();
+  await review.locator(".cal-sessions-table").waitFor({ state: "attached" });
+  const reviewPanel = review.locator("#panel-main");
+  out.reviewTab = {
+    afterClick: await reviewPanel.isVisible(),
+    labeledBy: await reviewPanel.getAttribute("aria-labelledby"),
+  };
+  await review.locator("#tab-review").press("Home");
+  out.reviewTab.resultsAfterKeyboard = await review.locator(".cal-results-headline").isVisible();
+  await review.locator("#tab-results").press("ArrowRight");
+  out.reviewTab.afterKeyboard = await reviewPanel.isVisible();
+  await review.locator("#tab-review").click();
+  out.reviewTab.afterClickingSelected = await reviewPanel.isVisible();
+
+  // Start directly on Review so this write regression is independent of tab activation.
+  const reject = await newPage(1280);
+  await reject.goto(`${base}/view.html?demo=1&tab=review`);
+  const rejectedRow = reject.locator(".cal-sessions-table .mcp-table-row").filter({ hasText: "Expired 45-day jacket return" });
+  await rejectedRow.getByRole("button", { name: "Review" }).click();
+  const drawer = reject.locator("#drawer");
+  const rejectButton = drawer.getByRole("button", { name: "Reject proposal for policy_accuracy" });
+  await rejectButton.click();
+  await reject.getByRole("button", { name: "Confirm 1 visible proposal" }).waitFor({ state: "hidden" });
+  await drawer.getByText("outside_return_window", { exact: false }).first().waitFor();
+  out.rejectProposal = {
+    stillProposed: await rejectButton.isVisible(),
+    rowUnlabeled: await rejectedRow.getByText("Unlabeled", { exact: true }).isVisible(),
+    otherProposalPreserved: await reject.locator("#tab-review").innerText(),
+  };
+
   out.errors = errors;
 } finally {
   for (const ctx of contexts) await ctx.close();

@@ -120,3 +120,25 @@ def test_readonly_hosted_and_auto_calibrate_render_cleanly(
     assert ro["brandHref"] == "https://kitaru.example.com/workspaces/prod"
     assert "Auto-calibrate is testing v4" in auto["autoTitle"]
     assert auto["activeOrb"] is True
+
+
+def test_review_panel_stays_visible_on_click_and_keyboard(
+    browser: dict[str, Any],
+) -> None:
+    review = browser["reviewTab"]
+
+    assert review["afterClick"] is True
+    assert review["labeledBy"] == "tab-review"
+    assert review["resultsAfterKeyboard"] is True
+    assert review["afterKeyboard"] is True
+    assert review["afterClickingSelected"] is True
+
+
+def test_rejecting_demo_proposal_clears_the_drawer_and_row(
+    browser: dict[str, Any],
+) -> None:
+    rejected = browser["rejectProposal"]
+
+    assert rejected["stillProposed"] is False
+    assert rejected["rowUnlabeled"] is True
+    assert rejected["otherProposalPreserved"].split() == ["Review", "1"]
