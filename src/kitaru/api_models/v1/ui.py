@@ -88,7 +88,7 @@ class ResultCalibrationStatusResponse(ResponseModel):
         "result has enough expectations or any is compared."
     )
     quality: CalibrationQuality | None = Field(
-        description="Band of the agreement: good from 0.9, weak from 0.75, poor below."
+        description="Band of the agreement: good from 0.9, usable from 0.8, weak below."
     )
 
 

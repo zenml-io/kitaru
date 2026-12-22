@@ -717,6 +717,41 @@ async def test_create_fills_test_after_the_first_sessions(
     assert splits[40] is ExpectationSplit.TRAIN
 
 
+async def test_update_moves_a_test_session_to_train(harness: Harness) -> None:
+    """Move every expectation of the session, and only out of test."""
+    evaluator = await harness.create_evaluator()
+    session_id = await harness.create_session()
+    created = [
+        await harness.service.create_expectation(
+            evaluator.id,
+            EvaluatorExpectationCreate(
+                session_id=session_id,
+                name=name,
+                passed=True,
+                split=ExpectationSplit.TEST,
+            ),
+            ACTOR,
+        )
+        for name in ("accuracy", "tone")
+    ]
+    await harness.service.update_expectation(
+        evaluator.id,
+        created[0].id,
+        EvaluatorExpectationUpdate(split=ExpectationSplit.TRAIN),
+        ACTOR,
+    )
+    assert await harness.expectations.count_split_sessions(evaluator.id) == {
+        ExpectationSplit.TRAIN: 1
+    }
+    with pytest.raises(InvalidEvaluatorExpectation):
+        await harness.service.update_expectation(
+            evaluator.id,
+            created[1].id,
+            EvaluatorExpectationUpdate(split=ExpectationSplit.VALIDATION),
+            ACTOR,
+        )
+
+
 async def test_create_follows_the_earliest_set_of_a_mixed_session(
     harness: Harness,
 ) -> None:

@@ -129,6 +129,21 @@ class EvaluatorExpectationRepository(Protocol):
         """
         ...
 
+    async def move_session(
+        self,
+        evaluator_id: uuid.UUID,
+        session_id: uuid.UUID,
+        split: ExpectationSplit,
+    ) -> None:
+        """Move every expectation of a session to another set.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            session_id: Id of the session.
+            split: Set to move the expectations to.
+        """
+        ...
+
     async def lock_calibration(
         self, evaluator_version_id: uuid.UUID, split: ExpectationSplit
     ) -> None:

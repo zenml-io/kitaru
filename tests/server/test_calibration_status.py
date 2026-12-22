@@ -161,7 +161,7 @@ def test_agreement_is_measured_on_the_test_set_first() -> None:
     assert status.held_out_split is ExpectationSplit.TEST
     assert status.held_out_compared == 2
     assert status.agreement == 0.5
-    assert status.quality is CalibrationQuality.POOR
+    assert status.quality is CalibrationQuality.WEAK
 
 
 def test_train_agreement_does_not_count() -> None:
@@ -177,9 +177,9 @@ def test_train_agreement_does_not_count() -> None:
     ("agreement", "quality"),
     [
         (0.9, CalibrationQuality.GOOD),
-        (0.89, CalibrationQuality.WEAK),
-        (0.75, CalibrationQuality.WEAK),
-        (0.74, CalibrationQuality.POOR),
+        (0.89, CalibrationQuality.USABLE),
+        (0.8, CalibrationQuality.USABLE),
+        (0.79, CalibrationQuality.WEAK),
     ],
 )
 def test_get_quality(agreement: float, quality: CalibrationQuality) -> None:
@@ -201,7 +201,7 @@ def test_evaluator_takes_its_least_calibrated_result() -> None:
     assert status.version == 3
     assert [item.name for item in status.results] == ["safe", "tone"]
     assert status.state is CalibrationState.CALIBRATED
-    assert status.quality is CalibrationQuality.WEAK
+    assert status.quality is CalibrationQuality.USABLE
 
     with_unlabeled = get_evaluator_calibration_status(
         EVALUATOR_ID, 3, _results("safe", "cost"), _balanced()
@@ -317,7 +317,7 @@ def test_no_quality_band_ranks_below_poor() -> None:
         name="a", state=CalibrationState.OUT_OF_DATE, quality=None
     )
     poor = ResultCalibrationStatus(
-        name="b", state=CalibrationState.OUT_OF_DATE, quality=CalibrationQuality.POOR
+        name="b", state=CalibrationState.OUT_OF_DATE, quality=CalibrationQuality.WEAK
     )
 
     assert unmeasured.get_rank() < poor.get_rank()

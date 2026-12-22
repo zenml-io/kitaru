@@ -3063,8 +3063,8 @@
       "CalibrationQuality": {
         "description": "Band of an evaluator result's agreement on held-out expectations.",
         "enum": [
-          "poor",
           "weak",
+          "usable",
           "good"
         ],
         "title": "CalibrationQuality",
@@ -7368,6 +7368,19 @@
             ],
             "description": "Expected score.",
             "title": "Score"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "const": "train",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Train moves every expected result of the session out of the test set, so a new version can learn from it.",
+            "title": "Split"
           },
           "status": {
             "anyOf": [
@@ -13494,7 +13507,7 @@
                 "type": "null"
               }
             ],
-            "description": "Band of the agreement: good from 0.9, weak from 0.75, poor below."
+            "description": "Band of the agreement: good from 0.9, usable from 0.8, weak below."
           },
           "state": {
             "$ref": "#/components/schemas/CalibrationState",

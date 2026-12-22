@@ -1,0 +1,2 @@
+- Evaluator agreement is now good from 90%, usable from 80%, and weak below.
+- A Test session can move to Train, so a new evaluator version can learn from it.

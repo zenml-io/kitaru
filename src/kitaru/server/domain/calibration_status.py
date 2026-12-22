@@ -40,7 +40,7 @@ from kitaru.server.domain.evaluator_expectation import (
 
 MIN_CALIBRATION_LABELS = 20
 GOOD_AGREEMENT = 0.9
-WEAK_AGREEMENT = 0.75
+USABLE_AGREEMENT = 0.8
 
 # Worst first: an evaluator takes the status of its least calibrated result.
 _STATE_ORDER = (
@@ -51,8 +51,8 @@ _STATE_ORDER = (
     CalibrationState.CALIBRATED,
 )
 _QUALITY_ORDER = (
-    CalibrationQuality.POOR,
     CalibrationQuality.WEAK,
+    CalibrationQuality.USABLE,
     CalibrationQuality.GOOD,
 )
 
@@ -76,7 +76,7 @@ class ResultCalibrationStatus(DomainModel):
 
         Returns:
             Index of the state, then of the quality band, with no band
-            ranked below poor.
+            ranked below weak.
         """
         quality = _QUALITY_ORDER.index(self.quality) if self.quality is not None else -1
         return _STATE_ORDER.index(self.state), quality
@@ -133,13 +133,13 @@ def get_quality(agreement: float) -> CalibrationQuality:
         agreement: Share of compared expectations the evaluator matched.
 
     Returns:
-        Good from GOOD_AGREEMENT, weak from WEAK_AGREEMENT, poor below.
+        Good from GOOD_AGREEMENT, usable from USABLE_AGREEMENT, weak below.
     """
     if agreement >= GOOD_AGREEMENT:
         return CalibrationQuality.GOOD
-    if agreement >= WEAK_AGREEMENT:
-        return CalibrationQuality.WEAK
-    return CalibrationQuality.POOR
+    if agreement >= USABLE_AGREEMENT:
+        return CalibrationQuality.USABLE
+    return CalibrationQuality.WEAK
 
 
 def _get_gaps(confirmed: list[CalibrationPair]) -> list[CalibrationGap]:
