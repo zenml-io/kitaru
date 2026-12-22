@@ -422,6 +422,7 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         row.display_version = plugin_version.display_version
         row.description = plugin_version.description
         row.state = plugin_version.state.value
+        row.change_request = plugin_version.change_request
         row.set_source(plugin_version.source)
         row.set_spec(plugin_version.spec, plugin_version.spec_origin)
         source = plugin_version.source

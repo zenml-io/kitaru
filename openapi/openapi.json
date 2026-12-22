@@ -6458,6 +6458,24 @@
         "title": "EvaluatorCalibrationVersionSummary",
         "type": "object"
       },
+      "EvaluatorChangeRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator draft change request.",
+        "properties": {
+          "request": {
+            "description": "Changes the person asks for in the draft.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "EvaluatorChangeRequest",
+        "type": "object"
+      },
       "EvaluatorConfig": {
         "additionalProperties": false,
         "description": "Evaluator config.",
@@ -7657,6 +7675,18 @@
             ],
             "description": "Version it was calibrated from.",
             "title": "Calibrated From"
+          },
+          "change_request": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Changes a person asked for while the draft is being written again, cleared when it is marked ready.",
+            "title": "Change Request"
           },
           "created": {
             "description": "Creation time.",
@@ -29545,6 +29575,121 @@
           }
         },
         "summary": "Reject Evaluator Version",
+        "tags": [
+          "evaluators"
+        ]
+      }
+    },
+    "/api/v1/evaluators/{evaluator_id}/versions/{version}/request-changes": {
+      "post": {
+        "description": "Send a draft back to writing with the changes a person asked for.\n\nMoves a draft to writing, which cannot run, and stores the request as\n`change_request` until the draft is marked ready again. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run or was\ndecided on.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    body: Evaluator draft change request.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Draft being written again.",
+        "operationId": "request_evaluator_version_changes_api_v1_evaluators__evaluator_id__versions__version__request_changes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluator_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluatorVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Evaluator Version Changes",
         "tags": [
           "evaluators"
         ]

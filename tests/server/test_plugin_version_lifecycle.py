@@ -327,6 +327,34 @@ async def test_mark_ready_is_idempotent_and_locked_after_run(
         await service.mark_version_ready(plugin.id, 1, actor=ACTOR)
 
 
+async def test_request_changes_blocks_calibration_until_ready(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Send a draft back to writing so it cannot be calibrated mid-edit."""
+    plugin = await _create_evaluator(service)
+    draft = await service.create_draft(
+        plugin.id, PluginDraftCreate(calibrated_from=1), actor=ACTOR
+    )
+    await service.mark_version_ready(plugin.id, draft.version, actor=ACTOR)
+
+    sent_back = await service.request_version_changes(
+        plugin.id, draft.version, "Fail refunds without a policy", actor=ACTOR
+    )
+
+    assert sent_back.state is PluginVersionState.WRITING
+    assert sent_back.change_request == "Fail refunds without a policy"
+    stored = await repository.get_version(plugin.id, draft.version)
+    with pytest.raises(InvalidPluginVersionState):
+        stored.lock_for_calibration()
+    ready = await service.mark_version_ready(plugin.id, draft.version, actor=ACTOR)
+    assert (ready.state, ready.change_request) == (PluginVersionState.DRAFT, None)
+    tested = await _create_tested_draft(service, repository, plugin)
+    with pytest.raises(InvalidPluginVersionState):
+        await service.request_version_changes(
+            plugin.id, tested.version, "too late", actor=ACTOR
+        )
+
+
 async def test_accept_tested_version_makes_it_current(
     service: PluginService, repository: FakePluginRepository
 ) -> None:

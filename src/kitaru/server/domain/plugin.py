@@ -620,6 +620,7 @@ class PluginVersion(DomainModel):
     spec_origin: EvaluatorSpecOrigin | None = None
     calibrated_from: int | None = None
     state: PluginVersionState = PluginVersionState.ACCEPTED
+    change_request: str | None = None
     created: datetime | None = None
     updated: datetime | None = None
 
@@ -740,6 +741,23 @@ class PluginVersion(DomainModel):
         """
         self.check_editable()
         self.state = PluginVersionState.DRAFT
+        self.change_request = None
+
+    def request_changes(self, request: str) -> None:
+        """Send a draft back to writing with the changes a person asked for.
+
+        Writing cannot run, so the draft cannot be calibrated while the
+        changes are being made. Marking it ready again clears the request.
+
+        Args:
+            request: Changes the person asked for.
+
+        Raises:
+            InvalidPluginVersionState: The version has run or was decided on.
+        """
+        self.check_editable()
+        self.state = PluginVersionState.WRITING
+        self.change_request = request
 
     def lock_for_calibration(self) -> None:
         """Lock a draft's code because calibration is about to score it.

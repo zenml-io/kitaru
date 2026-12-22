@@ -223,6 +223,37 @@ async def test_lifecycle_actions(client: httpx.AsyncClient) -> None:
     assert response.status_code == 404
 
 
+async def test_request_changes_sends_a_draft_back_to_writing(
+    client: httpx.AsyncClient,
+) -> None:
+    """Store the request until the draft is ready again; refuse run versions."""
+    evaluator_id = await _create_evaluator(client)
+    base = f"/api/v1/evaluators/{evaluator_id}/versions"
+    await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/drafts", json={"calibrated_from": 1}
+    )
+    await client.post(f"{base}/2/ready")
+
+    response = await client.post(
+        f"{base}/2/request-changes", json={"request": "Fail refunds without a policy"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["state"], body["change_request"]) == (
+        "writing",
+        "Fail refunds without a policy",
+    )
+    response = await client.post(f"{base}/2/ready")
+    assert (response.json()["state"], response.json()["change_request"]) == (
+        "draft",
+        None,
+    )
+    response = await client.post(f"{base}/2/request-changes", json={"request": ""})
+    assert response.status_code == 422
+    response = await client.post(f"{base}/1/request-changes", json={"request": "x"})
+    assert response.status_code == 409
+
+
 async def test_registered_version_reports_accepted(client: httpx.AsyncClient) -> None:
     """Report registered versions as accepted and current."""
     evaluator_id = await _create_evaluator(client)

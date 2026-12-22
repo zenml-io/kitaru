@@ -88,6 +88,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/calibration",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/changes",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/ready",
+        "/api/v1/evaluators/{evaluator_id}/versions/{version}/request-changes",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/accept",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject",
         "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard",

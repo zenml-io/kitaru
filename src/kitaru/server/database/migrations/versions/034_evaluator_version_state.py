@@ -55,6 +55,7 @@ def upgrade() -> None:
                 nullable=False,
             )
         )
+        batch_op.add_column(sa.Column("change_request", sa.Text(), nullable=True))
         batch_op.create_check_constraint(
             "ck_plugin_version_state",
             "state IN ('writing', 'draft', 'tested', 'accepted', 'rejected', "
@@ -93,6 +94,7 @@ def downgrade() -> None:
     op.execute(f"DROP FUNCTION IF EXISTS {_CURRENT_VERSION_FUNCTION}()")
     with op.batch_alter_table("plugin_version", schema=None) as batch_op:
         batch_op.drop_constraint("ck_plugin_version_state", type_="check")
+        batch_op.drop_column("change_request")
         batch_op.drop_column("state")
     with op.batch_alter_table("plugin", schema=None) as batch_op:
         batch_op.drop_column("current_version")

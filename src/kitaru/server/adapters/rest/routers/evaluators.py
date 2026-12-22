@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, Path, Query, status
 
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.evaluator import (
+    EvaluatorChangeRequest,
     EvaluatorCreateRequest,
     EvaluatorDraftCreateRequest,
     EvaluatorListParams,
@@ -370,6 +371,41 @@ async def mark_evaluator_version_ready(
     """
     plugin_version = await service.mark_version_ready(
         evaluator_id, version, actor=actor
+    )
+    return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
+
+
+@router.post(
+    "/{evaluator_id}/versions/{version}/request-changes",
+    responses=error_responses(403, 404, 409),
+)
+async def request_evaluator_version_changes(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    body: EvaluatorChangeRequest,
+    service: Annotated[PluginService, Depends(get_evaluator_service)],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorVersionResponse:
+    """Send a draft back to writing with the changes a person asked for.
+
+    Moves a draft to writing, which cannot run, and stores the request as
+    `change_request` until the draft is marked ready again. Clients observe
+    HTTP 200 on success, 403 when the evaluator is server-managed, 404 when
+    the version does not exist, and 409 when the version has run or was
+    decided on.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        body: Evaluator draft change request.
+        service: Evaluator service.
+        actor: Caller context.
+
+    Returns:
+        Draft being written again.
+    """
+    plugin_version = await service.request_version_changes(
+        evaluator_id, version, body.request, actor=actor
     )
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
 

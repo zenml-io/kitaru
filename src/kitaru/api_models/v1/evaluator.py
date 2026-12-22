@@ -145,6 +145,16 @@ class EvaluatorDraftCreateRequest(RequestModel):
     )
 
 
+class EvaluatorChangeRequest(RequestModel):
+    """Evaluator draft change request."""
+
+    request: str = Field(
+        min_length=1,
+        max_length=4000,
+        description="Changes the person asks for in the draft.",
+    )
+
+
 class EvaluatorVersionUpdateRequest(RequestModel):
     """Evaluator version update request."""
 
@@ -214,4 +224,9 @@ class EvaluatorVersionResponse(TimestampedResponseModel):
     )
     state: PluginVersionState = Field(
         default=PluginVersionState.ACCEPTED, description="Lifecycle state."
+    )
+    change_request: str | None = Field(
+        default=None,
+        description="Changes a person asked for while the draft is being "
+        "written again, cleared when it is marked ready.",
     )

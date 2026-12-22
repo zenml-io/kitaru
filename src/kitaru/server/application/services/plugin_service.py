@@ -410,6 +410,34 @@ class PluginService:
         plugin_version.mark_ready()
         return await self._repository.update_version(plugin_version)
 
+    async def request_version_changes(
+        self, plugin_id: uuid.UUID, version: int, request: str, actor: AuthContext
+    ) -> PluginVersion:
+        """Send a draft back to writing with the changes a person asked for.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            request: Changes the person asked for.
+            actor: Caller context.
+
+        Raises:
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has run or was decided on.
+
+        Returns:
+            Draft being written again.
+        """
+        _ = actor
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
+        plugin_version = await self._repository.get_version(
+            plugin_id, version, exclusive=True
+        )
+        plugin_version.request_changes(request)
+        return await self._repository.update_version(plugin_version)
+
     async def _lock_version(
         self, plugin_id: uuid.UUID, version: int
     ) -> tuple[Plugin, PluginVersion]:

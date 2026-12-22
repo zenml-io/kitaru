@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.evaluator import (
+    EvaluatorChangeRequest,
     EvaluatorCreateRequest,
     EvaluatorDraftCreateRequest,
     EvaluatorListParams,
@@ -426,6 +427,28 @@ class EvaluatorsResource:
             Draft ready to run.
         """
         return await self._transition_version(evaluator_id, version, "ready")
+
+    async def request_version_changes(
+        self, evaluator_id: uuid.UUID, version: int, request: str
+    ) -> EvaluatorVersionResponse:
+        """Send a draft back to writing with the changes a person asked for.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            request: Changes the person asks for.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing
+                version and 409 for a version that has run.
+
+        Returns:
+            Draft being written again, with its `change_request`.
+        """
+        body = EvaluatorChangeRequest(request=request)
+        return await self._transition_version(
+            evaluator_id, version, "request-changes", body.model_dump(mode="json")
+        )
 
     async def accept_version(
         self, evaluator_id: uuid.UUID, version: int, rollback: bool = False
