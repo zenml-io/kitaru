@@ -18,12 +18,14 @@ from collections.abc import AsyncGenerator
 from functools import partial
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.experiment import ExperimentCreateRequest
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateGroup,
+    EvaluationAggregateParams,
     EvaluationAggregateResponse,
     EvaluationStats,
     EvaluationValue,
@@ -449,7 +451,7 @@ async def test_get_evaluation_aggregates_group_by(
     )
 
     aggregates = await api_client.experiment_runs.get_evaluation_aggregates(
-        run.id, group_by="metadata.stratum"
+        run.id, EvaluationAggregateParams(group_by="metadata.stratum")
     )
     assert len(aggregates) == 1
     assert aggregates[0].groups == [
@@ -462,9 +464,14 @@ async def test_get_evaluation_aggregates_group_by(
         )
     ]
 
+    with pytest.raises(PydanticValidationError):
+        EvaluationAggregateParams(group_by="invalid")
+
+    baseline_session.metadata = {"routing": {"password": "secret"}}
+    await services.sessions.update(baseline_session)
     with pytest.raises(APIError) as exc_info:
         await api_client.experiment_runs.get_evaluation_aggregates(
-            run.id, group_by="invalid"
+            run.id, EvaluationAggregateParams(group_by="metadata.routing")
         )
     assert exc_info.value.status_code == 422
 

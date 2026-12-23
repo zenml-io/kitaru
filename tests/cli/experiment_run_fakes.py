@@ -23,6 +23,7 @@ import pytest
 from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
 from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateParams,
     EvaluationAggregateResponse,
     ExperimentRunCreateRequest,
     ExperimentRunJobsListParams,
@@ -159,10 +160,14 @@ class StubRunsClient:
             return self.owner.get_responses[index]
 
         async def get_evaluation_aggregates(
-            self, run_id: uuid.UUID, *, group_by: str | None = None
+            self,
+            run_id: uuid.UUID,
+            params: EvaluationAggregateParams | None = None,
         ) -> list[EvaluationAggregateResponse]:
             self.owner.aggregate_calls.append(run_id)
-            self.owner.aggregate_group_by_calls.append(group_by)
+            self.owner.aggregate_group_by_calls.append(
+                params.group_by if params is not None else None
+            )
             return self.owner.evaluation_aggregates
 
         async def list(self, params: ExperimentRunListParams) -> Any:

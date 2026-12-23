@@ -13,13 +13,11 @@
 #  permissions and limitations under the License.
 """Experiment run evaluation aggregation use cases."""
 
-import json
 import uuid
 from collections import defaultdict
 from typing import Any
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
-from kitaru.api_models.v1.experiment_run import validate_evaluation_aggregate_group_by
 from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationRepository,
 )
@@ -32,10 +30,12 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluation_aggregate import (
+    MAX_STR_VALUE_LENGTH,
     EvaluationAggregate,
     EvaluationAggregateGroup,
     EvaluationStats,
     ReplayEvaluations,
+    is_countable_str_value,
 )
 from kitaru.server.domain.replay import Replay
 from kitaru.server.domain.session import Session
@@ -46,28 +46,66 @@ MAX_AGGREGATE_GROUPS = 100
 GroupKey = tuple[str, uuid.UUID | None, EvaluationDataType]
 
 
-def _format_group_value(value: Any) -> str | None:
-    """Normalize a metadata value into a deterministic string group key.
+def _validate_group_by(value: str) -> None:
+    """Validate an evaluation aggregate ``group_by`` selector.
+
+    Args:
+        value: Raw ``group_by`` selector.
+
+    Raises:
+        ValidationError: The selector is not ``"tag"`` or ``"metadata.<key>"``.
+    """
+    if value == "tag":
+        return
+    if value.startswith("metadata."):
+        key = value.removeprefix("metadata.")
+        if (
+            key
+            and key.strip() == key
+            and all(segment.strip() for segment in key.split("."))
+        ):
+            return
+    raise ValidationError("group_by must be 'tag' or 'metadata.<key>'")
+
+
+def _format_bucket_value(value: Any, *, group_by: str) -> str | None:
+    """Normalize a metadata value into a discrete string bucket key.
 
     Args:
         value: Raw metadata value extracted from a session.
+        group_by: Selector used to read the metadata value.
+
+    Raises:
+        ValidationError: The value is not a scalar or is a string that does
+            not fit the discrete label rule.
 
     Returns:
-        String group key, or None when the value is None.
+        String bucket key, or None when the value is None.
     """
     if value is None:
         return None
-    if isinstance(value, str):
-        return value
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    if isinstance(value, str):
+        if not is_countable_str_value(value):
+            raise ValidationError(
+                f"{group_by} contains a string value that cannot be used as a "
+                f"group key; values must be at most {MAX_STR_VALUE_LENGTH} "
+                "printable single-line characters and not JSON objects or arrays"
+            )
+        return value
+    raise ValidationError(
+        f"{group_by} contains a non-scalar value ({type(value).__name__}) that "
+        "cannot be used as a group key"
+    )
 
 
-def _get_metadata_group_key(metadata: dict[str, Any], path: str) -> str | None:
-    """Resolve a metadata key or dotted path into a group key.
+def _get_metadata_bucket_key(
+    metadata: dict[str, Any], path: str, *, group_by: str
+) -> str | None:
+    """Resolve a metadata key or dotted path into a bucket key.
 
     Checks for a literal top-level key matching ``path`` first, then walks
     dot-separated nested dictionaries.
@@ -75,29 +113,38 @@ def _get_metadata_group_key(metadata: dict[str, Any], path: str) -> str | None:
     Args:
         metadata: Session metadata mapping.
         path: Key or dotted path after the ``metadata.`` prefix.
+        group_by: Selector used to read the metadata value.
+
+    Raises:
+        ValidationError: The resolved value is not a valid bucket label.
 
     Returns:
-        Normalized group key, or None when missing or null.
+        Normalized bucket key, or None when missing or null.
     """
     if path in metadata:
-        return _format_group_value(metadata[path])
+        return _format_bucket_value(metadata[path], group_by=group_by)
     current: Any = metadata
     for segment in path.split("."):
         if not isinstance(current, dict) or segment not in current:
             return None
         current = current[segment]
-    return _format_group_value(current)
+    return _format_bucket_value(current, group_by=group_by)
 
 
-def _get_session_group_keys(session: Session | None, group_by: str) -> list[str | None]:
-    """Resolve every group key that a baseline session belongs to.
+def _get_session_bucket_keys(
+    session: Session | None, group_by: str
+) -> list[str | None]:
+    """Resolve every bucket key that a baseline session belongs to.
 
     Args:
         session: Loaded baseline session, or None when absent.
         group_by: Validated ``"tag"`` or ``"metadata.<key>"`` selector.
 
+    Raises:
+        ValidationError: A resolved metadata value is not a valid bucket label.
+
     Returns:
-        One or more group keys; ``[None]`` when the attribute is absent.
+        One or more bucket keys; ``[None]`` when the attribute is absent.
     """
     if session is None:
         return [None]
@@ -105,7 +152,7 @@ def _get_session_group_keys(session: Session | None, group_by: str) -> list[str 
         names = sorted({tag.name for tag in session.tags})
         return list(names) if names else [None]
     path = group_by.removeprefix("metadata.")
-    return [_get_metadata_group_key(session.metadata, path)]
+    return [_get_metadata_bucket_key(session.metadata, path, group_by=group_by)]
 
 
 def _group_evaluations_by_key(
@@ -167,22 +214,22 @@ class ExperimentRunEvaluationService:
     async def list_evaluation_aggregates(
         self,
         experiment_run_id: uuid.UUID,
-        actor: AuthContext,
-        *,
         group_by: str | None = None,
+        *,
+        actor: AuthContext,
     ) -> list[EvaluationAggregate]:
         """Aggregate evaluations linked to every replay in a run.
 
         Args:
             experiment_run_id: Id of the experiment run.
-            actor: Caller context.
             group_by: Optional baseline session grouping selector, either
                 ``"tag"`` or ``"metadata.<key>"``.
+            actor: Caller context.
 
         Raises:
             ExperimentRunNotFound: No run has this id.
-            ValidationError: ``group_by`` is invalid or produces too many
-                distinct groups.
+            ValidationError: ``group_by`` is invalid, encounters a non-label
+                metadata value, or produces too many distinct groups.
 
         Returns:
             Groups sorted by name, data type, and evaluator version id, each
@@ -191,10 +238,7 @@ class ExperimentRunEvaluationService:
         """
         _ = actor
         if group_by is not None:
-            try:
-                validate_evaluation_aggregate_group_by(group_by)
-            except ValueError as exc:
-                raise ValidationError(str(exc)) from exc
+            _validate_group_by(group_by)
 
         await self._repository.get(experiment_run_id)
         replays = await self._replays.list_by_experiment_run(experiment_run_id)
@@ -211,7 +255,7 @@ class ExperimentRunEvaluationService:
             buckets: dict[str | None, list[Replay]] = defaultdict(list)
             for replay in replays:
                 session = sessions.get(replay.baseline_session_id)
-                for bucket_key in _get_session_group_keys(session, group_by):
+                for bucket_key in _get_session_bucket_keys(session, group_by):
                     buckets[bucket_key].append(replay)
             if len(buckets) > MAX_AGGREGATE_GROUPS:
                 raise ValidationError(

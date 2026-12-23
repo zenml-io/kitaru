@@ -197,34 +197,6 @@ class EvaluationStats(ResponseModel):
     )
 
 
-def validate_evaluation_aggregate_group_by(value: str) -> str:
-    """Validate an evaluation aggregate ``group_by`` selector.
-
-    Accepts ``"tag"`` or ``"metadata.<key>"`` where ``<key>`` contains no
-    empty dot-separated path segments.
-
-    Args:
-        value: Raw ``group_by`` selector.
-
-    Raises:
-        ValueError: The selector is not ``"tag"`` or ``"metadata.<key>"``.
-
-    Returns:
-        The validated selector.
-    """
-    if value == "tag":
-        return value
-    if value.startswith("metadata."):
-        key = value.removeprefix("metadata.")
-        if (
-            key
-            and key.strip() == key
-            and all(segment.strip() for segment in key.split("."))
-        ):
-            return value
-    raise ValueError("group_by must be 'tag' or 'metadata.<key>'")
-
-
 class EvaluationAggregateParams(RequestModel):
     """Evaluation aggregate query params."""
 
@@ -248,9 +220,17 @@ class EvaluationAggregateParams(RequestModel):
         Returns:
             Validated selector, or None when omitted.
         """
-        if value is None:
-            return None
-        return validate_evaluation_aggregate_group_by(value)
+        if value is None or value == "tag":
+            return value
+        if value.startswith("metadata."):
+            key = value.removeprefix("metadata.")
+            if (
+                key
+                and key.strip() == key
+                and all(segment.strip() for segment in key.split("."))
+            ):
+                return value
+        raise ValueError("group_by must be 'tag' or 'metadata.<key>'")
 
 
 class EvaluationAggregateGroup(ResponseModel):

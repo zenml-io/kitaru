@@ -38,10 +38,13 @@ from kitaru.server.adapters.rest.dependencies import (
     get_experiment_run_evaluation_service,
 )
 from kitaru.server.adapters.rest.request_state import request_uses_read_engine
+from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.experiment_run_evaluation_service import (
     MAX_AGGREGATE_GROUPS,
     ExperimentRunEvaluationService,
 )
+from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.evaluation_aggregate import MAX_STR_VALUE_LENGTH
 from kitaru.server.domain.replay_config import ReplayConfig, default_tool_policy
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.tag import Tag, TagLink
@@ -655,6 +658,80 @@ async def test_aggregates_reject_invalid_group_by(
     assert response.status_code == 422
 
 
+async def test_service_rejects_invalid_group_by_directly(
+    services: ReplayServices,
+) -> None:
+    """Service validates group_by directly even when called outside REST."""
+    run_id = await create_run(services)
+    service = build_evaluation_service(services)
+    with pytest.raises(ValidationError, match="group_by must be"):
+        await service.list_evaluation_aggregates(
+            run_id, group_by="invalid", actor=AuthContext(account=ACCOUNT)
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        {"password": "super-secret-value", "tier": "a"},
+        ["a", "b"],
+        "x" * (MAX_STR_VALUE_LENGTH + 1),
+        "line1\nline2",
+        '{"password":"super-secret-value"}',
+        "[1, 2]",
+    ],
+)
+async def test_aggregates_reject_non_label_metadata_values(
+    client: httpx.AsyncClient, services: ReplayServices, bad_value: object
+) -> None:
+    """Reject structured, long, non-printable, or JSON-string metadata values."""
+    run_id = await create_run(services)
+    agent_id = uuid.uuid4()
+    baseline = await _create_baseline_session(
+        services, agent_id, 1, metadata={"routing": bad_value}
+    )
+    await add_replay_with_result_session(services, run_id, baseline.id, uuid.uuid4())
+
+    response = await client.get(
+        f"experiment-runs/{run_id}/evaluation-aggregates",
+        params={"group_by": "metadata.routing"},
+    )
+    assert response.status_code == 422
+
+
+async def test_aggregates_accept_exact_group_limit(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Allow exactly MAX_AGGREGATE_GROUPS distinct groups with HTTP 200."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    agent_id = uuid.uuid4()
+    for index in range(MAX_AGGREGATE_GROUPS):
+        baseline = await _create_baseline_session(
+            services, agent_id, index + 1, metadata={"request_id": f"req-{index}"}
+        )
+        replay_id = await add_replay_with_result_session(
+            services, run_id, baseline.id, uuid.uuid4()
+        )
+        if index == 0:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                baseline.id,
+                "quality",
+                EvaluationDataType.FLOAT,
+                evaluator_version_id=version_id,
+                score=1.0,
+            )
+
+    response = await client.get(
+        f"experiment-runs/{run_id}/evaluation-aggregates",
+        params={"group_by": "metadata.request_id"},
+    )
+    assert response.status_code == 200
+    assert len(response.json()[0]["groups"]) == MAX_AGGREGATE_GROUPS
+
+
 async def test_aggregates_reject_excessive_group_cardinality(
     client: httpx.AsyncClient, services: ReplayServices
 ) -> None:
@@ -674,3 +751,6 @@ async def test_aggregates_reject_excessive_group_cardinality(
         params={"group_by": "metadata.request_id"},
     )
     assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert str(MAX_AGGREGATE_GROUPS) in detail
+    assert "exceeding the maximum" in detail

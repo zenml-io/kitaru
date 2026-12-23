@@ -62,7 +62,7 @@ def _is_json_container(value: str) -> bool:
     return isinstance(parsed, (dict, list))
 
 
-def _is_countable_str_value(value: str) -> bool:
+def is_countable_str_value(value: str) -> bool:
     """Check whether a string value qualifies as a discrete label.
 
     Args:
@@ -99,7 +99,7 @@ def _can_count_values(
     for evaluation in evaluations:
         if evaluation.value is None:
             continue
-        if not _is_countable_str_value(evaluation.value):
+        if not is_countable_str_value(evaluation.value):
             return False
         distinct.add(evaluation.value)
         if len(distinct) > MAX_STR_DISTINCT_VALUES:

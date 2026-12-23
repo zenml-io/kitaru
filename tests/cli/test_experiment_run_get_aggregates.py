@@ -177,7 +177,7 @@ def test_public_run_get_aggregate_errors_remain_structured(
     """A failed run or aggregate request emits one error without partial output."""
     client = argv_client
 
-    async def fail_get(run_id: uuid.UUID, **_: object) -> None:
+    async def fail_get(run_id: uuid.UUID, *_: object, **__: object) -> None:
         assert run_id == client.run_id
         raise APIError(status_code, "Inspection failed")
 
@@ -284,6 +284,36 @@ def test_public_run_get_rejects_group_by_without_aggregate(
                 str(client.run_id),
                 "--group-by",
                 "metadata.stratum",
+                "--output",
+                "json",
+            ]
+        )
+        == 2
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err)
+    assert payload["error"]["kind"] == "invalid_arguments"
+    assert client.get_calls == 0
+    assert client.aggregate_calls == []
+
+
+def test_public_run_get_rejects_invalid_group_by_before_request(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid --group-by fails validation before hitting the server."""
+    client = argv_client
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "get",
+                str(client.run_id),
+                "--aggregate",
+                "--group-by",
+                "invalid",
                 "--output",
                 "json",
             ]

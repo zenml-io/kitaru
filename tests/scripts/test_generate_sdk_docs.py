@@ -234,11 +234,6 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # Validation helper shared by the two requests carrying the deprecated
     # evaluate_baselines bool.
     "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
-    # Validation helper shared by EvaluationAggregateParams and the server
-    # aggregate service.
-    "kitaru.api_models.v1.experiment_run": frozenset(
-        {"validate_evaluation_aggregate_group_by"}
-    ),
     # Annotated discriminated-union alias and ignore_args validation caps; the
     # four concrete configs are the developer-facing entry points.
     "kitaru.api_models.v1.replay_config": frozenset(

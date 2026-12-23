@@ -202,7 +202,7 @@ async def list_experiment_run_evaluation_aggregates(
         type, sorted by name.
     """
     aggregates = await service.list_evaluation_aggregates(
-        experiment_run_id, actor=actor, group_by=params.group_by
+        experiment_run_id, group_by=params.group_by, actor=actor
     )
     return [evaluation_aggregate_to_response(aggregate) for aggregate in aggregates]
 

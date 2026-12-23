@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateParams,
     ExperimentRunCreateRequest,
     ExperimentRunJobsListParams,
     ExperimentRunListParams,
@@ -377,11 +378,16 @@ async def get_run(
             "--group-by requires --aggregate.",
             hint="Pass --aggregate alongside --group-by.",
         )
+    aggregate_params = (
+        EvaluationAggregateParams(group_by=group_by)
+        if aggregate and group_by is not None
+        else None
+    )
     run = await client.experiment_runs.get(run_id)
     item = run.model_dump(mode="json")
     if aggregate:
         evaluations = await client.experiment_runs.get_evaluation_aggregates(
-            run_id, group_by=group_by
+            run_id, aggregate_params
         )
         serialized = [evaluation.model_dump(mode="json") for evaluation in evaluations]
         _redact_metadata_group_keys(serialized, group_by)
