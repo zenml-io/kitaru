@@ -13465,11 +13465,6 @@
               "title": "Can Write",
               "type": "boolean"
             },
-            "hosted": {
-              "default": false,
-              "title": "Hosted",
-              "type": "boolean"
-            },
             "mode": {
               "title": "Mode",
               "type": "string"

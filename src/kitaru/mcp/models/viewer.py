@@ -145,7 +145,6 @@ class ViewerCapabilities(MCPModel):
 
     mode: str
     can_write: bool
-    hosted: bool = False
 
 
 class InvestigationPosition(MCPModel):

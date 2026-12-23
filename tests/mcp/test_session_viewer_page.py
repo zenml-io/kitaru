@@ -126,3 +126,11 @@ def test_read_only_banner_adapts_to_hosted_vs_local(page: dict[str, Any]) -> Non
     assert "reconnect with Write access" in hosted["banner"]
     assert "--mode standard" not in hosted["error"]
     assert "reconnect with Write access" in hosted["error"]
+
+    read_only_server = page["readOnlyHostedServer"]
+    assert "--mode standard" not in read_only_server["banner"]
+    assert "reconnect with Write access" not in read_only_server["banner"]
+    assert "server is read-only" in read_only_server["banner"]
+    assert "--mode standard" not in read_only_server["error"]
+    assert "reconnect with Write access" not in read_only_server["error"]
+    assert "server is read-only" in read_only_server["error"]

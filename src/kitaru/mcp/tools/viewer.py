@@ -27,7 +27,7 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeResponse,
 )
 from kitaru.json_pointer import resolve_json_pointer
-from kitaru.mcp.context import build_context, resolve_context
+from kitaru.mcp.context import build_context
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.links import get_dashboard_info, get_session_url
@@ -70,10 +70,7 @@ async def handle_session_view(
     """Check that a session can open in a viewer and summarize it."""
     ensure_viewer_exists(state.settings, request.viewer)
     investigation, link, session_id = await _resolve_target(state, request)
-    session, context = await asyncio.gather(
-        state.client.sessions.get(session_id),
-        resolve_context(state),
-    )
+    session = await state.client.sessions.get(session_id)
     # The page reads the payloads itself through kitaru_viewer_read: some hosts
     # put a tool's structured result in the model's context, and one session's
     # payloads can run to megabytes.
@@ -95,7 +92,7 @@ async def handle_session_view(
     )
     return ToolSuccessPayload(
         data=opened,
-        context=context,
+        context=build_context(state),
         text=describe_view(
             opened,
             hosted=state.settings.hosted,
@@ -153,7 +150,6 @@ async def _read_view(
         capabilities=ViewerCapabilities(
             mode=state.settings.mode.value,
             can_write=_can_write(state),
-            hosted=state.settings.hosted,
         ),
         links={"session": get_session_url(dashboard, session_id)} if dashboard else {},
     )

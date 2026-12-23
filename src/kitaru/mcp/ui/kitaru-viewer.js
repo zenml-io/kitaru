@@ -374,8 +374,7 @@
   }
   const randomKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
   function isHosted() {
-    if (typeof state.context?.hosted === "boolean") return state.context.hosted;
-    return Boolean(state.view?.capabilities?.hosted);
+    return Boolean(state.context?.hosted);
   }
   function readOnlyMessage(forBanner = false) {
     if (isHosted() && state.context?.server_read_only) {
