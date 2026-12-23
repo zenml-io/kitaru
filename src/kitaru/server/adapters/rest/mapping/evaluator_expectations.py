@@ -440,7 +440,10 @@ def evaluator_calibration_status_to_response(
                 held_out_compared=result.held_out_compared,
                 answers=[
                     AnswerCoverageResponse(
-                        answer=item.answer, labels=item.labels, minimum=item.minimum
+                        answer=item.answer,
+                        labels=item.labels,
+                        minimum=item.minimum,
+                        verdict=item.verdict,
                     )
                     for item in result.answers
                 ],

@@ -222,12 +222,23 @@ def _measured(
         agreement=agree / total,
         quality=CalibrationQuality.GOOD,
         answers=[
-            AnswerCoverage(answer="Pass", labels=passes, minimum=5),
-            AnswerCoverage(answer="Fail", labels=failures, minimum=5),
+            AnswerCoverage(answer="Pass", labels=passes, minimum=5, verdict=True),
+            AnswerCoverage(answer="Fail", labels=failures, minimum=5, verdict=True),
         ],
         failures=failures,
         failures_caught=failures if caught is None else caught,
     )
+
+
+def _with_labels(
+    result: ResultCalibrationStatus, labels: list[int]
+) -> ResultCalibrationStatus:
+    """Add categorical answers, three labels each, to a measured result."""
+    categories = [
+        AnswerCoverage(answer=f"label-{index}", labels=count, minimum=3)
+        for index, count in enumerate(labels)
+    ]
+    return result.model_copy(update={"answers": [*result.answers, *categories]})
 
 
 @pytest.mark.parametrize(
@@ -239,6 +250,12 @@ def _measured(
         pytest.param(_measured(4, 11, 2), 40, 0, id="surely_low_agreement"),
         pytest.param(_measured(15, 15, 5, 0), 40, 0, id="surely_misses_failures"),
         pytest.param(_measured(18, 18, 2, 0), 40, 3, id="few_missed_failures"),
+        pytest.param(
+            _with_labels(_measured(19, 18, 2), [1, 1]),
+            40,
+            4,
+            id="verdict_and_label_from_one_session",
+        ),
         pytest.param(_measured(19, 18, 2), 58, 2, id="up_to_the_cap"),
         pytest.param(_measured(19, 18, 2), 60, 0, id="at_the_cap"),
         pytest.param(

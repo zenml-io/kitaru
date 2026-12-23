@@ -1334,6 +1334,12 @@
             "description": "How many it takes to judge the result on it.",
             "title": "Minimum",
             "type": "integer"
+          },
+          "verdict": {
+            "default": false,
+            "description": "Whether the answer is Pass or Fail.",
+            "title": "Verdict",
+            "type": "boolean"
           }
         },
         "required": [

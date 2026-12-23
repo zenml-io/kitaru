@@ -27,9 +27,15 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
+from kitaru.server.domain.calibration_root_cause import (
+    CalibrationAssignments,
+    RootCauseTally,
+)
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
+    CalibrationRootCauseRef,
+    CalibrationRow,
     CalibrationSummary,
     EvaluatorExpectation,
     InvalidEvaluatorExpectation,
@@ -560,3 +566,24 @@ def test_compare_agreement_needs_compared_expectations() -> None:
     """Return no comparison when either version compared nothing."""
     assert compare_agreement(_agreement(0, 0), _agreement(3, 9)) is None
     assert compare_agreement(_agreement(3, 9), _agreement(0, 0)) is None
+
+
+def test_root_cause_is_dropped_from_a_label_that_now_agrees() -> None:
+    """Keep a carried root cause only on a label that still disagrees."""
+    cause = CalibrationRootCauseRef(id=uuid.uuid4(), title="Accepts any policy")
+    agrees = _expectation(passed=True)
+    disagrees = _expectation(passed=False)
+    assignments = CalibrationAssignments(
+        root_causes={cause.id: cause},
+        current={ExpectationSplit.TRAIN: {agrees.id: cause.id, disagrees.id: cause.id}},
+    )
+    tally = RootCauseTally(assignments, ExpectationSplit.TRAIN)
+    kept = tally.record(
+        CalibrationRow(expectation=agrees, agreement=ExpectationAgreement.MATCH)
+    )
+    counted = tally.record(
+        CalibrationRow(expectation=disagrees, agreement=ExpectationAgreement.MISMATCH)
+    )
+    assert kept.root_cause is None
+    assert counted.root_cause == cause
+    assert [item.disagreements for item in tally.summarize()] == [1]

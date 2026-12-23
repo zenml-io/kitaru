@@ -6386,6 +6386,12 @@ export interface components {
              * @description How many it takes to judge the result on it.
              */
             minimum: number;
+            /**
+             * Verdict
+             * @description Whether the answer is Pass or Fail.
+             * @default false
+             */
+            verdict: boolean;
         };
         /**
          * ApiImportSource

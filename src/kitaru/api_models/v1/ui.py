@@ -68,6 +68,9 @@ class AnswerCoverageResponse(ResponseModel):
     answer: str = Field(description="Pass, Fail, or a label of the result.")
     labels: int = Field(description="Confirmed test expectations with this answer.")
     minimum: int = Field(description="How many it takes to judge the result on it.")
+    verdict: bool = Field(
+        default=False, description="Whether the answer is Pass or Fail."
+    )
 
 
 class ResultCalibrationStatusResponse(ResponseModel):

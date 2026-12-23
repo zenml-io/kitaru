@@ -73,6 +73,7 @@ class AnswerCoverage(DomainModel):
     answer: str
     labels: int
     minimum: int
+    verdict: bool = False
 
 
 class ResultCalibrationStatus(DomainModel):
@@ -219,11 +220,19 @@ def get_test_labels_needed(
         on_test = result.held_out_split is ExpectationSplit.TEST
         if on_test and _is_surely_weak(result):
             return 0
-        # One session gives a result one answer, so its missing answers add up.
+        # One session gives a result one verdict and one label, so the missing
+        # answers of each kind add up and the larger kind decides.
         needed = max(
             needed,
             MIN_TEST_LABELS - (result.held_out_compared if on_test else 0),
-            sum(max(0, item.minimum - item.labels) for item in result.answers),
+            *(
+                sum(
+                    max(0, item.minimum - item.labels)
+                    for item in result.answers
+                    if item.verdict is verdict
+                )
+                for verdict in (True, False)
+            ),
         )
     return min(needed, max(0, MAX_LABELED_SESSIONS - labeled_sessions))
 
@@ -267,6 +276,7 @@ def get_answer_coverage(
                 answer="Pass" if passed else "Fail",
                 labels=sum(item.passed is passed for item in test),
                 minimum=MIN_VERDICT_LABELS,
+                verdict=True,
             )
             for passed in (True, False)
         ]

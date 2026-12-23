@@ -300,6 +300,10 @@ class RootCauseTally:
                 summary.disagreements += 1
                 if row.change is ExpectationChange.REGRESSED:
                     summary.regressed += 1
+        # A root cause explains a disagreement, so a label that now agrees,
+        # say after it was scored again, drops the one its run carried.
+        if row.agreement is not ExpectationAgreement.MISMATCH:
+            current = None
         return row.model_copy(
             update={"root_cause": current, "compared_root_cause": compared}
         )
