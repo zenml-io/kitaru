@@ -5,7 +5,7 @@ description: Create and publish optional GitHub Pull Request Artifacts (Markdown
 
 # Kitaru Pull Request Artifacts
 
-GitHub Pull Request Artifacts live in a pull request's **Artifacts** tab and hold supporting evidence tied to a specific commit SHA. Publishing an artifact is an optional step before marking a PR ready for review.
+GitHub Pull Request Artifacts live in a pull request's **Artifacts** tab and hold supporting evidence tied to a specific commit SHA. Publishing an artifact is an optional step before marking a PR ready for review. Only publish an artifact, mark a PR ready for review, or request a review when the user's request covers that action.
 
 ## When to Create an Artifact
 
@@ -26,17 +26,22 @@ Because Pull Request Artifacts are in GitHub public preview behind a per-user Fe
 - **Markdown (`generic`):** Best for concise written reports, verification summaries, tables, and visual walkthroughs that attach screenshots or videos.
 - **Self-contained HTML (`embedded_html`):** Best for interactive code walkthroughs, tabbed subsystem guides, side-by-side comparisons, or annotated architecture diagrams. Keep HTML completely self-contained with inline CSS, inline JS, and inline SVG or data URIs. Never rely on external CDNs, remote fonts, or a local server.
 
-Ground every claim in the inspected diff, executed commands, or captured outputs for the target commit. Never include secrets, tokens, credentials, or sensitive customer data in an artifact.
+Ground every claim in the inspected diff, executed commands, or captured outputs for the target commit. Because this repository is public, any signed-in GitHub user can read PR artifacts. Never include secrets, tokens, credentials, sensitive customer data, internal IDs (such as owner or organization IDs from `devtools/publish.sh`), or internal or staging URLs. If sensitive data is published by mistake, delete the artifact with `DELETE` rather than overwriting it, because GitHub retains previous artifact versions.
 
 ## Workflow: Draft, Publish, Request Review
 
 GitHub attaches artifacts to an existing PR number, so open a draft PR first if one does not exist yet.
 
-1. Write the artifact file outside the tracked repository tree (for example `/tmp/kitaru-pr-artifact-walkthrough.html` or `/tmp/kitaru-pr-artifact-report.md`). Never commit generated artifact files to git.
-2. Open a draft PR (`gh pr create --draft ...`) or confirm the target PR is open, then read its current head commit SHA:
+1. Write the artifact file outside the tracked repository tree using a task-unique name so parallel agent sessions do not overwrite each other (for example `/tmp/kitaru-pr-artifact-yourtask.html` or `/tmp/kitaru-pr-artifact-yourtask.md`, replacing `yourtask` with a unique identifier). Never commit generated artifact files to git.
+2. Open a draft PR (`gh pr create --draft ...`) or confirm the target PR is open, then read its current head commit SHA and verify it matches your local `HEAD` before publishing:
 
 ```bash
 HEAD_SHA=$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)
+LOCAL_SHA=$(git rev-parse HEAD)
+if [[ "$HEAD_SHA" != "$LOCAL_SHA" ]]; then
+  echo "PR head ($HEAD_SHA) differs from local HEAD ($LOCAL_SHA); push or sync first." >&2
+  exit 1
+fi
 ```
 
 3. Choose a stable, descriptive artifact name so later updates overwrite the same entry instead of creating duplicates (for example `review-walkthrough`, `architecture-flow`, `visual-diff`, or `verification-report`). Names must start with a letter or number, contain only letters, numbers, spaces, periods, hyphens, or underscores (up to 231 characters), and must never consist solely of digits.
@@ -81,18 +86,28 @@ gh pr-artifact publish "$PR_URL" \
 
 For an HTML file with the extension, pass the HTML path positionally: `gh pr-artifact publish "$PR_URL" "$ARTIFACT_FILE" --name "$ARTIFACT_NAME" --commit "$HEAD_SHA"`.
 
-5. Verify the published artifact appears on the PR head commit:
+5. Verify the published artifact appears on the PR head commit (GitHub's default list filters to the current head commit; pass `?commit_oid=all` to inspect artifacts pinned to older commits):
 
 ```bash
 gh api "repos/{owner}/{repo}/pulls/${PR_NUMBER}/artifacts" \
   --jq '.[] | {number, name, type, commit_oid}'
 ```
 
-6. Mention the attached artifact name(s) in the PR description, mark the draft PR ready for review (`gh pr ready "$PR_NUMBER"`), and request the default reviewer.
+6. When the user's request covers readying the PR for review, mention the attached artifact name(s) in the PR description, mark the draft PR ready (`gh pr ready "$PR_NUMBER"`), and request the default reviewer.
 
 ## Keeping Artifacts Current
 
-When follow-up commits materially change the architecture, behavior, or evidence shown in an artifact, regenerate the file and re-run the `PUT` command with the same `ARTIFACT_NAME` and new `HEAD_SHA` so GitHub records a new version tied to the updated head commit. To remove an obsolete artifact you created, delete it by name or number:
+GitHub's default artifact list (`GET /pulls/${PR_NUMBER}/artifacts`) filters to the PR's current head commit (`commit_oid=current`), so any new push hides artifacts still pinned to an earlier commit unless they are updated. After every push to the PR:
+
+- If the new commits changed what the artifact shows, regenerate the file and re-run the `PUT` command with the same `ARTIFACT_NAME` and the new `HEAD_SHA`.
+- If the artifact's content is still accurate, `PATCH` only `commit_oid` to re-pin it to the new head commit without re-uploading the body:
+
+```bash
+gh api --method PATCH "repos/{owner}/{repo}/pulls/${PR_NUMBER}/artifacts/${ARTIFACT_NAME}" \
+  -f "commit_oid=${HEAD_SHA}"
+```
+
+To remove an obsolete artifact (or one that leaked sensitive data, since overwriting retains prior versions), delete it by name or number:
 
 ```bash
 gh api --method DELETE "repos/{owner}/{repo}/pulls/${PR_NUMBER}/artifacts/${ARTIFACT_NAME}"
