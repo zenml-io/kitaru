@@ -62,6 +62,14 @@ class SessionDetailWithEvaluationsResponse(ResponseModel):
     )
 
 
+class AnswerCoverageResponse(ResponseModel):
+    """How many test labels expect one answer of a result."""
+
+    answer: str = Field(description="Pass, Fail, or a label of the result.")
+    labels: int = Field(description="Confirmed test expectations with this answer.")
+    minimum: int = Field(description="How many it takes to judge the result on it.")
+
+
 class ResultCalibrationStatusResponse(ResponseModel):
     """Calibration status of one evaluator result."""
 
@@ -83,12 +91,22 @@ class ResultCalibrationStatusResponse(ResponseModel):
     held_out_compared: int = Field(
         description="Number of held-out expectations the agreement covers."
     )
+    answers: list[AnswerCoverageResponse] = Field(
+        description="Test labels per answer, empty for a score or free text."
+    )
+    failures: int = Field(
+        description="Number of those expectations that expect a failure."
+    )
+    failures_caught: int = Field(
+        description="Number of expected failures the version also failed."
+    )
     agreement: float | None = Field(
         description="Share of held-out expectations matched, null before the "
         "result has enough expectations or any is compared."
     )
     quality: CalibrationQuality | None = Field(
-        description="Band of the agreement: good from 0.9, usable from 0.8, weak below."
+        description="Band of the agreement: good from 0.9, usable from 0.8, weak "
+        "below or when under 0.8 of the expected failures are caught."
     )
 
 
@@ -125,6 +143,9 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
     )
     quality: CalibrationQuality | None = Field(
         description="Quality band of the least calibrated result."
+    )
+    labeled_sessions: int = Field(
+        description="Number of sessions with a confirmed expectation."
     )
     results: list[ResultCalibrationStatusResponse] = Field(
         description="Status of each result the version declares or has "

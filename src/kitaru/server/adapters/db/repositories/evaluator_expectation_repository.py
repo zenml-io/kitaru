@@ -222,12 +222,19 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         return ExpectationSplit(split) if split is not None else None
 
     async def count_split_sessions(
-        self, evaluator_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        name: str | None = None,
+        passed: bool | None = None,
+        value: str | None = None,
     ) -> dict[ExpectationSplit, int]:
         """Count the sessions with an expectation of an evaluator per set.
 
         Args:
             evaluator_id: Id of the evaluator.
+            name: Result name to count, None counts every result.
+            passed: Expected verdict to count, None counts any.
+            value: Expected label to count, None counts any.
 
         Returns:
             Distinct sessions per set, sets without any left out.
@@ -240,6 +247,13 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
             .where(EvaluatorExpectationORM.evaluator_id == evaluator_id)
             .group_by(EvaluatorExpectationORM.split)
         )
+        for column, expected in (
+            (EvaluatorExpectationORM.name, name),
+            (EvaluatorExpectationORM.passed, passed),
+            (EvaluatorExpectationORM.value, value),
+        ):
+            if expected is not None:
+                statement = statement.where(column == expected)
         rows = await self._session.execute(statement)
         return {ExpectationSplit(split): count for split, count in rows.tuples()}
 

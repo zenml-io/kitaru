@@ -767,12 +767,19 @@ class FakeEvaluatorExpectationRepository:
         )
 
     async def count_split_sessions(
-        self, evaluator_id: uuid.UUID
+        self,
+        evaluator_id: uuid.UUID,
+        name: str | None = None,
+        passed: bool | None = None,
+        value: str | None = None,
     ) -> dict[ExpectationSplit, int]:
         """Count the sessions with an expectation of an evaluator per set.
 
         Args:
             evaluator_id: Id of the evaluator.
+            name: Result name to count, None counts every result.
+            passed: Expected verdict to count, None counts any.
+            value: Expected label to count, None counts any.
 
         Returns:
             Distinct sessions per set, sets without any left out.
@@ -781,6 +788,9 @@ class FakeEvaluatorExpectationRepository:
             (expectation.split, expectation.session_id)
             for expectation in self._expectations.values()
             if expectation.evaluator_id == evaluator_id
+            and name in (None, expectation.name)
+            and passed in (None, expectation.passed)
+            and value in (None, expectation.value)
         }
         return dict(Counter(split for split, _ in sessions))
 

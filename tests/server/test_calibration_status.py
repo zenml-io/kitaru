@@ -28,6 +28,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.api_models.v1.evaluator_spec import EvaluatorResultSpec
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
+    MIN_VERDICT_LABELS,
     ResultCalibrationStatus,
     get_evaluator_calibration_status,
     get_quality,
@@ -184,6 +185,17 @@ def test_train_agreement_does_not_count() -> None:
 )
 def test_get_quality(agreement: float, quality: CalibrationQuality) -> None:
     assert get_quality(agreement) is quality
+
+
+def test_missed_failures_make_high_agreement_weak() -> None:
+    passes = [_pair(True, True, ExpectationSplit.TEST) for _ in range(18)]
+    failures = [_pair(False, True, ExpectationSplit.TEST) for _ in range(2)]
+
+    status = get_result_calibration_status("safe", [*passes, *failures])
+
+    assert status.agreement == 0.9
+    assert (status.failures_caught, status.failures) == (0, 2)
+    assert status.quality is CalibrationQuality.WEAK
 
 
 def test_evaluator_takes_its_least_calibrated_result() -> None:
@@ -359,3 +371,18 @@ def test_results_the_version_does_not_declare_are_not_applicable() -> None:
         EVALUATOR_ID, 2, declared, [*_balanced(), *stale]
     )
     assert inferred.state is CalibrationState.NOT_RUN
+
+
+def test_answers_count_the_test_labels() -> None:
+    pairs = [
+        *_balanced(4, ExpectationSplit.TEST),
+        _pair(False, False, ExpectationSplit.TRAIN),
+        _pair(False, status=ExpectationStatus.PROPOSED, split=ExpectationSplit.TEST),
+    ]
+
+    status = get_evaluator_calibration_status(EVALUATOR_ID, 1, _results("safe"), pairs)
+
+    assert [
+        (item.answer, item.labels, item.minimum) for item in status.results[0].answers
+    ] == [("Pass", 2, MIN_VERDICT_LABELS), ("Fail", 2, MIN_VERDICT_LABELS)]
+    assert status.labeled_sessions == 5

@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import Iterable
+from itertools import chain
 
 from pydantic import Field
 
@@ -41,6 +42,10 @@ from kitaru.server.domain.evaluator_expectation import (
 MIN_CALIBRATION_LABELS = 20
 GOOD_AGREEMENT = 0.9
 USABLE_AGREEMENT = 0.8
+MIN_FAILURE_RECALL = 0.8
+# Test labels each answer needs before a result can be judged on it.
+MIN_VERDICT_LABELS = 5
+MIN_CATEGORY_LABELS = 3
 
 # Worst first: an evaluator takes the status of its least calibrated result.
 _STATE_ORDER = (
@@ -57,6 +62,14 @@ _QUALITY_ORDER = (
 )
 
 
+class AnswerCoverage(DomainModel):
+    """How many test labels expect one answer of a result."""
+
+    answer: str
+    labels: int
+    minimum: int
+
+
 class ResultCalibrationStatus(DomainModel):
     """Calibration status of one evaluator result."""
 
@@ -68,6 +81,9 @@ class ResultCalibrationStatus(DomainModel):
     unscored: int = 0
     held_out_split: ExpectationSplit | None = None
     held_out_compared: int = 0
+    answers: list[AnswerCoverage] = Field(default_factory=list)
+    failures: int = 0
+    failures_caught: int = 0
     agreement: float | None = None
     quality: CalibrationQuality | None = None
 
@@ -90,6 +106,7 @@ class EvaluatorCalibrationStatus(DomainModel):
     state: CalibrationState
     quality: CalibrationQuality | None = None
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
+    labeled_sessions: int = 0
     pending_version: int | None = None
     pending_state: CalibrationState | None = None
     pending_quality: CalibrationQuality | None = None
@@ -126,20 +143,84 @@ def is_measurement(result: EvaluatorResultSpec) -> bool:
     return not (EvaluationDataType.STR in result.types and result.labels)
 
 
-def get_quality(agreement: float) -> CalibrationQuality:
+def get_quality(
+    agreement: float, failure_recall: float | None = None
+) -> CalibrationQuality:
     """Band an agreement ratio.
 
     Args:
         agreement: Share of compared expectations the evaluator matched.
+        failure_recall: Share of the expected failures the evaluator also
+            failed, None when no failure was expected.
 
     Returns:
-        Good from GOOD_AGREEMENT, usable from USABLE_AGREEMENT, weak below.
+        Weak when the evaluator misses too many failures. Else good from
+        GOOD_AGREEMENT, usable from USABLE_AGREEMENT, weak below.
     """
+    # Where most sessions pass, an evaluator that never fails one still
+    # agrees with most labels, so agreement alone would call it good.
+    if failure_recall is not None and failure_recall < MIN_FAILURE_RECALL:
+        return CalibrationQuality.WEAK
     if agreement >= GOOD_AGREEMENT:
         return CalibrationQuality.GOOD
     if agreement >= USABLE_AGREEMENT:
         return CalibrationQuality.USABLE
     return CalibrationQuality.WEAK
+
+
+def get_answer_coverage(
+    pairs: Iterable[CalibrationPair], specs: Iterable[EvaluatorResultSpec]
+) -> list[AnswerCoverage]:
+    """Count a result's test labels per answer it can give.
+
+    Args:
+        pairs: The result's expectations.
+        specs: Specs the version declares for the result.
+
+    Returns:
+        Pass and Fail for a result judged by verdict, and every declared
+        label of a categorical one. Empty for a score or free text, which
+        have no fixed answers.
+    """
+    confirmed = [
+        pair.expectation
+        for pair in pairs
+        if pair.expectation.status is ExpectationStatus.CONFIRMED
+    ]
+    specs = list(specs)
+    test = [item for item in confirmed if item.split is ExpectationSplit.TEST]
+    answers: list[AnswerCoverage] = []
+    # The labels say how people judge the result. Before the first one, what
+    # the version declares does.
+    if (
+        any(item.passed is not None for item in confirmed)
+        if confirmed
+        else any(
+            spec.verdict is not ResultVerdict.NEVER
+            or EvaluationDataType.BOOL in spec.types
+            for spec in specs
+        )
+    ):
+        answers += [
+            AnswerCoverage(
+                answer="Pass" if passed else "Fail",
+                labels=sum(item.passed is passed for item in test),
+                minimum=MIN_VERDICT_LABELS,
+            )
+            for passed in (True, False)
+        ]
+    if not confirmed or any(item.value is not None for item in confirmed):
+        answers += [
+            AnswerCoverage(
+                answer=label,
+                labels=sum(item.value == label for item in test),
+                minimum=MIN_CATEGORY_LABELS,
+            )
+            for label in dict.fromkeys(
+                label for spec in specs for label in spec.labels or []
+            )
+        ]
+    return answers
 
 
 def _get_gaps(confirmed: list[CalibrationPair]) -> list[CalibrationGap]:
@@ -227,7 +308,9 @@ def get_result_calibration_status(
             status.held_out_split = split
             status.held_out_compared = summary.compared
             status.agreement = summary.agreement
-            status.quality = get_quality(summary.agreement)
+            status.failures = summary.true_fail + summary.false_pass
+            status.failures_caught = summary.true_fail
+            status.quality = get_quality(summary.agreement, summary.failure_recall)
             break
     if status.unscored:
         status.state = CalibrationState.OUT_OF_DATE
@@ -289,6 +372,12 @@ def get_evaluator_calibration_status(
         )
         for name in sorted(by_name)
     ]
+    for item in results:
+        if item.state is not CalibrationState.NOT_APPLICABLE:
+            item.answers = get_answer_coverage(
+                by_name[item.name],
+                [result for result in specs if result.matches_name(item.name)],
+            )
     applicable = [
         item for item in results if item.state is not CalibrationState.NOT_APPLICABLE
     ]
@@ -305,4 +394,11 @@ def get_evaluator_calibration_status(
         state=state,
         quality=quality,
         results=results,
+        labeled_sessions=len(
+            {
+                pair.expectation.session_id
+                for pair in chain.from_iterable(by_name.values())
+                if pair.expectation.status is ExpectationStatus.CONFIRMED
+            }
+        ),
     )

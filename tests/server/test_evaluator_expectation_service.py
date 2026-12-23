@@ -14,6 +14,7 @@
 """Tests for the evaluator expectation service."""
 
 import uuid
+from collections import Counter
 
 import pytest
 
@@ -653,7 +654,7 @@ async def test_create_rejects_a_set_other_than_the_session_set(
 async def test_create_draws_one_set_for_a_new_session(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Draw a weighted set once for a new session and share it across results."""
+    """Draw a weighted set once for a new scored session and share it across results."""
     draws: list[list[int]] = []
     outcomes = iter([ExpectationSplit.TRAIN, ExpectationSplit.TEST])
 
@@ -670,7 +671,7 @@ async def test_create_draws_one_set_for_a_new_session(
     created = [
         await harness.service.create_expectation(
             evaluator.id,
-            EvaluatorExpectationCreate(session_id=session_id, name=name, passed=True),
+            EvaluatorExpectationCreate(session_id=session_id, name=name, score=1.0),
             ACTOR,
         )
         for name in ("accuracy", "tone", "polite")
@@ -680,7 +681,7 @@ async def test_create_draws_one_set_for_a_new_session(
     fresh = await harness.service.create_expectation(
         evaluator.id,
         EvaluatorExpectationCreate(
-            session_id=await harness.create_session(), name="accuracy", passed=True
+            session_id=await harness.create_session(), name="accuracy", score=1.0
         ),
         ACTOR,
     )
@@ -688,33 +689,54 @@ async def test_create_draws_one_set_for_a_new_session(
     assert len(draws) == 2
 
 
-async def test_create_fills_test_after_the_first_sessions(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Send sessions to test once enough are labeled, until test has enough."""
-    monkeypatch.setattr(
-        evaluator_expectation_service.random,
-        "choices",
-        lambda population, weights: [ExpectationSplit.TRAIN],
-    )
-    evaluator = await harness.create_evaluator()
-    splits = [
+async def _create_splits(
+    harness: Harness, evaluator_id: uuid.UUID, verdicts: list[bool]
+) -> list[ExpectationSplit]:
+    """Label one new session per verdict and return the sets they went to."""
+    return [
         (
             await harness.service.create_expectation(
-                evaluator.id,
+                evaluator_id,
                 EvaluatorExpectationCreate(
                     session_id=await harness.create_session(),
                     name="accuracy",
-                    passed=True,
+                    passed=passed,
                 ),
                 ACTOR,
             )
         ).split
-        for _ in range(41)
+        for passed in verdicts
     ]
-    assert splits[:20] == [ExpectationSplit.TRAIN] * 20
-    assert splits[20:40] == [ExpectationSplit.TEST] * 20
-    assert splits[40] is ExpectationSplit.TRAIN
+
+
+async def test_create_spreads_each_answer_over_the_sets(harness: Harness) -> None:
+    """Give every set its share of the passes and of the few failures."""
+    evaluator = await harness.create_evaluator()
+    verdicts = [index % 4 != 0 for index in range(20)]
+    splits = await _create_splits(harness, evaluator.id, verdicts)
+    failed = [
+        split for split, passed in zip(splits, verdicts, strict=True) if not passed
+    ]
+    assert Counter(failed) == {
+        ExpectationSplit.TRAIN: 1,
+        ExpectationSplit.VALIDATION: 2,
+        ExpectationSplit.TEST: 2,
+    }
+    assert Counter(splits)[ExpectationSplit.TEST] in (6, 7)
+
+
+async def test_create_fills_test_after_the_first_sessions(harness: Harness) -> None:
+    """Send sessions to test until it has enough of them and of each answer."""
+    evaluator = await harness.create_evaluator()
+    first = await _create_splits(harness, evaluator.id, [True] * 20)
+    in_test = first.count(ExpectationSplit.TEST)
+    fill = await _create_splits(harness, evaluator.id, [True] * (20 - in_test))
+    assert set(fill) == {ExpectationSplit.TEST}
+    after = await _create_splits(harness, evaluator.id, [True])
+    assert after != [ExpectationSplit.TEST]
+    failures = await _create_splits(harness, evaluator.id, [False] * 6)
+    assert failures[:5] == [ExpectationSplit.TEST] * 5
+    assert failures[5] is not ExpectationSplit.TEST
 
 
 async def test_update_moves_a_test_session_to_train(harness: Harness) -> None:

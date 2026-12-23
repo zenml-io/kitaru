@@ -53,6 +53,8 @@ from kitaru.server.domain.calibration_comparison import (
 )
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
+    MIN_CATEGORY_LABELS,
+    MIN_VERDICT_LABELS,
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
 )
@@ -82,28 +84,52 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
 MIN_TEST_SESSIONS = MIN_CALIBRATION_LABELS
 
 
-def _pick_split(session_counts: dict[ExpectationSplit, int]) -> ExpectationSplit:
+def _pick_split(
+    session_counts: dict[ExpectationSplit, int],
+    answer_counts: dict[ExpectationSplit, int] | None,
+    minimum: int,
+) -> ExpectationSplit:
     """Pick the set of a session no caller named one for.
 
     Args:
         session_counts: Sessions with an expectation of the evaluator, per set.
+        answer_counts: Sessions expecting the same answer, per set. None for
+            a score, which has no fixed answers.
+        minimum: Test sessions the answer needs.
 
     Returns:
         Test once the evaluator has enough sessions to calibrate on but too
-        few of them in test, else a set at random weighted by
-        DEFAULT_SPLIT_WEIGHTS.
+        few of them, or of this answer, in test. Else the set furthest below
+        its share of the answer, or for a score one at random, both weighted
+        by DEFAULT_SPLIT_WEIGHTS.
     """
-    # The first sessions are drawn at random so every set gets some. No
-    # version has learned from a session added later, so it can go to test.
-    if (
-        sum(session_counts.values()) >= MIN_CALIBRATION_LABELS
-        and session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_SESSIONS
+    # No version has learned from a session added after the first ones, so it
+    # can go to test.
+    if sum(session_counts.values()) >= MIN_CALIBRATION_LABELS and (
+        session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_SESSIONS
+        or (
+            answer_counts is not None
+            and answer_counts.get(ExpectationSplit.TEST, 0) < minimum
+        )
     ):
         return ExpectationSplit.TEST
-    return random.choices(
-        list(DEFAULT_SPLIT_WEIGHTS),
-        weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
-    )[0]
+    if answer_counts is None:
+        return random.choices(
+            list(DEFAULT_SPLIT_WEIGHTS),
+            weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
+        )[0]
+    # Dealt per answer rather than drawn, so a rare answer does not end up in
+    # one set by chance.
+    total = sum(answer_counts.values()) + 1
+    weights = sum(DEFAULT_SPLIT_WEIGHTS.values())
+    return max(
+        DEFAULT_SPLIT_WEIGHTS,
+        key=lambda split: (
+            DEFAULT_SPLIT_WEIGHTS[split] * total
+            - answer_counts.get(split, 0) * weights,
+            split is ExpectationSplit.TEST,
+        ),
+    )
 
 
 def _get_session_split(
@@ -242,7 +268,18 @@ class EvaluatorExpectationService:
         )
         if split is None:
             split = _pick_split(
-                await self._repository.count_split_sessions(evaluator_id)
+                await self._repository.count_split_sessions(evaluator_id),
+                await self._repository.count_split_sessions(
+                    evaluator_id,
+                    name=command.name,
+                    passed=command.passed,
+                    value=command.value,
+                )
+                if command.passed is not None or command.value is not None
+                else None,
+                MIN_VERDICT_LABELS
+                if command.passed is not None
+                else MIN_CATEGORY_LABELS,
             )
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,
