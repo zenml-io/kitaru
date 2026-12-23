@@ -23,6 +23,7 @@ from task_fixtures import TaskAppFixture, build_task_app
 from tests.task.test_importer import _create_api_source_task
 
 from kitaru.api_models.v1.imports import ImportFailure, ImportStats
+from kitaru.task import importer
 from kitaru.task.importer import FetchError, run
 
 
@@ -252,6 +253,29 @@ async def test_run_with_api_source_mid_stream_fetch_crash_writes_partial_stats(
     assert written.failed == 1
     assert written.incomplete_reason == written.failures[0].error
     assert "fetcher exploded" in written.failures[0].error
+
+
+async def test_run_with_api_source_rerun_keeps_stored_sessions_on_fetch_crash(
+    task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Complete a rerun that found its sessions stored before the fetcher stopped."""
+    result_path = tmp_path / "result.json"
+    monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
+    task_id = await _create_api_source_task(
+        task_app, _API_FETCH_CRASHING_SCRIPT, tmp_path, monkeypatch
+    )
+
+    async def find_stored(*_args: Any) -> None:
+        """Report the session as stored by an earlier import."""
+
+    monkeypatch.setattr(importer, "ingest_session", find_stored)
+    await run(task_app.client, str(task_id))
+
+    written = ImportStats.model_validate(json.loads(result_path.read_text()))
+    assert written.created == 0
+    assert written.skipped == 1
+    assert written.incomplete_reason is not None
+    assert "fetcher exploded" in written.incomplete_reason
 
 
 _API_FETCH_FAILING_BEFORE_SESSIONS_SCRIPT = _API_FETCH_CRASHING_SCRIPT.replace(

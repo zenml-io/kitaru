@@ -475,7 +475,8 @@ async def _suggest(
         sessions=sessions,
         reason=f"Importing about {estimate.imported_sessions or 0:,} sessions "
         f"would take about {format_duration(estimate.duration_seconds or 0)}, "
-        f"longer than the {format_duration(budget.max_seconds or 0)} an import "
-        f"task may run. The suggested window holds about {sessions:,} sessions, "
+        f"more than the {format_duration((budget.max_seconds or 0) * TIME_SHARE)} "
+        f"that fits safely in the {format_duration(budget.max_seconds or 0)} an "
+        f"import task may run. The suggested window holds about {sessions:,} sessions, "
         "newest first.",
     )

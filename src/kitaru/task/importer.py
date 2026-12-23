@@ -850,9 +850,9 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     await progress.set_phase(ImportPhase.FETCHING)
     except FetchError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
-        # Nothing stored means the failure, such as rejected credentials,
-        # is the import's outcome rather than a cut-short read.
-        if not created:
+        # Nothing stored or found stored means the failure, such as rejected
+        # credentials, is the import's outcome rather than a cut-short read.
+        if not created and not skipped:
             write_task_result(_stats())
             raise
         write_task_result(

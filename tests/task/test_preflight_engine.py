@@ -241,7 +241,8 @@ async def test_windows_over_the_time_limit_get_a_counted_suggestion() -> None:
     assert suggestion.since is not None and suggestion.until is not None
     assert week.duration_seconds is not None
     assert suggestion.until == adapter.listed[0][1]
-    assert "longer than the 10 minutes an import task may run" in suggestion.reason
+    assert "more than the 8 minutes that fits safely" in suggestion.reason
+    assert "in the 10 minutes" in suggestion.reason
     # Whole minutes of one trace each, so within a session of what fits.
     assert suggestion.sessions == pytest.approx(
         math.floor(5040 * 480 / week.duration_seconds), abs=1
@@ -310,7 +311,8 @@ async def test_a_capped_import_over_the_time_limit_gets_a_suggestion() -> None:
     assert suggestion.until - suggestion.since == pytest.approx(
         timedelta(minutes=2000), abs=timedelta(minutes=1)
     )
-    assert "longer than the 5 minutes an import task may run" in suggestion.reason
+    assert "more than the 4 minutes that fits safely" in suggestion.reason
+    assert "in the 5 minutes" in suggestion.reason
 
 
 class BurstAdapter(FakeAdapter):
