@@ -226,6 +226,9 @@ class CalibrationSessionCountsResponse(ResponseModel):
 
     total: int = Field(description="Number of matching sessions.")
     labeled: int = Field(description="Number of those whose labels are confirmed.")
+    unlabeled: int = Field(
+        default=0, description="Number of those with neither a label nor a proposal."
+    )
     passed: int = Field(
         alias="pass",
         description="Number of those the current version passed.",

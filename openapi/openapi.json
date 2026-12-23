@@ -3586,6 +3586,12 @@
             "description": "Number of matching sessions.",
             "title": "Total",
             "type": "integer"
+          },
+          "unlabeled": {
+            "default": 0,
+            "description": "Number of those with neither a label nor a proposal.",
+            "title": "Unlabeled",
+            "type": "integer"
           }
         },
         "required": [

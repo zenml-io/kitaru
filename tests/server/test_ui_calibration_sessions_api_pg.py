@@ -171,7 +171,13 @@ async def test_calibration_sessions(app: App) -> None:
     body = response.json()
     assert _ids(body) == [s["id"] for s in (s5, s4, s3, s2, s1)]
     assert body["next_cursor"] is None
-    assert body["counts"] == {"total": 5, "labeled": 2, "pass": 2, "fail": 1}
+    assert body["counts"] == {
+        "total": 5,
+        "labeled": 2,
+        "unlabeled": 2,
+        "pass": 2,
+        "fail": 1,
+    }
     by_id = {item["session_id"]: item for item in body["items"]}
     assert by_id[s1["id"]] == {
         "session_id": s1["id"],
@@ -215,21 +221,33 @@ async def test_calibration_sessions(app: App) -> None:
         (
             {"verdict": "pass"},
             [s3, s1],
-            {"total": 2, "labeled": 1, "pass": 2, "fail": 0},
+            {"total": 2, "labeled": 1, "unlabeled": 1, "pass": 2, "fail": 0},
         ),
-        ({"verdict": "fail"}, [s2], {"total": 1, "labeled": 0, "pass": 0, "fail": 1}),
+        (
+            {"verdict": "fail"},
+            [s2],
+            {"total": 1, "labeled": 0, "unlabeled": 0, "pass": 0, "fail": 1},
+        ),
         (
             {"labeled": "true"},
             [s4, s1],
-            {"total": 2, "labeled": 2, "pass": 1, "fail": 0},
+            {"total": 2, "labeled": 2, "unlabeled": 0, "pass": 1, "fail": 0},
         ),
         (
             {"labeled": "false"},
             [s5, s3, s2],
-            {"total": 3, "labeled": 0, "pass": 1, "fail": 1},
+            {"total": 3, "labeled": 0, "unlabeled": 2, "pass": 1, "fail": 1},
         ),
-        ({"tag": "flagged"}, [s4], {"total": 1, "labeled": 1, "pass": 0, "fail": 0}),
-        ({"tag": "missing"}, [], {"total": 0, "labeled": 0, "pass": 0, "fail": 0}),
+        (
+            {"tag": "flagged"},
+            [s4],
+            {"total": 1, "labeled": 1, "unlabeled": 0, "pass": 0, "fail": 0},
+        ),
+        (
+            {"tag": "missing"},
+            [],
+            {"total": 0, "labeled": 0, "unlabeled": 0, "pass": 0, "fail": 0},
+        ),
     ]
     for params, sessions, counts in cases:
         filtered = (await client.get(path, params=params)).json()
@@ -267,4 +285,10 @@ async def test_global_evaluator_needs_an_agent(app: App) -> None:
     assert _ids(body) == [session["id"]]
     assert body["items"][0]["label_status"] == "none"
     assert body["items"][0]["verdict"] is None
-    assert body["counts"] == {"total": 1, "labeled": 0, "pass": 0, "fail": 0}
+    assert body["counts"] == {
+        "total": 1,
+        "labeled": 0,
+        "unlabeled": 1,
+        "pass": 0,
+        "fail": 0,
+    }

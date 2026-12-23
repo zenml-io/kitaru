@@ -693,6 +693,12 @@ async def test_calibration_status_per_evaluator(
         "unscored": 2,
         "held_out_split": None,
         "held_out_compared": 0,
+        "answers": [
+            {"answer": "Pass", "labels": 0, "minimum": 5, "verdict": True},
+            {"answer": "Fail", "labels": 0, "minimum": 5, "verdict": True},
+        ],
+        "failures": 0,
+        "failures_caught": 0,
         "agreement": None,
         "quality": None,
     }

@@ -7680,6 +7680,12 @@ export interface components {
              * @description Number of matching sessions.
              */
             total: number;
+            /**
+             * Unlabeled
+             * @description Number of those with neither a label nor a proposal.
+             * @default 0
+             */
+            unlabeled: number;
         };
         /**
          * CalibrationSessionPageResponse

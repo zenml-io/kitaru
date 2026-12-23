@@ -22,8 +22,8 @@ from sqlalchemy import (
     Select,
     Subquery,
     case,
-    false,
     func,
+    null,
     select,
 )
 from sqlalchemy.dialects.postgresql import distinct_on
@@ -58,12 +58,15 @@ SelectT = TypeVar("SelectT", bound=Select[*tuple[Any, ...]])
 
 _FINISHED_STATUSES = (SessionStatus.COMPLETED.value, SessionStatus.FAILED.value)
 
+_SessionScope = Select[uuid.UUID] | Sequence[uuid.UUID]
 
-def _build_label_subquery(evaluator_id: uuid.UUID) -> Subquery:
+
+def _build_label_subquery(evaluator_id: uuid.UUID, sessions: _SessionScope) -> Subquery:
     """Build the per-session summary of an evaluator's expectations.
 
     Args:
         evaluator_id: Id of the evaluator.
+        sessions: Sessions to summarize.
 
     Returns:
         Subquery with the session id, its set, and whether any expectation
@@ -78,17 +81,23 @@ def _build_label_subquery(evaluator_id: uuid.UUID) -> Subquery:
                 EvaluatorExpectationORM.status == ExpectationStatus.PROPOSED.value
             ).label("proposed"),
         )
-        .where(EvaluatorExpectationORM.evaluator_id == evaluator_id)
+        .where(
+            EvaluatorExpectationORM.evaluator_id == evaluator_id,
+            EvaluatorExpectationORM.session_id.in_(sessions),
+        )
         .group_by(EvaluatorExpectationORM.session_id)
         .subquery("labels")
     )
 
 
-def _build_verdict_subquery(evaluator_version_id: uuid.UUID | None) -> Subquery:
+def _build_verdict_subquery(
+    evaluator_version_id: uuid.UUID, sessions: _SessionScope
+) -> Subquery:
     """Build the per-session verdict of an evaluator version.
 
     Args:
-        evaluator_version_id: Id of the version, None for no verdict.
+        evaluator_version_id: Id of the version.
+        sessions: Sessions to give a verdict for.
 
     Returns:
         Subquery with the session id and its verdict, one row per session
@@ -103,16 +112,15 @@ def _build_verdict_subquery(evaluator_version_id: uuid.UUID | None) -> Subquery:
             )
         ),
     )
-    version_condition = (
-        EvaluationORM.evaluator_version_id == evaluator_version_id
-        if evaluator_version_id is not None
-        else false()
-    )
     # DISTINCT ON keeps the newest evaluation of each result, as the UUIDv7
     # id sorts by creation time.
     newest = (
         select(EvaluationORM.session_id, verdict.label("verdict"))
-        .where(version_condition, EvaluationORM.params_hash == DEFAULT_PARAMS_HASH)
+        .where(
+            EvaluationORM.evaluator_version_id == evaluator_version_id,
+            EvaluationORM.params_hash == DEFAULT_PARAMS_HASH,
+            EvaluationORM.session_id.in_(sessions),
+        )
         .ext(distinct_on(EvaluationORM.session_id, EvaluationORM.name))
         .order_by(EvaluationORM.session_id, EvaluationORM.name, EvaluationORM.id.desc())
         .subquery("newest")
@@ -139,30 +147,49 @@ class _Pool:
         evaluator_version_id: uuid.UUID | None,
         agent_id: uuid.UUID,
         session_filter: CalibrationSessionFilter,
+        session_ids: Sequence[uuid.UUID] | None = None,
     ) -> None:
         """Build the joined subqueries and the filter predicates.
 
         Args:
             evaluator_id: Id of the evaluator.
-            evaluator_version_id: Id of the version giving the verdict.
+            evaluator_version_id: Id of the version giving the verdict, None
+                for no verdict.
             agent_id: Id of the agent.
             session_filter: Filters to apply.
+            session_ids: Ids to narrow the pool to, None for all of it.
         """
-        labels = _build_label_subquery(evaluator_id)
-        verdicts = _build_verdict_subquery(evaluator_version_id)
+        in_pool = [
+            SessionORM.agent_id == agent_id,
+            SessionORM.status.in_(_FINISHED_STATUSES),
+        ]
+        # Bound the label and verdict summaries to the pool's sessions, so
+        # they never group the evaluator's or version's rows of other agents.
+        scope: _SessionScope = (
+            session_ids
+            if session_ids is not None
+            else select(SessionORM.id).where(*in_pool)
+        )
+        labels = _build_label_subquery(evaluator_id, scope)
+        verdicts = (
+            _build_verdict_subquery(evaluator_version_id, scope)
+            if evaluator_version_id is not None
+            else None
+        )
         self._labels = labels
         self._verdicts = verdicts
         self.split = labels.c.split
-        self.verdict = verdicts.c.verdict
+        self.verdict: ColumnElement[Any] = (
+            verdicts.c.verdict if verdicts is not None else null()
+        )
         self.label_status = case(
             (labels.c.session_id.is_(None), SessionLabelStatus.NONE.value),
             (labels.c.proposed, SessionLabelStatus.PROPOSED.value),
             else_=SessionLabelStatus.CONFIRMED.value,
         )
-        conditions: list[ColumnElement[bool]] = [
-            SessionORM.agent_id == agent_id,
-            SessionORM.status.in_(_FINISHED_STATUSES),
-        ]
+        conditions: list[ColumnElement[bool]] = list(in_pool)
+        if session_ids is not None:
+            conditions.append(SessionORM.id.in_(session_ids))
         if session_filter.verdict is not None:
             conditions.append(self.verdict == session_filter.verdict.value)
         if session_filter.labeled is not None:
@@ -190,12 +217,14 @@ class _Pool:
         Returns:
             Select over the pool's sessions, unordered.
         """
-        return (
-            statement.select_from(SessionORM)
-            .outerjoin(self._labels, self._labels.c.session_id == SessionORM.id)
-            .outerjoin(self._verdicts, self._verdicts.c.session_id == SessionORM.id)
-            .where(*self._conditions)
+        statement = statement.select_from(SessionORM).outerjoin(
+            self._labels, self._labels.c.session_id == SessionORM.id
         )
+        if self._verdicts is not None:
+            statement = statement.outerjoin(
+                self._verdicts, self._verdicts.c.session_id == SessionORM.id
+            )
+        return statement.where(*self._conditions)
 
 
 class SQLCalibrationSessionRepository:
@@ -240,7 +269,15 @@ class SQLCalibrationSessionRepository:
             session_filter,
             IdOrder(SessionORM.id, session_filter.sort),
         )
-        annotations = await self._load_annotations(pool, [row.id for row in rows])
+        annotations = await self._load_annotations(
+            _Pool(
+                evaluator_id,
+                evaluator_version_id,
+                agent_id,
+                session_filter,
+                [row.id for row in rows],
+            )
+        )
         items = []
         for row in rows:
             split, label_status, verdict = annotations[row.id]
@@ -258,22 +295,19 @@ class SQLCalibrationSessionRepository:
         return items, next_cursor
 
     async def _load_annotations(
-        self, pool: _Pool, session_ids: Sequence[uuid.UUID]
+        self, pool: _Pool
     ) -> dict[uuid.UUID, tuple[str | None, str, str | None]]:
         """Load the set, label status, and verdict of a page's sessions.
 
         Args:
-            pool: Pool the sessions come from.
-            session_ids: Ids of the sessions.
+            pool: Pool narrowed to the page's sessions.
 
         Returns:
             Set, label status, and verdict by session id.
         """
-        if not session_ids:
-            return {}
         statement = pool.apply(
             select(SessionORM.id, pool.split, pool.label_status, pool.verdict)
-        ).where(SessionORM.id.in_(session_ids))
+        )
         rows = (await self._session.execute(statement)).all()
         return {row[0]: (row[1], row[2], row[3]) for row in rows}
 
@@ -303,11 +337,18 @@ class SQLCalibrationSessionRepository:
                 func.count().filter(
                     pool.label_status == SessionLabelStatus.CONFIRMED.value
                 ),
+                func.count().filter(pool.label_status == SessionLabelStatus.NONE.value),
                 func.count().filter(pool.verdict == SessionVerdict.PASS.value),
                 func.count().filter(pool.verdict == SessionVerdict.FAIL.value),
             )
         )
-        total, labeled, passed, failed = (await self._session.execute(statement)).one()
+        total, labeled, unlabeled, passed, failed = (
+            await self._session.execute(statement)
+        ).one()
         return CalibrationSessionCounts(
-            total=total, labeled=labeled, passed=passed, failed=failed
+            total=total,
+            labeled=labeled,
+            unlabeled=unlabeled,
+            passed=passed,
+            failed=failed,
         )
