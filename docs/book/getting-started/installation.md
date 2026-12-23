@@ -217,7 +217,7 @@ The installer's `kitaru setup` run sends one anonymous event saying that an inst
 
 `kitaru login` sends one anonymous login event when authentication succeeds. It carries the same two random ids, the login target (`managed_cloud`, `local`, or `server`), the authentication scheme, the credential kind, the runtime environment, and the Kitaru version. Neither event carries an account id, name, email, server URL, path, credential, or code.
 
-The CLI also attaches the first random id to its requests to your Kitaru server, so install, login, and later Kitaru usage group under one anonymous id without identifying you. The second id is the one `kitaru login` presents during device authorization.
+The CLI also attaches the first random id to its requests to your Kitaru server. The events themselves carry no account details, but once you sign in, your server's events carry the same id, so they can be linked to your account. The second id is the one `kitaru login` presents during device authorization.
 
 To turn all of these off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI:
 

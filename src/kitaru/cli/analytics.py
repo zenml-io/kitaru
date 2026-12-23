@@ -13,11 +13,11 @@
 #  permissions and limitations under the License.
 """Client-side analytics events emitted by CLI lifecycle commands."""
 
+import asyncio
 import logging
 import os
 from importlib.metadata import version
 from typing import Any, Literal
-from uuid import UUID
 
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.environment import get_environment
@@ -49,7 +49,6 @@ async def _track_cli_event(
     properties: dict[str, Any],
     *,
     client: AnalyticsClient | None = None,
-    analytics_id: UUID | None = None,
 ) -> None:
     """Send one anonymous CLI analytics event and swallow delivery failures.
 
@@ -58,12 +57,10 @@ async def _track_cli_event(
         properties: Event-specific metadata merged with shared CLI fields.
         client: Analytics client to send through; defaults to a new one with
             a short timeout.
-        analytics_id: Pre-resolved anonymous analytics id; resolved on demand
-            when omitted.
     """
     try:
-        resolved_id = analytics_id if analytics_id is not None else get_analytics_id()
-        if resolved_id is None:
+        analytics_id = get_analytics_id()
+        if analytics_id is None:
             return
         analytics = client or AnalyticsClient(
             debug=is_client_analytics_debug_enabled(),
@@ -72,12 +69,12 @@ async def _track_cli_event(
         token = current_event_context.set(EventContext(source=AnalyticsSource.CLI))
         try:
             analytics.track(
-                resolved_id,
+                analytics_id,
                 event,
                 {
                     # Matches the server's client_id property so install, login,
                     # and later server usage group under the same id.
-                    "client_id": str(resolved_id),
+                    "client_id": str(analytics_id),
                     # Login presents this id, so exports can join CLI events to
                     # control-plane device authorization from the same machine.
                     "login_client_id": str(get_client_id()),
@@ -88,7 +85,8 @@ async def _track_cli_event(
             )
         finally:
             current_event_context.reset(token)
-        await analytics.aclose()
+        async with asyncio.timeout(_TIMEOUT):
+            await analytics.aclose()
     except Exception as exc:
         logger.debug("Failed to report %s: %s", event.value, exc)
 
@@ -106,11 +104,8 @@ async def report_install(scope: str, client: AnalyticsClient | None = None) -> N
         return
     try:
         config_existed = get_config_path().exists()
-        analytics_id = get_analytics_id()
     except Exception as exc:
         logger.debug("Failed to prepare install report: %s", exc)
-        return
-    if analytics_id is None:
         return
     await _track_cli_event(
         AnalyticsEvent.INSTALL_SCRIPT_COMPLETED,
@@ -120,7 +115,6 @@ async def report_install(scope: str, client: AnalyticsClient | None = None) -> N
             "new_config": not config_existed,
         },
         client=client,
-        analytics_id=analytics_id,
     )
 
 

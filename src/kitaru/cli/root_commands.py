@@ -20,7 +20,7 @@ from cyclopts import Parameter
 from kitaru.cli import auth as auth_commands
 from kitaru.cli import diagnostics, local_runtime
 from kitaru.cli import setup as setup_commands
-from kitaru.cli.analytics import LoginTarget, report_install, report_login
+from kitaru.cli.analytics import report_install
 from kitaru.cli.command_registry import (
     app,
     build_spec,
@@ -135,7 +135,7 @@ async def login(
     chosen_server = server or invocation.server
     if chosen_server and not local:
         invocation.resolve_target(server)
-    result = await auth_commands.login(
+    return await auth_commands.login(
         server=chosen_server,
         local=local,
         port=port,
@@ -151,15 +151,6 @@ async def login(
         stdin=invocation.stdin,
         package_version=diagnostics.package_version(),
     )
-    login_target: LoginTarget = (
-        "local" if local else "managed_cloud" if chosen_server is None else "server"
-    )
-    await report_login(
-        login_target=login_target,
-        auth_scheme=str(result.item.get("auth_scheme", "")),
-        credential_kind=str(result.item.get("credential_kind", "none")),
-    )
-    return result
 
 
 @register_command(
