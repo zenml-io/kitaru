@@ -373,7 +373,7 @@ class EvaluatorExpectationService:
             EvaluatorExpectationNotFound: The evaluator has no expectation
                 with this id.
             InvalidEvaluatorExpectation: The resulting expected result is
-                incomplete, or the command moves a session that is not in test.
+                incomplete.
             HiddenProposalNotConfirmable: The expectation is a hidden
                 proposal and the command sets none of score, value, and
                 passed, or keeps it a proposal.
@@ -418,18 +418,6 @@ class EvaluatorExpectationService:
             expectation.update_note(command.note)
         if command.status is not None:
             expectation.update_status(command.status)
-        if command.split is not None and command.split is not expectation.split:
-            # A version may have learned from any other set, so nothing moves
-            # into test or between the rest.
-            if expectation.split is not ExpectationSplit.TEST:
-                raise InvalidEvaluatorExpectation(
-                    f"Session {expectation.session_id} is in the "
-                    f"{expectation.split.value} set; only a test session can move"
-                )
-            await self._repository.move_session(
-                evaluator_id, expectation.session_id, command.split
-            )
-            expectation.split = command.split
         return await self._repository.update(expectation)
 
     async def confirm_expectations(

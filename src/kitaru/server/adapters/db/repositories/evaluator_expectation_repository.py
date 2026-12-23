@@ -16,7 +16,7 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
@@ -256,28 +256,6 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
                 statement = statement.where(column == expected)
         rows = await self._session.execute(statement)
         return {ExpectationSplit(split): count for split, count in rows.tuples()}
-
-    async def move_session(
-        self,
-        evaluator_id: uuid.UUID,
-        session_id: uuid.UUID,
-        split: ExpectationSplit,
-    ) -> None:
-        """Move every expectation of a session to another set.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-            session_id: Id of the session.
-            split: Set to move the expectations to.
-        """
-        await self._session.execute(
-            update(EvaluatorExpectationORM)
-            .where(
-                EvaluatorExpectationORM.evaluator_id == evaluator_id,
-                EvaluatorExpectationORM.session_id == session_id,
-            )
-            .values(split=split.value)
-        )
 
     async def lock_calibration(
         self, evaluator_version_id: uuid.UUID, split: ExpectationSplit

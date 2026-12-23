@@ -1,3 +1,2 @@
 - Evaluator agreement is now good from 90%, usable from 80%, and weak below. It is also weak when the evaluator catches fewer than 80% of the sessions labeled Fail.
 - New labels are spread so that every set gets its share of each answer, and the calibration status says which answers the Test set still lacks.
-- A Test session can move to Train, so a new evaluator version can learn from it.

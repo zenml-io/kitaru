@@ -66,7 +66,6 @@ class EvaluatorExpectationUpdate(FrozenModel):
     tolerance: float | None = None
     note: str | None = None
     status: ExpectationStatus | None = None
-    split: ExpectationSplit | None = None
 
 
 class CalibrationBacklog(FrozenModel):

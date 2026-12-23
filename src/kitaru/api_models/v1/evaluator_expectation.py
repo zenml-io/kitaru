@@ -17,7 +17,7 @@ import math
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Self
 
 from pydantic import Field, model_validator
 
@@ -211,13 +211,6 @@ class EvaluatorExpectationUpdateRequest(RequestModel):
         description=(
             "Whether a person has confirmed the expected result, a changed "
             "expected result is confirmed unless this says otherwise."
-        ),
-    )
-    split: Literal[ExpectationSplit.TRAIN] | None = Field(
-        default=None,
-        description=(
-            "Train moves every expected result of the session out of the test "
-            "set, so a new version can learn from it."
         ),
     )
 

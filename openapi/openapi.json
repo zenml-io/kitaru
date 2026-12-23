@@ -7402,19 +7402,6 @@
             "description": "Expected score.",
             "title": "Score"
           },
-          "split": {
-            "anyOf": [
-              {
-                "const": "train",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Train moves every expected result of the session out of the test set, so a new version can learn from it.",
-            "title": "Split"
-          },
           "status": {
             "anyOf": [
               {

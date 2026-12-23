@@ -794,26 +794,6 @@ class FakeEvaluatorExpectationRepository:
         }
         return dict(Counter(split for split, _ in sessions))
 
-    async def move_session(
-        self,
-        evaluator_id: uuid.UUID,
-        session_id: uuid.UUID,
-        split: ExpectationSplit,
-    ) -> None:
-        """Move every expectation of a session to another set.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-            session_id: Id of the session.
-            split: Set to move the expectations to.
-        """
-        for expectation in self._expectations.values():
-            if (
-                expectation.evaluator_id == evaluator_id
-                and expectation.session_id == session_id
-            ):
-                expectation.split = split
-
     async def update(self, expectation: EvaluatorExpectation) -> EvaluatorExpectation:
         """Persist changes to an existing evaluator expectation.
 
