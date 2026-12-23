@@ -55,6 +55,11 @@ requested_windows: ContextVar[tuple[int, ...]] = ContextVar(
 )
 
 
+# Share of an import task's time limit a suggested window should fill, since
+# the estimate can be short of the real time.
+TIME_SHARE = 0.8
+
+
 @dataclass(frozen=True)
 class PageShape:
     """Ratios read off one listing page.
@@ -333,9 +338,7 @@ def take_newest_buckets(
     return NewestBuckets(since, records, None)
 
 
-def fits_time(
-    window: WindowEstimate, budget: ImportPreflightBudget, time_share: float
-) -> bool:
+def fits_time(window: WindowEstimate, budget: ImportPreflightBudget) -> bool:
     """Return whether importing a counted window's kept sessions fits the time limit.
 
     The kept sessions never exceed the session cap, so the time limit is the
@@ -344,7 +347,6 @@ def fits_time(
     Args:
         window: Window estimate.
         budget: Preflight budget with the import task time limit.
-        time_share: Share of the time limit a suggested window may fill.
 
     Returns:
         Whether the window fits, False without counts.
@@ -354,12 +356,12 @@ def fits_time(
     return (
         budget.max_seconds is None
         or window.duration_seconds is None
-        or window.duration_seconds <= budget.max_seconds * time_share
+        or window.duration_seconds <= budget.max_seconds * TIME_SHARE
     )
 
 
 def mark_suggested(
-    windows: list[WindowEstimate], budget: ImportPreflightBudget, time_share: float
+    windows: list[WindowEstimate], budget: ImportPreflightBudget
 ) -> list[WindowEstimate]:
     """Mark the largest non-empty window whose kept sessions fit the time limit.
 
@@ -368,7 +370,6 @@ def mark_suggested(
     Args:
         windows: Window estimates in request order.
         budget: Preflight budget with the import task time limit.
-        time_share: Share of the time limit a suggested window may fill.
 
     Returns:
         The estimates with at most one marked suggested, none when no
@@ -377,7 +378,7 @@ def mark_suggested(
     fitting = [
         index
         for index, window in enumerate(windows)
-        if window.sessions and fits_time(window, budget, time_share)
+        if window.sessions and fits_time(window, budget)
     ]
     pick = max(fitting, key=lambda index: windows[index].seconds, default=None)
     return [

@@ -115,6 +115,25 @@ class ProviderError:
     retry_after: float | None = None
 
 
+_HTTP_STATUSES = {
+    401: CredentialStatus.INVALID_CREDENTIALS,
+    403: CredentialStatus.FORBIDDEN,
+    429: CredentialStatus.RATE_LIMITED,
+}
+
+
+def get_http_credential_status(status_code: int | None) -> CredentialStatus:
+    """Map a provider's HTTP status code to the access status it implies.
+
+    Args:
+        status_code: HTTP status of the failed request, if any.
+
+    Returns:
+        The access status, `ERROR` for codes without a specific meaning.
+    """
+    return _HTTP_STATUSES.get(status_code or 0, CredentialStatus.ERROR)
+
+
 @dataclass(frozen=True)
 class PlanLimit:
     """A published per-minute request limit of one provider plan.

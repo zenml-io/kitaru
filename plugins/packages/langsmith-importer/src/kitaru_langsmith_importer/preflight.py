@@ -15,7 +15,7 @@
 
 import asyncio
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -45,6 +45,7 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
@@ -62,7 +63,6 @@ _TIMEOUT_MS = 5000
 # name none.
 _REQUESTS_PER_MINUTE = 150
 # Without a since bound the runs query API reads only the last day.
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _LISTED_SELECTS: tuple[RunSelectField, ...] = (
     "ID",
     "TRACE_ID",
@@ -72,11 +72,6 @@ _LISTED_SELECTS: tuple[RunSelectField, ...] = (
     "METADATA",
     "THREAD_ID",
 )
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 async def estimate(
@@ -208,7 +203,7 @@ class LangSmithPreflightAdapter:
             The page.
         """
         return await self._list(
-            trace_id=trace_id, min_start_time=self._query.since or _EPOCH
+            trace_id=trace_id, min_start_time=self._query.since or api.EPOCH
         )
 
     async def _count_runs(
@@ -256,7 +251,7 @@ class LangSmithPreflightAdapter:
         """
         if isinstance(exc, APIStatusError):
             return ProviderError(
-                status=_STATUSES.get(exc.status_code, CredentialStatus.ERROR),
+                status=get_http_credential_status(exc.status_code),
                 retry_after=api.get_retry_after(exc),
             )
         if isinstance(
@@ -276,7 +271,7 @@ class LangSmithPreflightAdapter:
             return ProviderError(status=CredentialStatus.INVALID_CREDENTIALS)
         if isinstance(exc, LangSmithError):
             return ProviderError(
-                status=_STATUSES.get(_get_http_status(exc) or 0, CredentialStatus.ERROR)
+                status=get_http_credential_status(_get_http_status(exc))
             )
         return None
 

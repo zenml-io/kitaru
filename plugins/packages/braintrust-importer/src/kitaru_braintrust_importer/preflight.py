@@ -14,7 +14,7 @@
 """Braintrust reads for the shared import preflight engine."""
 
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -31,11 +31,12 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
 from . import api
-from .importer import get_session_id
+from .importer import get_session_id, parse_datetime
 
 __all__ = ["BraintrustPreflightAdapter", "estimate"]
 
@@ -51,11 +52,6 @@ _BUCKETS = (
 # it on no response, and raises it only by agreement:
 # https://www.braintrust.dev/docs/kb/btql-rate-limits-on-free-and-pro-plans
 _REQUESTS_PER_MINUTE = 20
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -79,17 +75,6 @@ async def estimate(
     async with _new_client() as client:
         adapter = BraintrustPreflightAdapter(client, parsed.project_id)
         return await run_preflight(adapter, parsed, budget)
-
-
-def _parse_created(value: Any) -> datetime | None:
-    """Parse a row's creation time, None when it is missing or malformed."""
-    if not isinstance(value, str):
-        return None
-    try:
-        created = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return created if created.tzinfo else created.replace(tzinfo=UTC)
 
 
 def _get_bucket(span: timedelta) -> tuple[str, timedelta]:
@@ -204,7 +189,7 @@ class BraintrustPreflightAdapter:
         try:
             for row in payload["data"]:
                 count = int(row["roots"])
-                start = _parse_created(row["bucket"])
+                start = parse_datetime(row["bucket"])
                 if start is None:
                     return None
                 roots += count
@@ -228,7 +213,7 @@ class BraintrustPreflightAdapter:
         """
         if isinstance(exc, httpx.HTTPStatusError):
             return ProviderError(
-                status=_STATUSES.get(exc.response.status_code, CredentialStatus.ERROR),
+                status=get_http_credential_status(exc.response.status_code),
                 retry_after=api.get_retry_after(exc),
             )
         if isinstance(exc, httpx.TransportError):

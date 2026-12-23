@@ -38,6 +38,7 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
@@ -50,11 +51,6 @@ __all__ = ["PhoenixPreflightAdapter", "estimate"]
 _PAGE_SIZE = 100
 _TIMEOUT_SECONDS = 5.0
 _COUNT_BUCKETS = 8
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 async def estimate(
@@ -251,7 +247,7 @@ class PhoenixPreflightAdapter:
         """
         if isinstance(exc, httpx.HTTPStatusError):
             return ProviderError(
-                status=_STATUSES.get(exc.response.status_code, CredentialStatus.ERROR),
+                status=get_http_credential_status(exc.response.status_code),
                 retry_after=api.get_retry_after(exc),
             )
         if isinstance(exc, httpx.TransportError):

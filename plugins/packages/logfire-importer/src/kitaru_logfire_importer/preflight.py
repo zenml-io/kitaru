@@ -33,6 +33,7 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
@@ -48,11 +49,6 @@ _PAGE_SIZE = api.ROOT_ROWS_PER_PAGE
 _TIMEOUT = httpx.Timeout(10.0)
 _SEGMENTS = 24
 _LISTED_COLUMNS = "trace_id, span_id, start_timestamp, attributes"
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 async def estimate(
@@ -225,7 +221,7 @@ class LogfirePreflightAdapter:
         """
         if isinstance(exc, httpx.HTTPStatusError):
             return ProviderError(
-                status=_STATUSES.get(exc.response.status_code, CredentialStatus.ERROR),
+                status=get_http_credential_status(exc.response.status_code),
                 retry_after=api.get_retry_after(exc),
             )
         if isinstance(exc, httpx.TransportError):

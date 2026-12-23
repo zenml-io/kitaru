@@ -86,10 +86,10 @@ def test_explicit_cap_lists_kept_sessions_and_suggestion() -> None:
 
     assert "\\n" not in text
     assert "since 2026-12-17T11:30:19+00:00: ~800 sessions from 1,600 traces, " in text
-    assert "about 5 min (suggested)" in text
+    assert "about 5 minutes (suggested)" in text
     assert (
         "~30,000 sessions from 60,000 traces, importing the newest 1,000 back to "
-        "2026-12-14T08:00+00:00, about 3 h"
+        "2026-12-14T08:00+00:00, about 3 hours"
     ) in text
     assert ">=" not in text
     assert "1,000 newest sessions per import" in text
@@ -103,7 +103,7 @@ def test_explicit_cap_lists_kept_sessions_and_suggestion() -> None:
 def test_uncapped_import_notes_the_insights_cap() -> None:
     text = render_preflight(_get_check({**_ESTIMATE, "session_cap": None}))
 
-    assert "~30,000 sessions from 60,000 traces, about 3 h" in text
+    assert "~30,000 sessions from 60,000 traces, about 3 hours" in text
     assert "importing the newest" not in text
     assert "newest sessions per import" not in text
     assert (

@@ -489,7 +489,7 @@ def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
     return False
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def parse_datetime(value: Any) -> datetime | None:
     """Parse an ISO timestamp or Unix timestamp."""
     if value is None or value == "":
         return None
@@ -638,14 +638,12 @@ def _metrics(record: dict[str, Any]) -> dict[str, Any]:
 def _started_at(record: dict[str, Any]) -> datetime | None:
     """Return the span start timestamp."""
     metrics = _metrics(record)
-    return _parse_datetime(metrics.get("start")) or _parse_datetime(
-        record.get("created")
-    )
+    return parse_datetime(metrics.get("start")) or parse_datetime(record.get("created"))
 
 
 def _ended_at(record: dict[str, Any]) -> datetime | None:
     """Return the span end timestamp."""
-    return _parse_datetime(_metrics(record).get("end"))
+    return parse_datetime(_metrics(record).get("end"))
 
 
 def _node_type(record: dict[str, Any], *, full_export: bool) -> NodeType:

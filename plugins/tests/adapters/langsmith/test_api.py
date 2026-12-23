@@ -707,7 +707,7 @@ async def test_fetch_by_trace_ids_uses_epoch_without_since_and_honors_since(
     trace_id = str(uuid.uuid4())
     fake_langsmith_api.runs_builders = [build_complete_runs]
     await collect_payloads(fetch({"trace_ids": [trace_id]}))
-    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == api_module._EPOCH
+    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == api_module.EPOCH
 
     explicit_since = datetime(2026, 7, 1, tzinfo=UTC)
     fake_langsmith_api.runs_builders = [build_complete_runs]

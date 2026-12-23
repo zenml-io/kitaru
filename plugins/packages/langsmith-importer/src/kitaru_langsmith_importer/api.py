@@ -75,7 +75,7 @@ _BATCH_END_MARGIN = timedelta(seconds=1)
 # Earliest start time used when fetching arbitrary trace ids without a
 # caller-supplied `since` bound, since /api/v2/runs/query defaults
 # min_start_time to 1 day ago.
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 _ROOT_RUN_SELECTS: tuple[RunSelectField, ...] = (
     "ID",
@@ -334,7 +334,7 @@ async def wait_for_runs(
         Fetched trace runs.
     """
     resolved_project_id = project_id or await resolve_project_id(client, None)
-    effective_min_start = min_start_time or _EPOCH
+    effective_min_start = min_start_time or EPOCH
     # The trace is complete when the root run is present, every run has
     # an end time, and the run count is stable across two consecutive
     # polls.
@@ -372,7 +372,7 @@ async def fetch_runs(
         Fetched trace runs.
     """
     resolved_project_id = project_id or await resolve_project_id(client, None)
-    effective_min_start = min_start_time or _EPOCH
+    effective_min_start = min_start_time or EPOCH
     return await _call_with_retries(
         lambda: _query_trace_runs(
             client,
@@ -426,7 +426,7 @@ class LangSmithImportQuery(ImportQuery):
 
 def _get_run_start(run: Run) -> datetime:
     """Return a run's start time, falling back to epoch when absent."""
-    return run.start_time or _EPOCH
+    return run.start_time or EPOCH
 
 
 def _get_root_end(run: Run) -> datetime:
@@ -666,7 +666,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     project_id = await resolve_project_id(client, parsed.project_name)
 
     if parsed.trace_ids is not None:
-        min_start_time = parsed.since or _EPOCH
+        min_start_time = parsed.since or EPOCH
         trace_awaitables = (
             _fetch_trace(
                 client,

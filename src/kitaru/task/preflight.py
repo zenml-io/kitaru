@@ -92,14 +92,16 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
 
 
 def format_duration(seconds: float) -> str:
-    """Return a rounded-up duration in seconds below two minutes, else minutes.
+    """Return a rounded-up duration in seconds, minutes, or hours.
 
     Args:
         seconds: Duration in seconds.
 
     Returns:
-        Text such as "45 seconds" or "12 minutes".
+        Text such as "45 seconds", "12 minutes" or "3 hours".
     """
     if seconds < 120:
         return f"{math.ceil(seconds)} seconds"
-    return f"{math.ceil(seconds / 60)} minutes"
+    if seconds < 7200:
+        return f"{math.ceil(seconds / 60)} minutes"
+    return f"{math.ceil(seconds / 3600)} hours"

@@ -42,6 +42,7 @@ from kitaru.task.preflight_adapter import (
     WindowCounts,
 )
 from kitaru.task.preflight_windows import (
+    TIME_SHARE,
     NewestBuckets,
     PageShape,
     RequestPace,
@@ -57,9 +58,6 @@ from kitaru.task.preflight_windows import (
 __all__ = ["PREFLIGHT_TIMEOUT_SECONDS", "run_preflight"]
 
 PREFLIGHT_TIMEOUT_SECONDS = 30.0
-# Share of an import task's time limit a suggested window should fill, since
-# the estimate can be short of the real time.
-_TIME_SHARE = 0.8
 # Extra counts a suggestion may take to split buckets too large to import
 # whole, since count APIs can have tight quotas.
 _MAX_SPLITS = 3
@@ -328,7 +326,7 @@ async def _estimate(
             plans=plans,
         )
         estimates.append(await _refine_start(adapter, counts, estimate))
-    estimates = mark_suggested(estimates, budget, _TIME_SHARE)
+    estimates = mark_suggested(estimates, budget)
     longest_counts = outcomes[windows.index(longest)]
     return ImportPreflightResult(
         supported=True,
@@ -426,12 +424,12 @@ async def _suggest(
         counts is None
         or not counts.records
         or not estimate.sessions
-        or fits_time(estimate, budget, _TIME_SHARE)
+        or fits_time(estimate, budget)
     ):
         return None
     sessions_per_record = estimate.sessions / counts.records
     traces_per_record = (estimate.traces or 0) / counts.records
-    limit = math.inf if budget.max_seconds is None else budget.max_seconds * _TIME_SHARE
+    limit = math.inf if budget.max_seconds is None else budget.max_seconds * TIME_SHARE
     cap = math.inf if budget.session_cap is None else budget.session_cap
 
     def fits(records: float) -> bool:
@@ -449,9 +447,7 @@ async def _suggest(
         fitting = [
             (window.sessions, window.since)
             for window in windows
-            if window.sessions
-            and window.sessions <= cap
-            and fits_time(window, budget, _TIME_SHARE)
+            if window.sessions and window.sessions <= cap and fits_time(window, budget)
         ]
         if not fitting:
             return None

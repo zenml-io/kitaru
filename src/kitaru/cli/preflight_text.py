@@ -13,8 +13,6 @@
 #  permissions and limitations under the License.
 """Plain-text rendering of an import preflight result."""
 
-import math
-
 from kitaru.api_models.v1.import_preflight import (
     CountStatus,
     CredentialStatus,
@@ -147,14 +145,5 @@ def _render_window(window: WindowEstimate, *, capped: bool) -> str:
         if window.imported_since is not None:
             text += f" back to {window.imported_since.isoformat(timespec='minutes')}"
     if window.duration_seconds is not None:
-        text += f", about {_format_eta(window.duration_seconds)}"
+        text += f", about {format_duration(window.duration_seconds)}"
     return text
-
-
-def _format_eta(seconds: float) -> str:
-    """Return a rounded-up duration in seconds, minutes, or hours."""
-    if seconds < 120:
-        return f"{math.ceil(seconds)} s"
-    if seconds < 7200:
-        return f"{math.ceil(seconds / 60)} min"
-    return f"{math.ceil(seconds / 3600)} h"

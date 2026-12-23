@@ -42,6 +42,7 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
@@ -67,11 +68,6 @@ _MISSING = "RESOURCE_DOES_NOT_EXIST"
 _UNSUPPORTED_STATUSES = frozenset({400, 404, 501})
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 async def estimate(
@@ -290,7 +286,7 @@ class MlflowPreflightAdapter:
             return ProviderError(status=CredentialStatus.UNREACHABLE)
         if isinstance(exc, MlflowException):
             return ProviderError(
-                status=_STATUSES.get(exc.get_http_status_code(), CredentialStatus.ERROR)
+                status=get_http_credential_status(exc.get_http_status_code())
             )
         return None
 

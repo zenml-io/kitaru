@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Langfuse reads for the shared import preflight engine."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -38,6 +39,7 @@ from kitaru.task.preflight_adapter import (
     ProviderError,
     RecordPage,
     WindowCounts,
+    get_http_credential_status,
 )
 from kitaru.task.preflight_engine import run_preflight
 
@@ -75,11 +77,6 @@ _CLOUD_HOSTS = frozenset(
 _DEFAULT_HOST = "https://cloud.langfuse.com"
 _METRIC_DIMENSIONS = frozenset({"isRootObservation", "time_dimension"})
 _ROOT_VALUES = (True, "true", "1")
-_STATUSES = {
-    401: CredentialStatus.INVALID_CREDENTIALS,
-    403: CredentialStatus.FORBIDDEN,
-    429: CredentialStatus.RATE_LIMITED,
-}
 
 
 async def estimate(
@@ -251,8 +248,11 @@ class LangfusePreflightAdapter:
             middle = middle.replace(minute=0, second=0, microsecond=0)
             if granularity != "hour" or middle <= since:
                 middle = since + width
-            older = await self._query_buckets(since, middle, granularity)
-            return older | await self._query_buckets(middle, until, granularity)
+            older, newer = await asyncio.gather(
+                self._query_buckets(since, middle, granularity),
+                self._query_buckets(middle, until, granularity),
+            )
+            return older | newer
         buckets: dict[datetime, tuple[int, int]] = {}
         for row in response.data:
             count = _get_metric_count(row)
@@ -279,11 +279,14 @@ class LangfusePreflightAdapter:
         """
         if width != HOUR:
             return await self._query_buckets(since, until, "minute")
-        parts = []
+        ranges = []
         while since < until:
             end = min(until, since + HOUR * _HOURS_PER_QUERY)
-            parts.append(await self._query_buckets(since, end, "hour"))
+            ranges.append((since, end))
             since = end
+        parts = await asyncio.gather(
+            *(self._query_buckets(start, end, "hour") for start, end in ranges)
+        )
         return {start: counts for part in parts for start, counts in part.items()}
 
     async def count_window(
@@ -326,7 +329,7 @@ class LangfusePreflightAdapter:
         """
         if isinstance(exc, ApiError):
             return ProviderError(
-                status=_STATUSES.get(exc.status_code or 0, CredentialStatus.ERROR),
+                status=get_http_credential_status(exc.status_code),
                 retry_after=api.get_retry_after(exc),
             )
         if isinstance(exc, httpx.TransportError):
