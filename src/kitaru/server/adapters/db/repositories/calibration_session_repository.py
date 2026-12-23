@@ -269,12 +269,15 @@ class SQLCalibrationSessionRepository:
             session_filter,
             IdOrder(SessionORM.id, session_filter.sort),
         )
+        if not rows:
+            return [], next_cursor
+        # The page already passed the filters, so the narrowed pool needs none.
         annotations = await self._load_annotations(
             _Pool(
                 evaluator_id,
                 evaluator_version_id,
                 agent_id,
-                session_filter,
+                CalibrationSessionFilter(),
                 [row.id for row in rows],
             )
         )

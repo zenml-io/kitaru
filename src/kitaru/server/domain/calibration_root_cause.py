@@ -285,7 +285,13 @@ class RootCauseTally:
             Row carrying the root cause of each run.
         """
         expectation_id = row.expectation.id
-        current = self._assignments.get_root_cause(self._current, expectation_id)
+        # A root cause explains a disagreement, so a label that now agrees,
+        # say after it was scored again, drops the one its run carried.
+        current = (
+            self._assignments.get_root_cause(self._current, expectation_id)
+            if row.agreement is ExpectationAgreement.MISMATCH
+            else None
+        )
         compared = self._assignments.get_root_cause(self._compared, expectation_id)
         if compared is not None:
             summary = self._get_summary(compared)
@@ -300,10 +306,6 @@ class RootCauseTally:
                 summary.disagreements += 1
                 if row.change is ExpectationChange.REGRESSED:
                     summary.regressed += 1
-        # A root cause explains a disagreement, so a label that now agrees,
-        # say after it was scored again, drops the one its run carried.
-        if row.agreement is not ExpectationAgreement.MISMATCH:
-            current = None
         return row.model_copy(
             update={"root_cause": current, "compared_root_cause": compared}
         )

@@ -253,30 +253,27 @@ def get_test_shortfall(results: Iterable[ResultCalibrationStatus]) -> int:
     return shortfall
 
 
-def get_test_labels_needed(
-    results: Iterable[ResultCalibrationStatus], labeled_sessions: int
-) -> int:
+def get_test_labels_needed(shortfall: int, labeled_sessions: int) -> int:
     """Count the sessions still to label before a version can be judged.
 
     Args:
-        results: Status of each result the evaluator applies to.
+        shortfall: Test labels the results lack, from get_test_shortfall.
         labeled_sessions: Sessions with a confirmed expectation.
 
     Returns:
         The test shortfall, at most what MAX_LABELED_SESSIONS leaves.
     """
-    return min(
-        get_test_shortfall(results), max(0, MAX_LABELED_SESSIONS - labeled_sessions)
-    )
+    return min(shortfall, max(0, MAX_LABELED_SESSIONS - labeled_sessions))
 
 
 def get_labeling_round_size(
-    results: list[ResultCalibrationStatus], labeled_sessions: int
+    results: list[ResultCalibrationStatus], shortfall: int, labeled_sessions: int
 ) -> int:
     """Count the sessions the next round of labeling asks for.
 
     Args:
         results: Status of each result the evaluator applies to.
+        shortfall: Test labels the results lack, from get_test_shortfall.
         labeled_sessions: Sessions with a confirmed expectation.
 
     Returns:
@@ -286,11 +283,10 @@ def get_labeling_round_size(
         or MIN_CALIBRATION_LABELS when labels are enough but an answer is
         missing.
     """
-    shortfall = get_test_shortfall(results)
     if shortfall:
         if labeled_sessions >= MAX_LABELED_SESSIONS:
             return shortfall
-        return get_test_labels_needed(results, labeled_sessions)
+        return get_test_labels_needed(shortfall, labeled_sessions)
     labeled = min(
         (result.labeled for result in results), default=MIN_CALIBRATION_LABELS
     )
@@ -534,6 +530,7 @@ def get_evaluator_calibration_status(
             if pair.expectation.status is ExpectationStatus.CONFIRMED
         }
     )
+    shortfall = get_test_shortfall(applicable)
     return EvaluatorCalibrationStatus(
         evaluator_id=evaluator_id,
         version=version,
@@ -541,9 +538,11 @@ def get_evaluator_calibration_status(
         quality=quality,
         results=results,
         labeled_sessions=labeled_sessions,
-        test_labels_needed=get_test_labels_needed(applicable, labeled_sessions),
-        test_shortfall=get_test_shortfall(applicable),
+        test_labels_needed=get_test_labels_needed(shortfall, labeled_sessions),
+        test_shortfall=shortfall,
         labeling_capped=labeled_sessions >= MAX_LABELED_SESSIONS,
-        labeling_round_size=get_labeling_round_size(applicable, labeled_sessions),
+        labeling_round_size=get_labeling_round_size(
+            applicable, shortfall, labeled_sessions
+        ),
         quality_result=worst.name if worst is not None and quality else None,
     )

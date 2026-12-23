@@ -272,7 +272,8 @@ def _with_labels(
 def test_get_test_labels_needed(
     result: ResultCalibrationStatus, labeled_sessions: int, needed: int
 ) -> None:
-    assert get_test_labels_needed([result], labeled_sessions) == needed
+    shortfall = get_test_shortfall([result])
+    assert get_test_labels_needed(shortfall, labeled_sessions) == needed
 
 
 def test_evaluator_takes_its_least_calibrated_result() -> None:
@@ -471,9 +472,9 @@ def test_labeling_round_size_and_deciding_result() -> None:
     results = [few_failures, lower]
 
     assert get_test_shortfall(results) == 3
-    assert get_labeling_round_size(results, 40) == 3
-    assert get_labeling_round_size(results, 59) == 1
-    assert get_labeling_round_size(results, 60) == 3
+    assert get_labeling_round_size(results, 3, 40) == 3
+    assert get_labeling_round_size(results, 3, 59) == 1
+    assert get_labeling_round_size(results, 3, 60) == 3
     unmeasured = few_failures.model_copy(update={"quality": None, "labeled": 12})
-    assert get_labeling_round_size([unmeasured], 12) == 8
+    assert get_labeling_round_size([unmeasured], 0, 12) == 8
     assert min(results, key=ResultCalibrationStatus.get_rank).name == "lower"
