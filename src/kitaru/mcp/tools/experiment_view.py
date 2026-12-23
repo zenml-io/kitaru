@@ -74,6 +74,7 @@ from kitaru.mcp.models.experiment_view import (
 from kitaru.mcp.references import ParentKind, resolve_parent
 from kitaru.mcp.tools.experiment_view_text import describe_experiment_view
 from kitaru.mcp.tools.paging import read_up_to
+from kitaru.mcp.tools.params import build_eq_filter
 
 RUNS_LISTED = 50
 # The aggregates endpoint returns per-replay values for a run's 50 most recent
@@ -92,7 +93,37 @@ async def handle_experiment_view(
 ) -> ToolSuccessPayload:
     """Open one run of an experiment, optionally compared against a second run."""
     data = await _build_view(state.client, request)
-    return ToolSuccessPayload(data=_dump(data), text=describe_experiment_view(data))
+    # Keep structuredContent compact for hosts that pass it to the model:
+    # the view loads per-replay rows and values through kitaru_experiment_data.
+    return ToolSuccessPayload(
+        data=_dump(_omit_replay_details(data)),
+        text=describe_experiment_view(data),
+    )
+
+
+def _omit_replay_details(data: ExperimentViewData) -> ExperimentViewData:
+    if data.run is None:
+        return data
+    return data.model_copy(
+        update={
+            "run": _omit_run_replays(data.run),
+            "compare_run": _omit_run_replays(data.compare_run)
+            if data.compare_run is not None
+            else None,
+            "replays_deferred": True,
+        }
+    )
+
+
+def _omit_run_replays(detail: RunDetail) -> RunDetail:
+    return detail.model_copy(
+        update={
+            "evaluations": [
+                row.model_copy(update={"replays": []}) for row in detail.evaluations
+            ],
+            "replays": [],
+        }
+    )
 
 
 async def handle_experiment_data(
@@ -135,7 +166,7 @@ async def _build_view(
     experiment, run = await _resolve_target(client, request)
     page = await client.experiment_runs.list(
         ExperimentRunListParams(
-            filter=_equals("experiment_id", experiment.id),
+            filter=build_eq_filter("experiment_id", experiment.id),
             size=RUNS_LISTED + 1,
             sort="created:desc",
         )
@@ -149,8 +180,8 @@ async def _build_view(
     candidate = loaded[0] if loaded else None
     baseline = loaded[1] if len(loaded) > 1 else None
     return ExperimentViewData(
-        experiment=_experiment_info(experiment),
-        runs=[_run_summary(item) for item in runs],
+        experiment=_build_experiment_info(experiment),
+        runs=[_build_run_summary(item) for item in runs],
         runs_truncated=len(page.items) > RUNS_LISTED or page.next_cursor is not None,
         run=candidate.detail if candidate else None,
         compare_run=baseline.detail if baseline else None,
@@ -231,16 +262,12 @@ async def _resolve_compare(
     return compare
 
 
-def _equals(field: str, value: uuid.UUID) -> FilterCondition:
-    return FilterCondition(field=field, op=FilterOp.EQ, value=str(value))
-
-
 async def _load_run(client: KitaruAPIClient, run: ExperimentRunResponse) -> _LoadedRun:
     aggregates, page, agent_label, (cohort_label, session_count) = await asyncio.gather(
         client.experiment_runs.get_evaluation_aggregates(run.id),
         client.replays.list(
             ReplayListParams(
-                filter=_equals("experiment_run_id", run.id),
+                filter=build_eq_filter("experiment_run_id", run.id),
                 size=REPLAYS_READ,
                 sort="created:desc",
             )
@@ -251,7 +278,7 @@ async def _load_run(client: KitaruAPIClient, run: ExperimentRunResponse) -> _Loa
     shown = _pick_shown_replays(aggregates, page.items)
     detail = RunDetail(
         run=RunView(
-            **_run_summary(run).model_dump(),
+            **_build_run_summary(run).model_dump(),
             error=run.error,
             agent_version_id=run.agent_version_id,
             agent_version_label=agent_label,
@@ -260,8 +287,8 @@ async def _load_run(client: KitaruAPIClient, run: ExperimentRunResponse) -> _Loa
             cohort_session_count=session_count,
             baseline_evaluation_mode=run.baseline_evaluation_mode.value,
         ),
-        evaluations=[_evaluation_row(aggregate) for aggregate in aggregates],
-        replays=[_replay_row(replay) for replay in shown],
+        evaluations=[_build_evaluation_row(aggregate) for aggregate in aggregates],
+        replays=[_build_replay_row(replay) for replay in shown],
         replays_truncated=run.progress.total > len(shown),
     )
     return _LoadedRun(
@@ -320,7 +347,7 @@ def _shorten(value: uuid.UUID) -> str:
     return str(value)[:8]
 
 
-def _run_summary(run: ExperimentRunResponse) -> RunSummary:
+def _build_run_summary(run: ExperimentRunResponse) -> RunSummary:
     return RunSummary(
         id=run.id,
         experiment_id=run.experiment_id,
@@ -332,7 +359,7 @@ def _run_summary(run: ExperimentRunResponse) -> RunSummary:
     )
 
 
-def _replay_row(replay: ReplayResponse) -> ReplayRow:
+def _build_replay_row(replay: ReplayResponse) -> ReplayRow:
     return ReplayRow(
         id=replay.id,
         status=replay.status,
@@ -342,7 +369,7 @@ def _replay_row(replay: ReplayResponse) -> ReplayRow:
     )
 
 
-def _experiment_info(experiment: ExperimentResponse) -> ExperimentInfo:
+def _build_experiment_info(experiment: ExperimentResponse) -> ExperimentInfo:
     return ExperimentInfo(
         id=experiment.id,
         name=experiment.name,
@@ -402,7 +429,7 @@ def _describe_tool_config(config: ToolConfig) -> str:
     return "passthrough"
 
 
-def _evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
+def _build_evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
     # Two versions of one evaluator are two evaluations, so the key names the
     # exact version.
     version = aggregate.evaluator_version_id or (
@@ -414,14 +441,14 @@ def _evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
         data_type=aggregate.data_type,
         evaluator_name=aggregate.evaluator_name,
         evaluator_version=aggregate.evaluator_version,
-        baseline=_stats(aggregate.baseline),
-        result=_stats(aggregate.result),
+        baseline=_build_stats_view(aggregate.baseline),
+        result=_build_stats_view(aggregate.result),
         delta=_compare_run_sides(aggregate),
         replays=[
             ReplayValues(
                 replay_id=values.replay_id,
-                baseline=_score_value(values.baseline),
-                result=_score_value(values.result),
+                baseline=_build_score_value(values.baseline),
+                result=_build_score_value(values.result),
             )
             for values in aggregate.replays
         ],
@@ -429,39 +456,63 @@ def _evaluation_row(aggregate: EvaluationAggregateResponse) -> EvaluationRow:
 
 
 def _compare_run_sides(aggregate: EvaluationAggregateResponse) -> MetricDelta:
-    """Judge a run's results against its recorded sessions.
+    """Judge a run's results against its recorded sessions over paired replays.
 
-    A run in progress has scored every recorded session but only some results.
-    Setting one finished replay against all the recordings would report a move
-    that is only a difference in coverage, so unequal sides are judged over the
-    replays that have both scores.
+    Setting one finished replay against all recordings, or comparing equal
+    counts scored on different recordings, would report a move caused only by a
+    difference in coverage. Always compare replays scored on both sides.
     """
     baseline, result = aggregate.baseline, aggregate.result
-    if baseline.count == result.count:
-        return _compare_sides(
-            aggregate.data_type, _read_stats(baseline), _read_stats(result)
+    if aggregate.paired is not None:
+        paired_baseline = aggregate.paired.baseline
+        paired_result = aggregate.paired.result
+        if paired_baseline.count == 0 or paired_result.count == 0:
+            return MetricDelta(verdict="not_compared")
+        delta = _compare_sides(
+            aggregate.data_type,
+            _read_stats(paired_baseline),
+            _read_stats(paired_result),
         )
+        paired_count = min(paired_baseline.count, paired_result.count)
+        if paired_count != baseline.count or paired_count != result.count:
+            return delta.model_copy(update={"paired": paired_count})
+        return delta
+
     pairs = [
         (values.baseline, values.result)
         for values in aggregate.replays
         if values.baseline is not None and values.result is not None
     ]
+    # Older servers omit `paired`. When every scored replay is in `replays`,
+    # pair them directly even if the two totals match; only trust whole-run
+    # stats when a long run was truncated and both sides have equal counts.
+    if (
+        max(baseline.count, result.count) > len(aggregate.replays)
+        and baseline.count == result.count
+    ):
+        if baseline.count == 0:
+            return MetricDelta(verdict="not_compared")
+        return _compare_sides(
+            aggregate.data_type, _read_stats(baseline), _read_stats(result)
+        )
     if not pairs:
-        return MetricDelta(verdict="unchanged")
+        return MetricDelta(verdict="not_compared")
     count_labels = _has_label_counts(aggregate)
     delta = _compare_sides(
         aggregate.data_type,
         _read_values(aggregate.data_type, [left for left, _ in pairs], count_labels),
         _read_values(aggregate.data_type, [right for _, right in pairs], count_labels),
     )
-    return delta.model_copy(update={"paired": len(pairs)})
+    if len(pairs) != baseline.count or len(pairs) != result.count:
+        return delta.model_copy(update={"paired": len(pairs)})
+    return delta
 
 
-def _stats(stats: EvaluationStats) -> StatsView:
+def _build_stats_view(stats: EvaluationStats) -> StatsView:
     return StatsView(**stats.model_dump())
 
 
-def _score_value(value: EvaluationValue | None) -> ScoreValue | None:
+def _build_score_value(value: EvaluationValue | None) -> ScoreValue | None:
     if value is None:
         return None
     return ScoreValue(score=value.score, value=value.value, passed=value.passed)
@@ -564,7 +615,9 @@ def build_comparison(candidate: _LoadedRun, baseline: _LoadedRun) -> RunComparis
             for pair in pairs
         ],
         all=[
-            _comparison_row(named, _read_all(baseline_row), _read_all(candidate_row))
+            _build_comparison_row(
+                named, _read_all(baseline_row), _read_all(candidate_row)
+            )
             for named, baseline_row, candidate_row in pairs
         ],
         shared_partial=candidate.detail.replays_truncated
@@ -631,16 +684,23 @@ def _compare_shared(
     if not _has_results(baseline_row) or not _has_results(candidate_row):
         # Only one run ever scored this. Its figure stays readable, and with
         # nothing to measure it against there is no move to report.
-        return _comparison_row(
+        return _build_comparison_row(
             named,
             _read_shared(baseline_row, baseline_recordings, shared),
             _read_shared(candidate_row, candidate_recordings, shared),
-            MetricDelta(verdict="unchanged"),
+            MetricDelta(verdict="not_compared"),
         )
-    paired = _scored_recordings(
+    paired = _get_scored_recordings(
         baseline_row, baseline_recordings, shared
-    ) & _scored_recordings(candidate_row, candidate_recordings, shared)
-    return _comparison_row(
+    ) & _get_scored_recordings(candidate_row, candidate_recordings, shared)
+    if not paired:
+        return _build_comparison_row(
+            named,
+            _SideReading(None, None),
+            _SideReading(None, None),
+            MetricDelta(verdict="not_compared"),
+        )
+    return _build_comparison_row(
         named,
         _read_shared(baseline_row, baseline_recordings, paired),
         _read_shared(candidate_row, candidate_recordings, paired),
@@ -651,7 +711,7 @@ def _has_results(row: EvaluationRow | None) -> bool:
     return row is not None and row.result.count > 0
 
 
-def _scored_recordings(
+def _get_scored_recordings(
     row: EvaluationRow | None,
     recordings: dict[uuid.UUID, uuid.UUID],
     shared: set[uuid.UUID],
@@ -727,7 +787,7 @@ def _get_top_label(labels: dict[str, int] | None) -> tuple[str | None, int | Non
     return label, count
 
 
-def _comparison_row(
+def _build_comparison_row(
     named: EvaluationRow,
     baseline: _SideReading,
     candidate: _SideReading,
@@ -757,12 +817,12 @@ async def _list_experiments(
         async with limiter:
             runs = await client.experiment_runs.list(
                 ExperimentRunListParams(
-                    filter=_equals("experiment_id", experiment.id),
+                    filter=build_eq_filter("experiment_id", experiment.id),
                     size=1,
                     sort="created:desc",
                 )
             )
-        return _run_summary(runs.items[0]) if runs.items else None
+        return _build_run_summary(runs.items[0]) if runs.items else None
 
     latest = await asyncio.gather(*(get_latest_run(item) for item in page.items))
     return ExperimentListData(
@@ -800,7 +860,8 @@ async def _read_replay(
         read_up_to(
             client.evaluations.iter(
                 EvaluationListParams(
-                    filter=_equals("replay_id", replay.id), size=EVALUATIONS_PER_REPLAY
+                    filter=build_eq_filter("replay_id", replay.id),
+                    size=EVALUATIONS_PER_REPLAY,
                 )
             ),
             EVALUATIONS_PER_REPLAY,
@@ -810,16 +871,16 @@ async def _read_replay(
     baseline = by_id.get(replay.baseline_session_id)
     result = by_id.get(replay.result_session_id) if replay.result_session_id else None
     return ReplayDetailData(
-        replay=_replay_row(replay),
+        replay=_build_replay_row(replay),
         experiment_run_id=replay.experiment_run_id,
-        baseline_session=_session_summary(baseline),
-        result_session=_session_summary(result),
+        baseline_session=_build_session_summary(baseline),
+        result_session=_build_session_summary(result),
         evaluations=_pair_replay_evaluations(replay, evaluations),
         evaluations_truncated=capped,
     )
 
 
-def _session_summary(session: SessionResponse | None) -> SessionSummary | None:
+def _build_session_summary(session: SessionResponse | None) -> SessionSummary | None:
     if session is None:
         return None
     tokens = session.tokens
@@ -868,15 +929,15 @@ def _pair_replay_evaluations(
                 data_type=named.data_type,
                 evaluator_name=named.evaluator_name,
                 evaluator_version=named.evaluator_version,
-                baseline=_evaluation_detail(baseline),
-                result=_evaluation_detail(result),
+                baseline=_build_evaluation_detail(baseline),
+                result=_build_evaluation_detail(result),
                 delta=_compare_scores(named.data_type, baseline, result),
             )
         )
     return rows
 
 
-def _evaluation_detail(
+def _build_evaluation_detail(
     evaluation: EvaluationResponse | None,
 ) -> EvaluationDetail | None:
     if evaluation is None:
@@ -897,9 +958,9 @@ def _compare_scores(
     left: EvaluationResponse | None,
     right: EvaluationResponse | None,
 ) -> MetricDelta:
-    # A replay still waiting for one of its two scores has not moved yet.
+    # A replay still waiting for one of its two scores has not been compared yet.
     if left is None or right is None:
-        return MetricDelta(verdict="unchanged")
+        return MetricDelta(verdict="not_compared")
     left_pass, right_pass = _get_pass_number(left), _get_pass_number(right)
     if data_type in _LABEL_TYPES:
         delta = compare_metric(left_pass, right_pass, left_pass, right_pass)

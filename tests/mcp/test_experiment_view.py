@@ -107,12 +107,25 @@ async def test_view_opens_the_newest_run_with_its_pinned_aggregates() -> None:
     tone = rows["resolution_tone"]
     assert tone["delta"] == {"verdict": "changed"}
     assert tone["result"]["value_counts"] == {"empathetic": 2, "neutral": 1}
-    # The view lists the replays the aggregates carry values for, oldest first.
-    replay_ids = [str(replay.id) for replay in world.candidate_replays]
-    assert [replay["id"] for replay in data["run"]["replays"]] == replay_ids
-    assert [values["replay_id"] for values in policy["replays"]] == replay_ids
-    assert policy["replays"][0]["result"] == {"score": 0.8, "passed": True}
+    # Initial view omits per-replay arrays to keep structuredContent compact;
+    # the view hydrates them through kitaru_experiment_data.
+    assert data["replays_deferred"] is True
+    assert data["run"]["replays"] == []
+    assert policy["replays"] == []
     assert data["run"]["replays_truncated"] is False
+    detail = _data(
+        await _call(
+            world,
+            "kitaru_experiment_data",
+            {"operation": "run_detail", "experiment_run_id": run["id"]},
+        )
+    )
+    replay_ids = [str(replay.id) for replay in world.candidate_replays]
+    assert detail["replays_deferred"] is False
+    assert [replay["id"] for replay in detail["run"]["replays"]] == replay_ids
+    detail_policy = _rows(detail)["policy_accuracy"]
+    assert [values["replay_id"] for values in detail_policy["replays"]] == replay_ids
+    assert detail_policy["replays"][0]["result"] == {"score": 0.8, "passed": True}
 
 
 async def test_text_summary_tables_the_aggregates_for_hosts_without_the_view() -> None:
@@ -345,7 +358,9 @@ async def test_data_tool_lists_experiments_with_their_newest_runs() -> None:
     assert listed.truncated is False
 
 
-async def test_data_tool_reads_a_run_as_the_view_tool_does() -> None:
+async def test_data_tool_reads_a_run_with_per_replay_details_omitted_from_view() -> (
+    None
+):
     world = World()
     request = {
         "experiment_run_id": str(world.candidate_run.id),
@@ -359,7 +374,14 @@ async def test_data_tool_reads_a_run_as_the_view_tool_does() -> None:
         )
     )
 
-    assert switched == opened
+    assert opened["replays_deferred"] is True
+    assert switched["replays_deferred"] is False
+    assert opened["run"]["replays"] == []
+    assert opened["compare_run"]["replays"] == []
+    assert len(switched["run"]["replays"]) == 3
+    assert len(switched["compare_run"]["replays"]) == 3
+    assert switched["experiment"] == opened["experiment"]
+    assert switched["comparison"] == opened["comparison"]
 
 
 def _evaluation(
@@ -454,14 +476,15 @@ async def test_stateless_server_copies_answer_each_others_drill_downs() -> None:
             "kitaru_experiment_data",
             {
                 "operation": "replay_detail",
-                "replay_id": opened["run"]["replays"][0]["id"],
+                "replay_id": switched["run"]["replays"][0]["id"],
             },
             stateless=True,
         )
     )
 
-    assert switched == opened
-    assert replay["replay"]["id"] == opened["run"]["replays"][0]["id"]
+    assert opened["replays_deferred"] is True
+    assert switched["replays_deferred"] is False
+    assert replay["replay"]["id"] == switched["run"]["replays"][0]["id"]
 
 
 @pytest.mark.parametrize(
@@ -584,15 +607,13 @@ def test_the_view_page_inlines_the_current_app_kit() -> None:
     assert synced.returncode == 0, synced.stdout + synced.stderr
 
 
-def test_the_preview_is_only_reachable_with_the_demo_address() -> None:
+def test_the_view_page_contains_no_inline_demo_data() -> None:
     html = load_experiment_view_html()
+    view_script = html.rsplit("/* mcp-kit:end */", 1)[1]
 
-    assert html.count("startDemo()") == 2
-    expected_guard = (
-        "window.parent === window && "
-        'new URLSearchParams(window.location.search).get("demo") === "1"'
-    )
-    assert expected_guard in html
+    assert "buildDemo" not in html
+    assert "startDemo" not in html
+    assert "demo=1" not in view_script
 
 
 def _aggregate(
@@ -814,7 +835,68 @@ async def test_a_run_in_progress_is_judged_over_its_finished_replays() -> None:
         "paired": 1,
     }
     assert "+0.100 (+50.0%), changed over the 1 replay scored on both sides" in text
-    assert rows["not_scored_yet"]["delta"] == {"verdict": "unchanged"}
+    assert rows["not_scored_yet"]["delta"] == {"verdict": "not_compared"}
+    assert "| not_scored_yet | float | mean 0.500 · n=3 | — | not compared |" in text
+
+
+async def test_paired_server_stats_keep_delta_accurate_past_fifty_replays() -> None:
+    """Use server-side paired stats when a >50-replay run has unequal counts."""
+    world = World()
+    replays = world.candidate_replays
+    # Whole run has 200 baseline and 199 result scores improving 0.5 -> 0.774,
+    # while the 50 newest replays regressed 0.8 -> 0.4.
+    aggregate = EvaluationAggregateResponse.model_validate(
+        {
+            "name": "accuracy",
+            "evaluator_version_id": POLICY_JUDGE,
+            "evaluator_name": "policy_judge",
+            "evaluator_version": 3,
+            "data_type": "float",
+            "baseline": {"count": 200, "mean": 0.5, "pass_rate": 0.25},
+            "result": {"count": 199, "mean": 0.774, "pass_rate": 0.75},
+            "paired": {
+                "baseline": {"count": 199, "mean": 0.5, "pass_rate": 0.25},
+                "result": {"count": 199, "mean": 0.774, "pass_rate": 0.75},
+            },
+            "replays": [
+                {
+                    "replay_id": replay.id,
+                    "baseline": {"score": 0.8, "passed": True},
+                    "result": {"score": 0.4, "passed": False},
+                }
+                for replay in replays
+            ],
+        }
+    )
+
+    data, text = await _open(world, [aggregate])
+
+    delta = _rows(data)["accuracy"]["delta"]
+    assert delta["verdict"] == "improved"
+    assert delta["delta"] == pytest.approx(0.274)
+    assert delta["paired"] == 199
+    assert "over the 199 replays scored on both sides" in text
+
+
+async def test_equal_counts_on_different_replays_compare_only_paired_subset() -> None:
+    """Compare only the paired subset when equal totals cover different replays."""
+    world = World()
+    data, _ = await _open(
+        world,
+        [
+            _aggregate(
+                world.candidate_replays,
+                [
+                    ((0.1, False), None),
+                    ((0.5, True), (0.5, True)),
+                    (None, (0.9, True)),
+                ],
+            )
+        ],
+    )
+
+    delta = _rows(data)["judge"]["delta"]
+    assert delta == {"verdict": "unchanged", "paired": 1}
 
 
 async def test_shared_comparison_intersects_scored_recordings_per_evaluation() -> None:
@@ -823,7 +905,7 @@ async def test_shared_comparison_intersects_scored_recordings_per_evaluation() -
 
     # The baseline run scored only RECORDINGS[0]; the candidate only
     # RECORDINGS[1].
-    data, _ = await _open(
+    data, text = await _open(
         world,
         [
             _aggregate(
@@ -844,11 +926,12 @@ async def test_shared_comparison_intersects_scored_recordings_per_evaluation() -
     [shared_row] = comparison["shared"]
     assert shared_row.get("baseline") is None
     assert shared_row.get("candidate") is None
-    assert shared_row["delta"]["verdict"] == "unchanged"
-    # All still reflects each run's full scored set.
+    assert shared_row["delta"]["verdict"] == "not_compared"
+    # All still reflects each run's full scored set, and text falls back to it.
     [all_row] = comparison["all"]
     assert all_row["baseline"]["mean"] == pytest.approx(0.4)
     assert all_row["candidate"]["mean"] == pytest.approx(0.9)
+    assert "everything each run replayed" in text
 
 
 @pytest.mark.parametrize("candidate_listed", [True, False])
@@ -868,7 +951,7 @@ async def test_a_score_only_one_run_has_stays_readable_in_shared(
     # Over the two shared recordings only, so not the third score.
     assert row["baseline"] == {"scored": 2, "mean": pytest.approx(0.5)}
     assert "candidate" not in row
-    assert row["delta"] == {"verdict": "unchanged"}
+    assert row["delta"] == {"verdict": "not_compared"}
 
 
 def test_every_view_is_listed_for_hosts_to_register() -> None:

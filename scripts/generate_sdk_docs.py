@@ -338,6 +338,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "EvaluationAggregateResponse",
                 "EvaluationStats",
                 "EvaluationValue",
+                "PairedEvaluationStats",
                 "ReplayEvaluationValues",
             }
         ),

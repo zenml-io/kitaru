@@ -117,18 +117,29 @@ def _describe_comparison(
         + (" (counted over each run's newest replays only)" if overlap.partial else "")
         + ".",
     ]
+    has_shared_scores = any(
+        row.baseline is not None or row.candidate is not None
+        for row in comparison.shared
+    )
     # Only shared recordings answer the same question in both runs; without
-    # any, each run over everything it replayed is all there is to read.
+    # any scored in both runs' newest replays, each run over everything it
+    # replayed is all there is to read.
+    use_shared = bool(overlap.shared) and has_shared_scores
     reading, rows = (
         ("the recordings both runs replayed", comparison.shared)
-        if overlap.shared
+        if use_shared
         else ("everything each run replayed", comparison.all)
     )
     if not rows:
         return [*lines, "Neither run has an evaluation to compare."]
     partial = (
         " (each run's 50 most recent replays only)"
-        if overlap.shared and comparison.shared_partial
+        if use_shared and comparison.shared_partial
+        else (
+            " (none of the shared recordings fell inside both runs' 50 most "
+            "recent replays)"
+        )
+        if overlap.shared and not has_shared_scores and comparison.shared_partial
         else ""
     )
     return [
@@ -216,6 +227,8 @@ def _describe_pass_rate(
 
 
 def _describe_delta(data_type: EvaluationDataType, delta: MetricDelta) -> str:
+    if delta.verdict == "not_compared":
+        return "not compared"
     if delta.verdict == "unchanged":
         return "—"
     verdict = delta.verdict

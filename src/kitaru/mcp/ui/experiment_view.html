@@ -1477,7 +1477,6 @@ html, body { margin: 0; background: transparent; }
       <header class="mcp-host-frame__top-bar">
         <a class="mcp-brand-mark" data-variant="lockup" data-brand="kitaru" href="https://cloud.zenml.io" aria-label="Kitaru" id="brand"></a>
         <div class="mcp-host-frame__actions">
-          <button class="mcp-icon-button" type="button" id="theme" aria-label="Light / dark" hidden></button>
           <button class="mcp-icon-button" type="button" id="refresh" data-role="refresh" aria-label="Refresh"></button>
           <button class="mcp-icon-button" type="button" id="fullscreen" aria-label="Fullscreen" hidden></button>
         </div>
@@ -2335,9 +2334,10 @@ const REPLAY_MARK = { completed: "completed", failed: "failed", canceled: "stopp
 const RUN_DOT = { evaluating: "running", in_progress: "running", pending: "queued" };
 const MAIN_COLS = "--mcp-cols:var(--ev-cols);--mcp-cols-narrow:var(--ev-cols-narrow)";
 const S = {
-  args: {}, hostArgs: {}, data: null, toolName: VIEW_TOOL, hostContext: {}, demo: false,
+  args: {}, hostArgs: {}, data: null, toolName: VIEW_TOOL, hostContext: {},
   reading: "shared", openEval: null, openCompare: null, openReplay: null, replay: null, replayError: null,
   experiments: null, experimentsTruncated: false, experimentsLoading: false, banner: null,
+  hydrating: false, hydrateError: null, fetchedAt: null,
   // What the pickers were last set to while its data is still on the way.
   pending: null,
   // Bumped on every adopted result, so keyed rows know their cells are stale.
@@ -2433,9 +2433,9 @@ function setUp() {
   new ResizeObserver(syncWidth).observe(app);
   syncWidth();
 }
-// The frame's chrome follows the host's display mode; the preview has no host, so its width stands in.
+// The frame's chrome follows the host's display mode.
 function syncFrameSize() {
-  $("frame").dataset.size = S.hostContext.displayMode === "fullscreen" || (S.demo && S.wide) ? "fullscreen" : "inline";
+  $("frame").dataset.size = S.hostContext.displayMode === "fullscreen" ? "fullscreen" : "inline";
 }
 function syncWidth() {
   const wide = app.getBoundingClientRect().width >= 1120;
@@ -2496,7 +2496,7 @@ async function callTool(name, payload) {
   if (!envelope.ok) throw new Error(envelope.error?.message || "The request failed.");
   return envelope.data;
 }
-const callData = (payload) => (S.demo ? demoBackend(payload) : callTool(dataToolName(), payload));
+const callData = (payload) => callTool(dataToolName(), payload);
 
 async function onToolResult(result) {
   // A result without its tool input still belongs to the arguments the host sent last.
@@ -2587,24 +2587,54 @@ function dropLoad() {
 function forget() {
   loadTicket++; replayTicket++; listTicket++;
   for (const picker of pickers) picker.close(false);
-  S.data = S.pending = S.banner = null;
+  S.data = S.pending = S.banner = S.fetchedAt = null;
   S.openEval = S.openCompare = S.openReplay = S.replay = S.replayError = null;
+  S.hydrating = false; S.hydrateError = null;
   S.experiments = null;
   S.experimentsTruncated = S.experimentsLoading = false;
   K.announce("", app);
 }
+const hasSharedScores = (comparison) => Boolean(comparison?.shared?.some((row) => row.baseline?.scored || row.candidate?.scored));
 function adopt(data) {
   S.data = data;
+  S.fetchedAt = new Date();
   S.version++;
   S.openEval = S.openCompare = S.openReplay = S.replay = S.replayError = S.banner = S.pending = null;
+  S.hydrating = false; S.hydrateError = null;
   replayTicket++;
-  // Only shared recordings answer the same question in both runs; with none,
-  // each run over everything it replayed is the only reading there is.
-  S.reading = data.comparison && !data.comparison.overlap.shared ? "all" : "shared";
+  // Only shared recordings answer the same question in both runs; when none
+  // overlap or no shared row has scores, each run over everything it replayed
+  // is the only reading with figures.
+  S.reading = data.comparison && (!data.comparison.overlap.shared || !hasSharedScores(data.comparison)) ? "all" : "shared";
   $("status").hidden = true;
   $("pickers").hidden = $("view").hidden = false;
   setBusy("");
   render();
+  if (data.replays_deferred && data.run) hydrateReplays(data.run.run.id, data.compare_run?.run.id ?? null);
+}
+async function hydrateReplays(runId, compareId) {
+  const ticket = loadTicket;
+  S.hydrating = true;
+  S.hydrateError = null;
+  render();
+  try {
+    const full = await callData({
+      operation: "run_detail", experiment_run_id: runId, ...(compareId ? { compare_run_id: compareId } : {}),
+    });
+    if (ticket !== loadTicket) return;
+    S.hydrating = false;
+    S.data = full;
+    S.fetchedAt = new Date();
+    S.version++;
+    if (S.openEval && !full.run?.evaluations.some((r) => r.key === S.openEval)) S.openEval = null;
+    if (S.openCompare && !full.comparison?.[S.reading]?.some((r) => r.key === S.openCompare)) S.openCompare = null;
+    render();
+  } catch (error) {
+    if (ticket !== loadTicket) return;
+    S.hydrating = false;
+    S.hydrateError = error.message;
+    render();
+  }
 }
 // The busy text goes to the live region only; the content dims and the refresh glyph turns.
 function setBusy(text) {
@@ -2652,7 +2682,7 @@ function refresh() {
   S.experimentsTruncated = S.experimentsLoading = false;
   if (d) renderPickers(d);
   if (d?.run) return loadRun(d.run.run.id, d.compare_run?.run.id);
-  if (d && !S.demo) return load("Refreshing…", "Couldn't load this experiment.", () => callTool(S.toolName, { experiment_id: d.experiment.id }));
+  if (d) return load("Refreshing…", "Couldn't load this experiment.", () => callTool(S.toolName, { experiment_id: d.experiment.id }));
 }
 async function loadExperiments() {
   if (S.experiments || !S.data) return;
@@ -2692,11 +2722,10 @@ function pickExperiment(id) {
   tellModel(describeScreen());
 }
 function tellModel(text) {
-  if (S.demo || !text) return;
+  if (!text) return;
   request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
 }
 function sendMessage(text) {
-  if (S.demo) { S.banner = { tone: "neutral", title: `Would send to chat: ${text}` }; renderBanner(); return; }
   request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
 }
 function describeScreen() {
@@ -2736,7 +2765,7 @@ function digitsFor(row, extra = []) {
 const fmtPct = (x) => `${Number.isInteger(x * 100) ? x * 100 : (x * 100).toFixed(1)}%`;
 const isLabelType = (type) => LABEL_TYPES.includes(type);
 function fmtDelta(type, d, digits = 3) {
-  if (!d || d.verdict === "unchanged") return "—";
+  if (!d || d.verdict === "unchanged" || d.verdict === "not_compared") return "—";
   if (d.delta == null) return d.verdict;
   // A bool evaluation moves by its share of true results, and a label has only
   // its pass rate to move by.
@@ -2762,9 +2791,9 @@ const isJudged = (d) => d.verdict === "improved" || d.verdict === "regressed";
 const passNumber = (v) => (v?.passed == null ? null : Number(v.passed));
 const scoreNumber = (v) => (v?.score != null ? Number(v.score) : passNumber(v));
 // One recorded score against one replayed score. While either is missing
-// nothing has moved yet.
+// nothing has been compared yet.
 function compareValues(type, left, right) {
-  if (!left || !right) return { verdict: "unchanged" };
+  if (!left || !right) return { verdict: "not_compared" };
   const leftPass = passNumber(left), rightPass = passNumber(right);
   if (!isLabelType(type)) return compareMetric(scoreNumber(left), scoreNumber(right), leftPass, rightPass);
   const delta = compareMetric(leftPass, rightPass, leftPass, rightPass);
@@ -2796,6 +2825,16 @@ function duration(a, b) {
   const s = seconds(a, b);
   if (s == null) return null;
   return s < 90 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+function fmtTimestamp(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  return date.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+function fmtClock(date) {
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 }
 
 // ---------- Small parts ----------
@@ -2842,6 +2881,7 @@ const arrowFor = (d) => `arrow-${{ improved: "up", regressed: "down" }[d.verdict
 // McpDelta for an evaluation move.
 function deltaEl(type, d, digits) {
   const verdict = d?.verdict ?? "unchanged";
+  if (verdict === "not_compared") return h("span", { class: "mcp-delta", "data-direction": "unchanged", title: "not compared" }, h("span", {}, "—"));
   const scope = d?.paired == null ? "" : ` over the ${d.paired} ${d.paired === 1 ? "replay" : "replays"} scored on both sides`;
   if (verdict === "unchanged") return h("span", { class: "mcp-delta", "data-direction": "unchanged", title: `unchanged${scope}` }, h("span", {}, "—"));
   const dir = verdict === "improved" ? "up" : verdict === "regressed" ? "down" : "changed";
@@ -3238,6 +3278,8 @@ function runCard(run, role) {
         h("span", { class: "mcp-legend-item__swatch" }), h("span", {}, name), h("span", { class: "mcp-legend-item__value" }, String(p[key])))),
       h("span", { class: "mcp-run-card__total" }, `${p.total} total`)),
   ];
+  const dur = duration(run.started_at, run.ended_at);
+  const active = run.status === "running" || run.status === "canceling" || !run.ended_at;
   return h("article", { class: "mcp-run-card" },
     h("div", { class: "mcp-run-card__head" },
       h("span", { class: "mcp-run-card__title" }, `Run #${run.number}`), role ? h("span", { class: "mcp-tag" }, role) : null,
@@ -3245,6 +3287,9 @@ function runCard(run, role) {
     h("dl", { class: "mcp-run-card__facts" }, factRows([
       ["Agent", run.agent_version_label, run.agent_version_id],
       ["Cohort", run.cohort_version_label + (run.cohort_session_count != null ? ` · ${run.cohort_session_count} sessions` : ""), run.cohort_version_id],
+      run.started_at ? ["Started", fmtTimestamp(run.started_at), run.started_at] : null,
+      run.ended_at ? ["Ended", dur ? `${fmtTimestamp(run.ended_at)} · ${dur}` : fmtTimestamp(run.ended_at), run.ended_at] : null,
+      active && S.fetchedAt ? ["Read", fmtClock(S.fetchedAt), S.fetchedAt.toISOString()] : null,
     ], { wrap: true })),
     run.error ? notice(run.error) : null,
     progress);
@@ -3340,10 +3385,15 @@ function comparisonSection(d) {
   const candidate = `Run #${d.run.run.number}`, baseline = `Run #${d.compare_run.run.number}`;
   const rows = c[S.reading] || [];
   const sampled = S.reading === "shared" && c.shared_partial;
+  const note = sampled && o.shared > 0 && !hasSharedScores(c)
+    ? "None of the shared recordings fall inside both runs' 50 most recent replays. Switch to All to compare full-run aggregates."
+    : sampled
+      ? `Each run over the ${o.shared} ${o.shared === 1 ? "recording" : "recordings"} both replayed, from each run's 50 most recent replays.`
+      : null;
   return tableSection("comparison", {
     title: "Run comparison",
     // Only the shared rows are read from each run's newest replays; HEAD said so under the head.
-    note: sampled ? `Each run over the ${o.shared} ${o.shared === 1 ? "recording" : "recordings"} both replayed, from each run's 50 most recent replays.` : null,
+    note,
     trailing: () => {
       const seg = h("div", { class: "mcp-segmented", role: "radiogroup", "aria-label": "Aggregate reading" },
         [["shared", "Shared"], ["all", "All"]].map(([reading, text]) => h("button", { class: "mcp-segmented__item", type: "button", role: "radio", "data-reading": reading, "aria-checked": "false" }, text)));
@@ -3426,7 +3476,7 @@ function evaluationsSection(detail, comparing) {
       { text: "Across sessions", priority: "secondary" }], { lane: true }),
     rows: {
       key: (row) => row.key, sig: () => String(S.version), lines: "two", expandable: true,
-      label: (row) => row.name, open: (row) => S.openEval === row.key, detailSig: () => String(S.version), toggle: toggleEval,
+      label: (row) => row.name, open: (row) => S.openEval === row.key, detailSig: () => `${S.version}|${S.hydrating ? 1 : 0}|${S.hydrateError ?? ""}`, toggle: toggleEval,
       cells: (row) => [
         identityCell(row),
         cell({}, figureCell(row.data_type, statsFigure(row.baseline), digitsFor(row))),
@@ -3457,7 +3507,7 @@ function evaluationDetail(row, sample, truncated) {
       row.replays.length
         ? miniTable("Per replay", [{ text: "Replay" }, { text: "Recorded" }, { text: "Replayed" }, { text: "Δ" }],
           row.replays.map((v) => [idCell(v.replay_id), verdictValue(type, v.baseline, { digits }), verdictValue(type, v.result, { digits }), deltaEl(type, compareValues(type, v.baseline, v.result), digits)]), { footer: sample })
-        : h("p", { class: "mcp-empty-note" }, "No replay of this run has a value yet.")));
+        : h("p", { class: "mcp-empty-note" }, S.hydrating ? "Loading per-replay values…" : S.hydrateError ? `Couldn't load per-replay values: ${S.hydrateError}` : "No replay of this run has a value yet.")));
 }
 
 // Row toggles live at module level: rows outlive the data they were first built from.
@@ -3477,11 +3527,14 @@ function replaysSection(detail) {
   const many = evaluations.length > 4;
   const slots = many ? evaluations : [...evaluations, ...Array(4 - evaluations.length).fill(null)];
   const own = `36px minmax(160px,1fr) repeat(${Math.max(1, evaluations.length)},120px)`;
+  const emptyReplays = S.hydrating ? "Loading replays…"
+    : S.hydrateError ? `Couldn't load replays: ${S.hydrateError}`
+      : "This run has no replays yet.";
   return tableSection("replays", {
     title: "Paired replays",
     style: many ? `--mcp-cols:${own};--mcp-cols-narrow:${own}` : `--mcp-cols:var(--ev-cols);--mcp-cols-narrow:${own}`,
     items: detail.replays,
-    empty: "This run has no replays yet.",
+    empty: emptyReplays,
     footer: detail.replays_truncated ? `Showing the ${detail.replays.length} most recent of ${detail.run.progress.total} replays.` : null,
     header: () => headerRow([{ text: "Replay" }, ...slots.map((row) => ({ text: row?.name ?? "", title: row?.name, priority: row ? null : "secondary" }))], { lane: true }),
     rows: {
@@ -3550,11 +3603,8 @@ async function openReplay(replayId) {
 }
 
 // How this replay's evaluations moved from the recorded session, counted by direction.
-function replayMoves(replayId) {
-  const moves = (S.data?.run?.evaluations || []).map((row) => {
-    const v = row.replays.find((x) => x.replay_id === replayId);
-    return v ? compareValues(row.data_type, v.baseline, v.result).verdict : null;
-  });
+function replayMoves(evaluations) {
+  const moves = (evaluations || []).map((e) => e.delta?.verdict ?? null);
   const counts = [["improved", "up", "arrow-up"], ["regressed", "down", "arrow-down"], ["changed", "changed", "arrow-right"]]
     .map(([verdict, dir, glyph]) => [verdict, dir, glyph, moves.filter((m) => m === verdict).length]).filter(([, , , n]) => n);
   return counts.length ? h("span", { class: "ev-moves" }, counts.map(([verdict, dir, glyph, n]) => h("span", { class: "ev-moves__item", title: `${n} ${verdict}` },
@@ -3610,7 +3660,7 @@ function replayState(current, d) {
     ...sessionsTable(current, d),
     h("div", { class: "ev-detail-block" },
       // How the evaluations moved belongs to them, so it sits beside their label.
-      h("div", { class: "ev-detail-head" }, h("span", { class: "ev-detail-label" }, `Evaluations (${evaluations.length})`), replayMoves(current.id)),
+      h("div", { class: "ev-detail-head" }, h("span", { class: "ev-detail-label" }, `Evaluations (${evaluations.length})`), replayMoves(evaluations)),
       evaluations.length ? replayEvaluations(evaluations, d.evaluations_truncated) : h("p", { class: "mcp-empty-note" }, "No evaluation is pinned to this replay yet.")),
   ].filter(Boolean);
 }
@@ -3704,178 +3754,7 @@ function discussText(replay) {
     + " Read both sessions and the replay's evaluations, then explain what the replay did differently and why the scores moved.";
 }
 
-// ---------- Standalone preview (only with ?demo=1) ----------
-// A made-up experiment answered by the page itself, so the view can be opened
-// in a browser without an MCP host. Nothing here runs unless the address asks.
-function buildDemo() {
-  let seed = 20261215;
-  const random = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
-  const hex = (n) => Array.from({ length: n }, () => Math.floor(random() * 16).toString(16)).join("");
-  const id = () => `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
-  const round = (x) => Math.round(x * 1000) / 1000;
-  // `count` scores whose mean is exactly `mean`, so the printed figures are stable.
-  const around = (mean, spread, count) => {
-    const noise = Array.from({ length: count }, () => (random() - 0.5) * spread);
-    const shift = noise.reduce((a, b) => a + b, 0) / count;
-    const scores = noise.map((x) => round(mean + x - shift));
-    scores[count - 1] = round(mean * count - scores.slice(0, -1).reduce((a, b) => a + b, 0));
-    return scores;
-  };
-  const tones = (counts) => Object.entries(counts).flatMap(([label, count]) => Array(count).fill(label)).sort(() => random() - 0.5);
-  const recordings = Array.from({ length: 26 }, (_, i) => ({ id: id(), number: 1042 + i }));
-  const EVALUATORS = [
-    { name: "policy_accuracy", data_type: "float", evaluator_name: "refund_policy_judge", evaluator_version: 3, target: 0.75 },
-    { name: "groundedness", data_type: "bool", evaluator_name: "groundedness_check", evaluator_version: 2 },
-    { name: "latency_score", data_type: "float", evaluator_name: "latency_budget", evaluator_version: 1, target: 0.8 },
-    { name: "resolution_tone", data_type: "categorical", evaluator_name: "tone_classifier", evaluator_version: 4 },
-  ];
-  const keyOf = (e) => `${e.name}|${e.data_type}|${e.evaluator_name}@${e.evaluator_version}`;
-  const WHY = {
-    policy_accuracy: ["Quoted the 30-day window but skipped the restocking fee exception.", "Applied the refund window and the fee exception as the policy states."],
-    groundedness: ["Cited a clause that is not in the retrieved policy text.", "Every claim traces to the retrieved policy text."],
-    latency_score: ["Answered inside the latency budget.", "Two extra tool calls pushed the answer past the latency budget."],
-    resolution_tone: ["Short and procedural; did not acknowledge the customer's frustration.", "Acknowledged the delay, then gave the next step."],
-  };
-  const recorded = {
-    policy_accuracy: [...around(0.781, 0.24, 24), 0.79, 0.74], groundedness: Array.from({ length: 26 }, (_, i) => ![2, 7, 11, 16, 21].includes(i)),
-    latency_score: [...around(0.833, 0.2, 24), 0.85, 0.8], resolution_tone: [...tones({ neutral: 11, empathetic: 7, curt: 4, formal: 2 }), "neutral", "curt"],
-  };
-  const value = (e, raw) => (raw == null ? null : e.data_type === "categorical" ? { value: raw }
-    : e.data_type === "bool" ? { score: raw, passed: raw } : { score: raw, ...(e.target ? { passed: raw >= e.target } : {}) });
-  const runSpecs = [
-    { number: 14, status: "completed", agent: "v7 · claude-sonnet-4-5", from: 0, to: 24, started: "2026-12-14T09:12:00Z", ended: "2026-12-14T09:31:40Z",
-      results: { policy_accuracy: around(0.87, 0.2, 24), groundedness: Array.from({ length: 24 }, (_, i) => ![7, 16].includes(i)),
-        latency_score: around(0.798, 0.22, 24), resolution_tone: tones({ empathetic: 13, neutral: 7, formal: 3, curt: 1 }) } },
-    { number: 13, status: "running", agent: "v7 · claude-sonnet-4-5", from: 0, to: 24, started: "2026-12-11T15:02:00Z", states: { 9: "evaluating", 10: "evaluating", 11: "evaluating", from: 12, rest: "pending" },
-      results: { policy_accuracy: around(0.84, 0.2, 24), groundedness: Array.from({ length: 24 }, (_, i) => i !== 7), latency_score: around(0.81, 0.2, 24), resolution_tone: tones({ empathetic: 12, neutral: 9, formal: 3 }) } },
-    { number: 12, status: "completed", agent: "v6 · gpt-4o", from: 4, to: 26, started: "2026-12-08T11:40:00Z", ended: "2026-12-08T11:55:10Z", states: { 9: "failed", 17: "canceled" },
-      results: { policy_accuracy: around(0.775, 0.22, 22), groundedness: Array.from({ length: 22 }, (_, i) => ![3, 7, 12, 17].includes(i)), latency_score: around(0.84, 0.18, 22), resolution_tone: tones({ neutral: 10, empathetic: 6, curt: 4, formal: 2 }) } },
-    { number: 15, status: "failed", agent: "v8 · claude-sonnet-4-5", from: 0, to: 0, started: "2026-12-15T10:00:00Z", ended: "2026-12-15T10:00:04Z",
-      cohort: ["refund-disputes v4", 0], error: "CohortError: cohort refund-disputes v4 has no sessions",
-      results: { policy_accuracy: [], groundedness: [], latency_score: [], resolution_tone: [] } },
-  ];
-  const stats = (e, values) => {
-    const present = values.filter(Boolean);
-    const scores = present.map((v) => v.score).filter((x) => x != null).map(Number);
-    const verdicts = present.map((v) => v.passed).filter((x) => x != null);
-    const counts = {};
-    for (const v of present) if (v.value != null) counts[v.value] = (counts[v.value] || 0) + 1;
-    return { count: present.length,
-      ...(scores.length ? { mean: scores.reduce((a, b) => a + b, 0) / scores.length, min: Math.min(...scores), max: Math.max(...scores) } : {}),
-      ...(verdicts.length ? { pass_rate: verdicts.filter(Boolean).length / verdicts.length } : {}),
-      ...(Object.keys(counts).length ? { value_counts: counts } : {}), ...(e.target ? { min_score: 0, max_score: 1, target_score: e.target } : {}) };
-  };
-  const shares = (counts) => { const total = Object.values(counts || {}).reduce((a, b) => a + b, 0); return JSON.stringify(Object.entries(counts || {}).map(([k, v]) => [k, v / total]).sort()); };
-  const delta = (e, left, right) => (e.data_type === "categorical"
-    ? { verdict: shares(left.value_counts) === shares(right.value_counts) ? "unchanged" : "changed" }
-    : compareMetric(left.mean, right.mean, left.pass_rate, right.pass_rate));
-  // A run in progress is judged over the replays scored on both sides.
-  const runDelta = (e, pairs, baseline, result) => {
-    if (baseline.count === result.count) return delta(e, baseline, result);
-    const paired = pairs.filter((p) => p.baseline && p.result);
-    return { ...delta(e, stats(e, paired.map((p) => p.baseline)), stats(e, paired.map((p) => p.result))), paired: paired.length };
-  };
-  const runs = runSpecs.map((spec) => {
-    const runId = id();
-    const replays = recordings.slice(spec.from, spec.to).map((recording, i) => {
-      const state = spec.states?.[i] ?? (spec.states?.from != null && i >= spec.states.from ? spec.states.rest : "completed");
-      const done = state === "completed";
-      return { id: id(), status: state, recording, index: spec.from + i, local: i, done,
-        result_session: done || state === "evaluating" ? { id: id(), number: 2100 + spec.number * 30 + i } : null,
-        ...(state === "failed" ? { error: "ReplayError: tool `lookup_order` had no recorded call to replay (on miss: fail)" } : {}) };
-    });
-    const count = (state) => replays.filter((r) => r.status === state).length;
-    const evaluations = replays.length ? EVALUATORS.map((e) => {
-      const pairs = replays.map((r) => ({ replay_id: r.id, baseline: value(e, recorded[e.name][r.index]), result: r.done ? value(e, spec.results[e.name][r.local]) : null }));
-      const baseline = stats(e, pairs.map((p) => p.baseline)), result = stats(e, pairs.map((p) => p.result));
-      return { key: keyOf(e), name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
-        baseline, result, delta: runDelta(e, pairs, baseline, result),
-        replays: pairs.map((p) => ({ replay_id: p.replay_id, ...(p.baseline ? { baseline: p.baseline } : {}), ...(p.result ? { result: p.result } : {}) })) };
-    }) : [];
-    const summary = { id: runId, experiment_id: "demo", number: spec.number, status: spec.status, started_at: spec.started, ...(spec.ended ? { ended_at: spec.ended } : {}),
-      progress: { pending: count("pending"), evaluating: count("evaluating"), completed: count("completed"), failed: count("failed"), canceled: count("canceled"), total: replays.length } };
-    const [cohortLabel, cohortSessions] = spec.cohort ?? ["refund-disputes v3", 26];
-    return { spec, replays, summary, detail: {
-      run: { ...summary, agent_version_id: id(), agent_version_label: spec.agent, cohort_version_id: id(), cohort_version_label: cohortLabel,
-        cohort_session_count: cohortSessions, baseline_evaluation_mode: "if_missing", ...(spec.error ? { error: spec.error } : {}) },
-      evaluations, replays_truncated: false,
-      replays: replays.map((r) => ({ id: r.id, status: r.status, baseline_session_id: r.recording.id, ...(r.result_session ? { result_session_id: r.result_session.id } : {}), ...(r.error ? { error: r.error } : {}) })),
-    } };
-  });
-  const experiment = { id: "demo", name: "refund-policy-v3-model-swap", agent_id: id(),
-    description: "Does the v3 refund policy prompt hold up when the support agent moves from gpt-4o to claude-sonnet-4-5?",
-    overrides: [{ label: "model", value: "gpt-4o → claude-sonnet-4-5" }, { label: "system prompt", value: "replaced" }, { label: "tools", value: "history (baseline, on miss fail)" }],
-    evaluators: EVALUATORS.map((e) => `${e.evaluator_name} v${e.evaluator_version}`) };
-  const side = (s) => {
-    const top = sortedLabels(s.value_counts)[0];
-    return { scored: s.count, ...(s.mean != null ? { mean: s.mean } : {}), ...(s.pass_rate != null ? { pass_rate: s.pass_rate } : {}), ...(top ? { label: top[0], label_count: top[1] } : {}) };
-  };
-  const compare = (candidate, baseline) => {
-    const ids = (run) => new Set(run.replays.map((r) => r.recording.id));
-    const mine = ids(candidate), theirs = ids(baseline);
-    const shared = new Set([...mine].filter((x) => theirs.has(x)));
-    const scored = (run) => new Set(run.replays.filter((r) => r.done).map((r) => r.recording.id));
-    const bothScored = new Set([...scored(candidate)].filter((x) => scored(baseline).has(x)));
-    const rows = (onlyShared) => EVALUATORS.map((e) => {
-      const read = (run) => stats(e, run.replays.filter((r) => r.done && (!onlyShared || bothScored.has(r.recording.id))).map((r) => value(e, run.spec.results[e.name][r.local])));
-      const left = read(baseline), right = read(candidate);
-      return { key: keyOf(e), name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
-        baseline: side(left), candidate: side(right), delta: delta(e, left, right) };
-    }).filter((row) => row.baseline.scored || row.candidate.scored);
-    return { overlap: { shared: shared.size, only_candidate: mine.size - shared.size, only_baseline: theirs.size - shared.size, partial: false }, shared: rows(true), all: rows(false), shared_partial: false };
-  };
-  const view = (runId, compareId) => {
-    const run = runs.find((r) => r.summary.id === runId) || runs[0];
-    const other = runs.find((r) => r.summary.id === compareId && r !== run);
-    return { experiment, runs: runs.map((r) => r.summary), runs_truncated: false, run: run.detail,
-      ...(other ? { compare_run: other.detail, comparison: compare(run, other) } : {}) };
-  };
-  const session = (s, replayed, failed) => ({ id: s.id, number: s.number, name: "Refund dispute · order " + (48000 + s.number), status: failed ? "failed" : "completed",
-    cost: (0.012 + random() * 0.02).toFixed(4), input_tokens: 5200 + Math.floor(random() * 4000), output_tokens: 380 + Math.floor(random() * 500),
-    llm_call_count: replayed ? 5 : 4, tool_call_count: replayed ? 4 : 3, started_at: "2026-12-14T09:14:02Z", ended_at: `2026-12-14T09:14:${String(9 + Math.floor(random() * 40)).padStart(2, "0")}Z` });
-  const replayDetail = (replayId) => {
-    const run = runs.find((r) => r.replays.some((x) => x.id === replayId));
-    const replay = run.replays.find((x) => x.id === replayId);
-    const row = run.detail.replays.find((x) => x.id === replayId);
-    return { replay: row, experiment_run_id: run.summary.id, baseline_session: session(replay.recording, false, false),
-      ...(replay.result_session ? { result_session: session(replay.result_session, true, false) } : {}), evaluations_truncated: false,
-      evaluations: replay.status === "failed" ? [] : EVALUATORS.map((e) => {
-        const pair = run.detail.evaluations.find((x) => x.name === e.name).replays.find((x) => x.replay_id === replayId);
-        const explain = (v, i) => (v ? { ...v, explanation: WHY[e.name][verdictOf(v) === false || i === 0 ? 0 : 1] } : undefined);
-        const baseline = explain(pair.baseline, 0), result = explain(pair.result, 1);
-        return { name: e.name, data_type: e.data_type, evaluator_name: e.evaluator_name, evaluator_version: e.evaluator_version,
-          ...(baseline ? { baseline } : {}), ...(result ? { result } : {}), delta: compareValues(e.data_type, pair.baseline, pair.result) };
-      }) };
-  };
-  return { view, replayDetail, runs,
-    experiments: [{ id: "demo", name: experiment.name, description: experiment.description, latest_run: runs[0].summary },
-      { id: "demo-empty", name: "escalation-routing-baseline", description: "Not run yet." }] };
-}
-let demo = null;
-async function demoBackend(payload) {
-  await new Promise((resolve) => setTimeout(resolve, 180));
-  if (payload.operation === "list_experiments") return { experiments: demo.experiments, truncated: false };
-  if (payload.operation === "replay_detail") return demo.replayDetail(payload.replay_id);
-  return demo.view(payload.experiment_run_id, payload.compare_run_id);
-}
-function startDemo() {
-  S.demo = true;
-  demo = buildDemo();
-  setUp();
-  K.bindLinks(app, null);
-  $("theme").hidden = false;
-  $("theme").append(icon("laptop", 14));
-  $("theme").addEventListener("click", () => K.applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
-  const by = (number) => demo.runs.find((r) => r.summary.number === number).summary.id;
-  adopt(demo.view(by(14), by(12)));
-}
-
-const isStandaloneDemo = (() => {
-  try {
-    return window.parent === window && new URLSearchParams(window.location.search).get("demo") === "1";
-  } catch { return false; }
-})();
-if (isStandaloneDemo) startDemo(); else start();
+start();
 </script>
 </body>
 </html>

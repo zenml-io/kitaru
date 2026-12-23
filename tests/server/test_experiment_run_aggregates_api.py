@@ -396,3 +396,113 @@ async def test_aggregates_route_read_consistency(
     assert response.headers.get("Preference-Applied") == (
         "consistency=strong" if strong_consistency else None
     )
+
+
+async def test_aggregates_paired_stats_cover_all_replays_beyond_window(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Compute paired stats over all paired replays even beyond the 50-replay window."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    # 55 replays: first misses result, next 4 improve 0.2 -> 0.9, newest 50
+    # regress 0.8 -> 0.4.
+    for index in range(55):
+        baseline, result = uuid.uuid4(), uuid.uuid4()
+        replay_id = await add_replay_with_result_session(
+            services, run_id, baseline, result
+        )
+        if index == 0:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                baseline,
+                "accuracy",
+                EvaluationDataType.FLOAT,
+                version_id,
+                score=0.1,
+            )
+            continue
+        baseline_score, result_score = (0.2, 0.9) if index < 5 else (0.8, 0.4)
+        await store_linked_evaluation(
+            services,
+            replay_id,
+            baseline,
+            "accuracy",
+            EvaluationDataType.FLOAT,
+            version_id,
+            score=baseline_score,
+        )
+        await store_linked_evaluation(
+            services,
+            replay_id,
+            result,
+            "accuracy",
+            EvaluationDataType.FLOAT,
+            version_id,
+            score=result_score,
+        )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    [aggregate] = response.json()
+    assert len(aggregate["replays"]) == 50
+    assert aggregate["baseline"]["count"] == 55
+    assert aggregate["result"]["count"] == 54
+    assert aggregate["paired"]["baseline"]["count"] == 54
+    assert aggregate["paired"]["result"]["count"] == 54
+    assert aggregate["paired"]["baseline"]["mean"] == pytest.approx(
+        (4 * 0.2 + 50 * 0.8) / 54
+    )
+    assert aggregate["paired"]["result"]["mean"] == pytest.approx(
+        (4 * 0.9 + 50 * 0.4) / 54
+    )
+
+
+async def test_aggregates_paired_stats_exclude_mismatched_equal_counts(
+    client: httpx.AsyncClient, services: ReplayServices
+) -> None:
+    """Restrict paired stats to replays scored on both sides when counts match."""
+    run_id = await create_run(services)
+    version_id = await create_evaluator_version(services)
+    pairs = [
+        (0.1, None),
+        (0.5, 0.5),
+        (None, 0.9),
+    ]
+    for baseline_score, result_score in pairs:
+        baseline, result = uuid.uuid4(), uuid.uuid4()
+        replay_id = await add_replay_with_result_session(
+            services, run_id, baseline, result
+        )
+        if baseline_score is not None:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                baseline,
+                "accuracy",
+                EvaluationDataType.FLOAT,
+                version_id,
+                score=baseline_score,
+            )
+        if result_score is not None:
+            await store_linked_evaluation(
+                services,
+                replay_id,
+                result,
+                "accuracy",
+                EvaluationDataType.FLOAT,
+                version_id,
+                score=result_score,
+            )
+
+    response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
+
+    assert response.status_code == 200
+    [aggregate] = response.json()
+    assert aggregate["baseline"]["count"] == 2
+    assert aggregate["result"]["count"] == 2
+    assert aggregate["paired"]["baseline"]["count"] == 1
+    assert aggregate["paired"]["baseline"]["mean"] == pytest.approx(0.5)
+    assert aggregate["paired"]["result"]["count"] == 1
+    assert aggregate["paired"]["result"]["mean"] == pytest.approx(0.5)
