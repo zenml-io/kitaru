@@ -106,7 +106,7 @@ class ResultCalibrationStatusResponse(ResponseModel):
     )
     quality: CalibrationQuality | None = Field(
         description="Band of the agreement: good from 0.9, usable from 0.8, weak "
-        "below or when under 0.8 of the expected failures are caught."
+        "below or when under 0.8 of at least 5 expected failures are caught."
     )
 
 
@@ -146,6 +146,10 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
     )
     labeled_sessions: int = Field(
         description="Number of sessions with a confirmed expectation."
+    )
+    test_labels_needed: int = Field(
+        description="Sessions still to label before the test set can tell how "
+        "good the version is, 0 once it can or while nothing is measured."
     )
     results: list[ResultCalibrationStatusResponse] = Field(
         description="Status of each result the version declares or has "

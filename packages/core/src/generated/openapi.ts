@@ -6367,6 +6367,27 @@ export interface components {
             value: unknown;
         };
         /**
+         * AnswerCoverageResponse
+         * @description How many test labels expect one answer of a result.
+         */
+        AnswerCoverageResponse: {
+            /**
+             * Answer
+             * @description Pass, Fail, or a label of the result.
+             */
+            answer: string;
+            /**
+             * Labels
+             * @description Confirmed test expectations with this answer.
+             */
+            labels: number;
+            /**
+             * Minimum
+             * @description How many it takes to judge the result on it.
+             */
+            minimum: number;
+        };
+        /**
          * ApiImportSource
          * @description API import source.
          */
@@ -7359,7 +7380,7 @@ export interface components {
          * @description Band of an evaluator result's agreement on held-out expectations.
          * @enum {string}
          */
-        CalibrationQuality: "poor" | "weak" | "good";
+        CalibrationQuality: "weak" | "usable" | "good";
         /**
          * CalibrationRootCauseAssignRequest
          * @description Calibration root cause assign request.
@@ -9144,6 +9165,11 @@ export interface components {
              * @description Id of the evaluator.
              */
             evaluator_id: string;
+            /**
+             * Labeled Sessions
+             * @description Number of sessions with a confirmed expectation.
+             */
+            labeled_sessions: number;
             /** @description Quality band of the pending version. */
             pending_quality?: components["schemas"]["CalibrationQuality"] | null;
             /** @description Calibration state of the pending version. */
@@ -9162,6 +9188,11 @@ export interface components {
             results: components["schemas"]["ResultCalibrationStatusResponse"][];
             /** @description State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known. */
             state: components["schemas"]["CalibrationState"];
+            /**
+             * Test Labels Needed
+             * @description Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.
+             */
+            test_labels_needed: number;
             /**
              * Version
              * @description Latest version number, null when the evaluator has none.
@@ -12769,6 +12800,21 @@ export interface components {
              */
             agreement: number | null;
             /**
+             * Answers
+             * @description Test labels per answer, empty for a score or free text.
+             */
+            answers: components["schemas"]["AnswerCoverageResponse"][];
+            /**
+             * Failures
+             * @description Number of those expectations that expect a failure.
+             */
+            failures: number;
+            /**
+             * Failures Caught
+             * @description Number of expected failures the version also failed.
+             */
+            failures_caught: number;
+            /**
              * Gaps
              * @description Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.
              */
@@ -12795,7 +12841,7 @@ export interface components {
              * @description Number of expectations awaiting review.
              */
             proposed: number;
-            /** @description Band of the agreement: good from 0.9, weak from 0.75, poor below. */
+            /** @description Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /** @description How far calibration has come. */
             state: components["schemas"]["CalibrationState"];

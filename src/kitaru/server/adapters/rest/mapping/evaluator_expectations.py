@@ -417,6 +417,7 @@ def evaluator_calibration_status_to_response(
         state=status.state,
         quality=status.quality,
         labeled_sessions=status.labeled_sessions,
+        test_labels_needed=status.test_labels_needed,
         pending_version=status.pending_version,
         pending_state=status.pending_state,
         pending_quality=status.pending_quality,

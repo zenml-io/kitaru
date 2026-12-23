@@ -38,6 +38,7 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
     summarize_calibration,
 )
+from kitaru.server.domain.statistics import get_wilson_interval
 
 MIN_CALIBRATION_LABELS = 20
 GOOD_AGREEMENT = 0.9
@@ -46,6 +47,10 @@ MIN_FAILURE_RECALL = 0.8
 # Test labels each answer needs before a result can be judged on it.
 MIN_VERDICT_LABELS = 5
 MIN_CATEGORY_LABELS = 3
+# Test labels a result needs before its agreement says much.
+MIN_TEST_LABELS = 20
+# Past this many labeled sessions no more are asked for.
+MAX_LABELED_SESSIONS = 60
 
 # Worst first: an evaluator takes the status of its least calibrated result.
 _STATE_ORDER = (
@@ -107,6 +112,7 @@ class EvaluatorCalibrationStatus(DomainModel):
     quality: CalibrationQuality | None = None
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
     labeled_sessions: int = 0
+    test_labels_needed: int = 0
     pending_version: int | None = None
     pending_state: CalibrationState | None = None
     pending_quality: CalibrationQuality | None = None
@@ -144,28 +150,82 @@ def is_measurement(result: EvaluatorResultSpec) -> bool:
 
 
 def get_quality(
-    agreement: float, failure_recall: float | None = None
+    agreement: float, failures: int = 0, failures_caught: int = 0
 ) -> CalibrationQuality:
     """Band an agreement ratio.
 
     Args:
         agreement: Share of compared expectations the evaluator matched.
-        failure_recall: Share of the expected failures the evaluator also
-            failed, None when no failure was expected.
+        failures: Number of compared expectations that expect a failure.
+        failures_caught: Number of those the evaluator also failed.
 
     Returns:
-        Weak when the evaluator misses too many failures. Else good from
-        GOOD_AGREEMENT, usable from USABLE_AGREEMENT, weak below.
+        Weak when the evaluator misses too many failures, judged from
+        MIN_VERDICT_LABELS of them on. Else good from GOOD_AGREEMENT, usable
+        from USABLE_AGREEMENT, weak below.
     """
     # Where most sessions pass, an evaluator that never fails one still
     # agrees with most labels, so agreement alone would call it good.
-    if failure_recall is not None and failure_recall < MIN_FAILURE_RECALL:
+    if (
+        failures >= MIN_VERDICT_LABELS
+        and failures_caught / failures < MIN_FAILURE_RECALL
+    ):
         return CalibrationQuality.WEAK
     if agreement >= GOOD_AGREEMENT:
         return CalibrationQuality.GOOD
     if agreement >= USABLE_AGREEMENT:
         return CalibrationQuality.USABLE
     return CalibrationQuality.WEAK
+
+
+def _is_surely_weak(result: ResultCalibrationStatus) -> bool:
+    """Tell whether more labels cannot be expected to make a result good.
+
+    Args:
+        result: Status of a result measured on the test set.
+
+    Returns:
+        True when even the top of the likely range is too low.
+    """
+    likely = [(result.agreement or 0.0, result.held_out_compared, GOOD_AGREEMENT)]
+    if result.failures >= MIN_VERDICT_LABELS:
+        recall = result.failures_caught / result.failures
+        likely.append((recall, result.failures, MIN_FAILURE_RECALL))
+    return any(
+        interval is not None and interval[1] < minimum
+        for rate, total, minimum in likely
+        for interval in [get_wilson_interval(rate, total)]
+    )
+
+
+def get_test_labels_needed(
+    results: Iterable[ResultCalibrationStatus], labeled_sessions: int
+) -> int:
+    """Count the sessions still to label before a version can be judged.
+
+    Args:
+        results: Status of each result the evaluator applies to.
+        labeled_sessions: Sessions with a confirmed expectation.
+
+    Returns:
+        Sessions the test set still lacks, at most what MAX_LABELED_SESSIONS
+        leaves. Zero while a result has no quality, or once one is surely
+        weak.
+    """
+    needed = 0
+    for result in results:
+        if result.quality is None:
+            return 0
+        on_test = result.held_out_split is ExpectationSplit.TEST
+        if on_test and _is_surely_weak(result):
+            return 0
+        # One session gives a result one answer, so its missing answers add up.
+        needed = max(
+            needed,
+            MIN_TEST_LABELS - (result.held_out_compared if on_test else 0),
+            sum(max(0, item.minimum - item.labels) for item in result.answers),
+        )
+    return min(needed, max(0, MAX_LABELED_SESSIONS - labeled_sessions))
 
 
 def get_answer_coverage(
@@ -310,7 +370,9 @@ def get_result_calibration_status(
             status.agreement = summary.agreement
             status.failures = summary.true_fail + summary.false_pass
             status.failures_caught = summary.true_fail
-            status.quality = get_quality(summary.agreement, summary.failure_recall)
+            status.quality = get_quality(
+                summary.agreement, status.failures, status.failures_caught
+            )
             break
     if status.unscored:
         status.state = CalibrationState.OUT_OF_DATE
@@ -388,17 +450,19 @@ def get_evaluator_calibration_status(
         state, quality = CalibrationState.NOT_APPLICABLE, None
     else:
         state, quality = CalibrationState.NOT_CALIBRATED, None
+    labeled_sessions = len(
+        {
+            pair.expectation.session_id
+            for pair in chain.from_iterable(by_name.values())
+            if pair.expectation.status is ExpectationStatus.CONFIRMED
+        }
+    )
     return EvaluatorCalibrationStatus(
         evaluator_id=evaluator_id,
         version=version,
         state=state,
         quality=quality,
         results=results,
-        labeled_sessions=len(
-            {
-                pair.expectation.session_id
-                for pair in chain.from_iterable(by_name.values())
-                if pair.expectation.status is ExpectationStatus.CONFIRMED
-            }
-        ),
+        labeled_sessions=labeled_sessions,
+        test_labels_needed=get_test_labels_needed(applicable, labeled_sessions),
     )

@@ -29,10 +29,12 @@ from kitaru.api_models.v1.evaluator_spec import EvaluatorResultSpec
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
     MIN_VERDICT_LABELS,
+    AnswerCoverage,
     ResultCalibrationStatus,
     get_evaluator_calibration_status,
     get_quality,
     get_result_calibration_status,
+    get_test_labels_needed,
     is_measurement,
 )
 from kitaru.server.domain.evaluation import Evaluation
@@ -188,14 +190,69 @@ def test_get_quality(agreement: float, quality: CalibrationQuality) -> None:
 
 
 def test_missed_failures_make_high_agreement_weak() -> None:
+    passes = [_pair(True, True, ExpectationSplit.TEST) for _ in range(45)]
+    failures = [_pair(False, True, ExpectationSplit.TEST) for _ in range(5)]
+
+    status = get_result_calibration_status("safe", [*passes, *failures])
+
+    assert status.agreement == 0.9
+    assert (status.failures_caught, status.failures) == (0, 5)
+    assert status.quality is CalibrationQuality.WEAK
+
+
+def test_few_failures_do_not_decide_the_quality() -> None:
     passes = [_pair(True, True, ExpectationSplit.TEST) for _ in range(18)]
     failures = [_pair(False, True, ExpectationSplit.TEST) for _ in range(2)]
 
     status = get_result_calibration_status("safe", [*passes, *failures])
 
-    assert status.agreement == 0.9
-    assert (status.failures_caught, status.failures) == (0, 2)
-    assert status.quality is CalibrationQuality.WEAK
+    assert status.quality is CalibrationQuality.GOOD
+
+
+def _measured(
+    agree: int, passes: int, failures: int, caught: int | None = None
+) -> ResultCalibrationStatus:
+    """Build the status of a result measured on the test set."""
+    total = passes + failures
+    return ResultCalibrationStatus(
+        name="safe",
+        state=CalibrationState.CALIBRATED,
+        held_out_split=ExpectationSplit.TEST,
+        held_out_compared=total,
+        agreement=agree / total,
+        quality=CalibrationQuality.GOOD,
+        answers=[
+            AnswerCoverage(answer="Pass", labels=passes, minimum=5),
+            AnswerCoverage(answer="Fail", labels=failures, minimum=5),
+        ],
+        failures=failures,
+        failures_caught=failures if caught is None else caught,
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "labeled_sessions", "needed"),
+    [
+        pytest.param(_measured(13, 8, 5), 40, 7, id="too_few_labels"),
+        pytest.param(_measured(19, 18, 2), 40, 3, id="too_few_failures"),
+        pytest.param(_measured(19, 15, 5), 40, 0, id="enough"),
+        pytest.param(_measured(4, 11, 2), 40, 0, id="surely_low_agreement"),
+        pytest.param(_measured(15, 15, 5, 0), 40, 0, id="surely_misses_failures"),
+        pytest.param(_measured(18, 18, 2, 0), 40, 3, id="few_missed_failures"),
+        pytest.param(_measured(19, 18, 2), 58, 2, id="up_to_the_cap"),
+        pytest.param(_measured(19, 18, 2), 60, 0, id="at_the_cap"),
+        pytest.param(
+            _measured(19, 18, 2).model_copy(update={"quality": None}),
+            40,
+            0,
+            id="not_measured",
+        ),
+    ],
+)
+def test_get_test_labels_needed(
+    result: ResultCalibrationStatus, labeled_sessions: int, needed: int
+) -> None:
+    assert get_test_labels_needed([result], labeled_sessions) == needed
 
 
 def test_evaluator_takes_its_least_calibrated_result() -> None:

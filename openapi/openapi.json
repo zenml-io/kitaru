@@ -6386,6 +6386,11 @@
             "$ref": "#/components/schemas/CalibrationState",
             "description": "State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known."
           },
+          "test_labels_needed": {
+            "description": "Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.",
+            "title": "Test Labels Needed",
+            "type": "integer"
+          },
           "version": {
             "anyOf": [
               {
@@ -6405,6 +6410,7 @@
           "state",
           "quality",
           "labeled_sessions",
+          "test_labels_needed",
           "results",
           "activity"
         ],
@@ -13545,7 +13551,7 @@
                 "type": "null"
               }
             ],
-            "description": "Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of the expected failures are caught."
+            "description": "Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught."
           },
           "state": {
             "$ref": "#/components/schemas/CalibrationState",
