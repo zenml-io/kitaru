@@ -9,7 +9,7 @@
   "packages/mastra/src/stateful-files.ts": 1160,
   "packages/mastra/test/signed-url-history.test.ts": 1513,
   "packages/mastra/test/stream-lifecycle.test.ts": 1474,
-  "plugins/packages/braintrust-importer/src/kitaru_braintrust_importer/importer.py": 1169,
+  "plugins/packages/braintrust-importer/src/kitaru_braintrust_importer/importer.py": 1167,
   "plugins/packages/claude-agent-sdk/src/kitaru_claude_agent_sdk/recording.py": 1026,
   "plugins/packages/evaluator/src/kitaru_evaluator/deterministic.py": 1315,
   "plugins/packages/langfuse-importer/src/kitaru_langfuse_importer/importer.py": 1697,
@@ -41,5 +41,5 @@
   "tests/server/test_session_service.py": 1773,
   "tests/server/test_sessions_api.py": 1386,
   "tests/server/test_task_service.py": 1244,
-  "tests/task/test_importer.py": 1380
+  "tests/task/test_importer.py": 1094
 }
