@@ -236,3 +236,29 @@ examples:
         required: false
     release_policy:
       required_when_changed: true
+  - id: evaluator-calibration
+    path: examples/python/evaluator_calibration/label.py
+    public_docs:
+      - examples/python/evaluator_calibration/README.md
+      - examples/README.md
+    owner_area: evaluator calibration walkthrough from imported sessions and labels
+    coverage:
+      deterministic_pytest:
+        status: missing
+        waiver:
+          reason: The example only loads checked-in data through public commands
+            that have their own tests.
+          reviewer_action: Follow the README on an empty server and check that 93
+            sessions and 59 labeled sessions arrive.
+      local_smoke:
+        status: help_only
+        command: uv run python examples/python/evaluator_calibration/label.py --help
+        requires_server: false
+        timeout_seconds: 30
+      live_provider:
+        status: not_applicable
+        provider: none
+        required: false
+    release_policy:
+      required_when_changed: true
+      waiver_allowed: true
