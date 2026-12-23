@@ -177,8 +177,6 @@ class InvalidServerResponseError(KitaruClientError):
     """Invalid server response error."""
 
 
-_MAX_VALIDATION_ISSUES = 10
-
 _STATUS_ERRORS: dict[int, type[APIError]] = {
     401: AuthenticationError,
     403: AuthorizationError,
@@ -188,9 +186,9 @@ _STATUS_ERRORS: dict[int, type[APIError]] = {
 
 
 def _extract_validation_issues(raw_items: list[object]) -> list[JsonValue]:
-    """Extract bounded field-level issues from a FastAPI 422 ``detail`` list."""
+    """Extract field-level issues from a FastAPI 422 ``detail`` list."""
     issues: list[JsonValue] = []
-    for item in raw_items[:_MAX_VALIDATION_ISSUES]:
+    for item in raw_items:
         if not isinstance(item, dict):
             continue
         loc = item.get("loc")

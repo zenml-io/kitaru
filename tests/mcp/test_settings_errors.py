@@ -295,9 +295,7 @@ def test_structured_422_and_404_details_are_preserved_and_redacted() -> None:
     assert oauth.details is None
 
 
-def test_structured_remote_details_are_bounded_and_credential_redacted() -> None:
-    secret_before_cap = "Bearer top-secret-token " + ("x" * 210)
-    long_password_key = ("x" * 210) + "_password"
+def test_structured_remote_details_are_sanitized_and_credential_redacted() -> None:
     mapped = map_exception(
         APIError(
             422,
@@ -305,33 +303,23 @@ def test_structured_remote_details_are_bounded_and_credential_redacted() -> None
             code="invalid_filter_value",
             details={
                 "api_key": "should-be-masked",
-                long_password_key: "hunter2-real-password",
-                "field": secret_before_cap,
+                "user_password": "hunter2-real-password",
+                "field": "Bearer top-secret-token invalid",
                 "surrogate": "bad-\ud800-text",
-                "allowed_fields": [f"f{i}" for i in range(100)],
-                "nested": {"a": {"b": {"c": {"d": "too-deep"}}}},
                 "nan_value": float("nan"),
-                **{f"extra_{i}": i for i in range(20)},
+                "inf_value": float("inf"),
             },
         )
     )
-    assert mapped.details is not None
-    assert mapped.details["reason"] == "invalid_filter_value"
-    assert mapped.details["api_key"] == "***"
-    truncated_password_key = ("x" * 197) + "..."
-    assert mapped.details[truncated_password_key] == "***"
-    field_value = mapped.details["field"]
-    assert isinstance(field_value, str)
-    assert "top-secret-token" not in field_value
-    assert field_value.startswith("Bearer *** ")
-    assert len(field_value) <= 200
-    assert mapped.details["surrogate"] == "bad-?-text"
-    allowed = mapped.details["allowed_fields"]
-    assert isinstance(allowed, list)
-    assert len(allowed) == 64
-    assert mapped.details["nested"] == {"a": {"b": {"c": "..."}}}
-    assert mapped.details["nan_value"] == "nan"
-    assert len(mapped.details) <= 16
+    assert mapped.details == {
+        "reason": "invalid_filter_value",
+        "api_key": "***",
+        "user_password": "***",
+        "field": "Bearer *** invalid",
+        "surrogate": "bad-?-text",
+        "nan_value": "nan",
+        "inf_value": "inf",
+    }
 
     # Envelope containing sanitized remote surrogates must serialize cleanly.
     rendered = protocol_result(
@@ -349,15 +337,43 @@ def test_structured_remote_details_are_bounded_and_credential_redacted() -> None
     assert "bad-?-text" in dumped
 
 
-def test_structured_remote_details_enforce_aggregate_byte_budget() -> None:
-    huge = {f"k{i}": ["a" * 200 for _ in range(64)] for i in range(16)}
-    mapped = map_exception(APIError(422, "bad", code="too_big", details=huge))
-    assert mapped.details is not None
-    assert mapped.details["reason"] == "too_big"
-    assert mapped.details["truncated"] is True
-    assert len(json.dumps(mapped.details, separators=(",", ":")).encode("utf-8")) <= (
-        4096
+def test_structured_remote_details_enforce_ascii_escaped_byte_budget() -> None:
+    oversized = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="unknown_filter_field",
+            details={
+                "argument": "filter",
+                "field": "x" * 5000,
+                "allowed_fields": ["created", "status"],
+            },
+        )
     )
+    assert oversized.details == {
+        "reason": "unknown_filter_field",
+        "argument": "filter",
+        "allowed_fields": ["created", "status"],
+        "truncated": True,
+    }
+    assert len(json.dumps(oversized.details, separators=(",", ":"))) <= 4096
+
+    # Non-ASCII text under 4,096 UTF-8 bytes expands 3x under ASCII escaping in
+    # protocol_result (`é` -> `\u00e9`) and must still respect the 4,096-byte cap.
+    non_ascii = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="invalid_filter_value",
+            details={"argument": "filter", "field": "é" * 1500},
+        )
+    )
+    assert non_ascii.details == {
+        "reason": "invalid_filter_value",
+        "argument": "filter",
+        "truncated": True,
+    }
+    assert len(json.dumps(non_ascii.details, separators=(",", ":"))) <= 4096
 
 
 def test_fastapi_422_detail_list_extracts_bounded_issues_without_input() -> None:
@@ -400,6 +416,32 @@ def test_fastapi_422_detail_list_extracts_bounded_issues_without_input() -> None
     with pytest.raises(APIError) as prose_raised:
         raise_for_response(prose_response)
     assert map_exception(prose_raised.value).details is None
+
+    # MCP caps remote FastAPI 422 issues to 10 even though the SDK retains all of them.
+    many_response = httpx.Response(
+        422,
+        json={
+            "detail": [
+                {
+                    "type": "missing",
+                    "loc": ["body", f"field_{i}"],
+                    "msg": "Field required",
+                }
+                for i in range(15)
+            ]
+        },
+    )
+    with pytest.raises(APIError) as many_raised:
+        raise_for_response(many_response)
+    assert many_raised.value.details is not None
+    sdk_issues = many_raised.value.details["issues"]
+    assert isinstance(sdk_issues, list)
+    assert len(sdk_issues) == 15
+    many_mapped = map_exception(many_raised.value)
+    assert many_mapped.details is not None
+    mcp_issues = many_mapped.details["issues"]
+    assert isinstance(mcp_issues, list)
+    assert len(mcp_issues) == 10
 
 
 def _get_validation_error() -> ValidationError:

@@ -24,11 +24,7 @@ from kitaru.mcp.models.common import ToolError, ToolResult
 from kitaru.mcp.redaction import redact, redact_data
 from kitaru.mcp.references import ReferenceResolutionError
 
-_MAX_REMOTE_DETAIL_KEYS = 16
-_MAX_REMOTE_DETAIL_ITEMS = 64
-_MAX_REMOTE_DETAIL_NODES = 256
-_MAX_REMOTE_DETAIL_CHARS = 200
-_MAX_REMOTE_DETAIL_DEPTH = 4
+_MAX_VALIDATION_ISSUES = 10
 _MAX_REMOTE_DETAIL_BYTES = 4096
 
 
@@ -167,7 +163,9 @@ def map_exception(error: BaseException) -> MCPToolError:
                     "location": [str(part) for part in issue["loc"]],
                     "message": issue["msg"],
                 }
-                for issue in error.errors(include_input=False, include_url=False)[:10]
+                for issue in error.errors(include_input=False, include_url=False)[
+                    :_MAX_VALIDATION_ISSUES
+                ]
             ]
         }
         return MCPToolError(
@@ -228,21 +226,20 @@ def _extract_api_error_details(error: APIError) -> dict[str, JsonValue] | None:
         for key, value in error.details.items():
             if key == "reason" and "reason" in raw:
                 continue
-            raw[key] = value
+            if key == "issues" and isinstance(value, list):
+                raw[key] = value[:_MAX_VALIDATION_ISSUES]
+            else:
+                raw[key] = value
     if not raw:
         return None
 
-    # Bound structure while keeping keys untruncated so credential-name
-    # classification sees trailing suffixes such as `_password`, then redact,
-    # then cap string lengths and total serialized size.
-    prepared = _prepare_remote_value(raw, depth=0, budget=[_MAX_REMOTE_DETAIL_NODES])
-    redacted = redact_data(prepared)
+    redacted = redact_data(raw)
     if not isinstance(redacted, dict):
         return None
-    truncated = _truncate_remote_value(redacted)
-    if not isinstance(truncated, dict) or not truncated:
+    cleaned = _clean_remote_json(redacted)
+    if not isinstance(cleaned, dict) or not cleaned:
         return None
-    return _fit_details_budget(truncated)
+    return _fit_details_budget(cleaned)
 
 
 def _sanitize_utf8(value: str) -> str:
@@ -250,63 +247,28 @@ def _sanitize_utf8(value: str) -> str:
     return value.encode("utf-8", errors="replace").decode("utf-8")
 
 
-def _truncate_string(value: str) -> str:
-    """Cap a redacted, UTF-8-safe string to the remote detail character limit."""
-    if len(value) > _MAX_REMOTE_DETAIL_CHARS:
-        return value[: _MAX_REMOTE_DETAIL_CHARS - 3] + "..."
-    return value
-
-
-def _prepare_remote_value(value: object, *, depth: int, budget: list[int]) -> JsonValue:
-    """Cap container sizes and depth and sanitize UTF-8 before redaction."""
-    if budget[0] <= 0:
-        return "..."
-    budget[0] -= 1
+def _clean_remote_json(value: object) -> JsonValue:
+    """Replace non-finite floats and lone surrogates so serialization cannot fail."""
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else str(value)
     if isinstance(value, str):
         return _sanitize_utf8(value)
-    if depth >= _MAX_REMOTE_DETAIL_DEPTH:
-        return "..."
     if isinstance(value, list):
-        return [
-            _prepare_remote_value(item, depth=depth + 1, budget=budget)
-            for item in value[:_MAX_REMOTE_DETAIL_ITEMS]
-        ]
+        return [_clean_remote_json(item) for item in value]
     if isinstance(value, Mapping):
-        prepared: dict[str, JsonValue] = {}
-        for index, (raw_key, raw_item) in enumerate(value.items()):
-            if index >= _MAX_REMOTE_DETAIL_KEYS:
-                break
-            prepared[_sanitize_utf8(str(raw_key))] = _prepare_remote_value(
-                raw_item, depth=depth + 1, budget=budget
-            )
-        return prepared
+        return {
+            _sanitize_utf8(str(key)): _clean_remote_json(item)
+            for key, item in value.items()
+        }
     return _sanitize_utf8(str(value))
 
 
-def _truncate_remote_value(value: object) -> JsonValue:
-    """Cap string and key lengths after credential redaction has run."""
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        return _truncate_string(_sanitize_utf8(value))
-    if isinstance(value, list):
-        return [_truncate_remote_value(item) for item in value]
-    if isinstance(value, Mapping):
-        return {
-            _truncate_string(_sanitize_utf8(str(key))): _truncate_remote_value(item)
-            for key, item in value.items()
-        }
-    return _truncate_string(_sanitize_utf8(str(value)))
-
-
 def _serialized_size(value: object) -> int:
-    """Return the compact UTF-8 JSON byte length of ``value``."""
+    """Return the compact ASCII-escaped JSON byte length of ``value``."""
     return len(
-        json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
     )
 
 
@@ -316,6 +278,8 @@ def _fit_details_budget(details: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return details
     fitted: dict[str, JsonValue] = {}
     for key, value in details.items():
+        if key == "truncated":
+            continue
         candidate = {**fitted, key: value}
         if _serialized_size({**candidate, "truncated": True}) <= (
             _MAX_REMOTE_DETAIL_BYTES

@@ -230,3 +230,31 @@ def test_fastapi_422_detail_list_extracts_sanitized_issues_once() -> None:
     with pytest.raises(ValidationError) as prose_error:
         raise_for_response(prose_response)
     assert prose_error.value.details is None
+
+
+def test_fastapi_422_detail_list_retains_all_issues_for_sdk_callers() -> None:
+    """Keep every FastAPI 422 validation issue in the SDK exception."""
+    response = httpx.Response(
+        422,
+        json={
+            "detail": [
+                {
+                    "type": "missing",
+                    "loc": ["body", f"field_{i}"],
+                    "msg": "Field required",
+                }
+                for i in range(15)
+            ]
+        },
+    )
+    with pytest.raises(ValidationError) as error:
+        raise_for_response(response)
+    assert error.value.details is not None
+    issues = error.value.details["issues"]
+    assert isinstance(issues, list)
+    assert len(issues) == 15
+    assert issues[-1] == {
+        "type": "missing",
+        "location": ["body", "field_14"],
+        "message": "Field required",
+    }
