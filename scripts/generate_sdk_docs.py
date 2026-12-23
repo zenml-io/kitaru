@@ -480,6 +480,8 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "SessionImportError",
                 "Parser",
                 "Fetcher",
+                "FetchedItem",
+                "FetchError",
                 "FetchingImporter",
                 "Importer",
                 "gather_bounded",

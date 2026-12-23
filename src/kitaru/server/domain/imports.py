@@ -103,7 +103,7 @@ class Import(DomainModel):
         return self
 
     def record_stats(self, stats: ImportStats) -> None:
-        """Set the stats of a completed import.
+        """Set the current import statistics.
 
         Args:
             stats: Import stats.

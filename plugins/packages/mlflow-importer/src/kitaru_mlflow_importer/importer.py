@@ -18,7 +18,6 @@
 """MLflow trace importer plugin."""
 
 import base64
-import binascii
 import json
 import re
 from collections import defaultdict
@@ -102,7 +101,7 @@ class _Span:
 
 @dataclass(frozen=True, slots=True)
 class _Trace:
-    """One MLflow trace with its decoded info and spans."""
+    """One MLflow trace with its info and spans, or why they do not decode."""
 
     trace_id: str
     document: dict[str, Any]
@@ -111,6 +110,7 @@ class _Trace:
     tags: dict[str, Any]
     state: str
     spans: list[_Span]
+    span_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,9 +124,13 @@ class _Turn:
     ended_at: datetime | None
 
 
-def _escape_failure_text(value: str) -> str:
-    """Escape unencodable characters in failure diagnostics only."""
-    return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
+def _build_failure(line: int, error: Exception | str, name: str = "") -> ImportFailure:
+    """Build a failure, escaping unencodable characters in its text only."""
+    reason, external_id = (
+        text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+        for text in (str(error), name)
+    )
+    return ImportFailure(line=line, external_id=external_id or None, error=reason)
 
 
 def _decode_json(value: Any, *, scalars: bool = False) -> Any:
@@ -224,13 +228,12 @@ def _normalize_id(value: Any) -> str | None:
     if not isinstance(value, str):
         raise InvalidImport("Span id must be a string")
     text = value.strip()
-    if text.lower().startswith("0x"):
-        text = text[2:]
-    if re.fullmatch(r"[0-9a-fA-F]{16}|[0-9a-fA-F]{32}", text):
-        return text.lower()
+    # Base64 text can start with 0x too, so the prefix counts only before hex.
+    if match := re.fullmatch(r"(?:0[xX])?([0-9a-fA-F]{16}|[0-9a-fA-F]{32})", text):
+        return match[1].lower()
     try:
         return base64.b64decode(text, validate=True).hex()
-    except (binascii.Error, ValueError) as exc:
+    except ValueError as exc:
         raise InvalidImport(f"Span id '{value}' is not hex or base64") from exc
 
 
@@ -391,6 +394,13 @@ def _parse_trace(document: Any) -> _Trace:
         raise InvalidImport(
             f"Trace '{trace_id}' has no spans; export traces with spans included"
         )
+    decoded: list[_Span] = []
+    span_error = None
+    try:
+        decoded = [_parse_span(span, index) for index, span in enumerate(spans, 1)]
+    except InvalidImport as exc:
+        # Keep the trace, so the session it belongs to fails with it.
+        span_error = str(exc)
     return _Trace(
         trace_id=trace_id.strip(),
         document=document,
@@ -398,7 +408,8 @@ def _parse_trace(document: Any) -> _Trace:
         metadata=_dict(info.get("trace_metadata") or info.get("request_metadata")),
         tags=_dict(info.get("tags")),
         state=str(info.get("state") or info.get("status") or "").upper(),
-        spans=[_parse_span(span, index) for index, span in enumerate(spans, 1)],
+        spans=decoded,
+        span_error=span_error,
     )
 
 
@@ -426,9 +437,7 @@ def _parse_documents(content: bytes) -> tuple[list[Any], list[ImportFailure]]:
                 values.append(json.loads(line))
             except (ValueError, RecursionError):
                 failures.append(
-                    ImportFailure(
-                        line=line_number, error=f"Line {line_number} is not valid JSON"
-                    )
+                    _build_failure(line_number, f"Line {line_number} is not valid JSON")
                 )
         if not values:
             raise InvalidImport("Import file contains no valid JSON records") from None
@@ -1006,21 +1015,17 @@ def _parse_unique_traces(
         try:
             trace = _parse_trace(document)
         except InvalidImport as exc:
-            failures.append(
-                ImportFailure(line=index, error=_escape_failure_text(str(exc)))
-            )
+            failures.append(_build_failure(index, exc))
             continue
         _, existing = first.setdefault(trace.trace_id, (index, trace))
         if existing is not trace and existing.document != trace.document:
             conflicted.add(trace.trace_id)
     for trace_id in sorted(conflicted):
         failures.append(
-            ImportFailure(
-                line=first[trace_id][0],
-                external_id=_escape_failure_text(trace_id),
-                error=_escape_failure_text(
-                    f"The import contains conflicting copies of trace '{trace_id}'"
-                ),
+            _build_failure(
+                first[trace_id][0],
+                f"The import contains conflicting copies of trace '{trace_id}'",
+                trace_id,
             )
         )
     kept = [item for trace_id, item in first.items() if trace_id not in conflicted]
@@ -1045,13 +1050,7 @@ class MlflowTraceImporter:
                 session_id, join_path, fallback = _join_value(trace, params)
                 source_instance = _get_source_instance(trace, params)
             except InvalidImport as exc:
-                failures.append(
-                    ImportFailure(
-                        line=index,
-                        external_id=_escape_failure_text(trace.trace_id),
-                        error=_escape_failure_text(str(exc)),
-                    )
-                )
+                failures.append(_build_failure(index, exc, trace.trace_id))
                 continue
             key = (source_instance, session_id)
             grouped[key].append(trace)
@@ -1077,11 +1076,7 @@ class MlflowTraceImporter:
                 session.model_dump_json()
                 yield session
             except (InvalidImport, PydanticSerializationError) as exc:
-                yield ImportFailure(
-                    line=len(failures) + 1,
-                    external_id=_escape_failure_text(session_id),
-                    error=_escape_failure_text(str(exc)),
-                )
+                yield _build_failure(len(failures) + 1, exc, session_id)
         yield from failures
 
     def _parse_session(
@@ -1098,6 +1093,10 @@ class MlflowTraceImporter:
         # An imported session is never updated after creation and a re-import
         # is skipped as a duplicate, so a session with an unfinished trace is
         # deferred whole rather than stored without its last turn.
+        # The same goes for a trace whose spans could not be decoded.
+        for trace in traces:
+            if trace.span_error is not None:
+                raise InvalidImport(f"Trace '{trace.trace_id}': {trace.span_error}")
         unfinished = sorted(t.trace_id for t in traces if _is_unfinished(t))
         if unfinished:
             raise InvalidImport(
@@ -1232,12 +1231,12 @@ class MlflowTraceImporter:
             async for payload in payloads:
                 yield payload
 
+    async def estimate(self, query: Any, budget: Any) -> Any:
+        """Check access and estimate the selection with the API extra."""
+        from .preflight import estimate
+
+        return await estimate(query, budget)
+
 
 importer = MlflowTraceImporter()
-
-
-def parse(
-    content: bytes, params: dict[str, Any]
-) -> Iterator[ImportedSession | ImportFailure]:
-    """Parse MLflow traces through the importer contract."""
-    yield from MlflowTraceImporter().parse(content, params)
+parse = importer.parse

@@ -22,8 +22,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -38,6 +37,8 @@ from kitaru.task.importer import (
     ImportedNode,
     ImportedSession,
 )
+
+from .hooks import ApiHooks
 
 _MAX_NESTED_DEPTH = 64
 _SESSION_FIELDS = (
@@ -798,7 +799,7 @@ def _build_node_tree(
     return roots
 
 
-class BraintrustProjectLogImporter:
+class BraintrustProjectLogImporter(ApiHooks):
     """Parse Braintrust project logs and lower-fidelity UI exports."""
 
     def parse(
@@ -1155,14 +1156,6 @@ class BraintrustProjectLogImporter:
             framework=framework,
             nodes=_build_node_tree(nodes_with_parents),
         )
-
-    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
-        """Fetch parser payloads from the Braintrust API."""
-        from .api import fetch
-
-        async with aclosing(fetch(query)) as payloads:
-            async for payload in payloads:
-                yield payload
 
 
 importer = BraintrustProjectLogImporter()

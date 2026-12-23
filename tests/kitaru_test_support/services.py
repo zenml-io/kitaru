@@ -318,6 +318,7 @@ class JobAndTaskServices(NamedTuple):
     workers: FakeWorkerRepository
     imports: FakeImportRepository
     connections: FakeConnectionRepository
+    transitions: TaskTransitions
 
 
 def build_job_and_task_services(
@@ -405,6 +406,7 @@ def build_job_and_task_services(
         workers=substrate.workers,
         imports=substrate.imports,
         connections=substrate.connections,
+        transitions=transitions,
     )
 
 

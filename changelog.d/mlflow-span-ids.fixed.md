@@ -1,0 +1,1 @@
+- Fixed MLflow imports dropping about one trace in 400 because its base64 span ids started with `0x`, while still marking its session complete. A session with a trace that cannot be read now fails as a whole, so a later import can still add it. Sessions already imported without a trace are not repaired; import them into a new agent.

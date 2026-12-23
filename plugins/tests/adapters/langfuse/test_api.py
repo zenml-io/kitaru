@@ -15,11 +15,15 @@
 
 import asyncio
 import json
+import uuid
+from collections.abc import Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -27,6 +31,8 @@ from langfuse.api.client import AsyncLangfuseAPI
 from langfuse.api.core import ApiError
 
 import kitaru_langfuse_importer.api as api_module
+from kitaru.api_models.v1.imports import ImportFailure, ImportPhase, ImportStats
+from kitaru.task.import_progress import ImportProgress, listen_for_rate_limits
 from kitaru.task.importer import ImportedNode, ImportedSession
 from kitaru_langfuse_importer.api import fetch, fetch_trace
 from kitaru_langfuse_importer.importer import importer, parse
@@ -47,8 +53,11 @@ def _flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
     return [node for root in nodes for node in (root, *_flatten(root.children))]
 
 
-def _sessions(payloads: list[bytes]) -> list[ImportedSession]:
-    results = [item for payload in payloads for item in parse(payload, {})]
+def _sessions(payloads: Sequence[bytes | ImportFailure]) -> list[ImportedSession]:
+    results = []
+    for payload in payloads:
+        assert isinstance(payload, bytes), payload
+        results.extend(parse(payload, {}))
     assert all(isinstance(item, ImportedSession) for item in results), results
     return [item for item in results if isinstance(item, ImportedSession)]
 
@@ -147,25 +156,37 @@ async def test_importer_fetch_matches_api_and_file_identity(fake_langfuse):
 
 
 @pytest.mark.parametrize(
-    "session_ids,expected",
+    "session_ids,expected,requested",
     [
-        (("A", None, "A"), [["trace-1"], ["trace-0", "trace-2"]]),
-        (("A", "A", None), [["trace-0", "trace-1"], ["trace-2"]]),
-        ((None, None, None), [["trace-0"], ["trace-1"], ["trace-2"]]),
+        (
+            ("A", None, "A"),
+            [["trace-1"], ["trace-0", "trace-2"]],
+            ["trace-1", "trace-0", "trace-2"],
+        ),
+        (
+            ("A", "A", None),
+            [["trace-2"], ["trace-0", "trace-1"]],
+            ["trace-2", "trace-0", "trace-1"],
+        ),
+        (
+            (None, None, None),
+            [["trace-2"], ["trace-1"], ["trace-0"]],
+            ["trace-2", "trace-1", "trace-0"],
+        ),
     ],
 )
-async def test_window_restores_chronology_and_releases_complete_sessions(
-    fake_langfuse, session_ids, expected
+async def test_window_orders_newest_session_first_and_releases_complete_sessions(
+    fake_langfuse, session_ids, expected, requested
 ):
-    trace_ids = _seed(fake_langfuse, *session_ids)
+    _seed(fake_langfuse, *session_ids)
     fake_langfuse.observation_page_size = 1
     payloads = await collect_payloads(fetch({**_WINDOW, "concurrency": 1}))
-    assert fake_langfuse.requested == trace_ids
+    assert fake_langfuse.requested == requested
     assert [
         item.metadata["langfuse.trace_ids"] for item in _sessions(payloads)
     ] == expected
     discovery = [
-        call for call in fake_langfuse.observation_calls if "trace_id" not in call
+        call for call in fake_langfuse.observation_calls if "from_start_time" in call
     ]
     assert [call["cursor"] for call in discovery] == [None, "offset-1", "offset-2"]
     assert all(
@@ -252,14 +273,18 @@ async def test_window_empty_and_default_until(fake_langfuse):
 
 @pytest.mark.parametrize("window", [False, True])
 async def test_capped_consumption_only_starts_bounded_trace_fetches(
-    fake_langfuse, window
+    fake_langfuse, monkeypatch, window
 ):
+    # Single-trace reads make the bound visible per trace.
+    monkeypatch.setattr(api_module, "TRACES_PER_READ", 1)
     trace_ids = _seed(fake_langfuse, None, None, None, None)
     query = _WINDOW if window else {"trace_ids": trace_ids}
+    # A window reads the newest session first, exact ids keep request order.
+    expected = "trace-3" if window else "trace-0"
     async with aclosing(fetch({**query, "concurrency": 1})) as payloads:
         first = await anext(payloads)
-        assert _sessions([first])[0].metadata["langfuse.trace_ids"] == ["trace-0"]
-    assert fake_langfuse.requested == ["trace-0"]
+        assert _sessions([first])[0].metadata["langfuse.trace_ids"] == [expected]
+    assert fake_langfuse.requested == [expected]
 
 
 async def test_concurrency_is_bounded_and_ordered_despite_completion_order(
@@ -318,10 +343,124 @@ async def test_rate_limits_retry_observation_pages(fake_langfuse, monkeypatch):
     assert sleeps == [3.0]
 
 
-async def test_non_rate_limit_api_errors_propagate(fake_langfuse):
-    fake_langfuse.trace_builders = [ApiError(status_code=500, body={})]
-    with pytest.raises(ApiError):
-        await collect_payloads(fetch({"trace_ids": ["trace"]}))
+async def test_rate_limit_waits_show_in_import_progress(fake_langfuse, monkeypatch):
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    read_observations = fake_langfuse.async_api.observations.get_many
+    silent_waits: list[dict[str, Any]] = []
+    limits = [ApiError(status_code=429, headers={"retry-after": "30"}, body={})]
+
+    async def get_many(**kwargs: Any) -> Any:
+        options = kwargs["request_options"]
+        # Like the SDK, wait out a 429 unless its retries are turned off.
+        if options.get("max_retries", 2):
+            silent_waits.append(options)
+        elif limits:
+            raise limits.pop()
+        return await read_observations(**kwargs)
+
+    fake_langfuse.async_api.observations.get_many = get_many
+    fake_langfuse.trace_builders = [build_complete_trace]
+    client = MagicMock(tasks=MagicMock(update=AsyncMock()))
+    stats = ImportStats(created=0, skipped=0, failed=0)
+    progress = ImportProgress(client, uuid.uuid4(), lambda: stats)
+    with listen_for_rate_limits(progress.note_rate_limited):
+        payloads = await collect_payloads(fetch({"trace_ids": ["trace"]}))
+    assert len(payloads) == 1
+    assert not silent_waits
+    assert sleeps == [30.0]
+    # Imports keep their long timeout.
+    assert fake_langfuse.observation_calls[-1]["request_options"] == {
+        "timeout_in_seconds": 60,
+        "max_retries": 0,
+    }
+    report = ImportStats.model_validate(client.tasks.update.await_args.args[1].result)
+    assert report.phase == ImportPhase.RATE_LIMITED
+    assert report.rate_limited_until is not None
+    assert report.rate_limited_until > datetime.now(UTC)
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+async def test_auth_failure_stops_fetch_without_retries(fake_langfuse, status_code):
+    fake_langfuse.trace_builders = [
+        ApiError(status_code=status_code, body={"secret": "hidden"})
+    ]
+    with pytest.raises(api_module.LangfuseAuthError, match=str(status_code)) as exc:
+        await collect_payloads(fetch({"trace_ids": ["a", "b"], "concurrency": 1}))
+    assert "hidden" not in str(exc.value)
+    assert fake_langfuse.requested == ["a"]
+
+
+async def test_discovery_failure_hides_provider_response(fake_langfuse):
+    seed_default_observations(fake_langfuse, ["trace-1"])
+    fake_langfuse.window_errors = [
+        ApiError(status_code=404, headers={"x-secret": "hidden"}, body={"a": "hidden"})
+    ]
+    with pytest.raises(api_module.LangfuseReadError, match="HTTP 404") as exc:
+        await collect_payloads(fetch({"since": "2020-01-01T00:00:00Z"}))
+    assert "hidden" not in str(exc.value)
+    assert fake_langfuse.requested == []
+
+
+async def test_transient_failure_retries_same_trace(fake_langfuse, monkeypatch):
+    monkeypatch.setattr(api_module, "_TRANSIENT_BACKOFF_SECONDS", 0)
+    fake_langfuse.trace_builders = [
+        httpx.ReadTimeout("timeout"),
+        ApiError(status_code=500, body={}),
+        build_complete_trace,
+    ]
+    assert len(await collect_payloads(fetch({"trace_ids": ["a"]}))) == 1
+    assert fake_langfuse.requested == ["a"] * 3
+
+
+@pytest.mark.parametrize(
+    "error, attempts",
+    [
+        (ApiError(status_code=500, body={}), 4),
+        (httpx.ReadTimeout("timeout"), 4),
+        (ApiError(status_code=429, headers={"retry-after": "0"}, body={}), 31),
+    ],
+)
+async def test_exhausted_retries_keep_next_trace(
+    fake_langfuse, monkeypatch, error, attempts
+):
+    monkeypatch.setattr(api_module, "_TRANSIENT_BACKOFF_SECONDS", 0)
+    fake_langfuse.trace_builders = [error] * attempts + [build_complete_trace]
+    failed, payload = [
+        item
+        async for item in importer.fetch({"trace_ids": ["a", "b"], "concurrency": 1})
+    ]
+    assert isinstance(failed, ImportFailure)
+    assert failed.external_id == "a"
+    assert fake_langfuse.requested == ["a"] * attempts + ["b"]
+    assert _sessions([payload])[0].metadata["langfuse.trace_ids"] == ["b"]
+
+
+async def test_failed_turn_drops_only_its_session(fake_langfuse, monkeypatch):
+    # Each session gets a batched read of its own.
+    monkeypatch.setattr(api_module, "TRACES_PER_READ", 2)
+    # Session A is newer, so its first turn is the first read and fails.
+    _seed(fake_langfuse, "B", "A", "A")
+    fake_langfuse.trace_builders = [ApiError(status_code=404, body={})]
+    failed, payload = [item async for item in fetch({**_WINDOW, "concurrency": 1})]
+    assert isinstance(failed, ImportFailure)
+    assert failed.external_id == "A"
+    assert "trace-1" in failed.error
+    assert _sessions([payload])[0].metadata["langfuse.trace_ids"] == ["trace-0"]
+
+
+async def test_repeated_cursor_ends_pagination(fake_langfuse):
+    fake_langfuse.observation_pages["a"] = [
+        build_observations_page([], cursor="same")
+    ] * 2
+    [failed] = [item async for item in fetch({"trace_ids": ["a"]})]
+    assert isinstance(failed, ImportFailure)
+    assert "CursorLoopError" in failed.error
+    assert len(fake_langfuse.observation_calls) == 2
 
 
 @pytest.mark.parametrize("window", [False, True])
@@ -369,9 +508,9 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
         assert request.method == "GET"
         assert request.url.path == "/api/public/v2/observations"
         params = request.url.params
-        if "traceId" not in params:
+        if "fromStartTime" in params:
             assert window
-            assert params["fields"] == "core,basic"
+            assert params["fields"] == "core,basic,metadata"
             assert datetime.fromisoformat(params["fromStartTime"]) == datetime(
                 2026, 7, 24, 10, tzinfo=UTC
             )
@@ -379,7 +518,18 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
                 2026, 7, 24, 11, tzinfo=UTC
             )
             return httpx.Response(200, json={"data": [root], "meta": {"cursor": None}})
-        assert params["traceId"] == "trace"
+        if window:
+            assert "traceId" not in params
+            assert json.loads(params["filter"]) == [
+                {
+                    "type": "stringOptions",
+                    "column": "traceId",
+                    "operator": "any of",
+                    "value": ["trace"],
+                }
+            ]
+        else:
+            assert params["traceId"] == "trace" and "filter" not in params
         assert set(params["fields"].split(",")) == {
             "core",
             "basic",
@@ -395,11 +545,7 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
             "attributes",
             "resourceAttributes",
         }
-        assert (
-            "parseIoAsJson" not in params
-            and "orderBy" not in params
-            and "filter" not in params
-        )
+        assert "parseIoAsJson" not in params and "orderBy" not in params
         if "cursor" not in params:
             return httpx.Response(
                 200, json={"data": [generation], "meta": {"cursor": "next"}}
@@ -542,15 +688,33 @@ async def test_ambiguous_application_roots_leave_trace_io_unknown(fake_langfuse)
 @pytest.mark.parametrize(
     "session_ids,expected,requested",
     [
-        (("A", "A", None), ["trace-0", "trace-1"], ["trace-0", "trace-1"]),
-        (("A", None, "A"), ["trace-1"], ["trace-0", "trace-1"]),
+        ((None, "A", "A"), ["trace-1", "trace-2"], ["trace-1", "trace-2"]),
+        (("A", None, "A"), ["trace-1"], ["trace-1"]),
+        (("A", "A", None), ["trace-2"], ["trace-2"]),
     ],
 )
-async def test_capped_window_preserves_complete_session_release_order(
-    fake_langfuse, session_ids, expected, requested
+async def test_capped_window_releases_the_newest_complete_session_first(
+    fake_langfuse, monkeypatch, session_ids, expected, requested
 ):
+    # Single-trace reads make the bound visible per trace.
+    monkeypatch.setattr(api_module, "TRACES_PER_READ", 1)
     _seed(fake_langfuse, *session_ids)
     async with aclosing(fetch({**_WINDOW, "concurrency": 1})) as payloads:
         [session] = _sessions([await anext(payloads)])
         assert session.metadata["langfuse.trace_ids"] == expected
     assert fake_langfuse.requested == requested
+
+
+async def test_window_fetch_yields_newest_session_first(fake_langfuse):
+    """Yield the newest session first so a capped import keeps the newest.
+
+    A session is ordered by its earliest trace, and its traces stay together
+    in chronological order.
+    """
+    _seed(fake_langfuse, "A", None, "A", None)
+    payloads = await collect_payloads(fetch(_WINDOW))
+    assert [item.metadata["langfuse.trace_ids"] for item in _sessions(payloads)] == [
+        ["trace-3"],
+        ["trace-1"],
+        ["trace-0", "trace-2"],
+    ]

@@ -22,6 +22,7 @@ from kitaru.api_models.v1.task import (
     BlobImportSourceSpec,
     EvaluationBaselineContext,
     EvaluationTaskDetails,
+    ImportPreflightTaskDetails,
     ImportSourceSpec,
     ImportTaskDetails,
     PackagePluginSpec,
@@ -45,6 +46,7 @@ from kitaru.server.domain.task import (
     AgentTask,
     AnalysisTask,
     EvaluationTask,
+    ImportPreflightTask,
     ImportTask,
     Task,
     TaskSpec,
@@ -63,6 +65,9 @@ from kitaru.server.domain.task import (
 )
 from kitaru.server.domain.task import (
     EvaluationTaskDetails as DomainEvaluationTaskDetails,
+)
+from kitaru.server.domain.task import (
+    ImportPreflightTaskDetails as DomainImportPreflightTaskDetails,
 )
 from kitaru.server.domain.task import (
     ImportTaskDetails as DomainImportTaskDetails,
@@ -103,7 +108,7 @@ def task_to_response(task: Task) -> TaskResponse:
         ),
         plugin_version_id=(
             task.plugin_version_id
-            if isinstance(task, (EvaluationTask, AnalysisTask))
+            if isinstance(task, (EvaluationTask, AnalysisTask, ImportPreflightTask))
             else None
         ),
         input_session_id=(
@@ -112,7 +117,11 @@ def task_to_response(task: Task) -> TaskResponse:
         import_id=(
             task.import_id if isinstance(task, (ImportTask, AnalysisTask)) else None
         ),
-        agent_id=task.agent_id if isinstance(task, AnalysisTask) else None,
+        agent_id=(
+            task.agent_id
+            if isinstance(task, (AnalysisTask, ImportPreflightTask))
+            else None
+        ),
         worker_id=task.worker_id,
         claimed_at=task.claimed_at,
         heartbeat_at=task.heartbeat_at,
@@ -181,7 +190,7 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
         spec: Execution spec.
 
     Raises:
-        ValueError: The details are not one of the four known kinds.
+        ValueError: The details are not one of the known kinds.
 
     Returns:
         Task details DTO.
@@ -219,6 +228,16 @@ def _details_to_response(spec: TaskSpec) -> TaskDetails:
             agent_id=details.agent_id,
             import_id=details.import_id,
             session_group_id=details.session_group_id,
+        )
+    if isinstance(details, DomainImportPreflightTaskDetails):
+        return ImportPreflightTaskDetails(
+            plugin=_plugin_spec_to_response(details.plugin),
+            provider=details.provider,
+            query=details.query,
+            params=details.params,
+            budget=details.budget,
+            windows=details.windows,
+            analyzer_session_cap=details.analyzer_session_cap,
         )
     raise ValueError(f"Task {spec.task_id} details have no response mapping")
 

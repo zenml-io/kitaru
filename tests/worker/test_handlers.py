@@ -66,6 +66,7 @@ def test_handlers_registry_covers_every_kind() -> None:
         TaskKind.AGENT,
         TaskKind.EVALUATOR,
         TaskKind.IMPORTER,
+        TaskKind.IMPORT_PREFLIGHT,
         TaskKind.ANALYZER,
     }
 
@@ -471,3 +472,18 @@ async def test_import_handler_api_source_package_plugin_materializes_nothing(
     assert "KITARU_TASK_PAYLOAD_PATH" not in process.env
     assert client.blobs.download_calls == []
     assert "pkg[api]==2.0" in process.command
+    assert "KITARU_TASK_COUNT_CACHE_PATH" not in process.env
+
+
+async def test_import_handler_shares_the_count_cache(tmp_path: Path) -> None:
+    """Import tasks get the worker's count cache directory."""
+    plugin = PackagePluginSpec(entrypoint="pkg.mod:parse", requirement="pkg==2.0")
+    source = ApiImportSourceSpec(query=ImportQuery(trace_ids=[]))
+    task_id = uuid.uuid4()
+    spec = make_importer_spec(task_id, plugin=plugin, source=source)
+    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx.count_cache_root = tmp_path / "counts"
+
+    process = await ImportHandler().prepare(ctx, task_id, spec, "task-token")
+
+    assert process.env["KITARU_TASK_COUNT_CACHE_PATH"] == str(tmp_path / "counts")

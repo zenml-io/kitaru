@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Focused contract tests for the Logfire fetch entrypoint."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from functools import partial
@@ -32,6 +33,7 @@ from kitaru_logfire_importer.importer import importer, parse
 from ..fetch_helpers import collect_payloads
 from .fixtures import (
     FakeLogfire,
+    FakeRecordsTable,
     build_complete_rows,
     build_conversation_rows,
     build_list_row,
@@ -117,7 +119,7 @@ async def test_fetch_by_trace_ids_batches_chunks_and_holds_shared_sessions(
     TRACE_ID_2 and TRACE_ID_4 carry no session attribute and are yielded
     as soon as their own chunk completes.
     """
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
 
     def _build(trace_ids: list[str]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -169,7 +171,7 @@ async def test_fetch_by_trace_ids_batches_chunks_and_holds_shared_sessions(
 async def test_fetch_bounds_concurrency_and_preserves_order(
     fake_logfire: FakeLogfire,
 ) -> None:
-    """Fetch at most the configured concurrency of batches at once, oldest first."""
+    """Fetch at most the configured concurrency of batches at once, in request order."""
     trace_ids = [str(digit) * 32 for digit in range(1, 5)]
     fake_logfire.batch_builders = [rows_for_ids(build_complete_rows)] * len(trace_ids)
     # Delays scramble completion order relative to submission order, so the
@@ -181,7 +183,7 @@ async def test_fetch_bounds_concurrency_and_preserves_order(
         # A one-id batch size puts each trace in its own chunk, so the
         # concurrency bound applies across chunks the same way it would
         # across many more trace ids at the default batch size.
-        scoped.setattr(api_module, "_TRACES_PER_BATCH", 1)
+        scoped.setattr(api_module, "TRACES_PER_BATCH", 1)
         payloads = await collect_payloads(
             fetch(
                 {
@@ -236,8 +238,8 @@ async def test_fetch_by_time_window_lists_root_rows_and_fetches_each_group(
     assert fake_logfire.events == ["list", "batch"]
     assert fake_logfire.list_min_timestamps == ["2026-07-24T09:00:00+00:00"]
     assert fake_logfire.list_max_timestamps == ["2026-07-24T10:00:00+00:00"]
-    assert fake_logfire.requested == [TRACE_ID_1, TRACE_ID_2]
-    assert fake_logfire.requested_batches == [[TRACE_ID_1, TRACE_ID_2]]
+    assert fake_logfire.requested == [TRACE_ID_2, TRACE_ID_1]
+    assert fake_logfire.requested_batches == [[TRACE_ID_2, TRACE_ID_1]]
     assert fake_logfire.batch_min_timestamps == ["2026-07-24T09:00:00+00:00"]
     assert len(payloads) == 1
     sessions = [
@@ -246,8 +248,8 @@ async def test_fetch_by_time_window_lists_root_rows_and_fetches_each_group(
         if isinstance(session, ImportedSession)
     ]
     assert [session.metadata["logfire.trace_ids"][0] for session in sessions] == [
-        TRACE_ID_1,
         TRACE_ID_2,
+        TRACE_ID_1,
     ]
 
 
@@ -291,8 +293,8 @@ async def test_fetch_by_time_window_yields_one_payload_per_distinct_session(
         if isinstance(session, ImportedSession)
     ]
     assert len(sessions) == 2
-    assert sessions[0].metadata["logfire.trace_ids"] == [TRACE_ID_1]
-    assert sessions[1].metadata["logfire.trace_ids"] == [TRACE_ID_2]
+    assert sessions[0].metadata["logfire.trace_ids"] == [TRACE_ID_2]
+    assert sessions[1].metadata["logfire.trace_ids"] == [TRACE_ID_1]
 
 
 async def test_fetch_by_time_window_groups_a_shared_session_into_one_payload(
@@ -339,20 +341,72 @@ async def test_fetch_by_time_window_groups_a_shared_session_into_one_payload(
         if isinstance(session, ImportedSession)
     ]
     assert len(sessions) == 2
-    shared = sessions[0]
+    # TRACE_ID_3 starts after session-a's first trace, so it comes first.
+    shared = sessions[1]
     assert shared.metadata["logfire.trace_ids"] == [TRACE_ID_1, TRACE_ID_2]
     assert {node.trace_id for node in shared.nodes} == {TRACE_ID_1, TRACE_ID_2}
     assert len(shared.nodes) == 2
 
-    solo = sessions[1]
+    solo = sessions[0]
     assert solo.metadata["logfire.trace_ids"] == [TRACE_ID_3]
+
+
+async def test_window_fetch_yields_newest_session_first(
+    fake_logfire: FakeLogfire,
+) -> None:
+    """Yield the newest session first so a capped import keeps the newest.
+
+    A session is ordered by its earliest trace, and its traces stay together
+    in listing order.
+    """
+    session_ids = {TRACE_ID_1: "session-a", TRACE_ID_3: "session-a"}
+    fake_logfire.list_builders = [
+        lambda: [
+            build_list_row(
+                TRACE_ID_1,
+                "2026-07-24T09:00:00Z",
+                attributes={"session": {"id": "session-a"}},
+            ),
+            build_list_row(TRACE_ID_2, "2026-07-24T09:05:00Z"),
+            build_list_row(
+                TRACE_ID_3,
+                "2026-07-24T09:10:00Z",
+                attributes={"session": {"id": "session-a"}},
+            ),
+            build_list_row(TRACE_ID_4, "2026-07-24T09:15:00Z"),
+        ]
+    ]
+
+    def _fetch(trace_ids: list[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for trace_id in trace_ids:
+            if trace_id in session_ids:
+                rows.extend(build_conversation_rows(trace_id, session_ids[trace_id]))
+            else:
+                rows.extend(_standalone_rows(trace_id))
+        return rows
+
+    fake_logfire.batch_builders = [_fetch]
+
+    [payload] = await collect_payloads(
+        fetch({"since": "2026-07-24T09:00:00Z", "until": "2026-07-24T10:00:00Z"})
+    )
+
+    assert fake_logfire.requested_batches == [
+        [TRACE_ID_4, TRACE_ID_2, TRACE_ID_1, TRACE_ID_3]
+    ]
+    assert [
+        session.metadata["logfire.trace_ids"]
+        for session in parse(payload, {})
+        if isinstance(session, ImportedSession)
+    ] == [[TRACE_ID_4], [TRACE_ID_2], [TRACE_ID_1, TRACE_ID_3]]
 
 
 async def test_fetch_by_time_window_never_splits_a_session_across_batches(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keep a session's traces in one batch even when the cutoff falls mid-group."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     fake_logfire.list_builders = [
         lambda: [
             build_list_row(
@@ -383,15 +437,16 @@ async def test_fetch_by_time_window_never_splits_a_session_across_batches(
     )
 
     # A cutoff of one trace id would split session-a's two traces, but a
-    # batch never closes mid-group, so it holds both instead.
+    # batch never closes mid-group, so it holds both instead. The newer
+    # TRACE_ID_3 comes first.
     assert fake_logfire.requested_batches == [
-        [TRACE_ID_1, TRACE_ID_2],
         [TRACE_ID_3],
+        [TRACE_ID_1, TRACE_ID_2],
     ]
     assert len(payloads) == 2
     shared_sessions = [
         session
-        for session in parse(payloads[0], {})
+        for session in parse(payloads[1], {})
         if isinstance(session, ImportedSession)
     ]
     assert len(shared_sessions) == 1
@@ -399,7 +454,7 @@ async def test_fetch_by_time_window_never_splits_a_session_across_batches(
 
     solo_sessions = [
         session
-        for session in parse(payloads[1], {})
+        for session in parse(payloads[0], {})
         if isinstance(session, ImportedSession)
     ]
     assert len(solo_sessions) == 1
@@ -410,7 +465,7 @@ async def test_fetch_by_time_window_batches_many_single_trace_sessions(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Issue one query per batch of trace ids and parse each batch's sessions."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
     trace_ids = [TRACE_ID_1, TRACE_ID_2, TRACE_ID_3, TRACE_ID_4, TRACE_ID_5]
     fake_logfire.list_builders = [
         lambda: [
@@ -425,9 +480,9 @@ async def test_fetch_by_time_window_batches_many_single_trace_sessions(
     )
 
     assert fake_logfire.requested_batches == [
-        [TRACE_ID_1, TRACE_ID_2],
-        [TRACE_ID_3, TRACE_ID_4],
-        [TRACE_ID_5],
+        [TRACE_ID_5, TRACE_ID_4],
+        [TRACE_ID_3, TRACE_ID_2],
+        [TRACE_ID_1],
     ]
     assert len(payloads) == 3
     sessions = [
@@ -436,52 +491,16 @@ async def test_fetch_by_time_window_batches_many_single_trace_sessions(
         for session in parse(payload, {})
         if isinstance(session, ImportedSession)
     ]
-    assert [
-        session.metadata["logfire.trace_ids"][0] for session in sessions
-    ] == trace_ids
-
-
-async def test_fetch_refetches_a_batch_per_trace_when_it_fills_the_row_limit(
-    fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fall back to one query per trace when a batch returns as many rows as the cap."""
-    monkeypatch.setattr(api_module, "_ROW_LIMIT", 2)
-    trace_ids = [TRACE_ID_1, TRACE_ID_2]
-    fake_logfire.list_builders = [
-        lambda: [
-            build_list_row(trace_id, f"2026-07-24T09:0{index}:00Z")
-            for index, trace_id in enumerate(trace_ids)
-        ]
+    assert [session.metadata["logfire.trace_ids"][0] for session in sessions] == [
+        *reversed(trace_ids)
     ]
-    # Two traces of one row each fill a cap of two, each alone does not.
-    fake_logfire.batch_builders = [rows_for_ids(_standalone_rows)] * 3
-
-    payloads = await collect_payloads(
-        fetch({"since": "2026-07-24T09:00:00Z", "until": "2026-07-24T10:00:00Z"})
-    )
-
-    assert fake_logfire.requested_batches == [
-        [TRACE_ID_1, TRACE_ID_2],
-        [TRACE_ID_1],
-        [TRACE_ID_2],
-    ]
-    assert len(payloads) == 1
-    sessions = [
-        session
-        for session in parse(payloads[0], {})
-        if isinstance(session, ImportedSession)
-    ]
-    assert [
-        session.metadata["logfire.trace_ids"][0] for session in sessions
-    ] == trace_ids
-    assert all(len(session.nodes) >= 1 for session in sessions)
 
 
 async def test_fetch_by_time_window_bounds_concurrency_across_groups(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bound total in-flight batch fetches across groups by concurrency."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_ids = [TRACE_ID_1, TRACE_ID_2, TRACE_ID_3, TRACE_ID_4]
     fake_logfire.list_builders = [
         lambda: [
@@ -514,16 +533,16 @@ async def test_fetch_by_time_window_bounds_concurrency_across_groups(
         for session in parse(payload, {})
         if isinstance(session, ImportedSession)
     ]
-    assert [session.metadata["logfire.trace_ids"][0] for session in sessions] == (
-        trace_ids
-    )
+    assert [session.metadata["logfire.trace_ids"][0] for session in sessions] == [
+        *reversed(trace_ids)
+    ]
 
 
-async def test_fetch_by_time_window_yields_earlier_groups_before_a_later_fetch_fails(
+async def test_fetch_by_time_window_yields_newer_groups_before_an_older_fetch_fails(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Yield an already-completed batch's payload before a later batch's fetch fails."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     fake_logfire.list_builders = [
         lambda: [
             build_list_row(TRACE_ID_1, "2026-07-24T09:00:00Z"),
@@ -541,7 +560,7 @@ async def test_fetch_by_time_window_yields_earlier_groups_before_a_later_fetch_f
     first_sessions = [
         item for item in parse(first_payload, {}) if isinstance(item, ImportedSession)
     ]
-    assert first_sessions[0].metadata["logfire.trace_ids"] == [TRACE_ID_1]
+    assert first_sessions[0].metadata["logfire.trace_ids"] == [TRACE_ID_2]
 
     with pytest.raises(RuntimeError, match="boom"):
         await anext(payloads)
@@ -615,12 +634,12 @@ async def test_fetch_waits_out_a_rate_limit_and_succeeds(
 async def test_fetch_propagates_a_non_rate_limit_error(
     fake_logfire: FakeLogfire,
 ) -> None:
-    """Propagate a non-429 error unchanged, without retrying."""
+    """Propagate a request error unchanged, without retrying."""
     fake_logfire.raise_once = httpx.HTTPStatusError(
-        "server error",
+        "bad request",
         request=httpx.Request("POST", "https://logfire-api.test/v2/query"),
         response=httpx.Response(
-            500, request=httpx.Request("POST", "https://logfire-api.test/v2/query")
+            400, request=httpx.Request("POST", "https://logfire-api.test/v2/query")
         ),
     )
 
@@ -730,3 +749,106 @@ async def test_fetch_trace_queries_the_token_region_with_the_logfire_timeout(
     # A bare httpx client times out after 5 seconds, which large records
     # queries can exceed.
     assert request.extensions["timeout"]["read"] >= 30.0
+
+
+def _serve_records(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], maximum: int = 10_000
+) -> FakeRecordsTable:
+    """Route Query API requests to a table that caps rows like the real API."""
+    table = FakeRecordsTable(rows, maximum)
+    monkeypatch.setenv("LOGFIRE_READ_TOKEN", "pylf_v1_eu_test")
+    monkeypatch.setattr(
+        api_module,
+        "AsyncLogfireQueryClient",
+        partial(AsyncLogfireQueryClient, transport=httpx.MockTransport(table.respond)),
+    )
+    return table
+
+
+def _build_session_rows(traces: int, per_session: int) -> list[dict[str, Any]]:
+    """Build traces of two spans, several of them starting at the same second."""
+    return [
+        row
+        for index in range(traces)
+        for row in build_conversation_rows(
+            f"{index:032x}",
+            f"conversation-{index // per_session:04d}",
+            start_timestamp=f"2026-07-24T10:{index // 180:02}:{index // 3 % 60:02}Z",
+        )
+    ]
+
+
+async def _fetch_window_sessions() -> list[ImportedSession]:
+    """Fetch and parse the window the built session rows start in."""
+    payloads = await collect_payloads(
+        fetch({"since": "2026-07-24T09:00:00Z", "until": "2026-07-24T12:00:00Z"})
+    )
+    sessions = [session for payload in payloads for session in parse(payload, {})]
+    return [session for session in sessions if isinstance(session, ImportedSession)]
+
+
+async def test_window_fetch_lists_more_roots_than_the_default_row_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Import every session when the window holds over 100 traces."""
+    _serve_records(monkeypatch, _build_session_rows(traces=250, per_session=5))
+
+    sessions = await _fetch_window_sessions()
+
+    assert [session.external_id for session in sessions] == [
+        f"project-1:conversation-{index:04d}" for index in reversed(range(50))
+    ]
+    assert {len(session.metadata["logfire.trace_ids"]) for session in sessions} == {5}
+
+
+@pytest.mark.parametrize("limit", [1, 2, 4, 7])
+async def test_window_fetch_pages_past_the_maximum_row_limit(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """Page through roots and spans, ties across page boundaries included."""
+    monkeypatch.setattr(api_module, "ROOT_ROWS_PER_PAGE", limit)
+    monkeypatch.setattr(api_module, "_ROW_LIMIT", limit)
+    table = _serve_records(
+        monkeypatch, _build_session_rows(traces=40, per_session=4), maximum=limit
+    )
+
+    sessions = await _fetch_window_sessions()
+
+    assert max(table.row_counts) == limit
+    assert [session.external_id for session in sessions] == [
+        f"project-1:conversation-{index:04d}" for index in reversed(range(10))
+    ]
+    for session in sessions:
+        assert len(session.metadata["logfire.trace_ids"]) == 4
+        # Each trace holds its root span and one model call below it.
+        assert [len(node.children) for node in session.nodes] == [1] * 4
+
+
+async def test_fetch_trace_reads_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read a trace holding more spans than one query may return."""
+    monkeypatch.setattr(api_module, "_ROW_LIMIT", 3)
+    rows = [build_row(f"span-{index}", TRACE_ID_1) for index in range(10)]
+    _serve_records(monkeypatch, rows, maximum=3)
+
+    content = await api_module.fetch_trace(
+        TRACE_ID_1, datetime(2026, 7, 24, tzinfo=UTC)
+    )
+
+    assert [row["span_id"] for row in json.loads(content)["rows"]] == [
+        row["span_id"] for row in rows
+    ]
+
+
+async def test_wait_for_trace_sees_open_roots_past_the_default_row_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep polling while a root beyond the first 100 rows has not ended."""
+    rows = [build_row(f"span-{index:03d}", TRACE_ID_1) for index in range(150)]
+    rows[-1]["end_timestamp"] = None
+    _serve_records(monkeypatch, rows)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            api_module.wait_for_trace(TRACE_ID_1, datetime(2026, 7, 24, tzinfo=UTC)),
+            timeout=0.2,
+        )

@@ -39,12 +39,12 @@ _WORKER_START_PARAMETERS = (
     ParameterSpec("--name", "string", "option", False, "Ephemeral worker name."),
     ParameterSpec(
         "--claim",
-        "agent|evaluator|importer|analyzer|agent=UUID[]",
+        "agent|evaluator|importer|import_preflight|analyzer|agent=UUID[]",
         "option",
         False,
-        "Claim the worker serves: agent, evaluator, importer, analyzer, or "
+        "Claim: agent, evaluator, importer, import_preflight, analyzer, or "
         "agent=AGENT_VERSION_ID. Repeat for multiple claims. Defaults to "
-        "evaluator, importer, and analyzer (agent tasks are opt-in so local "
+        "evaluator, importer, import_preflight and analyzer (local "
         "workers do not claim another machine's replays). Any --claim replaces "
         "the defaults. agent=ID serves only that version.",
     ),
@@ -130,9 +130,9 @@ async def worker_start(
         list[str] | None,
         Parameter(
             name="--claim",
-            help="Claim the worker serves: agent, evaluator, importer, analyzer, "
+            help="Claim: agent, evaluator, importer, import_preflight, analyzer, "
             "or agent=AGENT_VERSION_ID. Repeat for multiple claims. Defaults to "
-            "evaluator, importer, and analyzer (agent tasks are opt-in so local "
+            "evaluator, importer, import_preflight and analyzer (local "
             "workers do not claim another machine's replays). Any --claim replaces "
             "the defaults. agent=ID serves only that version.",
         ),

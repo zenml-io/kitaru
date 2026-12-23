@@ -21,6 +21,7 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
 )
 from kitaru.json_pointer import resolve_json_pointer
+from kitaru.task import importer as importer_runtime
 from kitaru.task.importer import ImportedSession, flatten_nodes
 from kitaru_elevenlabs_importer.api import fetch
 from kitaru_elevenlabs_importer.importer import InvalidImport, importer, parse
@@ -773,6 +774,22 @@ async def test_api_retries_rate_limit_without_exposing_provider_body(
     [record] = await _fetch({"trace_ids": ["conv_test"]})
     assert record["conversation_id"] == "conv_test"
     assert attempts == 2
+
+
+async def test_api_retries_a_failed_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importer_runtime, "_TRANSIENT_BACKOFF_SECONDS", 0.0)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if len(requests) == 1:
+            raise httpx.ConnectTimeout("", request=request)
+        return httpx.Response(200, json=_conversation())
+
+    requests = _mock_api(monkeypatch, respond)
+    [record] = await _fetch({"trace_ids": ["conv_test"]})
+    assert record["conversation_id"] == "conv_test"
+    assert len(requests) == 2
 
 
 async def test_api_rejects_a_different_returned_conversation_id(

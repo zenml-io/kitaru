@@ -45,6 +45,7 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert {claim.kind for claim in config.scope.claims} == {
         TaskKind.EVALUATOR,
         TaskKind.IMPORTER,
+        TaskKind.IMPORT_PREFLIGHT,
         TaskKind.ANALYZER,
     }
     assert config.concurrency == DEFAULT_CONCURRENCY

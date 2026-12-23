@@ -1,0 +1,1 @@
+- API imports now record a trace that cannot be read as a failure and keep importing, and an import that loses its provider partway finishes with the sessions it read and an `incomplete_reason` instead of failing.

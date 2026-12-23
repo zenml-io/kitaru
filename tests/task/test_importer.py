@@ -1281,19 +1281,19 @@ async def test_run_with_api_source_and_an_async_parser(
 async def test_run_with_api_source_mid_stream_fetch_crash_writes_partial_stats(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Write the stats gathered so far and re-raise on a fetcher crash."""
+    """Keep imported sessions and explain where the fetcher stopped."""
     result_path = tmp_path / "result.json"
     monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
     task_id = await _create_api_source_task(
         task_app, _API_FETCH_CRASHING_SCRIPT, tmp_path, monkeypatch
     )
 
-    with pytest.raises(SessionImportError, match="fetcher exploded"):
-        await run(task_app.client, str(task_id))
+    await run(task_app.client, str(task_id))
 
     written = ImportStats.model_validate(json.loads(result_path.read_text()))
     assert written.created == 1
     assert written.failed == 1
+    assert written.incomplete_reason == written.failures[0].error
     assert "fetcher exploded" in written.failures[0].error
 
 
@@ -1319,7 +1319,7 @@ async def test_run_with_api_source_stops_fetching_at_max_sessions(
 
     async def counting_call_fetcher(
         fetcher: Any, query: dict[str, Any]
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncIterator[bytes | ImportFailure]:
         nonlocal fetched
         async for payload in original_call_fetcher(fetcher, query):
             fetched += 1

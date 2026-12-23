@@ -77,6 +77,7 @@ class TaskPolicy(FrozenModel):
     evaluator_timeout_seconds: int = 300
     importer_timeout_seconds: int = 1200
     analyzer_timeout_seconds: int = 900
+    import_preflight_timeout_seconds: int = 300
     max_result_bytes: int = 1024 * 1024
     evaluation_pair_limit: int = 100
     analysis_session_limit: int = 1000

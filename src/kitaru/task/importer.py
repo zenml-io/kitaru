@@ -24,8 +24,10 @@ from collections.abc import (
     Generator,
     Iterable,
     Iterator,
+    Sequence,
 )
 from contextlib import aclosing
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -33,7 +35,12 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES, ImportFailure, ImportStats
+from kitaru.api_models.v1.imports import (
+    MAX_IMPORT_FAILURES,
+    ImportFailure,
+    ImportPhase,
+    ImportStats,
+)
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
     SessionOrigin,
@@ -57,12 +64,26 @@ from kitaru.api_models.v1.task import (
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
+from kitaru.task.import_context import (
+    ImportContext,
+    lookup_imported_external_ids,
+    provide_import_context,
+)
+from kitaru.task.import_progress import (
+    ImportProgress,
+    RateLimitListener,
+    get_rate_limit_listener,
+    listen_for_rate_limits,
+    waits_out_rate_limits,
+)
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
 from kitaru.task.task_io import get_required_env, write_task_result
 
 __all__ = [
     "MAX_IMPORT_FAILURES",
     "NODE_BATCH_SIZE",
+    "FetchError",
+    "FetchedItem",
     "Fetcher",
     "FetchingImporter",
     "ImportFailure",
@@ -86,6 +107,13 @@ __all__ = [
 
 NODE_BATCH_SIZE = 200
 MAX_RATE_LIMIT_RETRIES = 10
+# Longest single rate-limit wait, so an extreme or malformed Retry-After
+# costs a retry instead of stalling the import until its time limit.
+MAX_RATE_LIMIT_WAIT_SECONDS = 300.0
+# The doubling backoff adds up to about a minute, enough to outlast a short
+# network or DNS outage.
+MAX_TRANSIENT_RETRIES = 6
+_TRANSIENT_BACKOFF_SECONDS = 1.0
 
 T = TypeVar("T")
 
@@ -94,6 +122,10 @@ _LABEL = "Importer"
 
 class SessionImportError(Exception):
     """Raised when a parser fails while starting or advancing."""
+
+
+class FetchError(SessionImportError):
+    """Raised when a fetcher fails while starting or advancing."""
 
 
 class ImportedNode(BaseModel):
@@ -159,7 +191,9 @@ Parser = Callable[
     [bytes, dict[str, Any]], Iterator[ImportedItem] | AsyncIterator[ImportedItem]
 ]
 
-Fetcher = Callable[[dict[str, Any]], Iterator[bytes] | AsyncIterator[bytes]]
+FetchedItem = bytes | ImportFailure
+
+Fetcher = Callable[[dict[str, Any]], Iterator[FetchedItem] | AsyncIterator[FetchedItem]]
 
 
 @runtime_checkable
@@ -177,8 +211,14 @@ class Importer(Protocol):
 class FetchingImporter(Importer, Protocol):
     """Importer object that also fetches payloads from a provider API."""
 
-    def fetch(self, query: dict[str, Any]) -> Iterator[bytes] | AsyncIterator[bytes]:
-        """Fetch payloads matching a query, sync or async."""
+    def fetch(
+        self, query: dict[str, Any]
+    ) -> Iterator[FetchedItem] | AsyncIterator[FetchedItem]:
+        """Fetch payloads matching a query, sync or async.
+
+        A fetcher yields an ImportFailure instead of a payload for a source
+        record it could not read, so the rest of the import continues.
+        """
         ...
 
 
@@ -239,31 +279,68 @@ async def stream_bounded(
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+def _is_transient(exc: Exception) -> bool:
+    """Return whether a failed HTTP request may succeed when repeated."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status >= 500 or status == httpx.codes.REQUEST_TIMEOUT
+    return isinstance(exc, httpx.TransportError)
+
+
 async def retry_rate_limited(
     call: Callable[[], Awaitable[T]],
     get_retry_after: Callable[[Exception], float | None],
     max_retries: int = MAX_RATE_LIMIT_RETRIES,
+    on_rate_limited: RateLimitListener | None = None,
+    max_transient_retries: int = MAX_TRANSIENT_RETRIES,
 ) -> T:
-    """Await a call, sleeping and retrying while it reports a rate limit.
+    """Await a read, retrying while it is rate-limited or fails transiently.
+
+    A request that gets no response, times out, or fails on the server is
+    transient. Inside `fail_on_rate_limits` every error propagates at once.
 
     Args:
         call: Factory of the awaitable to run.
         get_retry_after: Seconds to wait when the exception is a rate limit,
             None when it is not.
         max_retries: Retries before the rate limit error propagates.
+            Each wait is capped at `MAX_RATE_LIMIT_WAIT_SECONDS`.
+        on_rate_limited: Awaited with the wait in seconds before each sleep,
+            None notifies the running import's progress instead.
+        max_transient_retries: Consecutive transient failures retried before
+            the error propagates.
 
     Returns:
         Result of the call.
     """
     retries = 0
+    transient_retries = 0
     while True:
         try:
             return await call()
         except Exception as exc:
             retry_after = get_retry_after(exc)
-            if retry_after is None or retries >= max_retries:
+            if (
+                retry_after is None
+                and _is_transient(exc)
+                and transient_retries < max_transient_retries
+                and waits_out_rate_limits()
+            ):
+                await asyncio.sleep(_TRANSIENT_BACKOFF_SECONDS * 2**transient_retries)
+                transient_retries += 1
+                continue
+            if (
+                retry_after is None
+                or retries >= max_retries
+                or not waits_out_rate_limits()
+            ):
                 raise
             retries += 1
+            transient_retries = 0
+            retry_after = min(retry_after, MAX_RATE_LIMIT_WAIT_SECONDS)
+            listener = on_rate_limited or get_rate_limit_listener()
+            if listener is not None:
+                await listener(retry_after)
             await asyncio.sleep(retry_after)
 
 
@@ -342,7 +419,7 @@ async def call_parser(
 
 async def call_fetcher(
     fetcher: Fetcher, query: dict[str, Any]
-) -> AsyncGenerator[bytes, None]:
+) -> AsyncGenerator[FetchedItem, None]:
     """Advance a fetcher one payload at a time, wrapping any failure.
 
     Wrapping only the fetcher call would protect nothing, since a generator
@@ -354,34 +431,35 @@ async def call_fetcher(
         query: Importer-defined selection of what to fetch.
 
     Raises:
-        SessionImportError: The fetcher raised while starting or advancing,
-            or yielded an item that is not bytes.
+        FetchError: The fetcher raised while starting or advancing, or
+            yielded an item that is neither bytes nor an ImportFailure.
 
     Yields:
-        Fetched payloads.
+        Fetched payloads and failures of records the fetcher could not read.
     """
     try:
         result = fetcher(query)
         iterator = result if isinstance(result, AsyncIterator) else iter(result)
     except Exception as exc:
-        raise SessionImportError(
+        raise FetchError(
             f"Fetcher raised an error: {type(exc).__name__}: {exc}"
         ) from exc
     try:
         while True:
             try:
-                payload = await _advance(iterator)
+                item = await _advance(iterator)
             except StopAsyncIteration:
                 return
             except Exception as exc:
-                raise SessionImportError(
+                raise FetchError(
                     f"Fetcher raised an error: {type(exc).__name__}: {exc}"
                 ) from exc
-            if not isinstance(payload, bytes):
-                raise SessionImportError(
-                    f"Fetcher yielded an item that is not bytes: {payload!r}"
+            if not isinstance(item, bytes | ImportFailure):
+                raise FetchError(
+                    f"Fetcher yielded an item that is neither bytes nor an "
+                    f"ImportFailure: {item!r}"
                 )
-            yield payload
+            yield item
     finally:
         await _close(iterator)
 
@@ -607,7 +685,7 @@ def _resolve_importer(details: ImportTaskDetails) -> tuple[Parser, Fetcher | Non
 
 async def _iter_payloads(
     details: ImportTaskDetails, fetcher: Fetcher | None
-) -> AsyncGenerator[bytes, None]:
+) -> AsyncGenerator[FetchedItem, None]:
     """Yield the payloads to parse for a blob or API import source.
 
     Args:
@@ -616,11 +694,12 @@ async def _iter_payloads(
 
     Raises:
         SessionImportError: The source is an API but the importer has no
-            fetcher, or the fetcher raised while starting or advancing, or
-            yielded an item that is not bytes.
+            fetcher.
+        FetchError: The fetcher raised while starting or advancing, or
+            yielded an item that is neither bytes nor an ImportFailure.
 
     Yields:
-        Raw payload bytes.
+        Raw payload bytes, and failures of records the fetcher could not read.
     """
     if isinstance(details.source, BlobImportSourceSpec):
         yield Path(get_required_env("KITARU_TASK_PAYLOAD_PATH")).read_bytes()
@@ -640,13 +719,19 @@ async def _iter_payloads(
 async def run(client: KitaruAPIClient, task_id: str) -> None:
     """Run the import flow: fetch, parse, and ingest sessions and nodes.
 
+    A fetcher failure after the import received anything completes the
+    import with the sessions read so far and an incomplete reason instead of
+    failing it, since a rerun skips the stored sessions as duplicates. Stats
+    gathered so far are pushed to the task while the import runs.
+
     Args:
         client: API client.
         task_id: Id of the importer task.
 
     Raises:
         SessionImportError: The task is not an importer task, the plugin
-            fails to load, or the fetcher or parser crashes mid-stream.
+            fails to load, the parser crashes mid-stream, or the fetcher
+            fails before yielding anything.
     """
     task_uuid = uuid.UUID(task_id)
     spec = await client.tasks.get_spec(task_uuid)
@@ -660,8 +745,14 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     session_ids: dict[str, uuid.UUID] = {}
     failed = 0
     limit_reached = False
+    oldest_at: datetime | None = None
+    newest_at: datetime | None = None
     failures: list[ImportFailure] = []
     line = 0
+    received = False
+    # Sessions earlier imports stored, counted as skipped when the importer
+    # looked them up, so the items it may still yield for them are dropped.
+    existing: set[str] = set()
 
     def _record_failure(failure: ImportFailure) -> None:
         nonlocal failed
@@ -676,58 +767,103 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             failed=failed,
             failures=failures,
             limit_reached=limit_reached,
+            oldest_session_at=oldest_at,
+            newest_session_at=newest_at,
         )
 
+    async def _find_existing(external_ids: Sequence[str]) -> set[str]:
+        nonlocal skipped
+        found = await lookup_imported_external_ids(
+            client, details.agent_id, details.provider, external_ids
+        )
+        fresh = found - existing - session_ids.keys()
+        existing.update(fresh)
+        skipped += len(fresh)
+        await progress.tick()
+        return found
+
+    progress = ImportProgress(client, task_uuid, _stats)
+    context = ImportContext(params=details.params, find_existing=_find_existing)
     try:
-        # Close the generators explicitly on an early stop so a fetcher
-        # cancels its in-flight requests before the result is written.
-        async with aclosing(_iter_payloads(details, fetcher)) as payloads:
-            async for payload in payloads:
-                async with aclosing(
-                    call_parser(parser, payload, details.params)
-                ) as items:
-                    async for item in items:
+        with (
+            listen_for_rate_limits(progress.note_rate_limited),
+            provide_import_context(context),
+        ):
+            await progress.tick()
+            # Close the generators explicitly on an early stop so a fetcher
+            # cancels its in-flight requests before the result is written.
+            async with aclosing(_iter_payloads(details, fetcher)) as fetched:
+                async for payload in fetched:
+                    received = True
+                    if isinstance(payload, ImportFailure):
                         line += 1
-                        if isinstance(item, ImportFailure):
-                            _record_failure(item)
-                            continue
-                        if (
-                            details.max_sessions is not None
-                            and created >= details.max_sessions
-                        ):
-                            limit_reached = True
-                            break
-                        try:
-                            # A session this run already created takes the
-                            # nodes of a repeated item instead of being created
-                            # again.
-                            session_id = session_ids.get(item.external_id)
-                            if session_id is not None:
-                                await _ingest_nodes(client, session_id, item.nodes)
-                                skipped += 1
+                        _record_failure(payload.model_copy(update={"line": line}))
+                        await progress.tick()
+                        continue
+                    await progress.set_phase(ImportPhase.INGESTING)
+                    async with aclosing(
+                        call_parser(parser, payload, details.params)
+                    ) as items:
+                        async for item in items:
+                            line += 1
+                            if isinstance(item, ImportFailure):
+                                _record_failure(item)
                                 continue
-                            session = await ingest_session(
-                                client, item, details.agent_id, details.provider
-                            )
-                        except APIError as exc:
-                            _record_failure(
-                                ImportFailure(
-                                    line=line,
-                                    external_id=item.external_id,
-                                    error=str(exc),
+                            if item.external_id in existing:
+                                continue
+                            if (
+                                details.max_sessions is not None
+                                and created >= details.max_sessions
+                            ):
+                                limit_reached = True
+                                break
+                            try:
+                                # A session this run already created takes the
+                                # nodes of a repeated item instead of being
+                                # created again.
+                                session_id = session_ids.get(item.external_id)
+                                if session_id is not None:
+                                    await _ingest_nodes(client, session_id, item.nodes)
+                                    skipped += 1
+                                    continue
+                                session = await ingest_session(
+                                    client, item, details.agent_id, details.provider
                                 )
-                            )
-                            continue
-                        if session is None:
-                            skipped += 1
-                        else:
-                            created += 1
-                            session_ids[item.external_id] = session.id
-                if limit_reached:
-                    break
+                            except APIError as exc:
+                                _record_failure(
+                                    ImportFailure(
+                                        line=line,
+                                        external_id=item.external_id,
+                                        error=str(exc),
+                                    )
+                                )
+                                continue
+                            if session is None:
+                                skipped += 1
+                            else:
+                                created += 1
+                                session_ids[item.external_id] = session.id
+                                if (at := item.started_at) is not None:
+                                    oldest_at = min(oldest_at or at, at)
+                                    newest_at = max(newest_at or at, at)
+                            await progress.tick()
+                    if limit_reached:
+                        break
+                    await progress.set_phase(ImportPhase.FETCHING)
+    except FetchError as exc:
+        _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
+        if not received:
+            write_task_result(_stats())
+            raise
+        write_task_result(
+            _stats().model_copy(
+                update={"phase": ImportPhase.COMPLETED, "incomplete_reason": str(exc)}
+            )
+        )
+        return
     except SessionImportError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
         write_task_result(_stats())
         raise
 
-    write_task_result(_stats())
+    write_task_result(_stats().model_copy(update={"phase": ImportPhase.COMPLETED}))

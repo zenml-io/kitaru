@@ -1,0 +1,1 @@
+- Fixed Braintrust, Logfire, Phoenix, and ElevenLabs imports ending early after a single connection error, timeout, or server error, which left out the sessions not yet fetched. Such requests are now retried for about a minute. When an import still stops early, `kitaru session import --wait` warns that it is incomplete and that running it again adds the missing sessions.

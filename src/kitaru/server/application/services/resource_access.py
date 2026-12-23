@@ -35,6 +35,7 @@ from kitaru.server.domain.task import (
     AnalysisTaskDetails,
     BlobImportSourceSpec,
     EvaluationTaskDetails,
+    ImportPreflightTaskDetails,
     ImportTaskDetails,
     ScriptPluginSpec,
     TaskSpec,
@@ -93,7 +94,13 @@ def build_task_grants(spec: TaskSpec) -> dict[GrantKind, frozenset[uuid.UUID]]:
         elif details.import_id is not None:
             imports.add(details.import_id)
     if isinstance(
-        details, (EvaluationTaskDetails, ImportTaskDetails, AnalysisTaskDetails)
+        details,
+        (
+            EvaluationTaskDetails,
+            ImportTaskDetails,
+            AnalysisTaskDetails,
+            ImportPreflightTaskDetails,
+        ),
     ) and isinstance(details.plugin, ScriptPluginSpec):
         blobs.add(details.plugin.blob_id)
     if isinstance(details, ImportTaskDetails) and isinstance(

@@ -21,6 +21,10 @@ import pydantic
 from pydantic import Field, field_validator
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.import_preflight import (
+    ImportPreflightBudget,
+    ImportPreflightResult,
+)
 from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.api_models.v1.insight import InsightInput
 from kitaru.api_models.v1.task import (
@@ -51,6 +55,8 @@ __all__ = [
     "EvaluationBaselineContext",
     "EvaluationTask",
     "EvaluationTaskDetails",
+    "ImportPreflightTask",
+    "ImportPreflightTaskDetails",
     "ImportSourceSpec",
     "ImportTask",
     "ImportTaskDetails",
@@ -204,7 +210,7 @@ class TaskResultSessionNotCompleted(ConflictError):
 
 
 class TaskUpdateRequiresStatus(ValidationError):
-    """Raised when a task update carries no status."""
+    """Raised when a task update carries neither a status nor import progress."""
 
     def __init__(self, task_id: uuid.UUID) -> None:
         """Initialize the error.
@@ -212,7 +218,7 @@ class TaskUpdateRequiresStatus(ValidationError):
         Args:
             task_id: Id of the task.
         """
-        super().__init__(f"Task {task_id} update requires a status")
+        super().__init__(f"Task {task_id} update requires a status or import progress")
 
 
 class TaskResultSessionAlreadyLinked(ConflictError):
@@ -400,6 +406,18 @@ class Task(DomainModel):
         self.status = TaskStatus.RUNNING
         self.started_at = now
 
+    def report_progress(self, result: Any) -> None:
+        """Store the partial result of a running task without changing its status.
+
+        Args:
+            result: Partial result the running attempt reports.
+
+        Raises:
+            IllegalTaskStatusTransition: The task is not running.
+        """
+        self._require_status({TaskStatus.RUNNING}, TaskStatus.RUNNING)
+        self.result = result
+
     def requeue(self) -> None:
         """Return a claimed or running task to the queue, dropping its attempt state.
 
@@ -415,6 +433,7 @@ class Task(DomainModel):
         self.claimed_at = None
         self.heartbeat_at = None
         self.started_at = None
+        self.result = None
 
     def check_result(self, result: Any) -> None:
         """Validate a completion result against the task kind's contract.
@@ -675,6 +694,71 @@ class ImportTask(Task):
             raise InvalidTaskResult(f"Task {self.id} requires a result")
 
 
+class ImportPreflightTask(Task):
+    """Import preflight task.
+
+    The task carries everything the preflight needs, since a preflight
+    persists nothing beyond its job and task.
+    """
+
+    plugin_version_id: uuid.UUID
+    connection_id: uuid.UUID | None = None
+    agent_id: uuid.UUID | None = None
+    query: dict[str, Any]
+    params: dict[str, Any] = Field(default_factory=dict)
+    budget: ImportPreflightBudget = Field(default_factory=ImportPreflightBudget)
+    windows: list[int] = Field(default_factory=list)
+
+    @property
+    def kind(self) -> TaskKind:
+        """Kind of work the task runs.
+
+        Returns:
+            Import preflight kind.
+        """
+        return TaskKind.IMPORT_PREFLIGHT
+
+    @property
+    def expired_unclaimed(self) -> bool:
+        """Whether the preflight timed out before any worker started it.
+
+        Returns:
+            Whether the preflight timed out without starting.
+        """
+        return self.status is TaskStatus.TIMED_OUT and self.started_at is None
+
+    def expire_unclaimed(self, error: str, now: datetime) -> None:
+        """Move a pending preflight no worker claimed to timed_out.
+
+        Args:
+            error: Reason the preflight expired.
+            now: Current time.
+
+        Raises:
+            IllegalTaskStatusTransition: The task is not pending.
+        """
+        self._require_status({TaskStatus.PENDING}, TaskStatus.TIMED_OUT)
+        self.status = TaskStatus.TIMED_OUT
+        self.error = error
+        self.ended_at = now
+
+    def check_result(self, result: Any) -> None:
+        """Require a valid import preflight result.
+
+        Args:
+            result: Result the completion carries.
+
+        Raises:
+            InvalidTaskResult: The result is not a valid preflight result.
+        """
+        try:
+            ImportPreflightResult.model_validate(result)
+        except pydantic.ValidationError as exc:
+            raise InvalidTaskResult(
+                f"Task {self.id} carries an invalid import preflight result: {exc}"
+            ) from exc
+
+
 class _AnalysisSkippedDiagnostic(FrozenModel):
     """Diagnostic recorded when an analysis task is skipped before execution."""
 
@@ -852,6 +936,19 @@ class ImportTaskDetails(FrozenModel):
     max_sessions: int | None = None
 
 
+class ImportPreflightTaskDetails(FrozenModel):
+    """Import preflight task details."""
+
+    kind: Literal[TaskKind.IMPORT_PREFLIGHT] = TaskKind.IMPORT_PREFLIGHT
+    plugin: PluginSpec
+    provider: str | None = None
+    query: ImportQuery
+    params: dict[str, Any] = Field(default_factory=dict)
+    budget: ImportPreflightBudget
+    windows: list[int] = Field(default_factory=list)
+    analyzer_session_cap: int | None = None
+
+
 class AnalysisTaskDetails(FrozenModel):
     """Analysis task details."""
 
@@ -865,7 +962,11 @@ class AnalysisTaskDetails(FrozenModel):
 
 
 TaskDetails = Annotated[
-    AgentTaskDetails | EvaluationTaskDetails | ImportTaskDetails | AnalysisTaskDetails,
+    AgentTaskDetails
+    | EvaluationTaskDetails
+    | ImportTaskDetails
+    | AnalysisTaskDetails
+    | ImportPreflightTaskDetails,
     Field(discriminator="kind"),
 ]
 

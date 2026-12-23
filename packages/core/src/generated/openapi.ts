@@ -1985,6 +1985,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/import-preflights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Import Preflight
+         * @description Check provider access and estimate an API import without creating sessions.
+         *
+         *     Clients observe HTTP 201 when queued, 404 for an unknown importer,
+         *     version, connection, or agent, and 422 for an invalid selection or budget.
+         *
+         *     Args:
+         *         body: Preflight create request.
+         *         service: Preflight service.
+         *         starter: Ephemeral worker starter.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Queued preflight.
+         */
+        post: operations["create_import_preflight_api_v1_import_preflights_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import-preflights/{preflight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Import Preflight
+         * @description Get a provider check and volume estimate.
+         *
+         *     Clients observe HTTP 200 on success and 404 for an unknown preflight.
+         *
+         *     Args:
+         *         preflight_id: Id of the preflight.
+         *         service: Preflight service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Current preflight.
+         */
+        get: operations["get_import_preflight_api_v1_import_preflights__preflight_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/importers": {
         parameters: {
             query?: never;
@@ -3200,6 +3262,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/external-ids/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lookup Session External Ids
+         * @description Find which external ids an agent's sessions from a source already carry.
+         *
+         *     Clients observe HTTP 200 on success, 403 when a task token does not belong
+         *     to an import task, 404 when its import is gone, and 422 when the agent is
+         *     not the one the import task creates sessions under or the body is invalid.
+         *
+         *     Args:
+         *         body: Agent, source system, and external ids to look up.
+         *         service: Session service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Requested external ids that a session carries, in request order.
+         */
+        post: operations["lookup_session_external_ids_api_v1_sessions_external_ids_lookup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/ingest": {
         parameters: {
             query?: never;
@@ -3695,7 +3789,9 @@ export interface paths {
          *     Clients observe HTTP 200 on success, 403 when the caller holds no task
          *     token for this task, 404 when no task has this id, 409 when the attempt
          *     does not match or the transition is illegal, 413 when the result exceeds
-         *     the size cap, and 422 when the body carries no status.
+         *     the size cap, and 422 when the body carries neither a status nor a
+         *     progress report. A running import task may report its partial result
+         *     without a status.
          *
          *     Args:
          *         task_id: Id of the task.
@@ -4700,12 +4796,23 @@ export interface components {
              */
             logo_url: string | null;
             /**
+             * Max Sessions
+             * @description Most sessions the analyzer reads, null when unbounded. An import feeding it needs no more than this many, the newest first.
+             */
+            max_sessions?: number | null;
+            /**
              * Metadata
              * @description Arbitrary metadata.
              */
             metadata: {
                 [key: string]: unknown;
             };
+            /**
+             * Min Sessions
+             * @description Fewest eligible sessions the analyzer runs on.
+             * @default 1
+             */
+            min_sessions: number;
             /**
              * Name
              * @description Analyzer name.
@@ -5792,6 +5899,31 @@ export interface components {
              */
             type: "copy_workdir";
         };
+        /**
+         * CountStatus
+         * @description Outcome of asking the provider to count the checked range.
+         * @enum {string}
+         */
+        CountStatus: "counted" | "rate_limited" | "failed" | "unsupported";
+        /**
+         * CredentialCheck
+         * @description Provider credential check.
+         */
+        CredentialCheck: {
+            /**
+             * Message
+             * @description Provider or network detail.
+             */
+            message?: string | null;
+            /** @description Check outcome. */
+            status: components["schemas"]["CredentialStatus"];
+        };
+        /**
+         * CredentialStatus
+         * @description Outcome of a provider credential check.
+         * @enum {string}
+         */
+        CredentialStatus: "ok" | "invalid_credentials" | "forbidden" | "unreachable" | "rate_limited" | "error" | "unknown";
         /**
          * CycleStep
          * @description One tool in a repeating cycle.
@@ -7169,6 +7301,260 @@ export interface components {
             line: number;
         };
         /**
+         * ImportPhase
+         * @description Import phase.
+         * @enum {string}
+         */
+        ImportPhase: "discovering" | "fetching" | "ingesting" | "rate_limited" | "completed";
+        /**
+         * ImportPreflightBudget
+         * @description Limits a suggested import window must stay within.
+         */
+        ImportPreflightBudget: {
+            /**
+             * Max Seconds
+             * @description Seconds an import task may run. When the estimate is longer, the suggestion picks a window that fits. The server sets it from its importer task timeout.
+             */
+            max_seconds?: number | null;
+            /**
+             * Session Cap
+             * @description Sessions an import keeps, the newest first. An omitted value takes the session cap of the default insights analyzer; an explicit null estimates an import of every session.
+             */
+            session_cap?: number | null;
+        };
+        /**
+         * ImportPreflightCreateRequest
+         * @description Import preflight create request.
+         */
+        ImportPreflightCreateRequest: {
+            /**
+             * Agent Id
+             * @description Agent a later import would create sessions under.
+             */
+            agent_id?: string | null;
+            /** @description Limits of a suggested window. */
+            budget?: components["schemas"]["ImportPreflightBudget"];
+            /**
+             * Importer
+             * @description Importer name.
+             */
+            importer: string;
+            /**
+             * Params
+             * @description Parameters passed to the importer.
+             */
+            params?: {
+                [key: string]: unknown;
+            };
+            /** @description Provider selection to check. */
+            source: components["schemas"]["ApiImportSource"];
+            /**
+             * Version
+             * @description Importer version, an omitted value resolves to latest.
+             */
+            version?: number | null;
+            /**
+             * Windows
+             * @description Look-back windows in seconds, each ending now, to estimate separately. When set, the check covers the longest window instead of the selection's start.
+             */
+            windows?: number[];
+        };
+        /**
+         * ImportPreflightFailureReason
+         * @description Machine-readable reason a preflight failed.
+         * @enum {string}
+         */
+        ImportPreflightFailureReason: "no_worker";
+        /**
+         * ImportPreflightResponse
+         * @description Import preflight response.
+         */
+        ImportPreflightResponse: {
+            /**
+             * Agent Id
+             * @description Agent a later import would create sessions under.
+             */
+            agent_id?: string | null;
+            /** @description Limits of a suggested window. */
+            budget: components["schemas"]["ImportPreflightBudget"];
+            /**
+             * Connection Id
+             * @description Connection resolved for the preflight.
+             */
+            connection_id?: string | null;
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Error
+             * @description Error from a failed preflight.
+             */
+            error?: string | null;
+            /** @description Machine-readable reason of a failed preflight, when known. */
+            failure_reason?: components["schemas"]["ImportPreflightFailureReason"] | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description Import preflight id.
+             */
+            id: string;
+            /**
+             * Importer Version Id
+             * Format: uuid
+             * @description Importer version checked.
+             */
+            importer_version_id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             * @description Job running the preflight.
+             */
+            job_id: string;
+            /**
+             * Params
+             * @description Parameters passed to the importer.
+             */
+            params: {
+                [key: string]: unknown;
+            };
+            /** @description Result of a completed preflight. */
+            result?: components["schemas"]["ImportPreflightResult"] | null;
+            /** @description Provider selection checked. */
+            source: components["schemas"]["ApiImportSource"];
+            /** @description Preflight status. */
+            status: components["schemas"]["ImportPreflightStatus"];
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+            /**
+             * Windows
+             * @description Look-back windows in seconds.
+             */
+            windows?: number[];
+        };
+        /**
+         * ImportPreflightResult
+         * @description Import preflight result.
+         */
+        ImportPreflightResult: {
+            /** @description Credential check. */
+            access_check: components["schemas"]["CredentialCheck"];
+            /**
+             * Analyzer Session Cap
+             * @description Sessions the default insights analyzer reads, the newest first. None when it reads every session or the cap is unknown.
+             */
+            analyzer_session_cap?: number | null;
+            /** @description Whether the provider counted the windows. Unset for checks of listed trace ids and when access failed. */
+            count_status?: components["schemas"]["CountStatus"] | null;
+            /**
+             * Max Seconds
+             * @description Seconds an import task may run, None when unknown.
+             */
+            max_seconds?: number | null;
+            /**
+             * Rate Limited Until
+             * @description When the provider allows requests again, set when it rate-limited the check. Retry the preflight after this time.
+             */
+            rate_limited_until?: string | null;
+            /**
+             * Session Cap
+             * @description Sessions an import keeps, the newest first, as the estimate applied it. None when unbounded.
+             */
+            session_cap?: number | null;
+            /** @description Newest-first window whose import fits the import task time limit, set only when importing the checked range's kept sessions does not. Unset without counts. */
+            suggestion?: components["schemas"]["ImportPreflightSuggestion"] | null;
+            /**
+             * Supported
+             * @description Whether the importer implements a preflight check.
+             */
+            supported: boolean;
+            /**
+             * Windows
+             * @description Estimates of the requested look-back windows, in request order, or of the selection's own range when none were requested. At most one is suggested, none when no non-empty window fits.
+             */
+            windows?: components["schemas"]["WindowEstimate"][];
+        };
+        /**
+         * ImportPreflightStatus
+         * @description Import preflight status.
+         * @enum {string}
+         */
+        ImportPreflightStatus: "pending" | "running" | "completed" | "failed" | "canceled";
+        /**
+         * ImportPreflightSuggestion
+         * @description Suggested import selection whose import fits the time limit.
+         */
+        ImportPreflightSuggestion: {
+            /**
+             * Reason
+             * @description Why the suggestion was made.
+             */
+            reason: string;
+            /**
+             * Sessions
+             * @description Estimated sessions the suggested window holds.
+             */
+            sessions: number;
+            /**
+             * Since
+             * @description Suggested window start.
+             */
+            since?: string | null;
+            /**
+             * Until
+             * @description Suggested window end.
+             */
+            until?: string | null;
+        };
+        /**
+         * ImportPreflightTaskDetails
+         * @description Import preflight task details.
+         */
+        ImportPreflightTaskDetails: {
+            /**
+             * Analyzer Session Cap
+             * @description Sessions the default insights analyzer reads, the newest first. None when it reads every session.
+             */
+            analyzer_session_cap?: number | null;
+            /** @description Limits of a suggested window. */
+            budget: components["schemas"]["ImportPreflightBudget"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "import_preflight";
+            /**
+             * Params
+             * @description Parameters passed to the importer.
+             */
+            params: {
+                [key: string]: unknown;
+            };
+            /**
+             * Plugin
+             * @description Importer plugin to load.
+             */
+            plugin: components["schemas"]["ScriptPluginSpec"] | components["schemas"]["PackagePluginSpec"];
+            /**
+             * Provider
+             * @description Source system the importer reads.
+             */
+            provider?: string | null;
+            /** @description Provider selection to check. */
+            query: components["schemas"]["ImportQuery"];
+            /**
+             * Windows
+             * @description Look-back windows in seconds.
+             */
+            windows?: number[];
+        };
+        /**
          * ImportQuery
          * @description Import query.
          */
@@ -7278,7 +7664,7 @@ export interface components {
              * @description Where the payload comes from.
              */
             source: components["schemas"]["BlobImportSource"] | components["schemas"]["ApiImportSource"];
-            /** @description Stats from a completed import. */
+            /** @description Stats of the import, updated while it runs and final once it finished. */
             stats?: components["schemas"]["ImportStats"] | null;
             /**
              * Updated
@@ -7308,11 +7694,33 @@ export interface components {
              */
             failures?: components["schemas"]["ImportFailure"][];
             /**
+             * Incomplete Reason
+             * @description Why the import stopped before reading everything its source selected, null when it read the whole source.
+             */
+            incomplete_reason?: string | null;
+            /**
              * Limit Reached
              * @description Whether the import stopped at its session limit.
              * @default false
              */
             limit_reached: boolean;
+            /**
+             * Newest Session At
+             * @description Latest start time of the sessions created, null when none created carries one.
+             */
+            newest_session_at?: string | null;
+            /**
+             * Oldest Session At
+             * @description Earliest start time of the sessions created, null when none created carries one.
+             */
+            oldest_session_at?: string | null;
+            /** @description Phase a running import is in, completed once it finished, and null when the import failed or ran before phases were reported. */
+            phase?: components["schemas"]["ImportPhase"] | null;
+            /**
+             * Rate Limited Until
+             * @description When the provider rate limit the import is waiting out ends, set while the phase is rate_limited.
+             */
+            rate_limited_until?: string | null;
             /**
              * Skipped
              * @description Sessions skipped as duplicates.
@@ -8198,7 +8606,7 @@ export interface components {
          * @description Job kind.
          * @enum {string}
          */
-        JobKind: "session_run" | "import" | "evaluation" | "replay" | "analysis";
+        JobKind: "session_run" | "import" | "evaluation" | "replay" | "analysis" | "import_preflight";
         /**
          * JobResponse
          * @description Job response.
@@ -9871,6 +10279,39 @@ export interface components {
             evaluations: components["schemas"]["EvaluationResult"][];
         };
         /**
+         * SessionExternalIdLookupRequest
+         * @description Session external id lookup request.
+         */
+        SessionExternalIdLookupRequest: {
+            /**
+             * Agent Id
+             * Format: uuid
+             * @description Agent whose sessions are searched.
+             */
+            agent_id: string;
+            /**
+             * External Ids
+             * @description External ids to look up.
+             */
+            external_ids: string[];
+            /**
+             * Imported From
+             * @description Source system the sessions came from.
+             */
+            imported_from: string;
+        };
+        /**
+         * SessionExternalIdLookupResponse
+         * @description Session external id lookup response.
+         */
+        SessionExternalIdLookupResponse: {
+            /**
+             * External Ids
+             * @description Requested external ids that a session already carries.
+             */
+            external_ids: string[];
+        };
+        /**
          * SessionIngestRequest
          * @description Session creation with all initial nodes in one transaction.
          */
@@ -11006,7 +11447,7 @@ export interface components {
          * @description Kind of work a task runs.
          * @enum {string}
          */
-        TaskKind: "agent" | "evaluator" | "importer" | "analyzer";
+        TaskKind: "agent" | "evaluator" | "importer" | "analyzer" | "import_preflight";
         /**
          * TaskOnFailure
          * @description What a task's hard failure does to the rest of its job.
@@ -11020,7 +11461,7 @@ export interface components {
         TaskResponse: {
             /**
              * Agent Id
-             * @description Agent for an analysis task.
+             * @description Agent for an analysis or import preflight task.
              */
             agent_id?: string | null;
             /**
@@ -11099,7 +11540,7 @@ export interface components {
             on_failure: components["schemas"]["TaskOnFailure"];
             /**
              * Plugin Version Id
-             * @description Plugin version run by an evaluator task.
+             * @description Plugin version run by an evaluator, analyzer, or import preflight task.
              */
             plugin_version_id?: string | null;
             /**
@@ -11157,7 +11598,7 @@ export interface components {
              * Details
              * @description Kind-specific task details.
              */
-            details: components["schemas"]["AgentTaskDetails"] | components["schemas"]["EvaluationTaskDetails"] | components["schemas"]["ImportTaskDetails"] | components["schemas"]["AnalysisTaskDetails"];
+            details: components["schemas"]["AgentTaskDetails"] | components["schemas"]["EvaluationTaskDetails"] | components["schemas"]["ImportTaskDetails"] | components["schemas"]["AnalysisTaskDetails"] | components["schemas"]["ImportPreflightTaskDetails"];
             /**
              * Env
              * @description Creator-set process environment extras.
@@ -11172,7 +11613,7 @@ export interface components {
             hooks?: (components["schemas"]["CopyWorkdirHook"] | components["schemas"]["SetupCommandHook"] | components["schemas"]["TeardownCommandHook"])[];
             /** @description Kind of work the task runs. */
             kind: components["schemas"]["TaskKind"];
-            /** @description Command to run, unset for evaluator, importer, and analyzer tasks. */
+            /** @description Command to run, unset for evaluator, importer, analyzer, and import preflight tasks. */
             run?: components["schemas"]["TaskRunSpec"] | null;
             /**
              * Secret Env
@@ -11216,7 +11657,7 @@ export interface components {
             error?: string | null;
             /**
              * Result
-             * @description New task result.
+             * @description New task result, or the partial result of a running import when status is omitted.
              */
             result?: unknown | null;
             /** @description New task status. */
@@ -11779,6 +12220,60 @@ export interface components {
              * @description Error type identifier.
              */
             type: string;
+        };
+        /**
+         * WindowEstimate
+         * @description Estimated sessions and import duration of one look-back window.
+         */
+        WindowEstimate: {
+            /**
+             * Duration Seconds
+             * @description Estimated seconds to import the kept sessions, listing the window, reading their traces, and storing them. Unset without counts.
+             */
+            duration_seconds?: number | null;
+            /**
+             * Imported Sessions
+             * @description Estimated sessions an import of the window keeps, the newest up to the session cap. Unset without counts.
+             */
+            imported_sessions?: number | null;
+            /**
+             * Imported Since
+             * @description Estimated start of the kept sessions, the window start when it holds no more than the session cap. Placed with the provider's counted time buckets, unset when it has none.
+             */
+            imported_since?: string | null;
+            /**
+             * Plan Durations
+             * @description Estimated seconds to import the kept sessions under each plan of a provider whose plans set its request limit, keyed by plan, such as the LANGFUSE_PLAN values of Langfuse Cloud. Unset for other providers and without counts.
+             */
+            plan_durations?: {
+                [key: string]: number;
+            } | null;
+            /**
+             * Seconds
+             * @description Look-back of the window in seconds.
+             */
+            seconds: number;
+            /**
+             * Sessions
+             * @description Estimated sessions in the window, unset when the provider did not count.
+             */
+            sessions?: number | null;
+            /**
+             * Since
+             * Format: date-time
+             * @description Window start.
+             */
+            since: string;
+            /**
+             * Suggested
+             * @description Whether this is the largest non-empty window whose import of the kept sessions fits the import task time limit.
+             */
+            suggested: boolean;
+            /**
+             * Traces
+             * @description Traces the provider counted, unset when it did not count.
+             */
+            traces?: number | null;
         };
         /**
          * WorkerClaim
@@ -17977,6 +18472,162 @@ export interface operations {
             };
         };
     };
+    create_import_preflight_api_v1_import_preflights_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPreflightCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreflightResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_import_preflight_api_v1_import_preflights__preflight_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preflight_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreflightResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_importers_api_v1_importers_get: {
         parameters: {
             query?: {
@@ -21341,6 +21992,75 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    lookup_session_external_ids_api_v1_sessions_external_ids_lookup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionExternalIdLookupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionExternalIdLookupResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

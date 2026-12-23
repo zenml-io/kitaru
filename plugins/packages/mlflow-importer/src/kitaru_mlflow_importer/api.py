@@ -32,7 +32,14 @@ from kitaru.task.importer import stream_bounded
 
 from .importer import get_default_join_value
 
-__all__ = ["fetch", "fetch_traces", "serialize_traces"]
+__all__ = [
+    "fetch",
+    "fetch_traces",
+    "get_experiment_ids",
+    "get_session_key",
+    "require_tracking_uri",
+    "serialize_traces",
+]
 
 # Traces fetched by one batch. Whole sessions are never split across batches.
 _TRACES_PER_BATCH = 25
@@ -57,7 +64,7 @@ class MlflowImportQuery(ImportQuery):
     )
 
 
-def _require_tracking_uri() -> None:
+def require_tracking_uri() -> None:
     """Require the tracking server connection in the environment.
 
     MLflow reads ``MLFLOW_TRACKING_URI`` and ``MLFLOW_TRACKING_TOKEN`` or
@@ -68,7 +75,7 @@ def _require_tracking_uri() -> None:
     get_required_env("MLFLOW_TRACKING_URI")
 
 
-def _get_experiment_ids(query: MlflowImportQuery) -> list[str]:
+def get_experiment_ids(query: MlflowImportQuery) -> list[str]:
     """Return the experiments a time-window query searches.
 
     Args:
@@ -108,7 +115,7 @@ def _get_window_filter(since: datetime, until: datetime, extra: str | None) -> s
     return f"{window} AND {extra}" if extra else window
 
 
-def _get_session_key(info: TraceInfo) -> str | None:
+def get_session_key(info: TraceInfo) -> str | None:
     """Return a trace's session join value at the default join paths.
 
     Args:
@@ -187,15 +194,17 @@ def _split_batches(groups: dict[str, list[str]]) -> list[list[str]]:
     """Pack whole session groups into batches of at least _TRACES_PER_BATCH ids.
 
     Args:
-        groups: Trace ids per session key, in first-appearance order.
+        groups: Trace ids per session key, in first-appearance order of a
+            listing oldest first.
 
     Returns:
-        Batches of trace ids in listing order. A group is never split
-        across batches.
+        Batches of trace ids, the most recently started group first. A
+        group is never split across batches and keeps its traces in
+        listing order.
     """
     batches: list[list[str]] = []
     current: list[str] = []
-    for trace_ids in groups.values():
+    for trace_ids in reversed(groups.values()):
         current.extend(trace_ids)
         if len(current) >= _TRACES_PER_BATCH:
             batches.append(current)
@@ -211,8 +220,9 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     A time-window query lists the matching traces without their spans,
     oldest first, groups them by the parser's default session join value,
     falling back to the trace id, and packs whole groups into batches of at
-    least _TRACES_PER_BATCH traces. Each batch fetches its complete traces
-    and yields them as one payload, oldest batch first.
+    least _TRACES_PER_BATCH traces, the most recently started session first,
+    so an import that stops at its session cap keeps the newest sessions.
+    Each batch fetches its complete traces and yields them as one payload.
 
     A ``trace_ids`` query fetches those traces in chunks of the same size.
     A trace carrying session metadata is held until every chunk has been
@@ -236,7 +246,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
         several requested traces. Nothing when there is nothing to fetch.
     """
     parsed = MlflowImportQuery.model_validate(query)
-    _require_tracking_uri()
+    require_tracking_uri()
 
     if parsed.trace_ids is not None:
         chunks = [
@@ -253,7 +263,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
             async for traces in results:
                 immediate: list[Trace] = []
                 for trace in traces:
-                    session_key = _get_session_key(trace.info)
+                    session_key = get_session_key(trace.info)
                     if session_key:
                         held.setdefault(session_key, []).append(trace)
                     else:
@@ -267,12 +277,12 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     since, until = parsed.get_window()
     infos = await asyncio.to_thread(
         _list_trace_infos,
-        _get_experiment_ids(parsed),
+        get_experiment_ids(parsed),
         _get_window_filter(since, until, parsed.filter_string),
     )
     groups: dict[str, list[str]] = {}
     for info in infos:
-        groups.setdefault(_get_session_key(info) or info.trace_id, []).append(
+        groups.setdefault(get_session_key(info) or info.trace_id, []).append(
             info.trace_id
         )
     batches = _split_batches(groups)

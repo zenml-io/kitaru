@@ -56,6 +56,7 @@ PAYLOAD_CACHE_MAX_BYTES = 1024**3
 
 DEFAULT_BLOB_CACHE_ROOT = Path.home() / ".cache" / "kitaru" / "blobs"
 DEFAULT_PAYLOAD_CACHE_ROOT = Path.home() / ".cache" / "kitaru" / "payloads"
+DEFAULT_COUNT_CACHE_ROOT = Path.home() / ".cache" / "kitaru" / "counts"
 
 _MAX_CLAIM_BATCH = 100
 _SETTLED_JOB_STATUSES = frozenset(
@@ -196,6 +197,7 @@ class Worker:
                 payload_cache=BlobCache(
                     payload_cache_root, max_bytes=PAYLOAD_CACHE_MAX_BYTES
                 ),
+                count_cache_root=DEFAULT_COUNT_CACHE_ROOT,
             )
             heartbeat = WorkerHeartbeat(
                 client=client,

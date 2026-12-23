@@ -824,3 +824,32 @@ def test_human_text_output_renders_follow_up_tasks_and_warnings(rich: bool) -> N
     if rich:
         assert "Follow-up tasks" in stdout
         assert "1/1 completed (1 evaluation)" in stdout
+
+
+def test_incomplete_import_warns_and_says_to_run_it_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An import that stopped early completes with a warning saying so first."""
+    job = _job(JobStatus.COMPLETED)
+    importer = _task(
+        job,
+        result={
+            "created": 35,
+            "skipped": 0,
+            "failed": 1,
+            "failures": [{"line": 36, "external_id": None, "error": "timed out"}],
+            "incomplete_reason": "timed out",
+        },
+    )
+
+    exit_code, stdout, _ = _run_waited_import(
+        tmp_path, monkeypatch, capsys, job, [importer], output_mode="json"
+    )
+
+    assert exit_code == 0
+    warning = json.loads(stdout)["warnings"][0]
+    assert "The import is incomplete" in warning
+    assert "Run it again" in warning
+    assert "timed out" in warning

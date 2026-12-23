@@ -14,6 +14,7 @@
 """Shared runtime dependencies for task execution."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.worker.blob_cache import BlobCache
@@ -21,8 +22,17 @@ from kitaru.worker.blob_cache import BlobCache
 
 @dataclass
 class ExecutionContext:
-    """Execution context."""
+    """Execution context.
+
+    Attributes:
+        client: Worker API client.
+        blob_cache: Cache of plugin blobs.
+        payload_cache: Cache of import payload blobs.
+        count_cache_root: Directory of provider count caches that import
+            tasks share, None to keep counts only per task.
+    """
 
     client: KitaruAPIClient
     blob_cache: BlobCache
     payload_cache: BlobCache
+    count_cache_root: Path | None = None

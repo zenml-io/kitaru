@@ -23,6 +23,8 @@ from kitaru.api_models.v1.session import (
     SessionCreateRequest,
     SessionDetailResponse,
     SessionEvaluationsRequest,
+    SessionExternalIdLookupRequest,
+    SessionExternalIdLookupResponse,
     SessionListParams,
     SessionResponse,
     SessionUpdateRequest,
@@ -75,6 +77,29 @@ class SessionsResource:
             idempotency_key=idempotency_key,
         )
         return SessionResponse.model_validate(response.json())
+
+    async def lookup_external_ids(
+        self, request: SessionExternalIdLookupRequest
+    ) -> list[str]:
+        """Find which external ids an agent's sessions from a source carry.
+
+        Args:
+            request: Agent, source system, and external ids to look up.
+
+        Raises:
+            APIError: The request failed.
+
+        Returns:
+            Requested external ids that a session carries, in request order.
+        """
+        response = await self._client.request(
+            "POST",
+            "/api/v1/sessions/external-ids/lookup",
+            json=request.model_dump(mode="json"),
+        )
+        return SessionExternalIdLookupResponse.model_validate(
+            response.json()
+        ).external_ids
 
     async def ingest(
         self, request: SessionIngestRequest, idempotency_key: str | None = None

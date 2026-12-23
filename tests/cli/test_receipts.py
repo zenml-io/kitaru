@@ -24,6 +24,7 @@ from typing import Literal
 import pytest
 from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
+from kitaru.api_models.v1.import_preflight import ImportPreflightResponse
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.cli import receipts
 from kitaru.cli.output import (
@@ -156,6 +157,56 @@ async def test_wait_uses_finite_defaults_then_consumes_all_tasks(
 
     assert job is terminal
     assert tasks == observed_tasks
+
+
+@pytest.mark.parametrize("mode", ["text", "jsonl"])
+async def test_preflight_wait_prints_job_snapshots_only_as_jsonl(
+    mode: Literal["text", "jsonl"],
+) -> None:
+    """Text output leaves out the raw job payload that JSONL streams."""
+    job_id = uuid.uuid4()
+    states = iter([_job(job_id, JobStatus.PENDING), _job(job_id, JobStatus.COMPLETED)])
+    check = ImportPreflightResponse.model_validate(
+        {
+            "created": "2026-12-18T11:52:42Z",
+            "updated": "2026-12-18T11:52:44Z",
+            "id": str(uuid.uuid4()),
+            "job_id": str(job_id),
+            "status": "completed",
+            "importer_version_id": str(uuid.uuid4()),
+            "source": {"type": "api", "query": {"since": "2026-12-18T11:30:19Z"}},
+            "params": {},
+            "budget": {},
+            "result": {"supported": True, "access_check": {"status": "ok"}},
+        }
+    )
+
+    class StubJobs:
+        async def get(self, requested: uuid.UUID) -> JobResponse:
+            return next(states)
+
+        async def iter_tasks(self, requested: uuid.UUID):
+            for task in ():
+                yield task
+
+    async def get_check(requested: uuid.UUID) -> ImportPreflightResponse:
+        return check
+
+    client = SimpleNamespace(
+        jobs=StubJobs(), import_preflights=SimpleNamespace(get=get_check)
+    )
+    stdout = io.StringIO()
+    token = set_output_context(_output_context(mode, stdout))
+    try:
+        result = await receipts.get_preflight_result(client, check, (0.01, 5.0))
+    finally:
+        reset_output_context(token)
+
+    assert result.exit_code == 0
+    if mode == "text":
+        assert stdout.getvalue() == ""
+    else:
+        assert json.loads(stdout.getvalue())["event"] == "snapshot"
 
 
 async def test_wait_enriches_timeout_without_canceling_remote_work(

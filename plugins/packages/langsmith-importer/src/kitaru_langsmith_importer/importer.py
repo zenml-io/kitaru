@@ -34,6 +34,7 @@ from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
+from .estimating import LangSmithEstimator
 from .records import (
     InvalidImport,
     get_parent_run_id,
@@ -773,7 +774,7 @@ def _build_node_tree(
     return roots
 
 
-class LangSmithRunImporter:
+class LangSmithRunImporter(LangSmithEstimator):
     """Parse LangSmith run-query and bulk-export JSON records."""
 
     def parse(
@@ -1140,8 +1141,7 @@ importer = LangSmithRunImporter()
 
 
 def parse(
-    content: bytes,
-    params: dict[str, Any],
+    content: bytes, params: dict[str, Any]
 ) -> Iterator[ImportedSession | ImportFailure]:
     """Parse LangSmith JSON through the worker importer contract."""
     yield from LangSmithRunImporter().parse(content, params)

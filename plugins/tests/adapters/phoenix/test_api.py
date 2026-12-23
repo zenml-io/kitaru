@@ -80,7 +80,7 @@ async def test_fetch_bounds_concurrency_across_batches_and_preserves_order(
     """Fetch at most the configured concurrency of batches at once, oldest first."""
     # One trace per batch turns each fetch into its own concurrency slot,
     # so the scrambled delays below exercise the same bound across batches.
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_ids = ["trace-1", "trace-2", "trace-3", "trace-4"]
     fake_phoenix.span_builders = [build_complete_spans] * len(trace_ids)
     # Delays scramble completion order relative to submission order, so the
@@ -162,7 +162,10 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
             trace_ids = await api_module._list_root_trace_ids(
                 client, PROJECT, since, until
             )
-            assert trace_ids == [span["context"]["trace_id"] for span in spans]
+            # Newest first, ties broken by descending trace id.
+            assert trace_ids == [
+                span["context"]["trace_id"] for span in reversed(spans)
+            ]
         else:
             # Fetch through the same multi-id-capable call fetch() uses for a
             # batch, to prove it still paginates fully with a real server.
@@ -173,17 +176,17 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
     assert cursors == [None, *map(str, range(100, 1005, 100))]
 
 
-async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order(
+async def test_time_window_fetch_batches_traces_and_preserves_newest_first_order(
     fake_phoenix: FakePhoenix, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Yield one payload per batch of _TRACES_PER_BATCH traces, oldest first.
+    """Yield one payload per batch of TRACES_PER_BATCH traces, newest first.
 
     get_spans has no ordering parameter, and pages can surface root spans
     out of start-time order, so the fetch must sort collected root spans
     itself before chunking them into batches. Each batch parses into one
     session per trace, in listing order.
     """
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
     fake_phoenix.list_pages = [
         [
             build_span(
@@ -218,7 +221,7 @@ async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order
         )
     )
 
-    assert fake_phoenix.batches == [["trace-c", "trace-a"], ["trace-b"]]
+    assert fake_phoenix.batches == [["trace-b", "trace-a"], ["trace-c"]]
     assert len(payloads) == 2
     sessions_per_payload = [
         [
@@ -232,9 +235,43 @@ async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order
     assert [
         session.external_id for sessions in sessions_per_payload for session in sessions
     ] == [
-        f"{PROJECT}:trace-c",
-        f"{PROJECT}:trace-a",
         f"{PROJECT}:trace-b",
+        f"{PROJECT}:trace-a",
+        f"{PROJECT}:trace-c",
+    ]
+
+
+async def test_window_fetch_yields_newest_session_first(
+    fake_phoenix: FakePhoenix,
+) -> None:
+    """Yield the newest session first so a capped import keeps the newest."""
+    fake_phoenix.list_pages = [
+        [
+            build_span(
+                f"root-{name}",
+                f"trace-{name}",
+                name="kitaru-run",
+                start_time=f"2026-08-27T{hour}:00:00+00:00",
+            )
+            for name, hour in [("middle", "10"), ("oldest", "09"), ("newest", "11")]
+        ],
+    ]
+    fake_phoenix.span_builders = [build_complete_spans] * 3
+
+    [payload] = await collect_payloads(
+        fetch(
+            {"since": "2026-08-27T08:00:00+00:00", "until": "2026-08-27T12:00:00+00:00"}
+        )
+    )
+
+    assert [
+        session.external_id
+        for session in parse(payload, {})
+        if isinstance(session, ImportedSession)
+    ] == [
+        f"{PROJECT}:trace-newest",
+        f"{PROJECT}:trace-middle",
+        f"{PROJECT}:trace-oldest",
     ]
 
 
@@ -242,7 +279,7 @@ async def test_trace_ids_mode_chunks_into_batches_of_the_configured_size(
     fake_phoenix: FakePhoenix, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Chunk a `trace_ids` query the same way as a time window."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
     trace_ids = ["trace-1", "trace-2", "trace-3", "trace-4", "trace-5"]
     fake_phoenix.span_builders = [build_complete_spans] * len(trace_ids)
 
@@ -398,13 +435,13 @@ async def test_fetch_waits_out_a_rate_limit_and_succeeds(
 async def test_fetch_propagates_a_non_rate_limit_error(
     fake_phoenix: FakePhoenix,
 ) -> None:
-    """Propagate a non-429 error unchanged, without retrying."""
+    """Propagate a request error unchanged, without retrying."""
     fake_phoenix.span_builders = [
         httpx.HTTPStatusError(
-            "server error",
+            "bad request",
             request=httpx.Request("GET", "https://phoenix.test/v1/projects"),
             response=httpx.Response(
-                500, request=httpx.Request("GET", "https://phoenix.test/v1/projects")
+                400, request=httpx.Request("GET", "https://phoenix.test/v1/projects")
             ),
         ),
     ]

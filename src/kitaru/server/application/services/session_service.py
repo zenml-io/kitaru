@@ -57,8 +57,10 @@ from kitaru.server.domain.session import (
 )
 from kitaru.server.domain.task import (
     AgentTask,
+    ImportPreflightTask,
     ImportTask,
     Task,
+    TaskAccessDenied,
     TaskResultSessionAlreadyLinked,
 )
 
@@ -118,6 +120,7 @@ class SessionService:
             actor: Caller context.
 
         Raises:
+            TaskAccessDenied: A preflight task cannot create sessions.
             TaskNotFound: No task has the principal's task id.
             TaskNotRunning: The principal's task is not running.
             TaskAttemptMismatch: The principal's token is fenced by an attempt
@@ -152,6 +155,8 @@ class SessionService:
             # Check the attempt on the locked task so a requeue cannot race
             # the result link.
             task.check_attempt(actor.principal.attempt)
+            if isinstance(task, ImportPreflightTask):
+                raise TaskAccessDenied(task.id)
             if (
                 isinstance(task, AgentTask)
                 and await self._repository.get_by_task_id(
@@ -333,6 +338,54 @@ class SessionService:
             [p for p in (baseline.inputs, baseline.outputs) if p is not None]
         )
         return baseline
+
+    async def find_external_ids(
+        self,
+        agent_id: uuid.UUID,
+        imported_from: str,
+        external_ids: list[str],
+        actor: AuthContext,
+    ) -> set[str]:
+        """Find which external ids an agent's sessions from a source carry.
+
+        Lets an importer skip reading provider data for sessions a previous
+        import already stored. Ingestion still relies on the uniqueness
+        constraint, so a lookup that races another import is harmless. A task
+        principal may only look up the agent its running import task creates
+        sessions under, which the 409 on ingest would reveal anyway.
+
+        Args:
+            agent_id: Agent whose sessions are searched.
+            imported_from: Source system the sessions came from.
+            external_ids: External ids to look up.
+            actor: Caller context.
+
+        Raises:
+            TaskAccessDenied: The task principal's task is not an import task.
+            TaskNotFound: No task has the principal's task id.
+            TaskNotRunning: The principal's task is not running.
+            TaskAttemptMismatch: The principal's token is fenced by an attempt
+                the task has moved past.
+            ImportNotFound: The principal's import task names an unknown
+                import.
+            SessionAgentMismatch: The task creates sessions under another
+                agent.
+
+        Returns:
+            The requested external ids that a session carries.
+        """
+        if isinstance(actor.principal, TaskPrincipal):
+            task = await self._tasks.get(actor.principal.task_id)
+            task.check_running()
+            task.check_attempt(actor.principal.attempt)
+            if not isinstance(task, ImportTask):
+                raise TaskAccessDenied(task.id)
+            import_ = await self._imports.get(task.import_id)
+            if import_.agent_id != agent_id:
+                raise SessionAgentMismatch(task.id, agent_id, import_.agent_id)
+        return await self._repository.find_external_ids(
+            agent_id, imported_from, external_ids
+        )
 
     async def list_sessions(
         self,

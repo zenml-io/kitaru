@@ -180,6 +180,7 @@ async def test_start_registers_and_starts_a_worker_pinned_to_the_job(
     assert worker.scope == WorkerScope(
         claims=[
             WorkerClaim(kind=TaskKind.IMPORTER),
+            WorkerClaim(kind=TaskKind.IMPORT_PREFLIGHT),
             WorkerClaim(kind=TaskKind.EVALUATOR),
             WorkerClaim(kind=TaskKind.ANALYZER),
         ],
