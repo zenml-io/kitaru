@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """SQL insight repository."""
 
+import json
 import uuid
 from collections.abc import Mapping
 
@@ -60,6 +61,18 @@ INSIGHT_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "status": InsightORM.status,
     "source_provider": InsightORM.source_provider,
 }
+
+
+def _serialize_jsonb_columns(row: InsightORM) -> dict[str, str]:
+    """Serialize each JSONB column so type-only changes compare distinct."""
+    return {
+        "coverage": json.dumps(row.coverage, sort_keys=True),
+        "highlight": json.dumps(row.highlight, sort_keys=True),
+        "next_step": json.dumps(row.next_step, sort_keys=True),
+        "findings": json.dumps(row.findings, sort_keys=True),
+        "suggested_questions": json.dumps(row.suggested_questions, sort_keys=True),
+        "metadata_": json.dumps(row.metadata_, sort_keys=True),
+    }
 
 
 class SQLInsightRepository(BaseSQLRepository[InsightORM]):
@@ -188,19 +201,15 @@ class SQLInsightRepository(BaseSQLRepository[InsightORM]):
             Stored insight with the updated timestamp renewed.
         """
         row = await self._get_row(insight.id)
+        before = _serialize_jsonb_columns(row)
         row.apply_domain(insight)
+        after = _serialize_jsonb_columns(row)
         # SQLAlchemy compares JSONB values with Python equality, which treats
-        # 1 and True as equal; mark JSONB columns modified so type-only changes
-        # still flush to PostgreSQL.
-        for column in (
-            "coverage",
-            "highlight",
-            "next_step",
-            "findings",
-            "suggested_questions",
-            "metadata_",
-        ):
-            flag_modified(row, column)
+        # 1 and True as equal; mark only JSONB columns whose JSON changed so
+        # type-only changes flush without rewriting untouched columns.
+        for column, serialized in after.items():
+            if serialized != before[column]:
+                flag_modified(row, column)
         await self._flush()
         return row.to_domain()
 

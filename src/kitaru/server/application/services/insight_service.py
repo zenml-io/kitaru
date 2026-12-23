@@ -205,18 +205,7 @@ class InsightService:
             highlight = (
                 command.highlight if "highlight" in fields else insight.highlight
             )
-            try:
-                insight.update_findings_and_highlight(findings, highlight)
-            except ValidationError as error:
-                if (
-                    "highlight" not in fields
-                    and highlight is not None
-                    and str(error).startswith("Highlight ")
-                ):
-                    raise ValidationError(
-                        f"Stored {error} Pass highlight (or null) alongside findings."
-                    ) from None
-                raise
+            insight.update_findings_and_highlight(findings, highlight)
         if "suggested_questions" in fields:
             if command.suggested_questions is None:
                 raise ValidationError("Insight suggested_questions cannot be cleared")

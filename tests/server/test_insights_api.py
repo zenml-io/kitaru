@@ -748,8 +748,10 @@ async def test_update_insight_rejects_dangling_highlight_and_unknown_field(
         },
     )
     assert dangling.status_code == 422
-    assert "Stored Highlight finding_id 'f1'" in dangling.json()["detail"]
-    assert "Pass highlight (or null) alongside findings." in dangling.json()["detail"]
+    assert (
+        "Highlight finding_id 'f1' does not match any finding."
+        in dangling.json()["detail"]
+    )
 
     long_summary = "x" * 400
     sparse = await client.patch(

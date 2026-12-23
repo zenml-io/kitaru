@@ -18,6 +18,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, NamedTuple
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conftest import pg_session_with_engine, postgres_available
@@ -704,6 +705,65 @@ async def test_update(setup: Setup) -> None:
     assert updated.updated >= created.updated
     loaded = await setup.insights.get(created.id)
     assert loaded == updated
+
+
+async def test_update_only_writes_changed_jsonb_columns() -> None:
+    """Skip untouched JSONB columns and no-op writes while flushing type changes."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session_with_engine() as (session, engine):
+        setup = await _seed_postgres(session)
+        created = await _create_insight(
+            setup.insights,
+            setup.owner_id,
+            setup.agent_id,
+            metadata={"flag": 1},
+        )
+        updates: list[str] = []
+
+        def record_update(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _executemany: bool,
+        ) -> None:
+            if statement.lstrip().upper().startswith("UPDATE"):
+                updates.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record_update)
+        try:
+            noop = await setup.insights.update(created)
+            assert updates == []
+            assert noop.updated == created.updated
+
+            created.update_status("reviewed")
+            reviewed = await setup.insights.update(created)
+            assert len(updates) == 1
+            for column in (
+                "coverage",
+                "highlight",
+                "next_step",
+                "findings",
+                "suggested_questions",
+                "metadata",
+            ):
+                assert column not in updates[0]
+
+            updates.clear()
+            same_status = await setup.insights.update(reviewed)
+            assert updates == []
+            assert same_status.updated == reviewed.updated
+
+            reviewed.update_metadata({"flag": True})
+            typed = await setup.insights.update(reviewed)
+            assert len(updates) == 1
+            assert "metadata" in updates[0]
+            assert "findings" not in updates[0]
+            assert typed.metadata["flag"] is True
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record_update)
 
 
 async def test_update_not_found(setup: Setup) -> None:

@@ -32,6 +32,7 @@ from kitaru.cli import app as app_module
 from kitaru.cli import insights, invocation_context
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
+from kitaru.cli.workspace_push_references import PUSH_METADATA_KEY
 
 
 @dataclass
@@ -518,6 +519,58 @@ async def test_update_from_insight_file_replaces_all_report_fields(
     assert dumped["suggested_questions"] == []
     assert dumped["metadata"] == {}
     assert [f["id"] for f in dumped["findings"]] == ["f1"]
+
+
+async def test_update_from_insight_file_preserves_push_marker(tmp_path: Path) -> None:
+    """Replacing report content from a file keeps an existing push marker."""
+    client = StubInsightClient()
+    marker = {
+        "source_insight_id": str(uuid.uuid4()),
+        "source_server": "http://source.example",
+    }
+    client.insight.values["metadata"] = {
+        PUSH_METADATA_KEY: marker,
+        "stale": "removed",
+    }
+    insight_file = _write_insight_file(
+        tmp_path,
+        json.dumps({**_TEXT_INSIGHT, "metadata": {"revision": 2}}),
+    )
+
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=insight_file,
+    )
+
+    assert client.get_calls == [client.insight.id]
+    [(_, request)] = client.update_calls
+    assert request.metadata == {"revision": 2, PUSH_METADATA_KEY: marker}
+
+    # Explicit push marker in the file is kept as-is without refetching.
+    client.get_calls.clear()
+    client.update_calls.clear()
+    custom_marker = {"source_insight_id": str(uuid.uuid4())}
+    explicit_file = _write_insight_file(
+        tmp_path,
+        json.dumps({**_TEXT_INSIGHT, "metadata": {PUSH_METADATA_KEY: custom_marker}}),
+    )
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=explicit_file,
+    )
+    assert client.get_calls == []
+    [(_, explicit_request)] = client.update_calls
+    assert explicit_request.metadata == {PUSH_METADATA_KEY: custom_marker}
 
 
 async def test_update_from_insight_file_allows_status_and_rejects_conflicts(

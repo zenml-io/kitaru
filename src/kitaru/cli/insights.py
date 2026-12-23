@@ -30,6 +30,7 @@ from kitaru.api_models.v1.insight import (
 from kitaru.cli.input_files import read_utf8_file
 from kitaru.cli.output import CLIError, CommandResult, describe_validation_error
 from kitaru.cli.registration import list_params, page_result, resolve_asset
+from kitaru.cli.workspace_push_references import PUSH_METADATA_KEY
 
 
 def _parse_insight_input(value: str) -> InsightInput:
@@ -229,6 +230,11 @@ async def update_insight(
                 "--insight-file must contain exactly one insight object.",
             )
         parsed = items[0]
+        metadata = dict(parsed.metadata)
+        if PUSH_METADATA_KEY not in metadata:
+            existing = await client.insights.get(insight_id)
+            if PUSH_METADATA_KEY in existing.metadata:
+                metadata[PUSH_METADATA_KEY] = existing.metadata[PUSH_METADATA_KEY]
         fields = {
             "name": parsed.name,
             "title": parsed.title,
@@ -239,7 +245,7 @@ async def update_insight(
             "next_step": parsed.next_step,
             "findings": parsed.findings,
             "suggested_questions": parsed.suggested_questions,
-            "metadata": parsed.metadata,
+            "metadata": metadata,
         }
     else:
         if title is not None:

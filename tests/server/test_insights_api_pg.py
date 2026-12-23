@@ -253,6 +253,17 @@ async def test_update_persists_across_requests(
     after_bool = (await client.get(f"/api/v1/insights/{created[0]['id']}")).json()
     assert after_bool["metadata"]["flag"] is True
 
+    # No-op PATCHes should leave updated untouched.
+    noop_empty = await client.patch(f"/api/v1/insights/{created[0]['id']}", json={})
+    assert noop_empty.status_code == 200
+    assert noop_empty.json()["updated"] == after_bool["updated"]
+
+    noop_status = await client.patch(
+        f"/api/v1/insights/{created[0]['id']}", json={"status": "reviewed"}
+    )
+    assert noop_status.status_code == 200
+    assert noop_status.json()["updated"] == after_bool["updated"]
+
 
 async def test_concurrent_patch_waits_for_row_lock_and_preserves_replacement() -> None:
     """Wait on the row lock so a racing status PATCH preserves a replacement."""
