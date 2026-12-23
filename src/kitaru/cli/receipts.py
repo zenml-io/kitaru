@@ -24,6 +24,7 @@ from typing import Any
 from kitaru.api_models.v1.import_preflight import (
     CredentialStatus,
     ImportPreflightResponse,
+    ImportPreflightStatus,
 )
 from kitaru.api_models.v1.job import JobResponse, JobStatus
 from kitaru.api_models.v1.task import TaskKind, TaskResponse, TaskStatus
@@ -585,6 +586,15 @@ def terminal_job_error(
     )
 
 
+_SETTLED_PREFLIGHT_STATUSES = frozenset(
+    {
+        ImportPreflightStatus.COMPLETED,
+        ImportPreflightStatus.FAILED,
+        ImportPreflightStatus.CANCELED,
+    }
+)
+
+
 async def get_preflight_result(
     client: Any,
     check: ImportPreflightResponse,
@@ -602,16 +612,32 @@ async def get_preflight_result(
     """
     if wait_settings is None:
         return CommandResult(item=check.model_dump(mode="json"), event="created")
-    await wait_for_terminal_tasks(
-        client,
-        check.job_id,
-        interval=wait_settings[0],
-        timeout=wait_settings[1],
-        initial_job=await client.jobs.get(check.job_id),
-        # The rendered result replaces the raw job payload in text output.
-        emit_snapshots=get_output_context().mode != "text",
-    )
-    check = await client.import_preflights.get(check.id)
+    interval, timeout = wait_settings
+    deadline = time.monotonic() + timeout
+    # The rendered result replaces the raw check payload in text output.
+    streams = get_output_context().mode != "text"
+    if streams:
+        emit_event("snapshot", check.model_dump(mode="json"))
+    # Poll the check itself: reading it is what fails a check no worker
+    # claimed, so polling only its job would wait out the whole timeout.
+    while check.status not in _SETTLED_PREFLIGHT_STATUSES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CLIError(
+                "timeout",
+                f"Timed out waiting for import check {check.id}; remote work "
+                "continues.",
+                details={
+                    "preflight_id": str(check.id),
+                    "job_id": str(check.job_id),
+                    "last_status": check.status.value,
+                    "remote_continues": True,
+                },
+            )
+        await asyncio.sleep(min(interval, remaining))
+        previous, check = check.status, await client.import_preflights.get(check.id)
+        if streams and check.status != previous:
+            emit_event("snapshot", check.model_dump(mode="json"))
     ok = (
         check.result is not None
         and check.result.access_check.status == CredentialStatus.OK
