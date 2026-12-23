@@ -519,10 +519,11 @@ class CalibrationAutoRunService:
         """
         versions = await self._list_versions(auto_run.evaluator_id)
         tested = {item.version for item in auto_run.rounds}
+        last_tested = max(tested)
         open_numbers = sorted(
             item.version
             for item in versions.values()
-            if item.version > max(tested)
+            if item.version > last_tested
             and item.calibrated_from in tested
             and item.state in _OPEN_STATES
         )

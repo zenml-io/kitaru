@@ -191,11 +191,11 @@ def _is_surely_weak(result: ResultCalibrationStatus) -> bool:
     if result.failures >= MIN_VERDICT_LABELS:
         recall = result.failures_caught / result.failures
         likely.append((recall, result.failures, MIN_FAILURE_RECALL))
-    return any(
-        interval is not None and interval[1] < minimum
-        for rate, total, minimum in likely
-        for interval in [get_wilson_interval(rate, total)]
-    )
+    for rate, total, minimum in likely:
+        interval = get_wilson_interval(rate, total)
+        if interval is not None and interval[1] < minimum:
+            return True
+    return False
 
 
 def get_test_labels_needed(
@@ -252,7 +252,7 @@ def get_answer_coverage(
     answers: list[AnswerCoverage] = []
     # The labels say how people judge the result. Before the first one, what
     # the version declares does.
-    if (
+    judged_by_verdict = (
         any(item.passed is not None for item in confirmed)
         if confirmed
         else any(
@@ -260,7 +260,8 @@ def get_answer_coverage(
             or EvaluationDataType.BOOL in spec.types
             for spec in specs
         )
-    ):
+    )
+    if judged_by_verdict:
         answers += [
             AnswerCoverage(
                 answer="Pass" if passed else "Fail",

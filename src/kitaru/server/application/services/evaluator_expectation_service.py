@@ -54,6 +54,7 @@ from kitaru.server.domain.calibration_comparison import (
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
     MIN_CATEGORY_LABELS,
+    MIN_TEST_LABELS,
     MIN_VERDICT_LABELS,
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
@@ -80,9 +81,6 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
     ExpectationSplit.TEST: 30,
 }
 
-# Test sessions an evaluator needs before its measured agreement says much.
-MIN_TEST_SESSIONS = MIN_CALIBRATION_LABELS
-
 
 def _pick_split(
     session_counts: dict[ExpectationSplit, int],
@@ -106,7 +104,7 @@ def _pick_split(
     # No version has learned from a session added after the first ones, so it
     # can go to test.
     if sum(session_counts.values()) >= MIN_CALIBRATION_LABELS and (
-        session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_SESSIONS
+        session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_LABELS
         or (
             answer_counts is not None
             and answer_counts.get(ExpectationSplit.TEST, 0) < minimum
