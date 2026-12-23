@@ -222,6 +222,9 @@ class HourlyCounts:
         """
         async with self._lock:
             now = now or datetime.now(UTC)
+            # Provider buckets start on UTC hours, so an offset such as +05:30
+            # would floor to instants that match no bucket.
+            since, until = since.astimezone(UTC), until.astimezone(UTC)
             starts = []
             start = _floor_hour(since)
             while start < until:

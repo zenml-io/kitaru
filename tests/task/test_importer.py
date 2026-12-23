@@ -49,6 +49,7 @@ from kitaru.server.domain.plugin import PluginKind
 from kitaru.task.importer import (
     MAX_IMPORT_FAILURES,
     NODE_BATCH_SIZE,
+    FetchError,
     ImportedSession,
     SessionImportError,
     _resolve_importer,
@@ -1295,6 +1296,29 @@ async def test_run_with_api_source_mid_stream_fetch_crash_writes_partial_stats(
     assert written.failed == 1
     assert written.incomplete_reason == written.failures[0].error
     assert "fetcher exploded" in written.failures[0].error
+
+
+_API_FETCH_FAILING_BEFORE_SESSIONS_SCRIPT = _API_FETCH_CRASHING_SCRIPT.replace(
+    "    yield ImportedSession(", "    return\n    yield ImportedSession(", 1
+)
+
+
+async def test_run_with_api_source_fails_when_fetch_stops_before_any_session(
+    task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail an import whose fetcher stops before a session is stored."""
+    result_path = tmp_path / "result.json"
+    monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
+    task_id = await _create_api_source_task(
+        task_app, _API_FETCH_FAILING_BEFORE_SESSIONS_SCRIPT, tmp_path, monkeypatch
+    )
+
+    with pytest.raises(FetchError, match="fetcher exploded"):
+        await run(task_app.client, str(task_id))
+
+    written = ImportStats.model_validate(json.loads(result_path.read_text()))
+    assert written.created == 0
+    assert written.incomplete_reason is None
 
 
 async def test_run_with_api_source_stops_fetching_at_max_sessions(

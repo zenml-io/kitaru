@@ -95,7 +95,7 @@ async def test_rate_limit_waits_are_capped(monkeypatch: pytest.MonkeyPatch) -> N
     listener.assert_awaited_once_with(importer.MAX_RATE_LIMIT_WAIT_SECONDS)
 
 
-@pytest.mark.parametrize("code,requests", [(422, 1), (503, 2)])
+@pytest.mark.parametrize("code,requests", [(422, 1), (429, 2), (503, 2)])
 async def test_progress_errors_never_abort_import(code: int, requests: int) -> None:
     client = _make_client()
     client.tasks.update.side_effect = APIError(code, "unavailable")

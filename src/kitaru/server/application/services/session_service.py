@@ -348,8 +348,7 @@ class SessionService:
     ) -> set[str]:
         """Find which external ids an agent's sessions from a source carry.
 
-        Lets an importer skip reading provider data for sessions a previous
-        import already stored. Ingestion still relies on the uniqueness
+        Ingestion still relies on the uniqueness
         constraint, so a lookup that races another import is harmless. A task
         principal may only look up the agent its running import task creates
         sessions under, which the 409 on ingest would reveal anyway.

@@ -22,8 +22,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
-import httpx
-
 from kitaru.api_models.v1.imports import ImportPhase, ImportStats
 from kitaru.api_models.v1.task import TaskUpdateRequest
 from kitaru.client.api_client import KitaruAPIClient
@@ -45,6 +43,9 @@ MIN_REPORT_GAP_SECONDS = 1.0
 
 RateLimitListener = Callable[[float], Awaitable[None]]
 
+# A server without progress reports (404, 405), a superseded attempt (409), or
+# a rejected body (422) answers the same way on every retry.
+_FINAL_STATUSES = frozenset({404, 405, 409, 422})
 _rate_limit_listener: ContextVar[RateLimitListener | None] = ContextVar(
     "kitaru_import_rate_limit_listener", default=None
 )
@@ -223,9 +224,7 @@ class ImportProgress:
                     TaskUpdateRequest(result=self.get_stats().model_dump(mode="json")),
                 )
             except APIError as exc:
-                if httpx.codes.is_client_error(exc.status_code):
-                    # The server predates progress reports, or the attempt was
-                    # superseded; neither changes on a retry.
+                if exc.status_code in _FINAL_STATUSES:
                     logger.info("Import progress reports stopped: %s", exc)
                     self._enabled = False
                 else:

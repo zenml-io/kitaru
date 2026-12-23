@@ -13,7 +13,7 @@
 #  permissions and limitations under the License.
 """Hourly provider counts cached between preflights."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -52,6 +52,28 @@ class Provider:
             hours[start] = (3, 2)
             start += HOUR
         return hours
+
+
+class UtcProvider(Provider):
+    """Fake provider whose buckets start on UTC hours, as real ones do."""
+
+    async def fetch(
+        self, since: datetime, until: datetime, width: timedelta
+    ) -> dict[datetime, tuple[int, int]]:
+        hours = await super().fetch(since, until, width)
+        return {
+            start.astimezone(UTC).replace(minute=0): counts
+            for start, counts in hours.items()
+        }
+
+
+async def test_half_hour_offsets_count_the_utc_hours() -> None:
+    provider = UtcProvider()
+    india = timezone(timedelta(hours=5, minutes=30))
+    since = MONTH_AGO.astimezone(india)
+    until = (MONTH_AGO + timedelta(days=1)).astimezone(india)
+    day = await HourlyCounts(None).count(since, until, provider.fetch, now=NOW)
+    assert (day.records, day.traces) == (72, 48)
 
 
 async def test_hours_are_reused_only_for_a_few_minutes() -> None:

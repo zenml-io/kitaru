@@ -114,17 +114,32 @@ async def run_preflight(
     Raises:
         Exception: A request raised an error the adapter does not classify.
     """
+    access = _AccessCheck()
     try:
         with fail_on_rate_limits():
             async with asyncio.timeout(timeout_seconds):
-                return await _estimate(adapter, query, budget, plans)
+                return await _estimate(adapter, query, budget, plans, access)
     except TimeoutError:
+        if access.confirmed:
+            # The provider answered, so only the counting ran out of time.
+            return ImportPreflightResult(
+                supported=True,
+                access_check=CredentialCheck(status=CredentialStatus.OK),
+                count_status=CountStatus.FAILED,
+            )
         return _get_failure(CredentialStatus.UNREACHABLE)
     except Exception as exc:
         error = adapter.classify_error(exc)
         if error is None:
             raise
         return _get_failure(error.status, error.retry_after)
+
+
+@dataclass
+class _AccessCheck:
+    """Whether the provider has answered the access check."""
+
+    confirmed: bool = False
 
 
 def _get_retry_time(retry_after: float | None) -> datetime:
@@ -265,6 +280,7 @@ async def _estimate(
     query: ImportQuery,
     budget: ImportPreflightBudget,
     plans: Mapping[str, int] | None,
+    access: _AccessCheck,
 ) -> ImportPreflightResult:
     """List the newest page to check access, then count each window."""
     ok = CredentialCheck(status=CredentialStatus.OK)
@@ -288,6 +304,7 @@ async def _estimate(
     # Time only the listing, since a count can come from a cache or take
     # several requests, so its wall time is not that of one import request.
     page, latency = await _retry_unreachable(adapter, list_timed)
+    access.confirmed = True
     limits = [plan.requests_per_minute for plan in adapter.get_plan_limits()]
     pace = RequestPace(
         seconds_per_request=latency,

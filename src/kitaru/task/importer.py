@@ -719,7 +719,7 @@ async def _iter_payloads(
 async def run(client: KitaruAPIClient, task_id: str) -> None:
     """Run the import flow: fetch, parse, and ingest sessions and nodes.
 
-    A fetcher failure after the import received anything completes the
+    A fetcher failure after the import stored a session completes the
     import with the sessions read so far and an incomplete reason instead of
     failing it, since a rerun skips the stored sessions as duplicates. Stats
     gathered so far are pushed to the task while the import runs.
@@ -749,7 +749,6 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     newest_at: datetime | None = None
     failures: list[ImportFailure] = []
     line = 0
-    received = False
     # Sessions earlier imports stored, counted as skipped when the importer
     # looked them up, so the items it may still yield for them are dropped.
     existing: set[str] = set()
@@ -794,7 +793,6 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             # cancels its in-flight requests before the result is written.
             async with aclosing(_iter_payloads(details, fetcher)) as fetched:
                 async for payload in fetched:
-                    received = True
                     if isinstance(payload, ImportFailure):
                         line += 1
                         _record_failure(payload.model_copy(update={"line": line}))
@@ -852,7 +850,9 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     await progress.set_phase(ImportPhase.FETCHING)
     except FetchError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
-        if not received:
+        # Nothing stored means the failure, such as rejected credentials,
+        # is the import's outcome rather than a cut-short read.
+        if not created:
             write_task_result(_stats())
             raise
         write_task_result(

@@ -91,6 +91,7 @@ class FakeAdapter:
         self.count_error: Exception | None = None
         self.list_error: Exception | None = None
         self.list_delay = 0.0
+        self.count_delay = 0.0
         self.request_limit: int | None = None
         self.plan_limits: list[PlanLimit] = []
         self.listed: list[tuple[datetime, datetime]] = []
@@ -121,6 +122,7 @@ class FakeAdapter:
         self, since: datetime, until: datetime
     ) -> WindowCounts | None:
         self.counted.append((since, until))
+        await asyncio.sleep(self.count_delay)
         self.waited_out_rate_limits.append(waits_out_rate_limits())
         if self.count_error is not None:
             raise self.count_error
@@ -593,6 +595,23 @@ async def test_slow_providers_are_unreachable() -> None:
     finally:
         requested_windows.reset(token)
     assert result.access_check.status == CredentialStatus.UNREACHABLE
+
+
+async def test_slow_counts_keep_the_confirmed_access() -> None:
+    adapter = FakeAdapter()
+    adapter.count_delay = 1.0
+    token = requested_windows.set((DAY,))
+    try:
+        result = await run_preflight(
+            adapter,
+            ImportQuery(since=datetime.now(UTC) - timedelta(days=1)),
+            ImportPreflightBudget(),
+            timeout_seconds=0.1,
+        )
+    finally:
+        requested_windows.reset(token)
+    assert result.access_check.status == CredentialStatus.OK
+    assert result.count_status == CountStatus.FAILED
 
 
 async def test_without_windows_the_selection_is_the_window() -> None:
