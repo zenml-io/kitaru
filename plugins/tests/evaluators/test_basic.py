@@ -21,7 +21,11 @@ from typing import Any
 import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationDataType
-from kitaru.api_models.v1.session import SessionDetailResponse, TokenUsage
+from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
+    SessionStatus,
+    TokenUsage,
+)
 from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
 from kitaru_evaluator.basic import cost, latency, tool_call_patterns
@@ -684,25 +688,27 @@ def test_cost_reports_zero_for_tool_only_session_with_zero_rollup() -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["empty_session", "span_and_tool", "explicit_zero_tokens"],
+    ["root_span_only", "span_and_tool", "explicit_zero_tokens"],
 )
 def test_cost_reports_zero_for_zero_llm_call_session_with_null_rollup(
     case: str,
 ) -> None:
-    """Report numeric zero when no LLM calls or billable costs were recorded."""
-    if case == "empty_session":
-        view = _view(cost=None)
+    """Report numeric zero for completed zero-LLM sessions with recorded nodes."""
+    root_id = uuid.uuid4()
+    root_span = SessionNodeResponse.model_construct(
+        id=root_id,
+        node_type=NodeType.SPAN,
+        parent_external_id=None,
+        name="acl_check",
+        cost=None,
+    )
+    if case == "root_span_only":
+        view = _view(cost=None, status=SessionStatus.COMPLETED)
+        view.nodes = [root_span]
     elif case == "span_and_tool":
-        root_id = uuid.uuid4()
-        view = _view(cost=None)
+        view = _view(cost=None, status=SessionStatus.COMPLETED)
         view.nodes = [
-            SessionNodeResponse.model_construct(
-                id=root_id,
-                node_type=NodeType.SPAN,
-                parent_external_id=None,
-                name="acl_check",
-                cost=None,
-            ),
+            root_span,
             SessionNodeResponse.model_construct(
                 node_type=NodeType.TOOL_CALL,
                 parent_external_id=str(root_id),
@@ -713,8 +719,10 @@ def test_cost_reports_zero_for_zero_llm_call_session_with_null_rollup(
     else:
         view = _view(
             cost=None,
+            status=SessionStatus.COMPLETED,
             tokens=TokenUsage(input_tokens=0, output_tokens=0),
         )
+        view.nodes = [root_span]
 
     result = cost(view)
     assert result.data_type is EvaluationDataType.FLOAT
@@ -725,13 +733,29 @@ def test_cost_reports_zero_for_zero_llm_call_session_with_null_rollup(
     assert "no LLM calls" in result.explanation
 
 
-def test_cost_reports_unavailable_when_llm_call_has_null_costs() -> None:
-    """Keep cost unavailable when an LLM call and session rollup are both null."""
-    view = _view(cost=None)
+def test_cost_reports_unavailable_when_completed_session_has_no_nodes() -> None:
+    """Keep cost unavailable when a session has no recorded nodes at all."""
+    result = cost(_view(cost=None, status=SessionStatus.COMPLETED))
+
+    assert result.data_type is EvaluationDataType.STR
+    assert result.score is None
+    assert result.value == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "status",
+    [SessionStatus.FAILED, SessionStatus.IN_PROGRESS, None],
+)
+def test_cost_reports_unavailable_for_non_completed_session_with_null_cost(
+    status: SessionStatus | None,
+) -> None:
+    """Keep cost unavailable when a failed or in-progress run has only a root span."""
+    view = _view(cost=None, status=status)
     view.nodes = [
         SessionNodeResponse.model_construct(
-            node_type=NodeType.LLM_CALL,
-            name="unpriced_model_request",
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
             cost=None,
         )
     ]
@@ -740,6 +764,70 @@ def test_cost_reports_unavailable_when_llm_call_has_null_costs() -> None:
     assert result.data_type is EvaluationDataType.STR
     assert result.score is None
     assert result.value == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "node_type",
+    [NodeType.LLM_CALL, NodeType.SUBAGENT_CALL],
+)
+def test_cost_reports_unavailable_when_llm_or_subagent_call_has_null_costs(
+    node_type: NodeType,
+) -> None:
+    """Keep cost unavailable when an LLM or subagent call has no recorded cost."""
+    root_id = uuid.uuid4()
+    view = _view(cost=None, status=SessionStatus.COMPLETED)
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            id=root_id,
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
+            cost=None,
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=node_type,
+            parent_external_id=str(root_id),
+            name="unpriced_work",
+            cost=None,
+        ),
+    ]
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.STR
+    assert result.score is None
+    assert result.value == "unavailable"
+
+
+def test_cost_keeps_priced_llm_total_when_subagent_call_is_unpriced() -> None:
+    """Do not let an unpriced subagent handoff hide priced LLM calls."""
+    root_id = uuid.uuid4()
+    view = _view(cost=Decimal("0.01"), status=SessionStatus.COMPLETED)
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            id=root_id,
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
+            cost=None,
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.LLM_CALL,
+            parent_external_id=str(root_id),
+            name="model",
+            cost=Decimal("0.01"),
+        ),
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SUBAGENT_CALL,
+            parent_external_id=str(root_id),
+            name="handoff",
+            cost=None,
+        ),
+    ]
+
+    result = cost(view)
+    assert result.data_type is EvaluationDataType.FLOAT
+    assert result.score == 0.01
+    assert result.value is None
 
 
 @pytest.mark.parametrize(
@@ -755,8 +843,20 @@ def test_cost_reports_unavailable_when_tokens_exist_without_cost(
     tokens: TokenUsage,
 ) -> None:
     """Keep cost unavailable when token usage shows unpriced model work."""
-    session_tokens_only = _view(cost=None, tokens=tokens)
-    node_tokens_only = _view(cost=None)
+    session_tokens_only = _view(
+        cost=None,
+        status=SessionStatus.COMPLETED,
+        tokens=tokens,
+    )
+    session_tokens_only.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
+            cost=None,
+        )
+    ]
+    node_tokens_only = _view(cost=None, status=SessionStatus.COMPLETED)
     node_tokens_only.nodes = [
         SessionNodeResponse.model_construct(
             node_type=NodeType.SPAN,
@@ -788,7 +888,7 @@ def test_cost_reports_unavailable_when_span_carries_model_metadata(
     model_provider: str | None,
 ) -> None:
     """Keep cost unavailable when an imported span records model metadata."""
-    view = _view(cost=None)
+    view = _view(cost=None, status=SessionStatus.COMPLETED)
     view.nodes = [
         SessionNodeResponse.model_construct(
             node_type=NodeType.SPAN,
@@ -819,7 +919,19 @@ def test_cost_handles_legacy_token_usage_without_cache_write_field() -> None:
                 "reasoning_tokens": None,
             }
 
-    view = _view(cost=None, tokens=LegacyTokenUsage())
+    view = _view(
+        cost=None,
+        status=SessionStatus.COMPLETED,
+        tokens=LegacyTokenUsage(),
+    )
+    view.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
+            cost=None,
+        )
+    ]
 
     result = cost(view)
     assert result.data_type is EvaluationDataType.FLOAT
@@ -840,11 +952,22 @@ def test_cost_reports_unavailable_for_invalid_session_cost_without_nodes(
     bad_session_cost: Decimal,
 ) -> None:
     """Do not coerce invalid session-level cost totals to zero."""
-    result = cost(_view(cost=bad_session_cost))
+    empty = _view(cost=bad_session_cost, status=SessionStatus.COMPLETED)
+    with_span = _view(cost=bad_session_cost, status=SessionStatus.COMPLETED)
+    with_span.nodes = [
+        SessionNodeResponse.model_construct(
+            node_type=NodeType.SPAN,
+            parent_external_id=None,
+            name="run",
+            cost=None,
+        )
+    ]
 
-    assert result.data_type is EvaluationDataType.STR
-    assert result.score is None
-    assert result.value == "unavailable"
+    for view in (empty, with_span):
+        result = cost(view)
+        assert result.data_type is EvaluationDataType.STR
+        assert result.score is None
+        assert result.value == "unavailable"
 
 
 def test_tool_call_patterns_counts_repeated_tools() -> None:

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Report a numeric `0.0` score from `kitaru/cost` when a session records no LLM calls, model metadata, billable costs, or non-zero token usage, even when `session.cost` is `None`.
+- Report a numeric `0.0` score from `kitaru/cost` when a completed session has recorded nodes and no LLM calls, subagent calls, model metadata, billable costs, or non-zero token usage, even when `session.cost` is `None`.
 
 ## 0.3.1 - 2026-11-30
 

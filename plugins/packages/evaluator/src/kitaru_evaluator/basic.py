@@ -3,7 +3,7 @@
 from collections import Counter
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
-from kitaru.api_models.v1.session import TokenUsage
+from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
 from kitaru.task.evaluator import SessionView
 from kitaru_evaluator.deterministic import sum_decimals
@@ -20,8 +20,8 @@ def _has_nonzero_tokens(tokens: TokenUsage | None) -> bool:
 
 
 def _has_model_evidence(node: SessionNodeResponse) -> bool:
-    """Check whether a node indicates model execution even without a cost."""
-    return node.node_type is NodeType.LLM_CALL or bool(
+    """Check whether a node indicates model or subagent work even without a cost."""
+    return node.node_type in {NodeType.LLM_CALL, NodeType.SUBAGENT_CALL} or bool(
         node.model or node.requested_model or node.model_provider
     )
 
@@ -94,6 +94,8 @@ def cost(session: SessionView) -> EvaluationResult:
         elif (
             session_cost is None
             and no_priced_nodes
+            and session.nodes
+            and session.session.status == SessionStatus.COMPLETED
             and not any(_has_model_evidence(node) for node in session.nodes)
             and not _has_nonzero_tokens(session.session.tokens)
             and not any(_has_nonzero_tokens(node.tokens) for node in session.nodes)
