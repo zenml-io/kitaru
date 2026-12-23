@@ -32,9 +32,11 @@ from kitaru.server.domain.calibration_status import (
     AnswerCoverage,
     ResultCalibrationStatus,
     get_evaluator_calibration_status,
+    get_labeling_round_size,
     get_quality,
     get_result_calibration_status,
     get_test_labels_needed,
+    get_test_shortfall,
     is_measurement,
 )
 from kitaru.server.domain.evaluation import Evaluation
@@ -219,6 +221,7 @@ def _measured(
         state=CalibrationState.CALIBRATED,
         held_out_split=ExpectationSplit.TEST,
         held_out_compared=total,
+        test_labels=total,
         agreement=agree / total,
         quality=CalibrationQuality.GOOD,
         answers=[
@@ -460,3 +463,17 @@ def test_answers_count_the_test_labels() -> None:
         (item.answer, item.labels, item.minimum) for item in status.results[0].answers
     ] == [("Pass", 2, MIN_VERDICT_LABELS), ("Fail", 2, MIN_VERDICT_LABELS)]
     assert status.labeled_sessions == 5
+
+
+def test_labeling_round_size_and_deciding_result() -> None:
+    few_failures = _measured(19, 18, 2).model_copy(update={"name": "few_failures"})
+    lower = _measured(18, 15, 5).model_copy(update={"name": "lower"})
+    results = [few_failures, lower]
+
+    assert get_test_shortfall(results) == 3
+    assert get_labeling_round_size(results, 40) == 3
+    assert get_labeling_round_size(results, 59) == 1
+    assert get_labeling_round_size(results, 60) == 3
+    unmeasured = few_failures.model_copy(update={"quality": None, "labeled": 12})
+    assert get_labeling_round_size([unmeasured], 12) == 8
+    assert min(results, key=ResultCalibrationStatus.get_rank).name == "lower"

@@ -9182,6 +9182,18 @@ export interface components {
              * @description Number of sessions with a confirmed expectation.
              */
             labeled_sessions: number;
+            /**
+             * Labeling Capped
+             * @description Whether the evaluator has as many labeled sessions as are asked for.
+             * @default false
+             */
+            labeling_capped: boolean;
+            /**
+             * Labeling Round Size
+             * @description Sessions the next round of labeling asks for.
+             * @default 0
+             */
+            labeling_round_size: number;
             /** @description Quality band of the pending version. */
             pending_quality?: components["schemas"]["CalibrationQuality"] | null;
             /** @description Calibration state of the pending version. */
@@ -9194,6 +9206,11 @@ export interface components {
             /** @description Quality band of the least calibrated result. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /**
+             * Quality Result
+             * @description Name of the result whose quality is the evaluator's, null without a quality.
+             */
+            quality_result?: string | null;
+            /**
              * Results
              * @description Status of each result the version declares or has expectations for, by name.
              */
@@ -9205,6 +9222,12 @@ export interface components {
              * @description Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.
              */
             test_labels_needed: number;
+            /**
+             * Test Shortfall
+             * @description Sessions the test set lacks, without the most sessions asked for that holds test_labels_needed.
+             * @default 0
+             */
+            test_shortfall: number;
             /**
              * Version
              * @description Latest version number, null when the evaluator has none.
@@ -12844,6 +12867,12 @@ export interface components {
              */
             labeled: number;
             /**
+             * Misses Failures
+             * @description Whether the version catches too few expected failures, which makes the result weak whatever its agreement.
+             * @default false
+             */
+            misses_failures: boolean;
+            /**
              * Name
              * @description Result name.
              */
@@ -12857,6 +12886,12 @@ export interface components {
             quality: components["schemas"]["CalibrationQuality"] | null;
             /** @description How far calibration has come. */
             state: components["schemas"]["CalibrationState"];
+            /**
+             * Test Labels
+             * @description Number of confirmed expectations in the test set.
+             * @default 0
+             */
+            test_labels: number;
             /**
              * Unscored
              * @description Number of confirmed expectations the version has not scored.

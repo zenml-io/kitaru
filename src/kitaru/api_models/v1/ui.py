@@ -94,6 +94,9 @@ class ResultCalibrationStatusResponse(ResponseModel):
     held_out_compared: int = Field(
         description="Number of held-out expectations the agreement covers."
     )
+    test_labels: int = Field(
+        default=0, description="Number of confirmed expectations in the test set."
+    )
     answers: list[AnswerCoverageResponse] = Field(
         description="Test labels per answer, empty for a score or free text."
     )
@@ -102,6 +105,11 @@ class ResultCalibrationStatusResponse(ResponseModel):
     )
     failures_caught: int = Field(
         description="Number of expected failures the version also failed."
+    )
+    misses_failures: bool = Field(
+        default=False,
+        description="Whether the version catches too few expected failures, "
+        "which makes the result weak whatever its agreement.",
     )
     agreement: float | None = Field(
         description="Share of held-out expectations matched, null before the "
@@ -153,6 +161,24 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
     test_labels_needed: int = Field(
         description="Sessions still to label before the test set can tell how "
         "good the version is, 0 once it can or while nothing is measured."
+    )
+    test_shortfall: int = Field(
+        default=0,
+        description="Sessions the test set lacks, without the most sessions "
+        "asked for that holds test_labels_needed.",
+    )
+    labeling_capped: bool = Field(
+        default=False,
+        description="Whether the evaluator has as many labeled sessions as are "
+        "asked for.",
+    )
+    labeling_round_size: int = Field(
+        default=0, description="Sessions the next round of labeling asks for."
+    )
+    quality_result: str | None = Field(
+        default=None,
+        description="Name of the result whose quality is the evaluator's, "
+        "null without a quality.",
     )
     results: list[ResultCalibrationStatusResponse] = Field(
         description="Status of each result the version declares or has "

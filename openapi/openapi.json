@@ -6341,6 +6341,18 @@
             "title": "Labeled Sessions",
             "type": "integer"
           },
+          "labeling_capped": {
+            "default": false,
+            "description": "Whether the evaluator has as many labeled sessions as are asked for.",
+            "title": "Labeling Capped",
+            "type": "boolean"
+          },
+          "labeling_round_size": {
+            "default": 0,
+            "description": "Sessions the next round of labeling asks for.",
+            "title": "Labeling Round Size",
+            "type": "integer"
+          },
           "pending_quality": {
             "anyOf": [
               {
@@ -6386,6 +6398,18 @@
             ],
             "description": "Quality band of the least calibrated result."
           },
+          "quality_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of the result whose quality is the evaluator's, null without a quality.",
+            "title": "Quality Result"
+          },
           "results": {
             "description": "Status of each result the version declares or has expectations for, by name.",
             "items": {
@@ -6401,6 +6425,12 @@
           "test_labels_needed": {
             "description": "Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.",
             "title": "Test Labels Needed",
+            "type": "integer"
+          },
+          "test_shortfall": {
+            "default": 0,
+            "description": "Sessions the test set lacks, without the most sessions asked for that holds test_labels_needed.",
+            "title": "Test Shortfall",
             "type": "integer"
           },
           "version": {
@@ -13544,6 +13574,12 @@
             "title": "Labeled",
             "type": "integer"
           },
+          "misses_failures": {
+            "default": false,
+            "description": "Whether the version catches too few expected failures, which makes the result weak whatever its agreement.",
+            "title": "Misses Failures",
+            "type": "boolean"
+          },
           "name": {
             "description": "Result name.",
             "title": "Name",
@@ -13568,6 +13604,12 @@
           "state": {
             "$ref": "#/components/schemas/CalibrationState",
             "description": "How far calibration has come."
+          },
+          "test_labels": {
+            "default": 0,
+            "description": "Number of confirmed expectations in the test set.",
+            "title": "Test Labels",
+            "type": "integer"
           },
           "unscored": {
             "description": "Number of confirmed expectations the version has not scored.",

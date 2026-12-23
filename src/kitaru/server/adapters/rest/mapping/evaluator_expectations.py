@@ -418,6 +418,10 @@ def evaluator_calibration_status_to_response(
         quality=status.quality,
         labeled_sessions=status.labeled_sessions,
         test_labels_needed=status.test_labels_needed,
+        test_shortfall=status.test_shortfall,
+        labeling_capped=status.labeling_capped,
+        labeling_round_size=status.labeling_round_size,
+        quality_result=status.quality_result,
         pending_version=status.pending_version,
         pending_state=status.pending_state,
         pending_quality=status.pending_quality,
@@ -438,6 +442,7 @@ def evaluator_calibration_status_to_response(
                 unscored=result.unscored,
                 held_out_split=result.held_out_split,
                 held_out_compared=result.held_out_compared,
+                test_labels=result.test_labels,
                 answers=[
                     AnswerCoverageResponse(
                         answer=item.answer,
@@ -449,6 +454,7 @@ def evaluator_calibration_status_to_response(
                 ],
                 failures=result.failures,
                 failures_caught=result.failures_caught,
+                misses_failures=result.misses_failures,
                 agreement=result.agreement,
                 quality=result.quality,
             )

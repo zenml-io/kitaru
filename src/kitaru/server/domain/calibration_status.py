@@ -87,21 +87,24 @@ class ResultCalibrationStatus(DomainModel):
     unscored: int = 0
     held_out_split: ExpectationSplit | None = None
     held_out_compared: int = 0
+    test_labels: int = 0
     answers: list[AnswerCoverage] = Field(default_factory=list)
     failures: int = 0
     failures_caught: int = 0
+    misses_failures: bool = False
     agreement: float | None = None
     quality: CalibrationQuality | None = None
 
-    def get_rank(self) -> tuple[int, int]:
+    def get_rank(self) -> tuple[int, int, float]:
         """Rank the status, the least calibrated lowest.
 
         Returns:
             Index of the state, then of the quality band, with no band
-            ranked below weak.
+            ranked below weak, then the agreement.
         """
         quality = _QUALITY_ORDER.index(self.quality) if self.quality is not None else -1
-        return _STATE_ORDER.index(self.state), quality
+        agreement = self.agreement if self.agreement is not None else 1.0
+        return _STATE_ORDER.index(self.state), quality, agreement
 
 
 class EvaluatorCalibrationStatus(DomainModel):
@@ -114,6 +117,10 @@ class EvaluatorCalibrationStatus(DomainModel):
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
     labeled_sessions: int = 0
     test_labels_needed: int = 0
+    test_shortfall: int = 0
+    labeling_capped: bool = False
+    labeling_round_size: int = MIN_CALIBRATION_LABELS
+    quality_result: str | None = None
     pending_version: int | None = None
     pending_state: CalibrationState | None = None
     pending_quality: CalibrationQuality | None = None
@@ -150,6 +157,23 @@ def is_measurement(result: EvaluatorResultSpec) -> bool:
     return not (EvaluationDataType.STR in result.types and result.labels)
 
 
+def misses_failures(failures: int, failures_caught: int) -> bool:
+    """Tell whether an evaluator misses too many of the failures it is shown.
+
+    Args:
+        failures: Number of compared expectations that expect a failure.
+        failures_caught: Number of those the evaluator also failed.
+
+    Returns:
+        True from MIN_VERDICT_LABELS failures on, when it catches fewer than
+        MIN_FAILURE_RECALL of them.
+    """
+    return (
+        failures >= MIN_VERDICT_LABELS
+        and failures_caught / failures < MIN_FAILURE_RECALL
+    )
+
+
 def get_quality(
     agreement: float, failures: int = 0, failures_caught: int = 0
 ) -> CalibrationQuality:
@@ -167,10 +191,7 @@ def get_quality(
     """
     # Where most sessions pass, an evaluator that never fails one still
     # agrees with most labels, so agreement alone would call it good.
-    if (
-        failures >= MIN_VERDICT_LABELS
-        and failures_caught / failures < MIN_FAILURE_RECALL
-    ):
+    if misses_failures(failures, failures_caught):
         return CalibrationQuality.WEAK
     if agreement >= GOOD_AGREEMENT:
         return CalibrationQuality.GOOD
@@ -199,6 +220,39 @@ def _is_surely_weak(result: ResultCalibrationStatus) -> bool:
     return False
 
 
+def get_test_shortfall(results: Iterable[ResultCalibrationStatus]) -> int:
+    """Count the sessions the test set lacks before a version can be judged.
+
+    Args:
+        results: Status of each result the evaluator applies to.
+
+    Returns:
+        Sessions to label, whatever MAX_LABELED_SESSIONS leaves. Zero while
+        a result has no quality, or once one is surely weak.
+    """
+    shortfall = 0
+    for result in results:
+        if result.quality is None:
+            return 0
+        if result.held_out_split is ExpectationSplit.TEST and _is_surely_weak(result):
+            return 0
+        # One session gives a result one verdict and one label, so the missing
+        # answers of each kind add up and the larger kind decides.
+        shortfall = max(
+            shortfall,
+            MIN_TEST_LABELS - result.test_labels,
+            *(
+                sum(
+                    max(0, item.minimum - item.labels)
+                    for item in result.answers
+                    if item.verdict is verdict
+                )
+                for verdict in (True, False)
+            ),
+        )
+    return shortfall
+
+
 def get_test_labels_needed(
     results: Iterable[ResultCalibrationStatus], labeled_sessions: int
 ) -> int:
@@ -209,32 +263,38 @@ def get_test_labels_needed(
         labeled_sessions: Sessions with a confirmed expectation.
 
     Returns:
-        Sessions the test set still lacks, at most what MAX_LABELED_SESSIONS
-        leaves. Zero while a result has no quality, or once one is surely
-        weak.
+        The test shortfall, at most what MAX_LABELED_SESSIONS leaves.
     """
-    needed = 0
-    for result in results:
-        if result.quality is None:
-            return 0
-        on_test = result.held_out_split is ExpectationSplit.TEST
-        if on_test and _is_surely_weak(result):
-            return 0
-        # One session gives a result one verdict and one label, so the missing
-        # answers of each kind add up and the larger kind decides.
-        needed = max(
-            needed,
-            MIN_TEST_LABELS - (result.held_out_compared if on_test else 0),
-            *(
-                sum(
-                    max(0, item.minimum - item.labels)
-                    for item in result.answers
-                    if item.verdict is verdict
-                )
-                for verdict in (True, False)
-            ),
-        )
-    return min(needed, max(0, MAX_LABELED_SESSIONS - labeled_sessions))
+    return min(
+        get_test_shortfall(results), max(0, MAX_LABELED_SESSIONS - labeled_sessions)
+    )
+
+
+def get_labeling_round_size(
+    results: list[ResultCalibrationStatus], labeled_sessions: int
+) -> int:
+    """Count the sessions the next round of labeling asks for.
+
+    Args:
+        results: Status of each result the evaluator applies to.
+        labeled_sessions: Sessions with a confirmed expectation.
+
+    Returns:
+        The test labels needed once the evaluator can be calibrated, or the
+        whole test shortfall past MAX_LABELED_SESSIONS, where whoever labels
+        on chose to. Before that, the labels the least labeled result lacks,
+        or MIN_CALIBRATION_LABELS when labels are enough but an answer is
+        missing.
+    """
+    shortfall = get_test_shortfall(results)
+    if shortfall:
+        if labeled_sessions >= MAX_LABELED_SESSIONS:
+            return shortfall
+        return get_test_labels_needed(results, labeled_sessions)
+    labeled = min(
+        (result.labeled for result in results), default=MIN_CALIBRATION_LABELS
+    )
+    return max(0, MIN_CALIBRATION_LABELS - labeled) or MIN_CALIBRATION_LABELS
 
 
 def get_answer_coverage(
@@ -356,6 +416,9 @@ def get_result_calibration_status(
         labeled=len(confirmed),
         proposed=proposed,
         unscored=sum(pair.evaluation is None for pair in confirmed),
+        test_labels=sum(
+            pair.expectation.split is ExpectationSplit.TEST for pair in confirmed
+        ),
     )
     if not returned:
         status.state = CalibrationState.NOT_APPLICABLE
@@ -381,6 +444,9 @@ def get_result_calibration_status(
             status.agreement = summary.agreement
             status.failures = summary.true_fail + summary.false_pass
             status.failures_caught = summary.true_fail
+            status.misses_failures = misses_failures(
+                status.failures, status.failures_caught
+            )
             status.quality = get_quality(
                 summary.agreement, status.failures, status.failures_caught
             )
@@ -476,4 +542,8 @@ def get_evaluator_calibration_status(
         results=results,
         labeled_sessions=labeled_sessions,
         test_labels_needed=get_test_labels_needed(applicable, labeled_sessions),
+        test_shortfall=get_test_shortfall(applicable),
+        labeling_capped=labeled_sessions >= MAX_LABELED_SESSIONS,
+        labeling_round_size=get_labeling_round_size(applicable, labeled_sessions),
+        quality_result=worst.name if worst is not None and quality else None,
     )
