@@ -32,7 +32,7 @@
   // `args` is the latest tool input; `viewArgs` holds the host arguments, such
   // as a workspace, of the session on screen, so its reads and saves stay in
   // the workspace it was opened in until another session replaces it.
-  const state = { args: {}, viewArgs: {}, viewKey: null, view: null, openTicket: 0, mounted: false, mounting: null, hostContext: {}, sessionCallbacks: [], annotationCallbacks: [], nodeIndex: new Map() };
+  const state = { args: {}, viewArgs: {}, viewKey: null, view: null, context: null, openTicket: 0, mounted: false, mounting: null, hostContext: {}, sessionCallbacks: [], annotationCallbacks: [], nodeIndex: new Map() };
 
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
@@ -89,6 +89,7 @@
   async function onToolResult(result) {
     const envelope = envelopeOf(result);
     if (envelope && !envelope.ok) { showStatus(envelope.error?.message || "The session could not be opened.", true); return; }
+    if (envelope?.context && typeof envelope.context === "object") state.context = envelope.context;
     // Some hosts forward only the text content; the tool's input names the same session.
     const target = viewTarget(envelope?.data || state.args?.request);
     if (!target) { showStatus(result?.content?.find((c) => c.type === "text")?.text || "No session data arrived.", true); return; }
@@ -117,6 +118,7 @@
       const key = viewKey(data, hostArgs);
       if (key !== state.viewKey) { closeComposer(); dropNoteOffers(); }
       state.view = data;
+      if (envelope.context && typeof envelope.context === "object") state.context = envelope.context;
       state.viewArgs = hostArgs;
       state.viewKey = key;
       state.nodeIndex = new Map(data.nodes.map((n) => [n.id, n]));
@@ -371,7 +373,19 @@
     return s.span ? value.slice(s.span.start, s.span.end) : value.slice(0, 160);
   }
   const randomKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  function requireWrite() { if (!state.view?.capabilities?.can_write) throw new Error("Viewing only: restart the Kitaru MCP server with --mode standard to save notes."); }
+  function isHosted() {
+    return Boolean(state.context?.hosted);
+  }
+  function readOnlyMessage(forBanner = false) {
+    if (isHosted() && state.context?.server_read_only) {
+      return "Viewing only: this Kitaru MCP server is read-only, so notes cannot be saved.";
+    }
+    if (isHosted()) return "Viewing only: reconnect with Write access to save notes.";
+    return forBanner
+      ? "Viewing only: start the Kitaru MCP server with --mode standard to save notes."
+      : "Viewing only: restart the Kitaru MCP server with --mode standard to save notes.";
+  }
+  function requireWrite() { if (!state.view?.capabilities?.can_write) throw new Error(readOnlyMessage(false)); }
   function storeAnnotation(a) {
     const list = state.view.annotations;
     const i = list.findIndex((x) => x.id === a.id);
@@ -592,7 +606,7 @@
       const focused = container.contains(active) && active.dataset?.draft ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd } : null;
       const inv = v.investigation, canWrite = v.capabilities.can_write;
       const parts = [];
-      if (!canWrite) parts.push(h("div", { class: "kv-banner", text: "Viewing only: start the Kitaru MCP server with --mode standard to save notes." }));
+      if (!canWrite) parts.push(h("div", { class: "kv-banner", text: readOnlyMessage(true) }));
       if (inv) {
         const last = inv.sessions.length - 1;
         parts.push(h("div", { class: "kv-nav" },

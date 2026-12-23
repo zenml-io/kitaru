@@ -355,6 +355,7 @@ class ExperimentViewResult(ToolResult):
         description="experiment, runs, run (the opened run with evaluations and "
         "replays), compare_run, and comparison (overlap, shared, all).",
     )
+    context: dict[str, JsonValue] | None = None
 
 
 class ExperimentDataResult(ToolResult):

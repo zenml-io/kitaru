@@ -114,3 +114,23 @@ def test_a_draft_answer_stays_with_its_investigation(page: dict[str, Any]) -> No
         "shownInSecond": "",
         "keptOnReturn": "Draft for the first review",
     }
+
+
+def test_read_only_banner_adapts_to_hosted_vs_local(page: dict[str, Any]) -> None:
+    local = page["readOnlyLocal"]
+    assert "--mode standard" in local["banner"]
+    assert "--mode standard" in local["error"]
+
+    hosted = page["readOnlyHosted"]
+    assert "--mode standard" not in hosted["banner"]
+    assert "reconnect with Write access" in hosted["banner"]
+    assert "--mode standard" not in hosted["error"]
+    assert "reconnect with Write access" in hosted["error"]
+
+    read_only_server = page["readOnlyHostedServer"]
+    assert "--mode standard" not in read_only_server["banner"]
+    assert "reconnect with Write access" not in read_only_server["banner"]
+    assert "server is read-only" in read_only_server["banner"]
+    assert "--mode standard" not in read_only_server["error"]
+    assert "reconnect with Write access" not in read_only_server["error"]
+    assert "server is read-only" in read_only_server["error"]

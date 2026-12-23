@@ -46,7 +46,7 @@ async def get_dashboard_info(
             info = await state.client.info.get()
         base = get_dashboard_base_url(info, state.client.base_url)
         if base is None:
-            return None, None, []
+            return info, None, []
         return info, validate_dashboard_base_url(base), []
     except (
         APIError,

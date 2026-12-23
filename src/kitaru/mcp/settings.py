@@ -66,6 +66,10 @@ class MCPSettings(BaseModel):
     # finds its sessions. A server that keeps matrices answers cells from its
     # copy, which the restart that rotates the key has already dropped.
     previous_label_keys: tuple[Annotated[SecretStr, Field(min_length=32)], ...] = ()
+    # Hosted deployment metadata supplied by `zenml-labs-mcp` for host-aware
+    # viewer copy and the shared MCP App `context` envelope.
+    hosted: bool = False
+    read_only_server: bool = False
 
     @field_validator("server_url")
     @classmethod
@@ -123,6 +127,8 @@ class MCPSettings(BaseModel):
             "stateless": "KITARU_MCP_STATELESS",
             "label_key": "KITARU_MCP_LABEL_KEY",
             "previous_label_keys": "KITARU_MCP_PREVIOUS_LABEL_KEYS",
+            "hosted": "KITARU_MCP_HOSTED",
+            "read_only_server": "KITARU_MCP_READ_ONLY_SERVER",
         }
         for field, variable in mapping.items():
             value = env.get(variable)

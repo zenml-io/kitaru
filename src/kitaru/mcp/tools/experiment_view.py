@@ -38,6 +38,7 @@ from kitaru.api_models.v1.replay_config import (
 from kitaru.api_models.v1.session import SessionListParams, SessionResponse
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
+from kitaru.mcp.context import resolve_context
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import MCPModel, ToolSuccessPayload
@@ -91,8 +92,15 @@ async def handle_experiment_view(
     state: MCPServerState, request: ExperimentViewRequest
 ) -> ToolSuccessPayload:
     """Open one run of an experiment, optionally compared against a second run."""
-    data = await _build_view(state.client, request)
-    return ToolSuccessPayload(data=_dump(data), text=describe_experiment_view(data))
+    data, context = await asyncio.gather(
+        _build_view(state.client, request),
+        resolve_context(state),
+    )
+    return ToolSuccessPayload(
+        data=_dump(data),
+        context=context,
+        text=describe_experiment_view(data),
+    )
 
 
 async def handle_experiment_data(

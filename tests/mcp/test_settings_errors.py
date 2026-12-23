@@ -116,11 +116,15 @@ def test_hosting_settings_come_from_the_environment() -> None:
             "KITARU_MCP_LABEL_KEY": key,
             "KITARU_MCP_CUSTOM_VIEWERS": "false",
             "KITARU_MCP_PREVIOUS_LABEL_KEYS": json.dumps(["a" * 32, "b" * 32]),
+            "KITARU_MCP_HOSTED": "true",
+            "KITARU_MCP_READ_ONLY_SERVER": "true",
         }
     )
 
     assert settings.stateless is True
     assert settings.custom_viewers is False
+    assert settings.hosted is True
+    assert settings.read_only_server is True
     assert [key.get_secret_value() for key in settings.previous_label_keys] == [
         "a" * 32,
         "b" * 32,

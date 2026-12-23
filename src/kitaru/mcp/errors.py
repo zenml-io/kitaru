@@ -52,15 +52,18 @@ def success_result(
     *,
     warnings: list[str] | None = None,
     links: Mapping[str, str] | None = None,
+    context: Mapping[str, JsonValue] | None = None,
 ) -> ToolResult:
     """Build a versioned success envelope."""
-    if warnings is None and links is None:
+    if warnings is None and links is None and context is None:
         return result_type(ok=True, data=data)
     values: dict[str, object] = {"ok": True, "data": data}
     if warnings:
         values["warnings"] = warnings
     if links:
         values["links"] = dict(links)
+    if context is not None:
+        values["context"] = dict(context)
     return result_type.model_validate(values)
 
 

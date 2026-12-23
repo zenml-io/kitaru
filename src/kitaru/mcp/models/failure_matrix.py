@@ -10,6 +10,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field
 
 from kitaru.api_models.v1.annotation import AnnotationResponse
+from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.filter import Filter
 from kitaru.api_models.v1.session import SessionResponse
@@ -184,6 +185,7 @@ class FailureMatrixResult(ToolResult):
     """Transition failure matrix envelope."""
 
     data: FailureMatrixData | None = None
+    context: dict[str, JsonValue] | None = None
 
 
 class FailureCellResult(ToolResult):

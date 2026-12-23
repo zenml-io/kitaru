@@ -27,6 +27,7 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeResponse,
 )
 from kitaru.json_pointer import resolve_json_pointer
+from kitaru.mcp.context import build_context
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.links import get_dashboard_info, get_session_url
@@ -89,7 +90,15 @@ async def handle_session_view(
         ],
         can_write=_can_write(state),
     )
-    return ToolSuccessPayload(data=opened, text=describe_view(opened))
+    return ToolSuccessPayload(
+        data=opened,
+        context=build_context(state),
+        text=describe_view(
+            opened,
+            hosted=state.settings.hosted,
+            read_only_server=state.settings.read_only_server,
+        ),
+    )
 
 
 async def handle_viewer_read(
@@ -118,7 +127,7 @@ async def _read_view(
         session,
         page,
         (annotations, annotations_truncated),
-        (_, dashboard, warnings),
+        (info, dashboard, warnings),
     ) = await asyncio.gather(
         state.client.sessions.get(session_id),
         state.client.sessions.list_nodes(
@@ -139,11 +148,16 @@ async def _read_view(
         annotations_truncated=annotations_truncated,
         investigation=investigation,
         capabilities=ViewerCapabilities(
-            mode=state.settings.mode.value, can_write=_can_write(state)
+            mode=state.settings.mode.value,
+            can_write=_can_write(state),
         ),
         links={"session": get_session_url(dashboard, session_id)} if dashboard else {},
     )
-    return ToolSuccessPayload(data=data, warnings=warnings)
+    return ToolSuccessPayload(
+        data=data,
+        warnings=warnings,
+        context=build_context(state, info=info, dashboard_url=dashboard),
+    )
 
 
 def _can_write(state: MCPServerState) -> bool:
@@ -336,7 +350,12 @@ def get_next_investigation_status(
     return None
 
 
-def describe_view(opened: SessionViewOpened) -> str:
+def describe_view(
+    opened: SessionViewOpened,
+    *,
+    hosted: bool = False,
+    read_only_server: bool = False,
+) -> str:
     """Summarize an opened session for the model and for hosts without UI."""
     label = opened.session_name or str(opened.session_id)
     lines = [
@@ -352,13 +371,27 @@ def describe_view(opened: SessionViewOpened) -> str:
         lines.extend(
             f"  Question {item.key}: {item.question}" for item in opened.questions
         )
-    lines.append(
-        "The reviewer writes notes, answers, and verdicts in the viewer; read them "
-        "back with kitaru_review_read. Never write answers on the reviewer's behalf."
-        if opened.can_write
-        else "Viewing only: the Kitaru MCP server runs in read-only mode, so the "
-        "viewer cannot save notes. Restart it with --mode standard to annotate."
-    )
+    if opened.can_write:
+        lines.append(
+            "The reviewer writes notes, answers, and verdicts in the viewer; "
+            "read them back with kitaru_review_read. Never write answers on "
+            "the reviewer's behalf."
+        )
+    elif hosted and read_only_server:
+        lines.append(
+            "Viewing only: this Kitaru MCP server is read-only, so the viewer "
+            "cannot save notes."
+        )
+    elif hosted:
+        lines.append(
+            "Viewing only: this connection has Read access, so the viewer cannot "
+            "save notes. Reconnect with Write access to annotate."
+        )
+    else:
+        lines.append(
+            "Viewing only: the Kitaru MCP server runs in read-only mode, so the "
+            "viewer cannot save notes. Restart it with --mode standard to annotate."
+        )
     lines.append(
         "Hosts without MCP Apps show only this text; read the session with "
         "kitaru_session_read instead."

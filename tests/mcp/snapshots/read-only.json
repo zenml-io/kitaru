@@ -12147,6 +12147,19 @@
       "additionalProperties": false,
       "description": "Transition failure matrix envelope.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
         "data": {
           "anyOf": [
             {
@@ -13045,6 +13058,19 @@
       "additionalProperties": false,
       "description": "Session view result.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
         "data": {
           "anyOf": [
             {
@@ -13563,6 +13589,19 @@
       "additionalProperties": false,
       "description": "Viewer read result.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
         "data": {
           "anyOf": [
             {
@@ -13752,6 +13791,19 @@
       "additionalProperties": false,
       "description": "Experiment view envelope.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
         "data": {
           "anyOf": [
             {
