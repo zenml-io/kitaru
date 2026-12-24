@@ -103,9 +103,9 @@ def test_progress_resets_the_no_progress_count() -> None:
     assert auto_run.best_version == 3
 
 
-def test_few_train_disagreements_stop_out_of_signal() -> None:
-    """Stop when the latest version leaves fewer than 3 train disagreements."""
-    auto_run = _auto_run((10, 5), (12, 2))
+def test_no_train_disagreements_stop_out_of_signal() -> None:
+    """Stop when the latest version leaves no train disagreements."""
+    auto_run = _auto_run((10, 5), (12, 0))
     decision = auto_run.decide()
     assert decision.reason is CalibrationAutoRunReason.OUT_OF_SIGNAL
     assert auto_run.best_version == 2

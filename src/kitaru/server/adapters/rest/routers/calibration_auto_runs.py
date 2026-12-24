@@ -206,8 +206,8 @@ async def preflight_calibration_auto_run(
     """Check whether an auto run may start and estimate its scorings.
 
     The checks need finished train and validation runs of the start
-    version, at least 20 confirmed validation labels, at least 3 train
-    disagreements on the start version, confirmed test labels, and no
+    version, at least 20 confirmed validation labels, at least 1 train
+    disagreement on the start version, confirmed test labels, and no
     running or paused auto run of the evaluator. The estimate counts session
     scorings: every round scores the train and validation labels, and the
     best version scores the test labels once. Clients observe HTTP 200
@@ -349,7 +349,7 @@ async def next_calibration_auto_run_step(
     runs completed, the action is wait, naming whether they are missing,
     running, or failed. Then the stop rules run: target reached on
     validation, two rounds without a surely higher validation agreement
-    than the best, fewer than 3 train disagreements left, or the round budget spent.
+    than the best, no train disagreements left, or the round budget spent.
     A paused run answers stop. Otherwise the action is continue, with the
     round to write and the best version to draft it from. When a stop rule
     fires, the server starts scoring the best version on the test set

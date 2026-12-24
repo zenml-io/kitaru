@@ -44,7 +44,7 @@ from kitaru.server.domain.plugin import PluginVersion
 from kitaru.server.domain.statistics import get_wilson_interval, intervals_overlap
 
 MIN_VALIDATION_LABELS = MIN_CALIBRATION_LABELS
-MIN_TRAIN_DISAGREEMENTS = 3
+MIN_TRAIN_DISAGREEMENTS = 1
 MIN_TEST_LABELS = 1
 NO_PROGRESS_ROUNDS = 2
 
