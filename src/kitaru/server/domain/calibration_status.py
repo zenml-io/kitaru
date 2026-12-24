@@ -38,19 +38,14 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationPair,
     summarize_calibration,
 )
-from kitaru.server.domain.statistics import get_wilson_interval
 
 MIN_CALIBRATION_LABELS = 20
-# Sessions the first round of labeling asks for, over all three sets.
-FIRST_ROUND_SESSIONS = 100
 GOOD_AGREEMENT = 0.9
 USABLE_AGREEMENT = 0.8
 MIN_FAILURE_RECALL = 0.8
 # Test labels each answer needs before a result can be judged on it.
 MIN_VERDICT_LABELS = 5
 MIN_CATEGORY_LABELS = 3
-# Test labels a result needs before its agreement says much.
-MIN_TEST_LABELS = 20
 
 # Worst first: an evaluator takes the status of its least calibrated result.
 _STATE_ORDER = (
@@ -116,7 +111,6 @@ class EvaluatorCalibrationStatus(DomainModel):
     quality: CalibrationQuality | None = None
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
     labeled_sessions: int = 0
-    test_labels_needed: int = 0
     labeling_round_size: int = MIN_CALIBRATION_LABELS
     quality_result: str | None = None
     pending_version: int | None = None
@@ -198,82 +192,20 @@ def get_quality(
     return CalibrationQuality.WEAK
 
 
-def _is_surely_weak(result: ResultCalibrationStatus) -> bool:
-    """Tell whether more labels cannot be expected to make a result good.
-
-    Args:
-        result: Status of a result measured on the test set.
-
-    Returns:
-        True when even the top of the likely range is too low.
-    """
-    likely = [(result.agreement or 0.0, result.held_out_compared, GOOD_AGREEMENT)]
-    if result.failures >= MIN_VERDICT_LABELS:
-        recall = result.failures_caught / result.failures
-        likely.append((recall, result.failures, MIN_FAILURE_RECALL))
-    for rate, total, minimum in likely:
-        interval = get_wilson_interval(rate, total)
-        if interval is not None and interval[1] < minimum:
-            return True
-    return False
-
-
-def get_test_shortfall(results: Iterable[ResultCalibrationStatus]) -> int:
-    """Count the sessions the test set lacks before a version can be judged.
-
-    Args:
-        results: Status of each result the evaluator applies to.
-
-    Returns:
-        Sessions to label. Zero while
-        a result has no quality, or once one is surely weak.
-    """
-    shortfall = 0
-    for result in results:
-        if result.quality is None:
-            return 0
-        if result.held_out_split is ExpectationSplit.TEST and _is_surely_weak(result):
-            return 0
-        # One session gives a result one verdict and one label, so the missing
-        # answers of each kind add up and the larger kind decides.
-        shortfall = max(
-            shortfall,
-            MIN_TEST_LABELS - result.test_labels,
-            *(
-                sum(
-                    max(0, item.minimum - item.labels)
-                    for item in result.answers
-                    if item.verdict is verdict
-                )
-                for verdict in (True, False)
-            ),
-        )
-    return shortfall
-
-
-def get_labeling_round_size(
-    results: list[ResultCalibrationStatus], shortfall: int
-) -> int:
+def get_labeling_round_size(results: list[ResultCalibrationStatus]) -> int:
     """Count the sessions the next round of labeling asks for.
 
     Args:
         results: Status of each result the evaluator applies to.
-        shortfall: Test labels the results lack, from get_test_shortfall.
 
     Returns:
-        The test labels needed once the evaluator can be calibrated. Before
-        that, what the least labeled result lacks of FIRST_ROUND_SESSIONS,
-        or MIN_CALIBRATION_LABELS when labels are enough but an answer is
-        missing.
+        What the least labeled result lacks of MIN_CALIBRATION_LABELS, or
+        another MIN_CALIBRATION_LABELS once every result has them.
     """
-    if shortfall:
-        return shortfall
     labeled = min(
         (result.labeled for result in results), default=MIN_CALIBRATION_LABELS
     )
-    if labeled < MIN_CALIBRATION_LABELS:
-        return FIRST_ROUND_SESSIONS - labeled
-    return MIN_CALIBRATION_LABELS
+    return max(0, MIN_CALIBRATION_LABELS - labeled) or MIN_CALIBRATION_LABELS
 
 
 def get_answer_coverage(
@@ -365,10 +297,9 @@ def get_result_calibration_status(
 ) -> ResultCalibrationStatus:
     """Work out how far one result's calibration has come.
 
-    Agreement is measured on held-out expectations only, the test set when
-    the version scored any of them, else the validation set, because
-    revisions are tuned on the train set. A result is calibrated only once
-    the version is compared on at least one held-out expectation.
+    The state follows the train and validation expectations, which a version
+    is improved and picked on. The quality comes from the test expectations
+    alone, so it is missing until the version is compared on one of them.
 
     Args:
         name: Result name.
@@ -383,9 +314,14 @@ def get_result_calibration_status(
         Calibration status of the result.
     """
     confirmed: list[CalibrationPair] = []
+    test: list[CalibrationPair] = []
     proposed = 0
     for pair in pairs:
-        if pair.expectation.status is ExpectationStatus.CONFIRMED:
+        is_confirmed = pair.expectation.status is ExpectationStatus.CONFIRMED
+        if pair.expectation.split is ExpectationSplit.TEST:
+            if is_confirmed:
+                test.append(pair)
+        elif is_confirmed:
             confirmed.append(pair)
         else:
             proposed += 1
@@ -395,15 +331,14 @@ def get_result_calibration_status(
         labeled=len(confirmed),
         proposed=proposed,
         unscored=sum(pair.evaluation is None for pair in confirmed),
-        test_labels=sum(
-            pair.expectation.split is ExpectationSplit.TEST for pair in confirmed
-        ),
+        test_labels=len(test),
     )
     if not returned:
         status.state = CalibrationState.NOT_APPLICABLE
         return status
+    _set_quality(status, test)
     if not confirmed:
-        if measurement and not proposed:
+        if measurement and not proposed and not test:
             status.state = CalibrationState.NOT_APPLICABLE
         return status
     status.gaps = _get_gaps(confirmed)
@@ -413,33 +348,44 @@ def get_result_calibration_status(
     if status.unscored == len(confirmed):
         status.state = CalibrationState.NOT_RUN
         return status
-    for split in (ExpectationSplit.TEST, ExpectationSplit.VALIDATION):
-        summary = summarize_calibration(
-            [pair for pair in confirmed if pair.expectation.split is split]
-        )
-        if summary.compared and summary.agreement is not None:
-            status.held_out_split = split
-            status.held_out_compared = summary.compared
-            status.agreement = summary.agreement
-            status.failures = summary.true_fail + summary.false_pass
-            status.failures_caught = summary.true_fail
-            status.misses_failures = misses_failures(
-                status.failures, status.failures_caught
-            )
-            status.quality = get_quality(
-                summary.agreement, status.failures, status.failures_caught
-            )
-            break
+    validation = summarize_calibration(
+        [
+            pair
+            for pair in confirmed
+            if pair.expectation.split is ExpectationSplit.VALIDATION
+        ]
+    )
     if status.unscored:
         status.state = CalibrationState.OUT_OF_DATE
-    elif status.held_out_compared:
+    elif validation.compared:
         status.state = CalibrationState.CALIBRATED
     else:
-        # Every held-out expectation is scored but none shares a channel with
+        # Every validation expectation is scored but none shares a channel with
         # the evaluation, so scoring again cannot help, only new labels can.
         status.state = CalibrationState.NEEDS_LABELS
         status.gaps = [CalibrationGap.INCOMPARABLE]
     return status
+
+
+def _set_quality(status: ResultCalibrationStatus, test: list[CalibrationPair]) -> None:
+    """Set a result's agreement and quality from its test expectations.
+
+    Args:
+        status: Status to set them on, unchanged when nothing was compared.
+        test: The result's confirmed test expectations.
+    """
+    summary = summarize_calibration(test)
+    if not summary.compared or summary.agreement is None:
+        return
+    status.held_out_split = ExpectationSplit.TEST
+    status.held_out_compared = summary.compared
+    status.agreement = summary.agreement
+    status.failures = summary.true_fail + summary.false_pass
+    status.failures_caught = summary.true_fail
+    status.misses_failures = misses_failures(status.failures, status.failures_caught)
+    status.quality = get_quality(
+        summary.agreement, status.failures, status.failures_caught
+    )
 
 
 def get_evaluator_calibration_status(
@@ -511,9 +457,9 @@ def get_evaluator_calibration_status(
             pair.expectation.session_id
             for pair in chain.from_iterable(by_name.values())
             if pair.expectation.status is ExpectationStatus.CONFIRMED
+            and pair.expectation.split is not ExpectationSplit.TEST
         }
     )
-    shortfall = get_test_shortfall(applicable)
     return EvaluatorCalibrationStatus(
         evaluator_id=evaluator_id,
         version=version,
@@ -521,7 +467,6 @@ def get_evaluator_calibration_status(
         quality=quality,
         results=results,
         labeled_sessions=labeled_sessions,
-        test_labels_needed=shortfall,
-        labeling_round_size=get_labeling_round_size(applicable, shortfall),
+        labeling_round_size=get_labeling_round_size(applicable),
         quality_result=worst.name if worst is not None and quality else None,
     )

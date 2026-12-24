@@ -27,7 +27,6 @@ from kitaru.mcp.errors import map_exception
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ExpectationWrite, RootCauseWrite
 from kitaru.mcp.models.evaluators import (
-    AutoCalibrationAction,
     EvaluatorCreate,
     EvaluatorDraftAction,
     EvaluatorsManageRequest,
@@ -39,7 +38,6 @@ from kitaru.mcp.models.evaluators import (
     RootCauseUpdate,
     VersionChangesSet,
 )
-from kitaru.mcp.tools.auto_calibration import handle_auto_calibration_action
 from kitaru.mcp.tools.labeling_rounds import handle_labeling_round_action
 from kitaru.mcp.tools.sources import check_script_blob
 
@@ -117,8 +115,6 @@ async def handle_evaluators_manage(
         return await _handle_draft_action(state, request)
     if isinstance(request, RootCauseAssign | RootCauseUpdate | VersionChangesSet):
         return await _handle_root_cause_write(state, request)
-    if isinstance(request, AutoCalibrationAction):
-        return await handle_auto_calibration_action(state, request)
     if isinstance(request, LabelingRoundAction):
         return await handle_labeling_round_action(state, request)
     display_version = None if request.clear_display_version else request.display_version

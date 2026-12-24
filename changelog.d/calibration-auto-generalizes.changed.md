@@ -1,1 +1,0 @@
-- An auto run's `generalizes` flag is now set for every run once its test scoring completes: a run that stopped on its target still checks that test reaches the target, and any other run is `false` only when the test agreement is clearly lower than the validation agreement (their 95% Wilson ranges do not overlap).

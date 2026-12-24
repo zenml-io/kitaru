@@ -174,12 +174,6 @@ class VersionChangesRead(MCPModel):
     changes: dict[str, JsonValue]
 
 
-class AutoCalibrationRead(MCPModel):
-    """Auto-calibration, step instruction, or preflight, with test results withheld."""
-
-    auto_calibration: dict[str, JsonValue]
-
-
 class LabelingRoundRead(MCPModel):
     """Labeling round."""
 
@@ -198,7 +192,6 @@ class RegistryReadResult(ToolResult):
         | CalibrationRunRead
         | RootCausePage
         | VersionChangesRead
-        | AutoCalibrationRead
         | None
     ) = None
 
@@ -309,7 +302,6 @@ class EvaluatorsManageResult(ToolResult):
         | EvaluatorVersionResponse
         | ExpectationWrite
         | RootCauseWrite
-        | AutoCalibrationRead
         | LabelingRoundRead
         | None
     ) = None

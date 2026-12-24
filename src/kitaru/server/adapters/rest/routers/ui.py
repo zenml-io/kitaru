@@ -251,12 +251,12 @@ async def list_evaluator_calibration_statuses(
 ) -> list[EvaluatorCalibrationStatusResponse]:
     """Work out how far each evaluator's current version is calibrated.
 
-    A result needs at least 20 confirmed expectations, one outside the train
-    set, and, for a verdict, both outcomes. Agreement is measured on the
-    test set when the current version compared any of it, else on the
-    validation set. A code result that never sets a verdict and returns
-    only numbers or free text is not applicable until someone labels it. An
-    evaluator takes the status of its least calibrated applicable result.
+    A result needs at least 20 confirmed train and validation expectations,
+    one of them for validation, and, for a verdict, both outcomes. Agreement
+    and quality are measured on the test set alone. A code result that never
+    sets a verdict and returns only numbers or free text is not applicable
+    until someone labels it. An evaluator takes the status of its least
+    calibrated applicable result.
     Each status also names the newest tested version waiting for a person's
     decision (pending_version) and what is under way (activity): a run still
     scoring, a draft being written, or an active auto-calibrate run.

@@ -82,17 +82,22 @@ class ResultCalibrationStatusResponse(ResponseModel):
         description="Why the confirmed expectations are not yet enough, empty "
         "unless the state is needs_labels."
     )
-    labeled: int = Field(description="Number of confirmed expectations.")
-    proposed: int = Field(description="Number of expectations awaiting review.")
+    labeled: int = Field(
+        description="Number of confirmed train and validation expectations."
+    )
+    proposed: int = Field(
+        description="Number of train and validation expectations awaiting review."
+    )
     unscored: int = Field(
-        description="Number of confirmed expectations the version has not scored."
+        description="Number of confirmed train and validation expectations the "
+        "version has not scored."
     )
     held_out_split: ExpectationSplit | None = Field(
-        description="Set the agreement is measured on, the test set when the "
-        "version compared any of it, else the validation set."
+        description="Set the agreement is measured on, always the test set, null "
+        "until the version is compared on any of it."
     )
     held_out_compared: int = Field(
-        description="Number of held-out expectations the agreement covers."
+        description="Number of test expectations the agreement covers."
     )
     test_labels: int = Field(
         default=0, description="Number of confirmed expectations in the test set."
@@ -112,8 +117,7 @@ class ResultCalibrationStatusResponse(ResponseModel):
         "which makes the result weak whatever its agreement.",
     )
     agreement: float | None = Field(
-        description="Share of held-out expectations matched, null before the "
-        "result has enough expectations or any is compared."
+        description="Share of test expectations matched, null before any is compared."
     )
     quality: CalibrationQuality | None = Field(
         description="Band of the agreement: good from 0.9, usable from 0.8, weak "
@@ -153,14 +157,12 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
         "result is known."
     )
     quality: CalibrationQuality | None = Field(
-        description="Quality band of the least calibrated result."
+        description="Quality band of the least calibrated result, null until the "
+        "version is compared on the test set."
     )
     labeled_sessions: int = Field(
-        description="Number of sessions with a confirmed expectation."
-    )
-    test_labels_needed: int = Field(
-        description="Sessions still to label before the test set can tell how "
-        "good the version is, 0 once it can or while nothing is measured."
+        description="Number of sessions with a confirmed train or validation "
+        "expectation."
     )
     labeling_round_size: int = Field(
         default=0, description="Sessions the next round of labeling asks for."

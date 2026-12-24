@@ -10,7 +10,6 @@ from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
-from kitaru.api_models.v1.calibration_auto_run import MAX_ROUNDS_LIMIT
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import (
@@ -206,55 +205,6 @@ class EvaluatorVersionUpdate(MCPModel):
         return self
 
 
-class AutoCalibrationAction(MCPModel):
-    """Drive a hands-free auto-calibration of an evaluator.
-
-    start_auto_calibration: start from version (default current) once the
-    preflight checks pass. next_auto_calibration: after the round's draft
-    completed train and validation calibration, report it as version (omit
-    to reread the instruction); answers continue (draft round from
-    base_version, or finish pending_version), wait, or stop. The server
-    scores test itself. pause_/resume_auto_calibration by auto_run_id;
-    finish_auto_calibration stops now and tests the best version so far.
-    """
-
-    operation: Literal[
-        "start_auto_calibration",
-        "next_auto_calibration",
-        "pause_auto_calibration",
-        "resume_auto_calibration",
-        "finish_auto_calibration",
-    ]
-    evaluator_id: uuid.UUID
-    auto_run_id: uuid.UUID | None = None
-    version: int | None = Field(default=None, ge=1)
-    max_rounds: int | None = Field(default=None, ge=1, le=MAX_ROUNDS_LIMIT)
-    target_agreement: float | None = Field(default=None, gt=0, le=1)
-    idempotency_key: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_fields(self) -> "AutoCalibrationAction":
-        starts = self.operation == "start_auto_calibration"
-        if starts != (self.auto_run_id is None):
-            raise ValueError(
-                "auto_run_id is required, except for start_auto_calibration"
-            )
-        settings = self.max_rounds, self.target_agreement, self.idempotency_key
-        if not starts and any(item is not None for item in settings):
-            raise ValueError(
-                "max_rounds, target_agreement, and idempotency_key are only "
-                "for start_auto_calibration"
-            )
-        pauses = self.operation in (
-            "pause_auto_calibration",
-            "resume_auto_calibration",
-            "finish_auto_calibration",
-        )
-        if pauses and self.version is not None:
-            raise ValueError(f"{self.operation} takes no version")
-        return self
-
-
 class LabelingRoundAction(MCPModel):
     """Start (target) before proposing; get, halt on should_stop; then complete."""
 
@@ -389,7 +339,6 @@ EvaluatorsManageRequest = Annotated[
     | RootCauseAssign
     | RootCauseUpdate
     | VersionChangesSet
-    | AutoCalibrationAction
     | LabelingRoundAction,
     Field(discriminator="operation"),
 ]

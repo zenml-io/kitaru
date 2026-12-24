@@ -6349,7 +6349,7 @@
             "type": "string"
           },
           "labeled_sessions": {
-            "description": "Number of sessions with a confirmed expectation.",
+            "description": "Number of sessions with a confirmed train or validation expectation.",
             "title": "Labeled Sessions",
             "type": "integer"
           },
@@ -6402,7 +6402,7 @@
                 "type": "null"
               }
             ],
-            "description": "Quality band of the least calibrated result."
+            "description": "Quality band of the least calibrated result, null until the version is compared on the test set."
           },
           "quality_result": {
             "anyOf": [
@@ -6428,11 +6428,6 @@
             "$ref": "#/components/schemas/CalibrationState",
             "description": "State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known."
           },
-          "test_labels_needed": {
-            "description": "Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.",
-            "title": "Test Labels Needed",
-            "type": "integer"
-          },
           "version": {
             "anyOf": [
               {
@@ -6452,7 +6447,6 @@
           "state",
           "quality",
           "labeled_sessions",
-          "test_labels_needed",
           "results",
           "activity"
         ],
@@ -13524,7 +13518,7 @@
                 "type": "null"
               }
             ],
-            "description": "Share of held-out expectations matched, null before the result has enough expectations or any is compared.",
+            "description": "Share of test expectations matched, null before any is compared.",
             "title": "Agreement"
           },
           "answers": {
@@ -13554,7 +13548,7 @@
             "type": "array"
           },
           "held_out_compared": {
-            "description": "Number of held-out expectations the agreement covers.",
+            "description": "Number of test expectations the agreement covers.",
             "title": "Held Out Compared",
             "type": "integer"
           },
@@ -13567,10 +13561,10 @@
                 "type": "null"
               }
             ],
-            "description": "Set the agreement is measured on, the test set when the version compared any of it, else the validation set."
+            "description": "Set the agreement is measured on, always the test set, null until the version is compared on any of it."
           },
           "labeled": {
-            "description": "Number of confirmed expectations.",
+            "description": "Number of confirmed train and validation expectations.",
             "title": "Labeled",
             "type": "integer"
           },
@@ -13586,7 +13580,7 @@
             "type": "string"
           },
           "proposed": {
-            "description": "Number of expectations awaiting review.",
+            "description": "Number of train and validation expectations awaiting review.",
             "title": "Proposed",
             "type": "integer"
           },
@@ -13612,7 +13606,7 @@
             "type": "integer"
           },
           "unscored": {
-            "description": "Number of confirmed expectations the version has not scored.",
+            "description": "Number of confirmed train and validation expectations the version has not scored.",
             "title": "Unscored",
             "type": "integer"
           }
@@ -39098,7 +39092,7 @@
     },
     "/api/v1/ui/evaluators/calibration-status": {
       "get": {
-        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the current version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nEach status also names the newest tested version waiting for a person's\ndecision (pending_version) and what is under way (activity): a run still\nscoring, a draft being written, or an active auto-calibrate run.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed train and validation expectations,\none of them for validation, and, for a verdict, both outcomes. Agreement\nand quality are measured on the test set alone. A code result that never\nsets a verdict and returns only numbers or free text is not applicable\nuntil someone labels it. An evaluator takes the status of its least\ncalibrated applicable result.\nEach status also names the newest tested version waiting for a person's\ndecision (pending_version) and what is under way (activity): a run still\nscoring, a draft being written, or an active auto-calibrate run.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
         "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
         "parameters": [
           {

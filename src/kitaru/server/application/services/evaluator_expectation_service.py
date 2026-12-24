@@ -51,8 +51,6 @@ from kitaru.server.domain.calibration_comparison import (
     group_calibration_pairs,
 )
 from kitaru.server.domain.calibration_status import (
-    MIN_CATEGORY_LABELS,
-    MIN_VERDICT_LABELS,
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
 )
@@ -71,49 +69,32 @@ from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
-# Test sessions set aside before the other sets get any. A person checks these
-# by hand, so the first round asks for few.
-FIRST_TEST_SESSIONS = 10
-
-# Share of the other new sessions when the caller names no set.
-DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
-    ExpectationSplit.TRAIN: 2,
-    ExpectationSplit.VALIDATION: 1,
-}
+# Sets a session goes in when the caller names none. The test set only gets
+# sessions labeled for it.
+DEFAULT_SPLITS = (ExpectationSplit.TRAIN, ExpectationSplit.VALIDATION)
 
 
 def _pick_split(
     session_counts: dict[ExpectationSplit, int],
     answer_counts: dict[ExpectationSplit, int] | None,
-    minimum: int,
 ) -> ExpectationSplit:
     """Pick the set of a session no caller named one for.
 
     Args:
-        session_counts: Sessions with an expectation of the evaluator, per set.
-        answer_counts: Sessions expecting the same answer, per set. None for
-            a score, which has no fixed answers.
-        minimum: Test sessions the answer needs.
+        session_counts: Sessions of the evaluator in each set.
+        answer_counts: Sessions in each set with the same expected answer,
+            None for a score, which has no fixed answers.
 
     Returns:
-        Test while it has fewer than FIRST_TEST_SESSIONS and too few of this
-        answer. Else the train or validation set, whichever is furthest below
-        its share of the answer, or of all sessions for a score.
+        The default set with the fewest sessions expecting this answer, then
+        the one with the fewest sessions.
     """
-    if session_counts.get(ExpectationSplit.TEST, 0) < FIRST_TEST_SESSIONS and (
-        answer_counts is None or answer_counts.get(ExpectationSplit.TEST, 0) < minimum
-    ):
-        return ExpectationSplit.TEST
     # Dealt per answer rather than drawn, so a rare answer does not end up in
     # one set by chance.
     counts = session_counts if answer_counts is None else answer_counts
-    total = sum(counts.get(split, 0) for split in DEFAULT_SPLIT_WEIGHTS) + 1
-    weights = sum(DEFAULT_SPLIT_WEIGHTS.values())
-    return max(
-        DEFAULT_SPLIT_WEIGHTS,
-        key=lambda split: (
-            DEFAULT_SPLIT_WEIGHTS[split] * total - counts.get(split, 0) * weights
-        ),
+    return min(
+        DEFAULT_SPLITS,
+        key=lambda split: (counts.get(split, 0), session_counts.get(split, 0)),
     )
 
 
@@ -262,9 +243,6 @@ class EvaluatorExpectationService:
                 )
                 if command.passed is not None or command.value is not None
                 else None,
-                MIN_VERDICT_LABELS
-                if command.passed is not None
-                else MIN_CATEGORY_LABELS,
             )
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,

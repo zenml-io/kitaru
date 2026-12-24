@@ -1,1 +1,0 @@
-- Once an evaluator has 20 labeled sessions, new ones go to the Test set until it has 20 too, unless the caller names a set.
