@@ -95,8 +95,8 @@ async def _score(
         evaluator_params={},
         params_hash=hash_params({}),
     )
-    async with async_sessionmaker(app.engine)() as session, session.begin():
-        session.add(EvaluationORM(**EvaluationORM.column_values(evaluation)))
+    async with async_sessionmaker(app.engine)() as db, db.begin():
+        db.add(EvaluationORM(**EvaluationORM.column_values(evaluation)))
 
 
 def _ids(body: dict[str, Any]) -> list[str]:
