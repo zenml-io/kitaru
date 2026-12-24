@@ -83,7 +83,7 @@ uv sync --extra server  # Include server components
 
 PostgreSQL-backed tests expect `docker compose up -d db` (see `tests/AGENTS.md`).
 
-When working with Python, invoke the relevant /astral:<skill> for uv, ty, and ruff to ensure best practices are followed.
+For a uv, ty, or ruff question that the `just` recipes and this file do not answer, use the matching `/astral:<skill>`.
 
 ## Architecture
 
