@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Generic, NoReturn, TypeVar
 
-from sqlalchemy import CursorResult, delete, select
+from sqlalchemy import CursorResult, delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, defer
@@ -211,6 +211,17 @@ class BaseSQLRepository(Generic[RowT]):
         rowcount = result.rowcount if isinstance(result, CursorResult) else 0
         if rowcount == 0:
             raise self._not_found(entity_id)
+
+    async def _lock_advisory(self, key: str) -> None:
+        """Take a transaction-scoped advisory lock on a key.
+
+        Args:
+            key: Lock key, hashed to the lock id.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": key},
+        )
 
     def _raise_translated(
         self, exc: IntegrityError, constraints: ConstraintErrors | None

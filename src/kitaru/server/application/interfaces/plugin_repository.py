@@ -16,7 +16,8 @@
 import uuid
 from typing import Protocol
 
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
 from kitaru.server.domain.plugin import Plugin, PluginKind, PluginSource, PluginVersion
 
@@ -39,11 +40,12 @@ class PluginRepository(Protocol):
         """
         ...
 
-    async def get(self, plugin_id: uuid.UUID) -> Plugin:
+    async def get(self, plugin_id: uuid.UUID, exclusive: bool = False) -> Plugin:
         """Load a plugin by id.
 
         Args:
             plugin_id: Id of the plugin.
+            exclusive: Lock the row until the transaction ends.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -96,6 +98,18 @@ class PluginRepository(Protocol):
         """
         ...
 
+    async def set_current_version(self, plugin_id: uuid.UUID, version: int) -> None:
+        """Point a plugin's current version at a version number.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number to make current.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+        """
+        ...
+
     async def delete(self, plugin_id: uuid.UUID) -> None:
         """Delete a plugin by id, cascading its versions.
 
@@ -115,17 +129,24 @@ class PluginRepository(Protocol):
         spec: EvaluatorSpec | None = None,
         description: str | None = None,
         calibrated_from: int | None = None,
+        state: PluginVersionState = PluginVersionState.ACCEPTED,
+        spec_origin: EvaluatorSpecOrigin = EvaluatorSpecOrigin.DECLARED,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
+
+        An accepted version also becomes the plugin's current version, in the
+        same statement that assigns its number.
 
         Args:
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
-            spec: Declared evaluator spec, None for other plugin kinds.
+            spec: Evaluator spec, None for other plugin kinds.
             description: What changed in this version.
             calibrated_from: Version number of the same evaluator this
                 version was calibrated from.
+            state: Lifecycle state.
+            spec_origin: Where the spec came from, ignored without a spec.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -137,12 +158,15 @@ class PluginRepository(Protocol):
         """
         ...
 
-    async def get_version(self, plugin_id: uuid.UUID, version: int) -> PluginVersion:
+    async def get_version(
+        self, plugin_id: uuid.UUID, version: int, exclusive: bool = False
+    ) -> PluginVersion:
         """Load a plugin version by plugin id and version number.
 
         Args:
             plugin_id: Id of the plugin.
             version: Version number.
+            exclusive: Lock the row until the transaction ends.
 
         Raises:
             PluginVersionNotFound: No version with this number exists for

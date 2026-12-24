@@ -28,6 +28,7 @@ from kitaru.api_models.v1.evaluator_spec import (
     ResultMethod,
     ResultVerdict,
 )
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
 from kitaru.server.application.models.worker import EphemeralWorkerSpec
@@ -440,11 +441,12 @@ class FakePluginRepository:
         self._plugins[stored.id] = stored
         return stored.model_copy()
 
-    async def get(self, plugin_id: uuid.UUID) -> Plugin:
+    async def get(self, plugin_id: uuid.UUID, exclusive: bool = False) -> Plugin:
         """Load a plugin by id.
 
         Args:
             plugin_id: Id of the plugin.
+            exclusive: Ignored, the fake has no concurrent writers.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -518,9 +520,34 @@ class FakePluginRepository:
             raise PluginNotFound(plugin.id)
         self._check_duplicate_name(plugin)
         now = _renewed_timestamp(stored.updated)
-        updated = plugin.model_copy(update={"created": stored.created, "updated": now})
+        # The SQL update leaves the version counters to their own statements.
+        updated = plugin.model_copy(
+            update={
+                "created": stored.created,
+                "updated": now,
+                "latest_version": stored.latest_version,
+                "current_version": stored.current_version,
+            }
+        )
         self._plugins[plugin.id] = updated
         return updated.model_copy()
+
+    async def set_current_version(self, plugin_id: uuid.UUID, version: int) -> None:
+        """Point a plugin's current version at a version number.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number to make current.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+        """
+        stored = self._plugins.get(plugin_id)
+        if stored is None:
+            raise PluginNotFound(plugin_id)
+        self._plugins[plugin_id] = stored.model_copy(
+            update={"current_version": version}
+        )
 
     async def delete(self, plugin_id: uuid.UUID) -> None:
         """Delete a plugin by id, cascading its versions.
@@ -550,17 +577,23 @@ class FakePluginRepository:
         spec: EvaluatorSpec | None = None,
         description: str | None = None,
         calibrated_from: int | None = None,
+        state: PluginVersionState = PluginVersionState.ACCEPTED,
+        spec_origin: EvaluatorSpecOrigin = EvaluatorSpecOrigin.DECLARED,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
+
+        An accepted version also becomes the plugin's current version.
 
         Args:
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
-            spec: Declared evaluator spec, None for other plugin kinds.
+            spec: Evaluator spec, None for other plugin kinds.
             description: What changed in this version.
             calibrated_from: Version number of the same evaluator this
                 version was calibrated from.
+            state: Lifecycle state.
+            spec_origin: Where the spec came from, ignored without a spec.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -578,9 +611,10 @@ class FakePluginRepository:
             for version in self._versions.values()
         ):
             raise DuplicatePluginVersion(plugin_id, version_number)
-        self._plugins[plugin_id] = stored_plugin.model_copy(
-            update={"latest_version": version_number}
-        )
+        counters = {"latest_version": version_number}
+        if state is PluginVersionState.ACCEPTED:
+            counters["current_version"] = version_number
+        self._plugins[plugin_id] = stored_plugin.model_copy(update=counters)
         now = datetime.now(UTC)
         version = PluginVersion(
             plugin_id=plugin_id,
@@ -589,8 +623,9 @@ class FakePluginRepository:
             description=description,
             source=source,
             spec=spec,
-            spec_origin=EvaluatorSpecOrigin.DECLARED if spec is not None else None,
+            spec_origin=spec_origin if spec is not None else None,
             calibrated_from=calibrated_from,
+            state=state,
             created=now,
             updated=now,
         )
@@ -599,12 +634,15 @@ class FakePluginRepository:
             self._blob_repository.mark_referenced(source.blob_id)
         return version.model_copy()
 
-    async def get_version(self, plugin_id: uuid.UUID, version: int) -> PluginVersion:
+    async def get_version(
+        self, plugin_id: uuid.UUID, version: int, exclusive: bool = False
+    ) -> PluginVersion:
         """Load a plugin version by plugin id and version number.
 
         Args:
             plugin_id: Id of the plugin.
             version: Version number.
+            exclusive: Ignored, the fake has no concurrent writers.
 
         Raises:
             PluginVersionNotFound: No version with this number exists for
@@ -671,6 +709,11 @@ class FakePluginRepository:
             raise PluginVersionNotFound(
                 plugin_version.plugin_id, plugin_version.version
             )
+        if (
+            isinstance(plugin_version.source, ScriptPluginSource)
+            and self._blob_repository is not None
+        ):
+            self._blob_repository.mark_referenced(plugin_version.source.blob_id)
         now = _renewed_timestamp(stored.updated)
         updated = plugin_version.model_copy(
             update={"created": stored.created, "updated": now}

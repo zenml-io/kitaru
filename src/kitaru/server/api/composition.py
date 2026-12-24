@@ -17,6 +17,9 @@ from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from kitaru.server.adapters.db.repositories.calibration_run_repository import (
+    SQLCalibrationRunRepository,
+)
 from kitaru.server.adapters.db.repositories.evaluation_repository import (
     SQLEvaluationRepository,
 )
@@ -46,6 +49,9 @@ from kitaru.server.application.events import (
     ReplaysSettled,
     TaskTerminal,
 )
+from kitaru.server.application.interfaces.calibration_run_repository import (
+    CalibrationRunRepository,
+)
 from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationRepository,
 )
@@ -63,6 +69,7 @@ from kitaru.server.application.interfaces.session_repository import SessionRepos
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.services import (
     agent_session_termination,
+    calibration_run_settlement,
     evaluation_recording,
     import_pipeline,
     insight_recording,
@@ -83,6 +90,7 @@ def register_subscribers(
     session_repository: SessionRepository,
     import_repository: ImportRepository,
     insight_repository: InsightRepository,
+    calibration_run_repository: CalibrationRunRepository,
     analytics: ServerAnalytics | None = None,
 ) -> None:
     """Register every task-transition subscriber on a dispatcher.
@@ -102,6 +110,7 @@ def register_subscribers(
         session_repository: Session repository.
         import_repository: Import repository.
         insight_repository: Insight repository.
+        calibration_run_repository: Calibration run repository.
         analytics: Analytics tracker, None skips tracking.
     """
     dispatcher.register(
@@ -156,6 +165,13 @@ def register_subscribers(
         ),
     )
     dispatcher.register(
+        JobsSettled,
+        partial(
+            calibration_run_settlement.settle_calibration_runs,
+            calibration_run_repository=calibration_run_repository,
+        ),
+    )
+    dispatcher.register(
         ReplaysSettled,
         partial(
             run_finalization.finalize_runs_if_drained,
@@ -197,6 +213,7 @@ def build_event_dispatcher(
         session_repository=SQLSessionRepository(session, engine),
         import_repository=SQLImportRepository(session),
         insight_repository=SQLInsightRepository(session),
+        calibration_run_repository=SQLCalibrationRunRepository(session),
         analytics=analytics,
     )
     return dispatcher

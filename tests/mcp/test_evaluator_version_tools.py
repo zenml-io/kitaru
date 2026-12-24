@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.evaluators import EvaluatorVersionCreate
+from kitaru.mcp.models.evaluators import EvaluatorDraftAction, EvaluatorVersionCreate
 from kitaru.mcp.settings import MCPSettings
 from kitaru.mcp.tools.evaluators import handle_evaluators_manage
 from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
@@ -196,4 +196,164 @@ async def test_evaluator_version_sends_calibrated_from_to_the_sdk() -> None:
                 "spec": OPEN_EVALUATOR_SPEC_JSON,
                 "calibrated_from": 0,
             }
+        )
+
+
+async def test_create_draft_sends_base_version_and_spec() -> None:
+    sent: list[tuple[uuid.UUID, Any]] = []
+
+    async def create_draft(
+        item_id: uuid.UUID, request: Any, idempotency_key: str | None = None
+    ) -> object:
+        sent.append((item_id, request))
+        return SimpleNamespace()
+
+    evaluator_id = uuid.uuid4()
+    client = SimpleNamespace(evaluators=SimpleNamespace(create_draft=create_draft))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction(
+            operation="create_draft",
+            evaluator_id=evaluator_id,
+            version=1,
+            spec=OPEN_EVALUATOR_SPEC_JSON,
+            description="Stricter",
+        ),
+    )
+
+    [(item_id, request)] = sent
+    assert item_id == evaluator_id
+    assert request.model_dump(mode="json", exclude_unset=True) == {
+        "calibrated_from": 1,
+        "spec": OPEN_EVALUATOR_SPEC_JSON,
+        "description": "Stricter",
+    }
+
+
+async def test_update_draft_patches_the_version_in_place() -> None:
+    sent: list[tuple[int, Any]] = []
+
+    async def update_version(_id: uuid.UUID, version: int, request: Any) -> object:
+        sent.append((version, request))
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(update_version=update_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction(
+            operation="update_draft",
+            evaluator_id=uuid.uuid4(),
+            version=2,
+            source={
+                "type": "package",
+                "requirement": "judge==2.0.0",
+                "entrypoint": "judge:run",
+            },
+        ),
+    )
+
+    [(version, request)] = sent
+    assert version == 2
+    assert set(request.model_fields_set) == {"source"}
+
+
+@pytest.mark.parametrize(
+    ("operation", "method"),
+    [
+        ("mark_ready", "mark_version_ready"),
+        ("accept_version", "accept_version"),
+        ("reject_version", "reject_version"),
+        ("discard_version", "discard_version"),
+    ],
+)
+async def test_version_decisions_call_their_endpoint(
+    operation: str, method: str
+) -> None:
+    calls: list[str] = []
+
+    def record(name: str) -> Any:
+        async def call(_id: uuid.UUID, version: int, **kwargs: object) -> object:
+            calls.append(f"{name}:{version}:{kwargs}")
+            return SimpleNamespace()
+
+        return call
+
+    names = (
+        "mark_version_ready",
+        "accept_version",
+        "reject_version",
+        "discard_version",
+    )
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(**{name: record(name) for name in names})
+    )
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction.model_validate(
+            {"operation": operation, "evaluator_id": uuid.uuid4(), "version": 3}
+        ),
+    )
+
+    kwargs = {"rollback": False} if method == "accept_version" else {}
+    assert calls == [f"{method}:3:{kwargs}"]
+
+
+async def test_accept_version_sends_rollback() -> None:
+    sent: list[bool] = []
+
+    async def accept_version(_id: uuid.UUID, _version: int, rollback: bool) -> object:
+        sent.append(rollback)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(accept_version=accept_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction(
+            operation="accept_version",
+            evaluator_id=uuid.uuid4(),
+            version=1,
+            rollback=True,
+        ),
+    )
+
+    assert sent == [True]
+
+
+async def test_update_draft_clears_description() -> None:
+    sent: list[Any] = []
+
+    async def update_version(_id: uuid.UUID, _version: int, request: Any) -> object:
+        sent.append(request)
+        return SimpleNamespace()
+
+    client = SimpleNamespace(evaluators=SimpleNamespace(update_version=update_version))
+    await handle_evaluators_manage(
+        _get_state(client),
+        EvaluatorDraftAction.model_validate(
+            {
+                "operation": "update_draft",
+                "evaluator_id": uuid.uuid4(),
+                "version": 2,
+                "description": None,
+            }
+        ),
+    )
+
+    [request] = sent
+    assert request.model_dump(exclude_unset=True) == {"description": None}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"operation": "update_draft"},
+        {"operation": "accept_version", "description": "no"},
+        {"operation": "discard_version", "description": None},
+        {"operation": "reject_version", "rollback": True},
+    ],
+)
+def test_draft_action_rejects_invalid_fields(fields: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        EvaluatorDraftAction.model_validate(
+            {"evaluator_id": uuid.uuid4(), "version": 2, **fields}
         )

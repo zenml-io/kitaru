@@ -24,6 +24,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationConfirmRequest,
     EvaluatorExpectationCreateRequest,
     EvaluatorExpectationUpdateRequest,
+    ExpectationSource,
     ExpectationSplit,
     ExpectationStatus,
 )
@@ -43,6 +44,8 @@ from kitaru.server.application.services.evaluator_expectation_service import (
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
+    FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
     FakePluginRepository,
@@ -70,10 +73,14 @@ async def setup() -> AsyncGenerator[Setup, None]:
     plugins = FakePluginRepository()
     evaluations = FakeEvaluationRepository(plugins)
     sessions = FakeSessionRepository(evaluations=evaluations)
+    expectation_repository = FakeEvaluatorExpectationRepository(sessions, evaluations)
     service = EvaluatorExpectationService(
-        repository=FakeEvaluatorExpectationRepository(sessions, evaluations),
+        repository=expectation_repository,
         plugin_repository=plugins,
         session_repository=sessions,
+        root_cause_repository=FakeCalibrationRootCauseRepository(
+            FakeCalibrationRunRepository(expectation_repository, evaluations)
+        ),
     )
     evaluator = await create_plugin(
         plugins, ACCOUNT.id, PluginKind.EVALUATOR, "accuracy"
@@ -104,6 +111,7 @@ async def test_expectation_lifecycle(setup: Setup) -> None:
             score=0.8,
             tolerance=0.1,
             status=ExpectationStatus.PROPOSED,
+            split=ExpectationSplit.VALIDATION,
         ),
     )
     assert created.evaluator_id == evaluator_id
@@ -174,3 +182,66 @@ async def test_get_calibration(setup: Setup) -> None:
     assert calibration.splits[0].summary.labeled == 1
     with pytest.raises(NotFoundError):
         await client.evaluators.get_calibration(evaluator_id, 9)
+
+
+async def test_test_proposal_is_hidden_until_labeled(setup: Setup) -> None:
+    """Withhold a test proposal's result from responses until a person labels it."""
+    client, evaluator_id, session_id = setup
+    created = await client.evaluators.create_expectation(
+        evaluator_id,
+        EvaluatorExpectationCreateRequest(
+            session_id=session_id,
+            name="accuracy",
+            score=0.2,
+            tolerance=0.1,
+            passed=False,
+            value="bad",
+            note="agent reasoning",
+            status=ExpectationStatus.PROPOSED,
+            source=ExpectationSource.AGENT,
+            split=ExpectationSplit.TEST,
+        ),
+    )
+    page = await client.evaluators.list_expectations(evaluator_id)
+    for item in (created, *page.items):
+        assert item.proposal_hidden is True
+        assert (item.score, item.value, item.passed, item.tolerance, item.note) == (
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        assert item.status is ExpectationStatus.PROPOSED
+        assert item.source is ExpectationSource.AGENT
+
+    with pytest.raises(APIError) as error:
+        await client.evaluators.confirm_expectations(
+            evaluator_id,
+            EvaluatorExpectationConfirmRequest(expectation_ids=[created.id]),
+        )
+    assert error.value.status_code == 409
+    with pytest.raises(APIError) as error:
+        await client.evaluators.update_expectation(
+            evaluator_id,
+            created.id,
+            EvaluatorExpectationUpdateRequest(status=ExpectationStatus.CONFIRMED),
+        )
+    assert error.value.status_code == 409
+
+    labeled = await client.evaluators.update_expectation(
+        evaluator_id,
+        created.id,
+        EvaluatorExpectationUpdateRequest(
+            passed=True, status=ExpectationStatus.CONFIRMED
+        ),
+    )
+    assert labeled.proposal_hidden is False
+    assert (labeled.passed, labeled.score, labeled.value, labeled.note) == (
+        True,
+        None,
+        None,
+        None,
+    )
+    assert labeled.status is ExpectationStatus.CONFIRMED
+    assert labeled.source is ExpectationSource.HUMAN

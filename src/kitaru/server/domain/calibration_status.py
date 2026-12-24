@@ -18,6 +18,7 @@ from collections.abc import Iterable
 
 from pydantic import Field
 
+from kitaru.api_models.v1.calibration_auto_run import CalibrationAutoRunStatus
 from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.evaluator_expectation import (
     CalibrationGap,
@@ -82,13 +83,26 @@ class ResultCalibrationStatus(DomainModel):
 
 
 class EvaluatorCalibrationStatus(DomainModel):
-    """Calibration status of an evaluator's latest version."""
+    """Calibration status of an evaluator's current version."""
 
     evaluator_id: uuid.UUID
     version: int | None = None
     state: CalibrationState
     quality: CalibrationQuality | None = None
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
+    pending_version: int | None = None
+    pending_state: CalibrationState | None = None
+    pending_quality: CalibrationQuality | None = None
+
+
+class CalibrationActivity(DomainModel):
+    """What is under way in an evaluator's calibration."""
+
+    scoring: bool = False
+    writing_version: int | None = None
+    auto_run_id: uuid.UUID | None = None
+    auto_run_status: CalibrationAutoRunStatus | None = None
+    labeling_round_id: uuid.UUID | None = None
 
 
 def is_measurement(result: EvaluatorResultSpec) -> bool:

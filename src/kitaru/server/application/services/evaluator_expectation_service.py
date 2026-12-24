@@ -17,12 +17,14 @@ import random
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
-    ExpectationAgreement,
-    ExpectationChange,
     ExpectationSplit,
     ExpectationStatus,
 )
 from kitaru.api_models.v1.evaluator_spec import EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
+from kitaru.server.application.interfaces.calibration_root_cause_repository import (
+    CalibrationRootCauseRepository,
+)
 from kitaru.server.application.interfaces.evaluator_expectation_repository import (
     EvaluatorExpectationRepository,
 )
@@ -36,30 +38,32 @@ from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationUpdate,
 )
 from kitaru.server.application.models.plugin import PluginVersionFilter
+from kitaru.server.application.services.calibration_root_cause_service import (
+    SplitAssignments,
+    load_calibration_assignments,
+)
+from kitaru.server.application.services.plugin_resolution import get_evaluator
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.calibration_comparison import (
+    CALIBRATION_SPLITS,
+    SplitPairs,
+    SplitSummaries,
+    compare_calibration,
+    group_calibration_pairs,
+)
 from kitaru.server.domain.calibration_status import (
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
 )
 from kitaru.server.domain.evaluator_expectation import (
-    CalibrationChanges,
-    CalibrationPair,
-    CalibrationRow,
-    CalibrationSplitSummary,
-    CalibrationSummary,
-    CalibrationVersionSplitSummary,
-    CalibrationVersionSummary,
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    HiddenProposalNotConfirmable,
     InvalidEvaluatorExpectation,
-    get_expectation_change,
-    summarize_calibration,
 )
 from kitaru.server.domain.plugin import (
     Plugin,
-    PluginKind,
-    PluginNotFound,
     PluginVersion,
 )
 from kitaru.server.utils import paginate_all
@@ -72,13 +76,6 @@ DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
     ExpectationSplit.VALIDATION: 50,
     ExpectationSplit.TEST: 30,
 }
-
-
-CALIBRATION_SPLITS = (
-    ExpectationSplit.TRAIN,
-    ExpectationSplit.VALIDATION,
-    ExpectationSplit.TEST,
-)
 
 
 def _get_session_split(
@@ -118,27 +115,6 @@ def _get_session_split(
     )[0]
 
 
-def _get_row_order(row: CalibrationRow) -> int:
-    """Rank a calibration row for display, most urgent first.
-
-    Args:
-        row: Calibration row.
-
-    Returns:
-        Rank, regressions before other mismatches, then incomparable,
-        unscored, and matching rows.
-    """
-    if row.change is ExpectationChange.REGRESSED:
-        return 0
-    if row.agreement is ExpectationAgreement.MISMATCH:
-        return 1
-    if row.agreement is ExpectationAgreement.INCOMPARABLE:
-        return 2
-    if row.agreement is None:
-        return 3
-    return 4
-
-
 class EvaluatorExpectationService:
     """Evaluator expectation use cases."""
 
@@ -147,6 +123,7 @@ class EvaluatorExpectationService:
         repository: EvaluatorExpectationRepository,
         plugin_repository: PluginRepository,
         session_repository: SessionRepository,
+        root_cause_repository: CalibrationRootCauseRepository,
     ) -> None:
         """Initialize the service.
 
@@ -156,27 +133,13 @@ class EvaluatorExpectationService:
                 and its versions.
             session_repository: Session repository, to validate the expected
                 session.
+            root_cause_repository: Calibration root cause repository, to
+                group disagreements by root cause.
         """
         self._repository = repository
         self._plugins = plugin_repository
         self._sessions = session_repository
-
-    async def _get_evaluator(self, evaluator_id: uuid.UUID) -> Plugin:
-        """Load an evaluator by id.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Raises:
-            PluginNotFound: No evaluator has this id.
-
-        Returns:
-            Stored evaluator.
-        """
-        plugin = await self._plugins.get(evaluator_id)
-        if plugin.kind is not PluginKind.EVALUATOR:
-            raise PluginNotFound(evaluator_id)
-        return plugin
+        self._root_causes = root_cause_repository
 
     async def _get_expectation(
         self,
@@ -236,7 +199,7 @@ class EvaluatorExpectationService:
         Returns:
             Created evaluator expectation.
         """
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         # Lock the session so concurrent first expectations for it serialize
         # and each reads the set the earlier one stored, rather than all
         # reading none and picking sets independently.
@@ -271,7 +234,7 @@ class EvaluatorExpectationService:
         return await self._repository.create(expectation)
 
     async def _check_declared_name(self, evaluator: Plugin, name: str) -> None:
-        """Reject a result name the latest version's declared spec does not cover.
+        """Reject a result name the current version's declared spec does not cover.
 
         An inferred spec only reflects results seen so far, so it does not
         reject names, the same as for evaluation results.
@@ -281,13 +244,13 @@ class EvaluatorExpectationService:
             name: Expected result name.
 
         Raises:
-            InvalidEvaluatorExpectation: The latest version declares its results
-                and none of them matches the name.
+            InvalidEvaluatorExpectation: The current version declares its
+                results and none of them matches the name.
         """
-        if not evaluator.latest_version:
+        if not evaluator.current_version:
             return
         version = await self._plugins.get_version(
-            evaluator.id, evaluator.latest_version
+            evaluator.id, evaluator.current_version
         )
         if (
             version.spec is None
@@ -318,7 +281,7 @@ class EvaluatorExpectationService:
             Page of matching evaluator expectations and the next cursor.
         """
         _ = actor
-        await self._get_evaluator(expectation_filter.evaluator_id)
+        await get_evaluator(self._plugins, expectation_filter.evaluator_id)
         return await self._repository.query(expectation_filter)
 
     async def update_expectation(
@@ -331,7 +294,10 @@ class EvaluatorExpectationService:
         """Partially update an expectation of an evaluator.
 
         Changing the expected result confirms the expectation unless the
-        command sets a status itself.
+        command sets a status itself. A hidden proposal, see
+        `EvaluatorExpectation.proposal_hidden`, is replaced as a whole by the
+        command's expected result and note, confirmed, and attributed to a
+        person, since nobody who updates it has seen it.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -344,6 +310,9 @@ class EvaluatorExpectationService:
                 with this id.
             InvalidEvaluatorExpectation: The resulting expected result is
                 incomplete.
+            HiddenProposalNotConfirmable: The expectation is a hidden
+                proposal and the command sets none of score, value, and
+                passed, or keeps it a proposal.
 
         Returns:
             Updated evaluator expectation.
@@ -355,6 +324,23 @@ class EvaluatorExpectationService:
             evaluator_id, expectation_id, exclusive=True
         )
         fields = command.model_fields_set
+        if expectation.proposal_hidden:
+            # A replacement is always a person's confirmed label; keeping it a
+            # proposal would store new values that nobody can see.
+            if (
+                not fields & {"score", "value", "passed"}
+                or command.status is ExpectationStatus.PROPOSED
+            ):
+                raise HiddenProposalNotConfirmable(expectation_id)
+            return await self._repository.update(
+                expectation.replace_hidden_proposal(
+                    score=command.score,
+                    value=command.value,
+                    passed=command.passed,
+                    tolerance=command.tolerance,
+                    note=command.note,
+                )
+            )
         if fields & {"score", "value", "passed", "tolerance"}:
             expectation = expectation.update_expected(
                 score=command.score if "score" in fields else expectation.score,
@@ -386,6 +372,8 @@ class EvaluatorExpectationService:
         Raises:
             EvaluatorExpectationNotFound: The evaluator has no expectation
                 with one of the ids.
+            HiddenProposalNotConfirmable: One of the expectations is a hidden
+                proposal, see `EvaluatorExpectation.proposal_hidden`.
 
         Returns:
             Confirmed evaluator expectations in request order.
@@ -397,6 +385,8 @@ class EvaluatorExpectationService:
             expectation = await self._get_expectation(
                 evaluator_id, expectation_id, exclusive=True
             )
+            if expectation.proposal_hidden:
+                raise HiddenProposalNotConfirmable(expectation_id)
             expectation.update_status(ExpectationStatus.CONFIRMED)
             confirmed[expectation_id] = await self._repository.update(expectation)
         return [confirmed[expectation_id] for expectation_id in expectation_ids]
@@ -430,7 +420,8 @@ class EvaluatorExpectationService:
 
         Locks calibration of the version on the set until the transaction
         ends, so jobs created for the backlog in the same transaction are
-        the only ones scoring it.
+        the only ones scoring it. A draft is marked tested, which locks its
+        code, since its scores must stay true to the code that produced them.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -442,6 +433,8 @@ class EvaluatorExpectationService:
             PluginNotFound: No evaluator has this id.
             PluginVersionNotFound: The evaluator has no version with this
                 number.
+            InvalidPluginVersionState: The version is still being written or
+                was discarded.
 
         Returns:
             Sessions holding a confirmed expectation of the evaluator in the
@@ -449,8 +442,20 @@ class EvaluatorExpectationService:
             is scoring yet and the jobs scoring the rest.
         """
         _ = actor
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         evaluator_version = await self._plugins.get_version(evaluator_id, version)
+        if evaluator_version.is_editable():
+            # Only an editable version can still change state or code, so only
+            # it needs the row lock, re-read under the lock in case an edit,
+            # discard, or other calibration committed first.
+            evaluator_version = await self._plugins.get_version(
+                evaluator_id, version, exclusive=True
+            )
+        was_editable = evaluator_version.is_editable()
+        # Refuses a discarded version; a locked one stays as it is.
+        evaluator_version.lock_for_calibration()
+        if was_editable:
+            evaluator_version = await self._plugins.update_version(evaluator_version)
         # Lock before reading the backlog and hold the lock until the caller's
         # jobs commit, so a concurrent calibration sees them as in flight
         # instead of scoring the same sessions again.
@@ -487,7 +492,7 @@ class EvaluatorExpectationService:
     async def list_calibration_statuses(
         self, evaluator_ids: list[uuid.UUID], actor: AuthContext
     ) -> list[EvaluatorCalibrationStatus]:
-        """Work out how far each evaluator's latest version is calibrated.
+        """Work out how far each evaluator's current version is calibrated.
 
         Args:
             evaluator_ids: Ids of the evaluators.
@@ -502,27 +507,77 @@ class EvaluatorExpectationService:
         _ = actor
         statuses = []
         for evaluator_id in evaluator_ids:
-            evaluator = await self._get_evaluator(evaluator_id)
+            evaluator = await get_evaluator(self._plugins, evaluator_id)
             version = (
-                await self._plugins.get_version(evaluator_id, evaluator.latest_version)
-                if evaluator.latest_version
+                await self._plugins.get_version(evaluator_id, evaluator.current_version)
+                if evaluator.current_version
                 else None
             )
-            pairs = await self._repository.list_calibration_pairs(
-                evaluator_id, version.id if version else None
+            status = await self._get_version_status(evaluator_id, version)
+            pending = max(
+                (
+                    item
+                    for item in await self._list_versions(evaluator_id)
+                    if item.state is PluginVersionState.TESTED
+                ),
+                key=lambda item: item.version,
+                default=None,
             )
-            statuses.append(
-                get_evaluator_calibration_status(
-                    evaluator_id,
-                    version.version if version else None,
-                    version.spec.results if version and version.spec else [],
-                    pairs,
-                    results_declared=version is not None
-                    and version.spec is not None
-                    and version.spec_origin is EvaluatorSpecOrigin.DECLARED,
-                )
-            )
+            if pending is not None:
+                pending_status = await self._get_version_status(evaluator_id, pending)
+                status.pending_version = pending.version
+                status.pending_state = pending_status.state
+                status.pending_quality = pending_status.quality
+            statuses.append(status)
         return statuses
+
+    async def get_version_calibration_status(
+        self, evaluator_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> EvaluatorCalibrationStatus:
+        """Work out how far one version of an evaluator is calibrated.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No evaluator has this id.
+            PluginVersionNotFound: The evaluator has no version with this
+                number.
+
+        Returns:
+            Calibration status of the version.
+        """
+        _ = actor
+        await get_evaluator(self._plugins, evaluator_id)
+        plugin_version = await self._plugins.get_version(evaluator_id, version)
+        return await self._get_version_status(evaluator_id, plugin_version)
+
+    async def _get_version_status(
+        self, evaluator_id: uuid.UUID, version: PluginVersion | None
+    ) -> EvaluatorCalibrationStatus:
+        """Work out how far one version of an evaluator is calibrated.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+            version: Version, None for an evaluator without one.
+
+        Returns:
+            Calibration status of the version.
+        """
+        pairs = await self._repository.list_calibration_pairs(
+            evaluator_id, version.id if version else None
+        )
+        return get_evaluator_calibration_status(
+            evaluator_id,
+            version.version if version else None,
+            version.spec.results if version and version.spec else [],
+            pairs,
+            results_declared=version is not None
+            and version.spec is not None
+            and version.spec_origin is EvaluatorSpecOrigin.DECLARED,
+        )
 
     async def get_calibration(
         self,
@@ -541,6 +596,8 @@ class EvaluatorExpectationService:
         summaries cover every confirmed expectation of each set, including
         rows beyond the cap. Without a compared version, the newest earlier
         version that scored an expectation in any set is compared.
+        Disagreements carry the root causes assigned in each version's newest
+        calibration run of their set.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -559,32 +616,23 @@ class EvaluatorExpectationService:
             Evaluator calibration.
         """
         _ = actor
-        evaluator = await self._get_evaluator(evaluator_id)
+        evaluator = await get_evaluator(self._plugins, evaluator_id)
         await self._plugins.get_version(evaluator_id, version)
         if compared_version is not None:
             await self._plugins.get_version(evaluator_id, compared_version)
         names: set[str] = set()
-        confirmed: dict[int, dict[ExpectationSplit, list[CalibrationPair]]] = {}
-        summaries: dict[int, dict[ExpectationSplit, CalibrationSummary]] = {}
+        confirmed: dict[int, SplitPairs] = {}
+        summaries: dict[int, SplitSummaries] = {}
+        version_ids: dict[int, uuid.UUID] = {}
         for item in await self._list_versions(evaluator_id):
+            version_ids[item.version] = item.id
             pairs = await self._repository.list_calibration_pairs(evaluator_id, item.id)
             names.update(pair.expectation.name for pair in pairs)
             if name is not None:
                 pairs = [pair for pair in pairs if pair.expectation.name == name]
-            by_split: dict[ExpectationSplit, list[CalibrationPair]] = {
-                key: [] for key in CALIBRATION_SPLITS
-            }
-            proposed = dict.fromkeys(CALIBRATION_SPLITS, 0)
-            for pair in pairs:
-                if pair.expectation.status is ExpectationStatus.CONFIRMED:
-                    by_split[pair.expectation.split].append(pair)
-                else:
-                    proposed[pair.expectation.split] += 1
-            confirmed[item.version] = by_split
-            summaries[item.version] = {
-                key: summarize_calibration(by_split[key], proposed[key])
-                for key in CALIBRATION_SPLITS
-            }
+            confirmed[item.version], summaries[item.version] = group_calibration_pairs(
+                pairs
+            )
         if compared_version is None:
             compared_version = max(
                 (
@@ -595,75 +643,28 @@ class EvaluatorExpectationService:
                 ),
                 default=None,
             )
-        compared = (
-            {
-                pair.expectation.id: pair
-                for pairs in confirmed[compared_version].values()
-                for pair in pairs
-            }
-            if compared_version is not None
-            else {}
-        )
-        splits = []
-        rows = []
+        current: SplitAssignments = {}
+        compared: SplitAssignments = {}
         for key in CALIBRATION_SPLITS:
-            changes = CalibrationChanges() if compared_version is not None else None
-            for pair in confirmed[version][key]:
-                compared_pair = compared.get(pair.expectation.id)
-                compared_agreement = (
-                    compared_pair.agreement if compared_pair is not None else None
-                )
-                change = (
-                    get_expectation_change(pair.agreement, compared_agreement)
-                    if changes is not None
-                    else None
-                )
-                if changes is not None and change is not None:
-                    changes.record(change)
-                if split is not None and split is not key:
-                    continue
-                rows.append(
-                    CalibrationRow(
-                        expectation=pair.expectation,
-                        evaluation=pair.evaluation,
-                        agreement=pair.agreement,
-                        compared_evaluation=compared_pair.evaluation
-                        if compared_pair is not None
-                        else None,
-                        compared_agreement=compared_agreement,
-                        change=change,
-                    )
-                )
-            splits.append(
-                CalibrationSplitSummary(
-                    split=key,
-                    summary=summaries[version][key],
-                    compared_summary=summaries[compared_version][key]
-                    if compared_version is not None
-                    else None,
-                    changes=changes,
-                )
+            current[key] = await self._root_causes.list_version_assignments(
+                version_ids[version], key, None
             )
-        rows.sort(key=_get_row_order)
-        return EvaluatorCalibration(
-            evaluator_name=evaluator.name,
-            version=version,
-            compared_version=compared_version,
-            split=split,
-            names=sorted(names),
-            splits=splits,
-            versions=[
-                CalibrationVersionSummary(
-                    version=number,
-                    splits=[
-                        CalibrationVersionSplitSummary(
-                            split=key, summary=by_split_summary[key]
-                        )
-                        for key in CALIBRATION_SPLITS
-                    ],
+            if compared_version is not None:
+                compared[key] = await self._root_causes.list_version_assignments(
+                    version_ids[compared_version], key, None
                 )
-                for number, by_split_summary in sorted(summaries.items())
-            ],
-            rows=rows[:MAX_CALIBRATION_ROWS],
-            truncated=len(rows) > MAX_CALIBRATION_ROWS,
+        assignments = await load_calibration_assignments(
+            self._root_causes, current, compared
+        )
+        return compare_calibration(
+            evaluator.name,
+            version,
+            split,
+            sorted(names),
+            confirmed[version],
+            summaries,
+            compared_version,
+            confirmed[compared_version] if compared_version is not None else None,
+            MAX_CALIBRATION_ROWS,
+            assignments,
         )

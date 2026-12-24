@@ -42,11 +42,22 @@ from kitaru.api_models.v1.task import TaskResponse, TaskStatus
 from kitaru.cli import files, invocation_context, receipts, registration, scaffold
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.client.held_out import TEST_RESULTS_IN_UI_ONLY
 from kitaru.task.evaluator import SessionView
 
 _LABEL = "Evaluator"
 # Bound parallel session downloads so a large set does not flood the server.
 _SESSION_FETCH_CONCURRENCY = 8
+
+
+def reject_test_split(split: ExpectationSplit | None) -> None:
+    """Refuse to read the held-out test set's labels or results.
+
+    Raises:
+        CLIError: The set is the test set.
+    """
+    if split is ExpectationSplit.TEST:
+        raise CLIError("invalid_arguments", TEST_RESULTS_IN_UI_ONLY)
 
 
 async def _resolve_evaluator(client: KitaruAPIClient, reference: str) -> Any:
@@ -82,6 +93,7 @@ async def list_expectations(
     cursor: str | None,
 ) -> CommandResult:
     """List one page of an evaluator's expectations in one set."""
+    reject_test_split(split)
     params = EvaluatorExpectationListParams(
         size=size,
         cursor=cursor,
@@ -210,6 +222,8 @@ def get_split_calibration(
         "changes": current.changes.model_dump(mode="json")
         if current.changes is not None
         else None,
+        "difference": current.difference,
+        "labels_needed": current.labels_needed,
         "versions": [
             {
                 "version": version.version,
@@ -231,6 +245,7 @@ async def get_calibration(
     compare_to: int | None,
 ) -> CommandResult:
     """Read one set's calibration of an evaluator version."""
+    reject_test_split(split)
     async with invocation_context.open_asset_client() as client:
         evaluator, version = await registration.get_plugin_version(
             client.evaluators, reference, _LABEL
@@ -295,7 +310,13 @@ async def run_calibration(
         )
         created = [job.model_dump(mode="json") for job in run.jobs]
         in_flight = [job.model_dump(mode="json") for job in run.in_flight_jobs]
+        held_out = split is ExpectationSplit.TEST
         if wait_settings is None:
+            if held_out:
+                return CommandResult(
+                    item={"jobs": created, "in_flight_jobs": in_flight},
+                    warnings=[TEST_RESULTS_IN_UI_ONLY],
+                )
             warnings: list[str] = []
             if not run.jobs and not run.in_flight_jobs:
                 calibration = await client.evaluators.get_calibration(
@@ -328,8 +349,12 @@ async def run_calibration(
                     initial_job=job,
                 )
             )
-        calibration = await client.evaluators.get_calibration(
-            evaluator.id, version.version, None, split, None
+        calibration = (
+            None
+            if held_out
+            else await client.evaluators.get_calibration(
+                evaluator.id, version.version, None, split, None
+            )
         )
     settled_created, settled_in_flight = (
         settled[: len(run.jobs)],
@@ -340,7 +365,11 @@ async def run_calibration(
         "terminal": True,
         "jobs": [job.model_dump(mode="json") for job, _ in settled_created],
         "in_flight_jobs": [job.model_dump(mode="json") for job, _ in settled_in_flight],
-        **get_split_calibration(calibration, split),
+        **(
+            get_split_calibration(calibration, split)
+            if calibration is not None
+            else {"split": split.value}
+        ),
     }
     # Only jobs this run created fail it: an earlier job can also hold tasks
     # of other evaluators or sessions, and the unscored warning still covers
@@ -353,7 +382,10 @@ async def run_calibration(
             error.details["next_actions"] = [f"kitaru job get {job.id} --tasks"]
             raise error
     return CommandResult(
-        item=receipt, warnings=_get_unscored_warnings(calibration, split)
+        item=receipt,
+        warnings=_get_unscored_warnings(calibration, split)
+        if calibration is not None
+        else [TEST_RESULTS_IN_UI_ONLY],
     )
 
 
@@ -469,6 +501,7 @@ async def calibrate_local(
     timeout: float,
 ) -> CommandResult:
     """Score a local evaluator file on one set's confirmed expectations."""
+    reject_test_split(split)
     registration.validate_script_source(script, entrypoint)
     parsed_params = registration.parse_json_object(params, option="--params")
     async with invocation_context.open_asset_client() as client:

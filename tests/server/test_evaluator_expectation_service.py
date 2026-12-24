@@ -19,6 +19,7 @@ import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     CalibrationState,
     ExpectationAgreement,
     ExpectationChange,
@@ -45,6 +46,7 @@ from kitaru.server.domain.evaluator_expectation import (
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    HiddenProposalNotConfirmable,
     InvalidEvaluatorExpectation,
 )
 from kitaru.server.domain.plugin import (
@@ -58,6 +60,8 @@ from kitaru.server.domain.plugin import (
 from kitaru.server.domain.session import SessionNotEvaluatable
 from kitaru.server.utils import hash_params
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
+    FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
     FakePluginRepository,
@@ -86,6 +90,9 @@ class Harness:
             repository=self.expectations,
             plugin_repository=self.plugins,
             session_repository=self.sessions,
+            root_cause_repository=FakeCalibrationRootCauseRepository(
+                FakeCalibrationRunRepository(self.expectations, self.evaluations)
+            ),
         )
 
     async def create_evaluator(self, agent_id: uuid.UUID | None = None) -> Plugin:
@@ -201,6 +208,7 @@ async def test_update_changes_only_the_set_fields(harness: Harness) -> None:
             score=0.8,
             note="first",
             status=ExpectationStatus.PROPOSED,
+            split=ExpectationSplit.VALIDATION,
         ),
         ACTOR,
     )
@@ -362,6 +370,7 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
     )
     assert oldest.compared_version is None
     assert all(item.changes is None for item in oldest.splits)
+    assert all(item.get_comparison() is None for item in oldest.splits)
     assert all(row.change is None for row in oldest.rows)
 
 
@@ -407,6 +416,98 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     validation = _get_split(calibration, ExpectationSplit.VALIDATION)
     assert validation.summary.labeled == 2
     assert validation.summary.proposed == 0
+
+
+def _propose_test(session_id: uuid.UUID) -> EvaluatorExpectationCreate:
+    """Build an agent's proposal on the test set."""
+    return EvaluatorExpectationCreate(
+        session_id=session_id,
+        name="accuracy",
+        passed=False,
+        note="looks wrong",
+        status=ExpectationStatus.PROPOSED,
+        source=ExpectationSource.AGENT,
+        split=ExpectationSplit.TEST,
+    )
+
+
+async def test_confirm_rejects_a_hidden_test_proposal(harness: Harness) -> None:
+    """Refuse to confirm a test proposal nobody has seen, by bulk or by status."""
+    evaluator = await harness.create_evaluator()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(await harness.create_session()), ACTOR
+    )
+    with pytest.raises(HiddenProposalNotConfirmable):
+        await harness.service.confirm_expectations(evaluator.id, [proposal.id], ACTOR)
+    for command in (
+        EvaluatorExpectationUpdate(status=ExpectationStatus.CONFIRMED),
+        EvaluatorExpectationUpdate(note="agree"),
+        EvaluatorExpectationUpdate(tolerance=0.1),
+        EvaluatorExpectationUpdate(passed=True, status=ExpectationStatus.PROPOSED),
+    ):
+        with pytest.raises(HiddenProposalNotConfirmable):
+            await harness.service.update_expectation(
+                evaluator.id, proposal.id, command, ACTOR
+            )
+    stored = await harness.expectations.get(proposal.id)
+    assert stored.status is ExpectationStatus.PROPOSED
+    assert stored.passed is False
+
+
+async def test_labeling_a_hidden_proposal_replaces_it(harness: Harness) -> None:
+    """Store only the person's label, confirmed and attributed to a person."""
+    evaluator = await harness.create_evaluator()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(await harness.create_session()), ACTOR
+    )
+
+    labeled = await harness.service.update_expectation(
+        evaluator.id,
+        proposal.id,
+        EvaluatorExpectationUpdate(score=0.9, tolerance=0.05),
+        ACTOR,
+    )
+
+    assert (labeled.score, labeled.tolerance, labeled.passed, labeled.note) == (
+        0.9,
+        0.05,
+        None,
+        None,
+    )
+    assert labeled.status is ExpectationStatus.CONFIRMED
+    assert labeled.source is ExpectationSource.HUMAN
+    assert labeled.split is ExpectationSplit.TEST
+
+
+async def test_test_agreement_counts_only_labeled_proposals(
+    harness: Harness,
+) -> None:
+    """Score the test set against the person's label, never the proposal."""
+    evaluator = await harness.create_evaluator()
+    version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    session_id = await harness.create_session()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(session_id), ACTOR
+    )
+    await harness.score(version.id, session_id, passed=True)
+
+    calibration = await harness.service.get_calibration(
+        evaluator.id, version.version, None, ExpectationSplit.TEST, None, ACTOR
+    )
+    test = _get_split(calibration, ExpectationSplit.TEST)
+    assert (test.summary.labeled, test.summary.proposed) == (0, 1)
+    assert calibration.rows == []
+
+    await harness.service.update_expectation(
+        evaluator.id, proposal.id, EvaluatorExpectationUpdate(passed=True), ACTOR
+    )
+    calibration = await harness.service.get_calibration(
+        evaluator.id, version.version, None, ExpectationSplit.TEST, None, ACTOR
+    )
+    test = _get_split(calibration, ExpectationSplit.TEST)
+    assert (test.summary.labeled, test.summary.proposed) == (1, 0)
+    assert test.summary.matches == 1
+    assert [row.agreement for row in calibration.rows] == [ExpectationAgreement.MATCH]
 
 
 async def test_confirm_locks_each_row_once_in_id_order(
@@ -688,6 +789,17 @@ async def test_get_calibration_summarizes_every_set(harness: Harness) -> None:
     assert validation_set.changes.regressed == 1
     assert test_set.changes is not None
     assert test_set.changes.newly_scored == 0
+    assert train_set.summary.agreement_low == pytest.approx(0.2065, abs=1e-4)
+    assert train_set.summary.agreement_high == 1.0
+    train_comparison = train_set.get_comparison()
+    assert train_comparison is not None
+    assert train_comparison.difference is CalibrationDifference.INCONCLUSIVE
+    assert train_comparison.labels_needed == 3
+    validation_comparison = validation_set.get_comparison()
+    assert validation_comparison is not None
+    assert validation_comparison.difference is CalibrationDifference.INCONCLUSIVE
+    assert test_set.summary.agreement_low is None
+    assert test_set.get_comparison() is None
     assert {row.expectation.split for row in calibration.rows} == set(ExpectationSplit)
     assert len(calibration.rows) == 4
     assert [item.version for item in calibration.versions] == [1, 2]

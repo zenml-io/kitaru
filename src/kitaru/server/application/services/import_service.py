@@ -103,9 +103,9 @@ class ImportService:
     async def create_import(self, command: ImportCreate, actor: AuthContext) -> Import:
         """Create an import, its job, and the importer task running it.
 
-        An omitted importer version resolves to the importer's latest. An
-        agent version is stamped on every session the import creates, and
-        the sessions carry none when the command names none.
+        An omitted importer version resolves to the importer's current
+        version. An agent version is stamped on every session the import
+        creates, and the sessions carry none when the command names none.
 
         Args:
             command: Fields for the import.

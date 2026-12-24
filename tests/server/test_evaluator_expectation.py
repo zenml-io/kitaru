@@ -20,8 +20,11 @@ import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     ExpectationAgreement,
     ExpectationChange,
+    ExpectationSource,
+    ExpectationSplit,
     ExpectationStatus,
 )
 from kitaru.server.domain.evaluation import Evaluation
@@ -30,9 +33,11 @@ from kitaru.server.domain.evaluator_expectation import (
     CalibrationSummary,
     EvaluatorExpectation,
     InvalidEvaluatorExpectation,
+    compare_agreement,
     get_expectation_change,
     summarize_calibration,
 )
+from kitaru.server.domain.statistics import get_wilson_interval
 
 OWNER_ID = uuid.uuid4()
 SESSION_ID = uuid.uuid4()
@@ -136,6 +141,54 @@ def test_update_expected_validates_the_combination() -> None:
         expectation.update_expected(score=None, value=None, passed=None, tolerance=None)
 
 
+@pytest.mark.parametrize(
+    ("split", "status", "hidden"),
+    [
+        (ExpectationSplit.TEST, ExpectationStatus.PROPOSED, True),
+        (ExpectationSplit.TEST, ExpectationStatus.CONFIRMED, False),
+        (ExpectationSplit.VALIDATION, ExpectationStatus.PROPOSED, False),
+        (ExpectationSplit.TRAIN, ExpectationStatus.PROPOSED, False),
+    ],
+)
+def test_proposal_hidden(
+    split: ExpectationSplit, status: ExpectationStatus, hidden: bool
+) -> None:
+    """Hide only proposals of the test set."""
+    expectation = _expectation(passed=True).model_copy(
+        update={"split": split, "status": status}
+    )
+    assert expectation.proposal_hidden is hidden
+
+
+def test_replace_hidden_proposal_keeps_nothing_of_the_proposal() -> None:
+    """Take every expected field and the note from the person, as its source."""
+    proposal = _expectation(score=0.2, passed=False, tolerance=0.1).model_copy(
+        update={
+            "note": "agent reasoning",
+            "split": ExpectationSplit.TEST,
+            "status": ExpectationStatus.PROPOSED,
+            "source": ExpectationSource.AGENT,
+        }
+    )
+    labeled = proposal.replace_hidden_proposal(
+        score=None, value=None, passed=True, tolerance=None, note=None
+    )
+    assert (labeled.score, labeled.passed, labeled.tolerance, labeled.note) == (
+        None,
+        True,
+        None,
+        None,
+    )
+    assert labeled.status is ExpectationStatus.CONFIRMED
+    assert labeled.source is ExpectationSource.HUMAN
+    assert labeled.id == proposal.id
+    assert not labeled.proposal_hidden
+    with pytest.raises(InvalidEvaluatorExpectation):
+        proposal.replace_hidden_proposal(
+            score=None, value=None, passed=None, tolerance=None, note="n"
+        )
+
+
 def test_summarize_calibration() -> None:
     """Count scored, compared, matching, and wrongly judged expectations."""
     pairs = [
@@ -167,6 +220,8 @@ def test_summarize_calibration() -> None:
     assert summary.incomparable == 1
     assert summary.matches == 1
     assert summary.agreement == 0.25
+    assert summary.agreement_low == pytest.approx(0.0456, abs=1e-4)
+    assert summary.agreement_high == pytest.approx(0.6994, abs=1e-4)
     assert summary.true_pass == 1
     assert summary.false_pass == 1
     assert summary.true_fail == 0
@@ -291,6 +346,8 @@ def test_summarize_calibration_verdict_statistics() -> None:
     assert empty.verdict_kappa is None
     assert empty.verdict_mcc is None
     assert empty.coverage is None
+    assert empty.agreement_low is None
+    assert empty.agreement_high is None
 
 
 def test_summarize_calibration_label_metrics() -> None:
@@ -456,3 +513,50 @@ def test_update_expected_confirms() -> None:
         score=None, value=None, passed=False, tolerance=None
     )
     assert updated.status is ExpectationStatus.CONFIRMED
+
+
+def _agreement(matches: int, compared: int) -> CalibrationSummary:
+    """Build a summary with only its agreement counts and interval set."""
+    agreement = matches / compared if compared else None
+    interval = (
+        get_wilson_interval(agreement, compared) if agreement is not None else None
+    )
+    return CalibrationSummary(
+        compared=compared,
+        matches=matches,
+        agreement=agreement,
+        agreement_low=interval[0] if interval else None,
+        agreement_high=interval[1] if interval else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "compared", "difference", "labels_needed"),
+    [
+        ((6, 9), (3, 9), CalibrationDifference.INCONCLUSIVE, 26),
+        ((3, 9), (6, 9), CalibrationDifference.INCONCLUSIVE, 26),
+        ((30, 40), (20, 40), CalibrationDifference.INCONCLUSIVE, 18),
+        ((9, 9), (0, 9), CalibrationDifference.BETTER, None),
+        ((60, 100), (80, 100), CalibrationDifference.WORSE, None),
+        ((8, 10), (7, 10), CalibrationDifference.NEEDS_TOO_MANY_LABELS, None),
+        ((52, 100), (50, 100), CalibrationDifference.NO_DIFFERENCE, None),
+        ((6, 9), (6, 9), CalibrationDifference.NO_DIFFERENCE, None),
+    ],
+)
+def test_compare_agreement(
+    current: tuple[int, int],
+    compared: tuple[int, int],
+    difference: CalibrationDifference,
+    labels_needed: int | None,
+) -> None:
+    """Classify the agreement gap by the Wilson intervals of both versions."""
+    comparison = compare_agreement(_agreement(*current), _agreement(*compared))
+    assert comparison is not None
+    assert comparison.difference is difference
+    assert comparison.labels_needed == labels_needed
+
+
+def test_compare_agreement_needs_compared_expectations() -> None:
+    """Return no comparison when either version compared nothing."""
+    assert compare_agreement(_agreement(0, 0), _agreement(3, 9)) is None
+    assert compare_agreement(_agreement(3, 9), _agreement(0, 0)) is None

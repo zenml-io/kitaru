@@ -8,6 +8,10 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
+from kitaru.api_models.v1.calibration_auto_run import (
+    DEFAULT_MAX_ROUNDS,
+    MAX_ROUNDS_LIMIT,
+)
 from kitaru.api_models.v1.filter import Filter
 from kitaru.mcp.models.common import MCPModel, PageOptions
 from kitaru.mcp.references import ParentKind
@@ -73,10 +77,10 @@ class RegistryGetCalibrationRequest(MCPModel):
     operation: Literal["get_calibration"]
     evaluator_reference: str = Field(min_length=1)
     version: int = Field(ge=1)
-    split: Literal["train", "validation", "test"] = Field(
+    split: Literal["train", "validation"] = Field(
         description=(
-            "Set to read. The test set returns summaries only; its rows, which "
-            "carry the held-out expected results, are withheld."
+            "Set to read. The test set is held out, so its rows and summaries "
+            "are not readable here."
         )
     )
     compare_to: int | None = Field(
@@ -104,6 +108,54 @@ class RegistryListExpectationsRequest(PageOptions):
     name: str | None = Field(default=None, min_length=1)
 
 
+class RegistryListCalibrationRunsRequest(PageOptions):
+    """One page of an evaluator's calibration runs, newest first."""
+
+    operation: Literal["list_calibration_runs"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int | None = Field(default=None, ge=1)
+    split: Literal["train", "validation", "test"] | None = None
+
+
+class RegistryGetCalibrationRunRequest(MCPModel):
+    """One calibration run's results against the labels it copied."""
+
+    operation: Literal["get_calibration_run"]
+    evaluator_reference: str = Field(min_length=1)
+    run_id: uuid.UUID
+    name: str | None = Field(default=None, min_length=1)
+
+
+class RegistryListRootCausesRequest(PageOptions):
+    """One page of the root causes an evaluator's disagreements are grouped by."""
+
+    operation: Literal["list_root_causes"]
+    evaluator_reference: str = Field(min_length=1)
+
+
+class RegistryGetVersionChangesRequest(MCPModel):
+    """An evaluator version's one-line change per root cause."""
+
+    operation: Literal["get_version_changes"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+
+
+class RegistryGetAutoCalibrationRequest(MCPModel):
+    """Read an auto-calibration, or check whether one may start.
+
+    get_auto_calibration: rounds, best version, round in progress, and status;
+    auto_run_id omitted reads the newest. preflight_auto_calibration: start
+    checks and estimated session scorings from version (default current).
+    """
+
+    operation: Literal["get_auto_calibration", "preflight_auto_calibration"]
+    evaluator_reference: str = Field(min_length=1)
+    auto_run_id: uuid.UUID | None = None
+    version: int | None = Field(default=None, ge=1)
+    max_rounds: int = Field(default=DEFAULT_MAX_ROUNDS, ge=1, le=MAX_ROUNDS_LIMIT)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -111,6 +163,11 @@ RegistryReadRequest = Annotated[
     | RegistryGetWorkerRequest
     | RegistryGetVersionRequest
     | RegistryGetCalibrationRequest
-    | RegistryListExpectationsRequest,
+    | RegistryListExpectationsRequest
+    | RegistryListCalibrationRunsRequest
+    | RegistryGetCalibrationRunRequest
+    | RegistryListRootCausesRequest
+    | RegistryGetVersionChangesRequest
+    | RegistryGetAutoCalibrationRequest,
     Field(discriminator="operation"),
 ]

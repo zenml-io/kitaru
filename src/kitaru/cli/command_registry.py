@@ -134,6 +134,26 @@ evaluator_calibration_app = App(
     help="Compare evaluator results with confirmed expectations.",
     default_parameter=Parameter(negative=False),
 )
+evaluator_calibration_runs_app = App(
+    name="runs",
+    help="Read recorded calibration runs and the labels each one scored.",
+    default_parameter=Parameter(negative=False),
+)
+evaluator_root_cause_app = App(
+    name="root-cause",
+    help="Group calibration disagreements by root cause and record draft changes.",
+    default_parameter=Parameter(negative=False),
+)
+evaluator_auto_calibrate_app = App(
+    name="auto-calibrate",
+    help="Let an agent write and test new evaluator versions hands-free.",
+    default_parameter=Parameter(negative=False),
+)
+evaluator_labeling_round_app = App(
+    name="labeling-round",
+    help="Track an agent's round of proposing expected results.",
+    default_parameter=Parameter(negative=False),
+)
 analyzer_app = App(
     name="analyzer",
     help=GROUP_DESCRIPTIONS["analyzer"],
@@ -187,6 +207,10 @@ importer_app.command(importer_version_app, name="version")
 evaluator_app.command(evaluator_version_app, name="version")
 evaluator_app.command(evaluator_expectation_app, name="expectation")
 evaluator_app.command(evaluator_calibration_app, name="calibration")
+evaluator_calibration_app.command(evaluator_calibration_runs_app, name="runs")
+evaluator_app.command(evaluator_root_cause_app, name="root-cause")
+evaluator_app.command(evaluator_auto_calibrate_app, name="auto-calibrate")
+evaluator_app.command(evaluator_labeling_round_app, name="labeling-round")
 analyzer_app.command(analyzer_version_app, name="version")
 app.command(config_app, name="config")
 app.command(agent_app, name="agent")
@@ -413,6 +437,9 @@ WAIT_PARAMETERS = (
         False,
         "Local wait timeout; requires --wait.",
     ),
+)
+EVALUATOR_PARAMETER = ParameterSpec(
+    "EVALUATOR", "reference", "argument", True, "Evaluator UUID or exact name."
 )
 IDEMPOTENCY_KEY_PARAMETER = ParameterSpec(
     "--idempotency-key",

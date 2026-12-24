@@ -136,6 +136,19 @@ _ASSET_SECTIONS = (
     HumanSection("Timing", (_CREATED, _UPDATED)),
     HumanSection("Metadata", (_METADATA,)),
 )
+_CURRENT_VERSION = HumanField("current_version", "Current")
+_EVALUATOR_FIELDS = (_NAME, _CURRENT_VERSION, *_ASSET_FIELDS[1:])
+_EVALUATOR_SECTIONS = (
+    _ASSET_SECTIONS[0],
+    HumanSection(
+        "Versions",
+        (
+            HumanField("current_version", "Current version"),
+            HumanField("latest_version", "Latest version"),
+        ),
+    ),
+    *_ASSET_SECTIONS[2:],
+)
 _VERSION_FIELDS = (
     HumanField("version", "Version"),
     HumanField("display_version", "Display"),
@@ -163,8 +176,11 @@ _VERSION_SECTIONS = (
     ),
 )
 _CALIBRATED_FROM = HumanField("calibrated_from", "Calibrated from")
+_VERSION_STATE = HumanField("state", "State")
+_CHANGE_REQUEST = HumanField("change_request", "Change request")
 _EVALUATOR_VERSION_FIELDS = (
     *_VERSION_FIELDS[:2],
+    _VERSION_STATE,
     _CALIBRATED_FROM,
     *_VERSION_FIELDS[2:],
 )
@@ -173,7 +189,9 @@ _EVALUATOR_VERSION_SECTIONS = (
         _VERSION_SECTIONS[0].title,
         (
             *_VERSION_SECTIONS[0].fields[:2],
+            _VERSION_STATE,
             _CALIBRATED_FROM,
+            _CHANGE_REQUEST,
             *_VERSION_SECTIONS[0].fields[2:],
         ),
     ),
@@ -427,15 +445,18 @@ _VIEWS: dict[str, HumanView] = {
         (
             _NAME,
             HumanField("provider", "Provider"),
+            _CURRENT_VERSION,
             HumanField("latest_version", "Latest"),
             _ID,
             _CREATED,
         ),
-        _ASSET_SECTIONS,
+        _EVALUATOR_SECTIONS,
     ),
-    "evaluator.get": _build_view("Evaluator", _ASSET_FIELDS, _ASSET_SECTIONS),
+    "evaluator.get": _build_view("Evaluator", _EVALUATOR_FIELDS, _EVALUATOR_SECTIONS),
     "evaluator.register": _build_view("Evaluator", (), _REGISTRATION_SECTIONS),
-    "evaluator.update": _build_view("Evaluator", _ASSET_FIELDS, _ASSET_SECTIONS),
+    "evaluator.update": _build_view(
+        "Evaluator", _EVALUATOR_FIELDS, _EVALUATOR_SECTIONS
+    ),
     "evaluator.version.list": _build_view(
         "Evaluator versions", _EVALUATOR_VERSION_FIELDS, _EVALUATOR_VERSION_SECTIONS
     ),

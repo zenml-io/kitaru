@@ -1,0 +1,1 @@
+- Added `GET /api/v1/ui/evaluators/{evaluator_id}/versions/{version}/calibration-status`, the calibration status of any version of an evaluator, so older versions and drafts can show their agreement band.

@@ -23,6 +23,7 @@ from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import FiniteFloat
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     ExpectationAgreement,
     ExpectationChange,
     ExpectationSource,
@@ -39,6 +40,15 @@ from kitaru.server.domain.base import (
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import EvaluationName
+from kitaru.server.domain.statistics import (
+    get_correlation,
+    get_kappa,
+    get_ranks,
+    get_scaled,
+    get_trials_to_separate,
+    get_wilson_interval,
+    intervals_overlap,
+)
 from kitaru.server.utils import hash_params
 
 # Calibration compares only evaluations run without params, since params can
@@ -75,6 +85,23 @@ class DuplicateEvaluatorExpectation(ConflictError):
 
 class InvalidEvaluatorExpectation(ValidationError):
     """Raised when an evaluator expectation is invalid."""
+
+
+class HiddenProposalNotConfirmable(ConflictError):
+    """Raised when a hidden proposal would be confirmed without a person's label."""
+
+    def __init__(self, expectation_id: uuid.UUID) -> None:
+        """Initialize the error.
+
+        Args:
+            expectation_id: Id of the hidden proposal.
+        """
+        super().__init__(
+            f"Evaluator expectation {expectation_id} is a proposal on the test "
+            f"set, which stays hidden so people label test sessions on their "
+            f"own; update it with your own confirmed expected result, or "
+            f"delete it"
+        )
 
 
 class _Channel(StrEnum):
@@ -174,6 +201,53 @@ class EvaluatorExpectation(DomainModel):
             }
         )
 
+    @property
+    def proposal_hidden(self) -> bool:
+        """Whether the expected result is a test-set proposal people must not see.
+
+        A person labels a test session without seeing the agent's proposal, so
+        the held-out agreement measures the evaluator against independent
+        judgment rather than against a proposal people accepted.
+        """
+        return (
+            self.split is ExpectationSplit.TEST
+            and self.status is ExpectationStatus.PROPOSED
+        )
+
+    def replace_hidden_proposal(
+        self,
+        score: float | None,
+        value: str | None,
+        passed: bool | None,
+        tolerance: float | None,
+        note: str | None,
+    ) -> Self:
+        """Build a confirmed copy carrying a person's label instead of the proposal.
+
+        Every expected field and the note come from the arguments, so nothing of
+        the hidden proposal survives, and the person becomes the source.
+
+        Args:
+            score: Expected score.
+            value: Expected label.
+            passed: Expected verdict.
+            tolerance: Allowed distance from the expected score.
+            note: Note.
+
+        Raises:
+            InvalidEvaluatorExpectation: None of score, value, and passed is
+                set, or tolerance is set without a score.
+
+        Returns:
+            Updated expectation.
+        """
+        replacement = self.update_expected(
+            score=score, value=value, passed=passed, tolerance=tolerance
+        )
+        replacement.update_note(note)
+        replacement.source = ExpectationSource.HUMAN
+        return replacement
+
     def update_note(self, note: str | None) -> None:
         """Set a new note.
 
@@ -271,6 +345,8 @@ class CalibrationSummary(DomainModel):
     incomparable: int = 0
     matches: int = 0
     agreement: float | None = None
+    agreement_low: float | None = None
+    agreement_high: float | None = None
     coverage: float | None = None
     true_pass: int = 0
     false_pass: int = 0
@@ -365,81 +441,6 @@ def _get_finite(value: float | None) -> float | None:
     return value if value is not None and math.isfinite(value) else None
 
 
-def _get_scaled(values: list[float]) -> list[float] | None:
-    """Divide values by the largest magnitude among them.
-
-    Squaring the scaled values cannot overflow, unlike huge raw values.
-
-    Args:
-        values: Values.
-
-    Returns:
-        Values within [-1, 1], unchanged when all are zero, None when one
-        is not finite.
-    """
-    largest = max((abs(value) for value in values), default=0.0)
-    if not math.isfinite(largest):
-        return None
-    if largest == 0:
-        return list(values)
-    return [value / largest for value in values]
-
-
-def _get_correlation(expected: list[float], returned: list[float]) -> float | None:
-    """Compute the Pearson correlation of two series.
-
-    Args:
-        expected: Expected values.
-        returned: Returned values, one per expected value.
-
-    Returns:
-        Correlation, None with fewer than two points, no variance on a side,
-        or a value that is not finite.
-    """
-    if len(expected) < 2:
-        return None
-    # Correlation does not change with the scale of either series.
-    scaled_expected = _get_scaled(expected)
-    scaled_returned = _get_scaled(returned)
-    if scaled_expected is None or scaled_returned is None:
-        return None
-    expected_mean = sum(scaled_expected) / len(scaled_expected)
-    returned_mean = sum(scaled_returned) / len(scaled_returned)
-    covariance = sum(
-        (x - expected_mean) * (y - returned_mean)
-        for x, y in zip(scaled_expected, scaled_returned, strict=True)
-    )
-    expected_variance = sum((x - expected_mean) ** 2 for x in scaled_expected)
-    returned_variance = sum((y - returned_mean) ** 2 for y in scaled_returned)
-    if expected_variance == 0 or returned_variance == 0:
-        return None
-    correlation = covariance / (expected_variance * returned_variance) ** 0.5
-    # Rounding can push a perfect correlation just past one.
-    return max(-1.0, min(1.0, correlation))
-
-
-def _get_ranks(values: list[float]) -> list[float]:
-    """Rank values from one, giving tied values their mean rank.
-
-    Args:
-        values: Values.
-
-    Returns:
-        Rank of each value.
-    """
-    order = sorted(range(len(values)), key=lambda index: values[index])
-    ranks = [0.0] * len(values)
-    start = 0
-    while start < len(order):
-        end = start
-        while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
-            end += 1
-        for position in range(start, end + 1):
-            ranks[order[position]] = (start + end) / 2 + 1
-        start = end + 1
-    return ranks
-
-
 def _get_mean(values: list[float]) -> float | None:
     """Average values.
 
@@ -470,38 +471,6 @@ def _get_midpoint(low: float, high: float) -> float:
     """
     total = low + high
     return total / 2 if math.isfinite(total) else low / 2 + high / 2
-
-
-def _get_kappa(counts: dict[tuple[str, str], int]) -> float | None:
-    """Compute Cohen's kappa of expected and returned labels.
-
-    Args:
-        counts: Count per pair of expected and returned label.
-
-    Returns:
-        Kappa, None without counts or when chance agreement is certain.
-    """
-    total = sum(counts.values())
-    if not total:
-        return None
-    expected_totals: dict[str, int] = {}
-    returned_totals: dict[str, int] = {}
-    observed = 0
-    for (expected, returned), count in counts.items():
-        expected_totals[expected] = expected_totals.get(expected, 0) + count
-        returned_totals[returned] = returned_totals.get(returned, 0) + count
-        if expected == returned:
-            observed += count
-    chance = (
-        sum(
-            count * returned_totals.get(label, 0)
-            for label, count in expected_totals.items()
-        )
-        / total**2
-    )
-    if chance == 1:
-        return None
-    return (observed / total - chance) / (1 - chance)
 
 
 def _get_mcc(summary: CalibrationSummary) -> float | None:
@@ -549,7 +518,7 @@ def _summarize_verdicts(summary: CalibrationSummary) -> None:
         ) / 2
     if summary.pass_f1 is not None and summary.failure_f1 is not None:
         summary.verdict_macro_f1 = (summary.pass_f1 + summary.failure_f1) / 2
-    summary.verdict_kappa = _get_kappa(
+    summary.verdict_kappa = get_kappa(
         {
             ("pass", "pass"): summary.true_pass,
             ("pass", "fail"): summary.false_fail,
@@ -578,7 +547,7 @@ def _summarize_scores(
     summary.score_exact = distances.count(0)
     summary.score_mean_difference = _get_finite(_get_mean(differences))
     summary.score_mean_absolute_difference = _get_finite(_get_mean(distances))
-    scaled_distances = _get_scaled(distances)
+    scaled_distances = get_scaled(distances)
     if scaled_distances is not None:
         summary.score_root_mean_squared_difference = (
             distances[-1]
@@ -592,9 +561,9 @@ def _summarize_scores(
         else _get_midpoint(distances[middle - 1], distances[middle])
     )
     summary.score_max_absolute_difference = _get_finite(distances[-1])
-    summary.score_correlation = _get_correlation(expected, returned)
-    summary.score_rank_correlation = _get_correlation(
-        _get_ranks(expected), _get_ranks(returned)
+    summary.score_correlation = get_correlation(expected, returned)
+    summary.score_rank_correlation = get_correlation(
+        get_ranks(expected), get_ranks(returned)
     )
     # Equal expected scores leave R squared undefined, and once scaled their
     # mean can round away from them, leaving a tiny total instead of zero.
@@ -602,7 +571,7 @@ def _summarize_scores(
         return
     # R squared is a ratio of two sums of squares, so scaling both sides by
     # one factor keeps it and keeps huge values from overflowing.
-    scaled = _get_scaled([*expected, *differences])
+    scaled = get_scaled([*expected, *differences])
     if scaled is None:
         return
     scaled_expected, scaled_differences = (
@@ -666,7 +635,7 @@ def _summarize_labels(
     )
     if metrics:
         summary.label_macro_f1 = _get_mean([item.f1 or 0.0 for item in metrics])
-    summary.label_kappa = _get_kappa(labels)
+    summary.label_kappa = get_kappa(labels)
 
 
 def summarize_calibration(
@@ -720,6 +689,10 @@ def summarize_calibration(
             if expectation.get_agreement(evaluation) is ExpectationAgreement.MATCH:
                 summary.score_within_tolerance += 1
     summary.agreement = _ratio(summary.matches, summary.compared)
+    if summary.agreement is not None:
+        summary.agreement_low, summary.agreement_high = get_wilson_interval(
+            summary.agreement, summary.compared
+        ) or (None, None)
     summary.coverage = _ratio(summary.scored, summary.labeled)
     _summarize_verdicts(summary)
     _summarize_scores(summary, expected_scores, returned_scores)
@@ -786,6 +759,24 @@ class CalibrationChanges(DomainModel):
             self.newly_scored += 1
 
 
+class CalibrationRootCauseRef(DomainModel):
+    """Root cause a disagreement is assigned to."""
+
+    id: uuid.UUID
+    title: str
+
+
+class CalibrationRootCauseSummary(DomainModel):
+    """Disagreements of one set grouped under one root cause."""
+
+    id: uuid.UUID
+    title: str
+    disagreements: int = 0
+    compared_disagreements: int | None = None
+    fixed: int = 0
+    regressed: int = 0
+
+
 class CalibrationRow(DomainModel):
     """Evaluator expectation with the evaluations of the calibrated versions."""
 
@@ -795,6 +786,85 @@ class CalibrationRow(DomainModel):
     compared_evaluation: Evaluation | None = None
     compared_agreement: ExpectationAgreement | None = None
     change: ExpectationChange | None = None
+    root_cause: CalibrationRootCauseRef | None = None
+    compared_root_cause: CalibrationRootCauseRef | None = None
+
+
+# Agreement gaps up to this size are treated as no difference at all.
+NEGLIGIBLE_AGREEMENT_GAP = 0.02
+# Beyond this many extra labels a difference is not worth labeling for.
+MAX_LABELS_NEEDED = 200
+
+
+class CalibrationComparison(DomainModel):
+    """Agreement of an evaluator version compared with another version."""
+
+    difference: CalibrationDifference
+    labels_needed: int | None = None
+
+
+def compare_agreement(
+    summary: CalibrationSummary, compared_summary: CalibrationSummary
+) -> CalibrationComparison | None:
+    """Compare the agreement of two summaries by their Wilson intervals.
+
+    A gap of at most NEGLIGIBLE_AGREEMENT_GAP is no difference. Otherwise
+    intervals that do not overlap make the version better or worse. Overlapping
+    intervals are inconclusive with the number of labels that would separate
+    them at the current agreement of both, or too small to matter when that
+    takes more than MAX_LABELS_NEEDED.
+
+    Args:
+        summary: Summary of the calibrated version.
+        compared_summary: Summary of the compared version.
+
+    Returns:
+        Comparison, None when either version compared no expectation.
+    """
+    if summary.agreement is None or compared_summary.agreement is None:
+        return None
+    gap = summary.agreement - compared_summary.agreement
+    # Round so a gap of exactly two points survives float error in the rates.
+    if round(abs(gap), 9) <= NEGLIGIBLE_AGREEMENT_GAP:
+        return CalibrationComparison(difference=CalibrationDifference.NO_DIFFERENCE)
+    interval = _get_interval(summary)
+    compared_interval = _get_interval(compared_summary)
+    if interval is None or compared_interval is None:
+        return None
+    if not intervals_overlap(interval, compared_interval):
+        return CalibrationComparison(
+            difference=CalibrationDifference.BETTER
+            if gap > 0
+            else CalibrationDifference.WORSE
+        )
+    labels_needed = get_trials_to_separate(
+        summary.agreement,
+        summary.compared,
+        compared_summary.agreement,
+        compared_summary.compared,
+        MAX_LABELS_NEEDED,
+    )
+    if labels_needed is None:
+        return CalibrationComparison(
+            difference=CalibrationDifference.NEEDS_TOO_MANY_LABELS
+        )
+    return CalibrationComparison(
+        difference=CalibrationDifference.INCONCLUSIVE, labels_needed=labels_needed
+    )
+
+
+def _get_interval(summary: CalibrationSummary) -> tuple[float, float] | None:
+    """Read the stored Wilson interval of a summary.
+
+    Args:
+        summary: Summary to read.
+
+    Returns:
+        Lower and upper bound, None when the summary has none.
+    """
+    if summary.agreement_low is None or summary.agreement_high is None:
+        return None
+    return summary.agreement_low, summary.agreement_high
 
 
 class CalibrationSplitSummary(DomainModel):
@@ -804,6 +874,19 @@ class CalibrationSplitSummary(DomainModel):
     summary: CalibrationSummary
     compared_summary: CalibrationSummary | None = None
     changes: CalibrationChanges | None = None
+    root_causes: list[CalibrationRootCauseSummary] = Field(default_factory=list)
+    unassigned_disagreements: int = 0
+
+    def get_comparison(self) -> CalibrationComparison | None:
+        """Compare the agreement with the compared version.
+
+        Returns:
+            Comparison, None without a compared version or when either
+            version compared no expectation.
+        """
+        if self.compared_summary is None:
+            return None
+        return compare_agreement(self.summary, self.compared_summary)
 
 
 class CalibrationVersionSplitSummary(DomainModel):

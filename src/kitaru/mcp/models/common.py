@@ -146,11 +146,60 @@ class ExpectationPage(MCPModel):
     page: PageMetadata
 
 
+class CalibrationRunPage(MCPModel):
+    """One page of calibration runs."""
+
+    runs: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class CalibrationRunRead(MCPModel):
+    """Calibration run with its results against the labels it copied."""
+
+    run: dict[str, JsonValue]
+    calibration: dict[str, JsonValue]
+    label_changes: dict[str, JsonValue]
+
+
+class RootCausePage(MCPModel):
+    """One page of an evaluator's root causes."""
+
+    root_causes: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class VersionChangesRead(MCPModel):
+    """An evaluator version's change line per root cause."""
+
+    changes: dict[str, JsonValue]
+
+
+class AutoCalibrationRead(MCPModel):
+    """Auto-calibration, step instruction, or preflight, with test results withheld."""
+
+    auto_calibration: dict[str, JsonValue]
+
+
+class LabelingRoundRead(MCPModel):
+    """Labeling round."""
+
+    labeling_round: dict[str, JsonValue]
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
     data: (
-        RegistryItem | PageData[RegistryItem] | CalibrationRead | ExpectationPage | None
+        RegistryItem
+        | PageData[RegistryItem]
+        | CalibrationRead
+        | ExpectationPage
+        | CalibrationRunPage
+        | CalibrationRunRead
+        | RootCausePage
+        | VersionChangesRead
+        | AutoCalibrationRead
+        | None
     ) = None
 
 
@@ -246,10 +295,24 @@ class ExpectationWrite(MCPModel):
     expectation: dict[str, JsonValue]
 
 
+class RootCauseWrite(MCPModel):
+    """Root causes, assignments, or change lines after a write."""
+
+    result: dict[str, JsonValue]
+
+
 class EvaluatorsManageResult(ToolResult):
     """Evaluator parent or version management result."""
 
-    data: EvaluatorResponse | EvaluatorVersionResponse | ExpectationWrite | None = None
+    data: (
+        EvaluatorResponse
+        | EvaluatorVersionResponse
+        | ExpectationWrite
+        | RootCauseWrite
+        | AutoCalibrationRead
+        | LabelingRoundRead
+        | None
+    ) = None
 
 
 class AnalyzersManageResult(ToolResult):

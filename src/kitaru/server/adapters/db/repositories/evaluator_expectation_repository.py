@@ -16,13 +16,12 @@
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import ColumnElement, or_, select, text
+from sqlalchemy import select
 
 from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
 )
-from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
 from kitaru.server.adapters.db.orm.evaluator_expectation import (
@@ -32,9 +31,12 @@ from kitaru.server.adapters.db.orm.evaluator_expectation import (
     EvaluatorExpectationORM,
 )
 from kitaru.server.adapters.db.orm.session import SessionORM
-from kitaru.server.adapters.db.orm.task import TERMINAL_STATUS_VALUES, TaskORM
+from kitaru.server.adapters.db.orm.task import TaskORM
 from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
+from kitaru.server.adapters.db.repositories.evaluation_scoring import (
+    get_scoring_conditions,
+)
 from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationFilter,
 )
@@ -48,26 +50,6 @@ from kitaru.server.domain.evaluator_expectation import (
 )
 from kitaru.server.domain.plugin import PluginNotFound
 from kitaru.server.domain.session import SessionNotFound
-
-
-def _get_scoring_conditions(
-    evaluator_version_id: uuid.UUID,
-) -> list[ColumnElement[bool]]:
-    """Match the unfinished evaluation tasks of a version run without params.
-
-    Args:
-        evaluator_version_id: Id of the evaluator version.
-
-    Returns:
-        Conditions on the task row.
-    """
-    return [
-        TaskORM.kind == TaskKind.EVALUATOR.value,
-        TaskORM.plugin_version_id == evaluator_version_id,
-        TaskORM.status.not_in(TERMINAL_STATUS_VALUES),
-        or_(TaskORM.inputs.is_(None), TaskORM.inputs == {}),
-    ]
-
 
 EVALUATOR_EXPECTATION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "id": EvaluatorExpectationORM.id,
@@ -196,6 +178,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
         row.tolerance = expectation.tolerance
         row.note = expectation.note
         row.status = expectation.status.value
+        row.source = expectation.source.value
         await self._flush()
         return row.to_domain()
 
@@ -251,9 +234,8 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
             evaluator_version_id: Id of the evaluator version.
             split: Set the expectations belong to.
         """
-        await self._session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"evaluator-calibration:{evaluator_version_id}:{split.value}"},
+        await self._lock_advisory(
+            f"evaluator-calibration:{evaluator_version_id}:{split.value}"
         )
 
     async def list_unscored_sessions(
@@ -291,7 +273,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
             select(TaskORM.id)
             .where(
                 TaskORM.input_session_id == EvaluatorExpectationORM.session_id,
-                *_get_scoring_conditions(evaluator_version_id),
+                *get_scoring_conditions(evaluator_version_id),
             )
             .correlate(EvaluatorExpectationORM)
             .exists()
@@ -343,7 +325,7 @@ class SQLEvaluatorExpectationRepository(BaseSQLRepository[EvaluatorExpectationOR
                 EvaluatorExpectationORM.evaluator_id == evaluator_id,
                 EvaluatorExpectationORM.split == split.value,
                 EvaluatorExpectationORM.status == ExpectationStatus.CONFIRMED.value,
-                *_get_scoring_conditions(evaluator_version_id),
+                *get_scoring_conditions(evaluator_version_id),
             )
             .distinct()
             .order_by(TaskORM.job_id)

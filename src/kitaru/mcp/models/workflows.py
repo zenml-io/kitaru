@@ -93,7 +93,7 @@ class ExperimentRunStart(MCPModel):
 
 
 class CalibrationStart(MCPModel):
-    """Score a version on one set."""
+    """Score a version on train or validation; agents cannot score test."""
 
     operation: Literal["calibration"]
     evaluator_id: uuid.UUID

@@ -16,12 +16,14 @@
 import uuid
 
 from kitaru.analytics.events import AnalyticsEvent
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.plugin import (
     PluginCreate,
+    PluginDraftCreate,
     PluginFilter,
     PluginUpdate,
     PluginVersionFilter,
@@ -213,8 +215,7 @@ class PluginService:
         plugin.check_modify()
         plugin.check_version_spec(spec)
         plugin.check_calibrated_from(calibrated_from)
-        if isinstance(source, ScriptPluginSource):
-            await self._blob_repository.get(source.blob_id)
+        await self._check_source(source)
         version = await self._repository.create_version(
             plugin_id, source, display_version, spec, description, calibrated_from
         )
@@ -278,9 +279,17 @@ class PluginService:
             command: Fields to change, omitted fields stay unchanged.
             actor: Caller context.
 
+        The display version and description change on any version; the code
+        and spec change only while the version is being written or is an
+        unrun draft.
+
         Raises:
             PluginVersionNotFound: No version with this number exists for
                 this plugin.
+            InvalidPluginVersionState: The command changes the code or spec
+                of a version that has run or was decided on.
+            BlobNotFound: The new script source names an unknown blob.
+            InvalidEvaluatorSpec: The new spec is incomplete.
 
         Returns:
             Updated plugin version.
@@ -288,9 +297,265 @@ class PluginService:
         _ = actor
         plugin = await self._repository.get(plugin_id)
         plugin.check_modify()
-        plugin_version = await self._repository.get_version(plugin_id, version)
+        # Lock even for a description change, since the row is written back
+        # whole and must not revert a state change committed meanwhile.
+        plugin_version = await self._repository.get_version(
+            plugin_id, version, exclusive=True
+        )
         if "display_version" in command.model_fields_set:
             plugin_version.update_display_version(command.display_version)
         if "description" in command.model_fields_set:
             plugin_version.update_description(command.description)
+        if command.spec is not None:
+            plugin.check_version_spec(command.spec)
+            plugin_version.check_editable()
+            plugin_version.update_spec(command.spec)
+        if command.source is not None:
+            await self._check_source(command.source)
+            plugin_version.update_source(command.source)
+        return await self._repository.update_version(plugin_version)
+
+    async def _check_source(self, source: PluginSource) -> None:
+        """Require the blob a script source names to exist.
+
+        Args:
+            source: Plugin code source.
+
+        Raises:
+            BlobNotFound: The script source names an unknown blob.
+        """
+        if isinstance(source, ScriptPluginSource):
+            await self._blob_repository.get(source.blob_id)
+
+    async def create_draft(
+        self, plugin_id: uuid.UUID, command: PluginDraftCreate, actor: AuthContext
+    ) -> PluginVersion:
+        """Start a draft of the next version from an existing version.
+
+        The draft takes the next version number at once and starts in the
+        writing state. Code and spec the command leaves out are copied from
+        the base version, so the draft is complete from the start and its
+        author replaces them while writing.
+
+        Args:
+            plugin_id: Id of the evaluator.
+            command: Base version and the draft's initial fields.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            DraftsNotAllowed: The plugin is not an evaluator.
+            PluginVersionNotFound: The base version does not exist.
+            InvalidPluginVersionState: The base version is still being
+                written.
+            BlobNotFound: The script source names an unknown blob.
+            InvalidEvaluatorSpec: The spec is incomplete.
+
+        Returns:
+            Created draft.
+        """
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
+        plugin.check_drafts_allowed()
+        base = await self._repository.get_version(plugin_id, command.calibrated_from)
+        base.check_draft_base()
+        if command.source is not None:
+            await self._check_source(command.source)
+        source = command.source if command.source is not None else base.source
+        if command.spec is not None:
+            plugin.check_version_spec(command.spec)
+            spec, spec_origin = command.spec, EvaluatorSpecOrigin.DECLARED
+        elif base.spec_origin is EvaluatorSpecOrigin.DECLARED:
+            assert base.spec is not None
+            spec, spec_origin = base.spec, EvaluatorSpecOrigin.DECLARED
+        else:
+            # An inferred spec reflects the base version's own results, so
+            # the draft starts with nothing inferred, as a new version would.
+            spec, spec_origin = EvaluatorSpec(results=[]), EvaluatorSpecOrigin.INFERRED
+        return await self._repository.create_version(
+            plugin_id,
+            source,
+            command.display_version,
+            spec=spec,
+            description=command.description,
+            calibrated_from=base.version,
+            state=PluginVersionState.WRITING,
+            spec_origin=spec_origin,
+        )
+
+    async def mark_version_ready(
+        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> PluginVersion:
+        """Mark a draft being written as ready to run.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has run or was decided on.
+
+        Returns:
+            Draft ready to run.
+        """
+        _ = actor
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
+        plugin_version = await self._repository.get_version(
+            plugin_id, version, exclusive=True
+        )
+        plugin_version.mark_ready()
+        return await self._repository.update_version(plugin_version)
+
+    async def request_version_changes(
+        self, plugin_id: uuid.UUID, version: int, request: str, actor: AuthContext
+    ) -> PluginVersion:
+        """Send a draft back to writing with the changes a person asked for.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            request: Changes the person asked for.
+            actor: Caller context.
+
+        Raises:
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has run or was decided on.
+
+        Returns:
+            Draft being written again.
+        """
+        _ = actor
+        plugin = await self._repository.get(plugin_id)
+        plugin.check_modify()
+        plugin_version = await self._repository.get_version(
+            plugin_id, version, exclusive=True
+        )
+        plugin_version.request_changes(request)
+        return await self._repository.update_version(plugin_version)
+
+    async def _lock_version(
+        self, plugin_id: uuid.UUID, version: int
+    ) -> tuple[Plugin, PluginVersion]:
+        """Lock a plugin and one of its versions for a decision on the version.
+
+        The plugin is locked first, so concurrent decisions on any version of
+        it run one at a time and each reads the current version the previous
+        one committed.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            DefaultPluginReadOnly: The plugin is server-managed.
+
+        Returns:
+            Locked plugin and version.
+        """
+        plugin = await self._repository.get(plugin_id, exclusive=True)
+        plugin.check_modify()
+        plugin_version = await self._repository.get_version(
+            plugin_id, version, exclusive=True
+        )
+        return plugin, plugin_version
+
+    async def accept_version(
+        self,
+        plugin_id: uuid.UUID,
+        version: int,
+        actor: AuthContext,
+        rollback: bool = False,
+        expected_current_version: int | None = None,
+    ) -> PluginVersion:
+        """Accept a version that has run and make it the current version.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            actor: Caller context.
+            rollback: Confirm replacing the current version with one that
+                was not drafted from it.
+            expected_current_version: Current version number the caller read,
+                checked under the lock; None skips the check.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
+            UnconfirmedPluginVersionRollback: The version does not build on
+                the current version and rollback is False.
+            StalePluginCurrentVersion: The current version is no longer the
+                expected one.
+
+        Returns:
+            Accepted version.
+        """
+        _ = actor
+        plugin, plugin_version = await self._lock_version(plugin_id, version)
+        plugin.check_current_version(expected_current_version)
+        plugin.check_acceptance(plugin_version, rollback)
+        plugin_version.accept()
+        plugin.update_current_version(plugin_version)
+        updated = await self._repository.update_version(plugin_version)
+        await self._repository.set_current_version(plugin_id, plugin.current_version)
+        return updated
+
+    async def reject_version(
+        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> PluginVersion:
+        """Reject a version that has run, keeping it in the history.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has not run yet or was
+                discarded.
+            CurrentPluginVersionRejection: The version is the current one.
+
+        Returns:
+            Rejected version.
+        """
+        _ = actor
+        plugin, plugin_version = await self._lock_version(plugin_id, version)
+        plugin_version.reject(plugin.current_version)
+        return await self._repository.update_version(plugin_version)
+
+    async def discard_version(
+        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+    ) -> PluginVersion:
+        """Discard a draft that never ran, keeping it in the history.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number.
+            actor: Caller context.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+            PluginVersionNotFound: No version with this number exists for
+                this plugin.
+            InvalidPluginVersionState: The version has run.
+
+        Returns:
+            Discarded version.
+        """
+        _ = actor
+        _, plugin_version = await self._lock_version(plugin_id, version)
+        plugin_version.discard()
         return await self._repository.update_version(plugin_version)
