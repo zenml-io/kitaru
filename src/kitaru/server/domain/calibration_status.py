@@ -41,6 +41,8 @@ from kitaru.server.domain.evaluator_expectation import (
 from kitaru.server.domain.statistics import get_wilson_interval
 
 MIN_CALIBRATION_LABELS = 20
+# Sessions the first round of labeling asks for, over all three sets.
+FIRST_ROUND_SESSIONS = 100
 GOOD_AGREEMENT = 0.9
 USABLE_AGREEMENT = 0.8
 MIN_FAILURE_RECALL = 0.8
@@ -260,7 +262,7 @@ def get_labeling_round_size(
 
     Returns:
         The test labels needed once the evaluator can be calibrated. Before
-        that, the labels the least labeled result lacks,
+        that, what the least labeled result lacks of FIRST_ROUND_SESSIONS,
         or MIN_CALIBRATION_LABELS when labels are enough but an answer is
         missing.
     """
@@ -269,7 +271,9 @@ def get_labeling_round_size(
     labeled = min(
         (result.labeled for result in results), default=MIN_CALIBRATION_LABELS
     )
-    return max(0, MIN_CALIBRATION_LABELS - labeled) or MIN_CALIBRATION_LABELS
+    if labeled < MIN_CALIBRATION_LABELS:
+        return FIRST_ROUND_SESSIONS - labeled
+    return MIN_CALIBRATION_LABELS
 
 
 def get_answer_coverage(

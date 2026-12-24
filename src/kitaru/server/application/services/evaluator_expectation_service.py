@@ -13,7 +13,6 @@
 #  permissions and limitations under the License.
 """Evaluator expectation use cases."""
 
-import random
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -52,9 +51,7 @@ from kitaru.server.domain.calibration_comparison import (
     group_calibration_pairs,
 )
 from kitaru.server.domain.calibration_status import (
-    MIN_CALIBRATION_LABELS,
     MIN_CATEGORY_LABELS,
-    MIN_TEST_LABELS,
     MIN_VERDICT_LABELS,
     EvaluatorCalibrationStatus,
     get_evaluator_calibration_status,
@@ -74,11 +71,14 @@ from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
-# Share of new sessions assigned to each set when the caller names none.
+# Test sessions set aside before the other sets get any. A person checks these
+# by hand, so the first round asks for few.
+FIRST_TEST_SESSIONS = 10
+
+# Share of the other new sessions when the caller names no set.
 DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
-    ExpectationSplit.TRAIN: 20,
-    ExpectationSplit.VALIDATION: 50,
-    ExpectationSplit.TEST: 30,
+    ExpectationSplit.TRAIN: 2,
+    ExpectationSplit.VALIDATION: 1,
 }
 
 
@@ -96,36 +96,23 @@ def _pick_split(
         minimum: Test sessions the answer needs.
 
     Returns:
-        Test once the evaluator has enough sessions to calibrate on but too
-        few of them, or of this answer, in test. Else the set furthest below
-        its share of the answer, or for a score one at random, both weighted
-        by DEFAULT_SPLIT_WEIGHTS.
+        Test while it has fewer than FIRST_TEST_SESSIONS and too few of this
+        answer. Else the train or validation set, whichever is furthest below
+        its share of the answer, or of all sessions for a score.
     """
-    # No version has learned from a session added after the first ones, so it
-    # can go to test.
-    if sum(session_counts.values()) >= MIN_CALIBRATION_LABELS and (
-        session_counts.get(ExpectationSplit.TEST, 0) < MIN_TEST_LABELS
-        or (
-            answer_counts is not None
-            and answer_counts.get(ExpectationSplit.TEST, 0) < minimum
-        )
+    if session_counts.get(ExpectationSplit.TEST, 0) < FIRST_TEST_SESSIONS and (
+        answer_counts is None or answer_counts.get(ExpectationSplit.TEST, 0) < minimum
     ):
         return ExpectationSplit.TEST
-    if answer_counts is None:
-        return random.choices(
-            list(DEFAULT_SPLIT_WEIGHTS),
-            weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
-        )[0]
     # Dealt per answer rather than drawn, so a rare answer does not end up in
     # one set by chance.
-    total = sum(answer_counts.values()) + 1
+    counts = session_counts if answer_counts is None else answer_counts
+    total = sum(counts.get(split, 0) for split in DEFAULT_SPLIT_WEIGHTS) + 1
     weights = sum(DEFAULT_SPLIT_WEIGHTS.values())
     return max(
         DEFAULT_SPLIT_WEIGHTS,
         key=lambda split: (
-            DEFAULT_SPLIT_WEIGHTS[split] * total
-            - answer_counts.get(split, 0) * weights,
-            split is ExpectationSplit.TEST,
+            DEFAULT_SPLIT_WEIGHTS[split] * total - counts.get(split, 0) * weights
         ),
     )
 
@@ -224,8 +211,8 @@ class EvaluatorExpectationService:
         Every expectation of the evaluator for one session belongs to the
         same set. The first one for a session takes the command's set, and
         later ones take the session's set. When the command names none, the
-        set is drawn at random until the evaluator has enough sessions to
-        calibrate on, then it is test until that set has enough too.
+        first sessions of each answer go to test, and the rest are divided over
+        train and validation.
 
         Args:
             evaluator_id: Id of the evaluator.

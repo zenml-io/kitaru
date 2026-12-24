@@ -132,7 +132,7 @@ async def evaluator_expectation_list(
                 False,
                 (
                     "Set. A session keeps one set for all its expectations; "
-                    "omitted uses the session's set, or a random one if new."
+                    "omitted uses the session's set, or one the server picks if new."
                 ),
             ),
             ParameterSpec(

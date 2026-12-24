@@ -7232,7 +7232,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random."
+            "description": "Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is picked by the server."
           },
           "status": {
             "$ref": "#/components/schemas/ExpectationStatus",
@@ -26146,7 +26146,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/preflight": {
       "get": {
-        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 20 confirmed validation labels, at least 1 train\ndisagreement on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
+        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 1 confirmed validation label, at least 1 train\ndisagreement on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
         "operationId": "preflight_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_preflight_get",
         "parameters": [
           {

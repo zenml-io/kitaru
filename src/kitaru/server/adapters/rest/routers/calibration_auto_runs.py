@@ -206,7 +206,7 @@ async def preflight_calibration_auto_run(
     """Check whether an auto run may start and estimate its scorings.
 
     The checks need finished train and validation runs of the start
-    version, at least 20 confirmed validation labels, at least 1 train
+    version, at least 1 confirmed validation label, at least 1 train
     disagreement on the start version, confirmed test labels, and no
     running or paused auto run of the evaluator. The estimate counts session
     scorings: every round scores the train and validation labels, and the

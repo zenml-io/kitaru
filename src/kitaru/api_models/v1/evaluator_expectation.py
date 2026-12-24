@@ -174,7 +174,7 @@ class EvaluatorExpectationCreateRequest(RequestModel):
         description=(
             "Set. Every expectation of a session belongs to the same set: a "
             "session that already has one keeps its set and rejects a different "
-            "one, and an omitted value for a new session is assigned at random."
+            "one, and an omitted value for a new session is picked by the server."
         ),
     )
 

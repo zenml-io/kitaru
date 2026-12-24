@@ -49,10 +49,7 @@ async def handle_evaluators_manage(
 ) -> object:
     """Perform one evaluator parent, version, or expectation mutation."""
     if isinstance(request, ExpectationCreate):
-        # An agent may only propose; confirming is a person's judgment. The
-        # server puts the proposal in the session's set, or a random one for
-        # a session without expectations, so an agent cannot choose where its
-        # own proposals land.
+        # An agent may only propose; confirming is a person's judgment.
         fields = request.model_dump(
             include={
                 "session_id",
@@ -62,6 +59,7 @@ async def handle_evaluators_manage(
                 "score",
                 "tolerance",
                 "note",
+                "split",
             },
             exclude_none=True,
         )

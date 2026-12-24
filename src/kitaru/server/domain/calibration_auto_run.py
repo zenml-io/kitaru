@@ -38,12 +38,11 @@ from kitaru.server.domain.base import (
     NotFoundError,
     ValidationError,
 )
-from kitaru.server.domain.calibration_status import MIN_CALIBRATION_LABELS
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.plugin import PluginVersion
 from kitaru.server.domain.statistics import get_wilson_interval, intervals_overlap
 
-MIN_VALIDATION_LABELS = MIN_CALIBRATION_LABELS
+MIN_VALIDATION_LABELS = 1
 MIN_TRAIN_DISAGREEMENTS = 1
 MIN_TEST_LABELS = 1
 NO_PROGRESS_ROUNDS = 2
