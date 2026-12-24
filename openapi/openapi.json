@@ -1317,39 +1317,6 @@
         "title": "AnnotationUpdateRequest",
         "type": "object"
       },
-      "AnswerCoverageResponse": {
-        "description": "How many test labels expect one answer of a result.",
-        "properties": {
-          "answer": {
-            "description": "Pass, Fail, or a label of the result.",
-            "title": "Answer",
-            "type": "string"
-          },
-          "labels": {
-            "description": "Confirmed test expectations with this answer.",
-            "title": "Labels",
-            "type": "integer"
-          },
-          "minimum": {
-            "description": "How many it takes to judge the result on it.",
-            "title": "Minimum",
-            "type": "integer"
-          },
-          "verdict": {
-            "default": false,
-            "description": "Whether the answer is Pass or Fail.",
-            "title": "Verdict",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "answer",
-          "labels",
-          "minimum"
-        ],
-        "title": "AnswerCoverageResponse",
-        "type": "object"
-      },
       "ApiImportSource": {
         "additionalProperties": false,
         "description": "API import source.",
@@ -13521,14 +13488,6 @@
             "description": "Share of test expectations matched, null before any is compared.",
             "title": "Agreement"
           },
-          "answers": {
-            "description": "Test labels per answer, empty for a score or free text.",
-            "items": {
-              "$ref": "#/components/schemas/AnswerCoverageResponse"
-            },
-            "title": "Answers",
-            "type": "array"
-          },
           "failures": {
             "description": "Number of those expectations that expect a failure.",
             "title": "Failures",
@@ -13620,7 +13579,6 @@
           "unscored",
           "held_out_split",
           "held_out_compared",
-          "answers",
           "failures",
           "failures_caught",
           "agreement",

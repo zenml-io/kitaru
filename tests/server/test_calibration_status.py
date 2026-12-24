@@ -28,14 +28,11 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.api_models.v1.evaluator_spec import EvaluatorResultSpec
 from kitaru.server.domain.calibration_status import (
     MIN_CALIBRATION_LABELS,
-    MIN_VERDICT_LABELS,
-    AnswerCoverage,
     ResultCalibrationStatus,
     get_evaluator_calibration_status,
     get_labeling_round_size,
     get_quality,
     get_result_calibration_status,
-    get_test_shortfall,
     is_measurement,
 )
 from kitaru.server.domain.evaluation import Evaluation
@@ -85,10 +82,11 @@ def _balanced(
     count: int = MIN_CALIBRATION_LABELS,
     split: ExpectationSplit = ExpectationSplit.VALIDATION,
     scored: bool = True,
+    name: str = "safe",
 ) -> list[CalibrationPair]:
     """Build confirmed expectations alternating pass and fail, all matched."""
     return [
-        _pair(index % 2 == 0, (index % 2 == 0) if scored else None, split)
+        _pair(index % 2 == 0, (index % 2 == 0) if scored else None, split, name=name)
         for index in range(count)
     ]
 
@@ -149,17 +147,15 @@ def test_partly_scored_labels_are_out_of_date() -> None:
 
     assert status.state is CalibrationState.OUT_OF_DATE
     assert status.unscored == 1
-    assert status.quality is CalibrationQuality.GOOD
 
 
-def test_agreement_is_measured_on_the_test_set_first() -> None:
-    validation = _balanced()
+def test_agreement_is_measured_on_the_test_set_alone() -> None:
     test = [
         _pair(True, False, ExpectationSplit.TEST),
         _pair(False, False, ExpectationSplit.TEST),
     ]
 
-    status = get_result_calibration_status("safe", [*validation, *test])
+    status = get_result_calibration_status("safe", [*_balanced(), *test])
 
     assert status.state is CalibrationState.CALIBRATED
     assert status.held_out_split is ExpectationSplit.TEST
@@ -168,13 +164,37 @@ def test_agreement_is_measured_on_the_test_set_first() -> None:
     assert status.quality is CalibrationQuality.WEAK
 
 
-def test_train_agreement_does_not_count() -> None:
+def test_no_quality_without_test_labels() -> None:
+    """Train and validation agreement calibrates but never sets the quality."""
     train = [_pair(True, False, ExpectationSplit.TRAIN) for _ in range(10)]
 
     status = get_result_calibration_status("safe", [*train, *_balanced()])
 
-    assert status.held_out_split is ExpectationSplit.VALIDATION
-    assert status.agreement == 1.0
+    assert status.state is CalibrationState.CALIBRATED
+    assert status.held_out_split is None
+    assert status.agreement is None
+    assert status.quality is None
+
+
+def test_test_labels_do_not_change_the_state() -> None:
+    """Unscored or proposed test labels leave the version calibrated."""
+    unscored = [_pair(True, split=ExpectationSplit.TEST) for _ in range(3)]
+    proposed = _pair(
+        True, split=ExpectationSplit.TEST, status=ExpectationStatus.PROPOSED
+    )
+
+    status = get_result_calibration_status("safe", [*_balanced(), *unscored, proposed])
+
+    assert status.state is CalibrationState.CALIBRATED
+    assert (status.labeled, status.unscored, status.proposed) == (20, 0, 0)
+    assert status.test_labels == 3
+    assert status.quality is None
+
+    alone = get_result_calibration_status(
+        "safe", _balanced(split=ExpectationSplit.TEST), measurement=True
+    )
+    assert alone.state is CalibrationState.NOT_CALIBRATED
+    assert alone.quality is CalibrationQuality.GOOD
 
 
 @pytest.mark.parametrize(
@@ -210,80 +230,16 @@ def test_few_failures_do_not_decide_the_quality() -> None:
     assert status.quality is CalibrationQuality.GOOD
 
 
-def _measured(
-    agree: int, passes: int, failures: int, caught: int | None = None
-) -> ResultCalibrationStatus:
-    """Build the status of a result measured on the test set."""
-    total = passes + failures
-    return ResultCalibrationStatus(
-        name="safe",
-        state=CalibrationState.CALIBRATED,
-        held_out_split=ExpectationSplit.TEST,
-        held_out_compared=total,
-        test_labels=total,
-        agreement=agree / total,
-        quality=CalibrationQuality.GOOD,
-        answers=[
-            AnswerCoverage(answer="Pass", labels=passes, minimum=5, verdict=True),
-            AnswerCoverage(answer="Fail", labels=failures, minimum=5, verdict=True),
-        ],
-        failures=failures,
-        failures_caught=failures if caught is None else caught,
-    )
-
-
-def _with_labels(
-    result: ResultCalibrationStatus, labels: list[int]
-) -> ResultCalibrationStatus:
-    """Add categorical answers, three labels each, to a measured result."""
-    categories = [
-        AnswerCoverage(answer=f"label-{index}", labels=count, minimum=3)
-        for index, count in enumerate(labels)
-    ]
-    return result.model_copy(update={"answers": [*result.answers, *categories]})
-
-
-@pytest.mark.parametrize(
-    ("result", "needed"),
-    [
-        pytest.param(_measured(13, 8, 5), 7, id="too_few_labels"),
-        pytest.param(_measured(19, 18, 2), 3, id="too_few_failures"),
-        pytest.param(_measured(19, 15, 5), 0, id="enough"),
-        pytest.param(_measured(4, 11, 2), 0, id="surely_low_agreement"),
-        pytest.param(_measured(15, 15, 5, 0), 0, id="surely_misses_failures"),
-        pytest.param(_measured(18, 18, 2, 0), 3, id="few_missed_failures"),
-        pytest.param(
-            _with_labels(_measured(19, 18, 2), [1, 1]),
-            4,
-            id="verdict_and_label_from_one_session",
-        ),
-        pytest.param(
-            _measured(19, 18, 2).model_copy(update={"quality": None}),
-            0,
-            id="not_measured",
-        ),
-    ],
-)
-def test_get_test_shortfall(result: ResultCalibrationStatus, needed: int) -> None:
-    assert get_test_shortfall([result]) == needed
-
-
 def test_evaluator_takes_its_least_calibrated_result() -> None:
-    weak = [
-        _pair(
-            index % 2 == 0, index % 2 == 0 if index > 2 else index % 2 != 0, name="tone"
-        )
-        for index in range(MIN_CALIBRATION_LABELS)
-    ]
+    behind = _balanced(scored=False, name="tone")
 
     status = get_evaluator_calibration_status(
-        EVALUATOR_ID, 3, _results("safe", "tone"), [*_balanced(), *weak]
+        EVALUATOR_ID, 3, _results("safe", "tone"), [*_balanced(), *behind]
     )
 
     assert status.version == 3
     assert [item.name for item in status.results] == ["safe", "tone"]
-    assert status.state is CalibrationState.CALIBRATED
-    assert status.quality is CalibrationQuality.USABLE
+    assert status.state is CalibrationState.NOT_RUN
 
     with_unlabeled = get_evaluator_calibration_status(
         EVALUATOR_ID, 3, _results("safe", "cost"), _balanced()
@@ -443,28 +399,56 @@ def test_results_the_version_does_not_declare_are_not_applicable() -> None:
     assert inferred.state is CalibrationState.NOT_RUN
 
 
-def test_answers_count_the_test_labels() -> None:
+def _labeled(name: str, labeled: int) -> ResultCalibrationStatus:
+    """Build the status of a result with some labels."""
+    return ResultCalibrationStatus(
+        name=name, state=CalibrationState.NEEDS_LABELS, labeled=labeled
+    )
+
+
+@pytest.mark.parametrize(
+    ("labeled", "size"),
+    [([], 20), ([0], 20), ([12], 8), ([30, 15], 5), ([20], 20), ([45], 20)],
+)
+def test_labeling_round_size(labeled: list[int], size: int) -> None:
+    """Ask for what the least labeled result lacks, or for a full round."""
+    results = [_labeled(f"r{index}", count) for index, count in enumerate(labeled)]
+
+    assert get_labeling_round_size(results) == size
+
+
+def test_labeled_sessions_leave_out_the_test_set() -> None:
     pairs = [
         *_balanced(4, ExpectationSplit.TEST),
-        _pair(False, False, ExpectationSplit.TRAIN),
-        _pair(False, status=ExpectationStatus.PROPOSED, split=ExpectationSplit.TEST),
+        *_balanced(3, ExpectationSplit.TRAIN),
+        _pair(False, status=ExpectationStatus.PROPOSED),
     ]
 
     status = get_evaluator_calibration_status(EVALUATOR_ID, 1, _results("safe"), pairs)
 
-    assert [
-        (item.answer, item.labels, item.minimum) for item in status.results[0].answers
-    ] == [("Pass", 2, MIN_VERDICT_LABELS), ("Fail", 2, MIN_VERDICT_LABELS)]
-    assert status.labeled_sessions == 5
+    assert status.labeled_sessions == 3
+    assert status.results[0].test_labels == 4
 
 
-def test_labeling_round_size_and_deciding_result() -> None:
-    few_failures = _measured(19, 18, 2).model_copy(update={"name": "few_failures"})
-    lower = _measured(18, 15, 5).model_copy(update={"name": "lower"})
-    results = [few_failures, lower]
+def test_quality_names_the_result_it_comes_from() -> None:
+    """Name the lowest result, and none before anything is compared on test."""
+    weak = [
+        _pair(True, index > 2, ExpectationSplit.TEST, name="tone")
+        for index in range(10)
+    ]
+    pairs = [
+        *_balanced(),
+        *_balanced(split=ExpectationSplit.TEST),
+        *_balanced(name="tone"),
+        *weak,
+    ]
+    declared = _results("safe", "tone")
 
-    assert get_test_shortfall(results) == 3
-    assert get_labeling_round_size(results, 3) == 3
-    unmeasured = few_failures.model_copy(update={"quality": None, "labeled": 12})
-    assert get_labeling_round_size([unmeasured], 0) == 8
-    assert min(results, key=ResultCalibrationStatus.get_rank).name == "lower"
+    status = get_evaluator_calibration_status(EVALUATOR_ID, 1, declared, pairs)
+
+    assert status.quality is CalibrationQuality.WEAK
+    assert status.quality_result == "tone"
+    without_test = get_evaluator_calibration_status(
+        EVALUATOR_ID, 1, _results("safe"), _balanced()
+    )
+    assert (without_test.quality, without_test.quality_result) == (None, None)

@@ -145,13 +145,13 @@ def test_best_version_ranks_by_agreement_when_label_counts_differ() -> None:
 def test_start_checks_count_the_baseline_run_labels() -> None:
     """Fail the label check when the baseline run scored too few labels."""
     baseline = _round(1, 1)
-    baseline.validation_labels = 1
+    baseline.validation_labels = 0
     checks = check_auto_run_start(1, 20, 5, baseline, False)
     failed = [check for check in checks if not check.passed]
     assert [check.check for check in failed] == [
         CalibrationAutoRunCheck.VALIDATION_LABELS
     ]
-    assert failed[0].actual == 1
+    assert failed[0].actual == 0
 
 
 def test_best_version_needs_enough_labels_to_win() -> None:
@@ -187,7 +187,7 @@ def test_paused_run_answers_stop_and_keeps_running_state_on_resume() -> None:
 
 def test_stopped_run_cannot_pause_or_resume() -> None:
     """Reject pause and resume once a stop rule fired."""
-    auto_run = _auto_run((10, 5), (12, 1))
+    auto_run = _auto_run((10, 5), (12, 0))
     auto_run.decide()
     with pytest.raises(InvalidCalibrationAutoRunState):
         auto_run.pause()
@@ -273,7 +273,7 @@ def test_finish_stops_a_running_or_paused_run() -> None:
 
 def test_start_checks_report_every_failure() -> None:
     """List each failed start check with its counts."""
-    checks = check_auto_run_start(1, 19, 0, _round(1, 10, disagreements=2), True)
+    checks = check_auto_run_start(1, 0, 0, _round(1, 10, disagreements=0), True)
     failed = {check.check for check in checks if not check.passed}
     assert failed == {
         CalibrationAutoRunCheck.VALIDATION_LABELS,

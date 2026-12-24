@@ -1637,8 +1637,8 @@ export interface paths {
          * @description Check whether an auto run may start and estimate its scorings.
          *
          *     The checks need finished train and validation runs of the start
-         *     version, at least 20 confirmed validation labels, at least 3 train
-         *     disagreements on the start version, confirmed test labels, and no
+         *     version, at least 1 confirmed validation label, at least 1 train
+         *     disagreement on the start version, confirmed test labels, and no
          *     running or paused auto run of the evaluator. The estimate counts session
          *     scorings: every round scores the train and validation labels, and the
          *     best version scores the test labels once. Clients observe HTTP 200
@@ -1756,7 +1756,7 @@ export interface paths {
          *     runs completed, the action is wait, naming whether they are missing,
          *     running, or failed. Then the stop rules run: target reached on
          *     validation, two rounds without a surely higher validation agreement
-         *     than the best, fewer than 3 train disagreements left, or the round budget spent.
+         *     than the best, no train disagreements left, or the round budget spent.
          *     A paused run answers stop. Otherwise the action is continue, with the
          *     round to write and the best version to draft it from. When a stop rule
          *     fires, the server starts scoring the best version on the test set
@@ -5005,12 +5005,12 @@ export interface paths {
          * List Evaluator Calibration Statuses
          * @description Work out how far each evaluator's current version is calibrated.
          *
-         *     A result needs at least 20 confirmed expectations, one outside the train
-         *     set, and, for a verdict, both outcomes. Agreement is measured on the
-         *     test set when the current version compared any of it, else on the
-         *     validation set. A code result that never sets a verdict and returns
-         *     only numbers or free text is not applicable until someone labels it. An
-         *     evaluator takes the status of its least calibrated applicable result.
+         *     A result needs at least 20 confirmed train and validation expectations,
+         *     one of them for validation, and, for a verdict, both outcomes. Agreement
+         *     and quality are measured on the test set alone. A code result that never
+         *     sets a verdict and returns only numbers or free text is not applicable
+         *     until someone labels it. An evaluator takes the status of its least
+         *     calibrated applicable result.
          *     Each status also names the newest tested version waiting for a person's
          *     decision (pending_version) and what is under way (activity): a run still
          *     scoring, a draft being written, or an active auto-calibrate run.
@@ -6367,33 +6367,6 @@ export interface components {
             value: unknown;
         };
         /**
-         * AnswerCoverageResponse
-         * @description How many test labels expect one answer of a result.
-         */
-        AnswerCoverageResponse: {
-            /**
-             * Answer
-             * @description Pass, Fail, or a label of the result.
-             */
-            answer: string;
-            /**
-             * Labels
-             * @description Confirmed test expectations with this answer.
-             */
-            labels: number;
-            /**
-             * Minimum
-             * @description How many it takes to judge the result on it.
-             */
-            minimum: number;
-            /**
-             * Verdict
-             * @description Whether the answer is Pass or Fail.
-             * @default false
-             */
-            verdict: boolean;
-        };
-        /**
          * ApiImportSource
          * @description API import source.
          */
@@ -7612,6 +7585,11 @@ export interface components {
              * @description Expected results in the run's snapshot.
              */
             labels: number;
+            /**
+             * Labels Current
+             * @description Whether the snapshot matches the set's expected results now, ignoring notes and other fields that do not decide agreement. Set on listed runs.
+             */
+            labels_current?: boolean | null;
             /**
              * Owner Id
              * Format: uuid
@@ -9179,15 +9157,9 @@ export interface components {
             evaluator_id: string;
             /**
              * Labeled Sessions
-             * @description Number of sessions with a confirmed expectation.
+             * @description Number of sessions with a confirmed train or validation expectation.
              */
             labeled_sessions: number;
-            /**
-             * Labeling Capped
-             * @description Whether the evaluator has as many labeled sessions as are asked for.
-             * @default false
-             */
-            labeling_capped: boolean;
             /**
              * Labeling Round Size
              * @description Sessions the next round of labeling asks for.
@@ -9203,7 +9175,7 @@ export interface components {
              * @description Newest tested version waiting for a person to use or keep it, null when none waits.
              */
             pending_version?: number | null;
-            /** @description Quality band of the least calibrated result. */
+            /** @description Quality band of the least calibrated result, null until the version is compared on the test set. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /**
              * Quality Result
@@ -9217,17 +9189,6 @@ export interface components {
             results: components["schemas"]["ResultCalibrationStatusResponse"][];
             /** @description State of the least calibrated result it applies to, not_applicable when it applies to none, not_calibrated when no result is known. */
             state: components["schemas"]["CalibrationState"];
-            /**
-             * Test Labels Needed
-             * @description Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.
-             */
-            test_labels_needed: number;
-            /**
-             * Test Shortfall
-             * @description Sessions the test set lacks, without the most sessions asked for that holds test_labels_needed.
-             * @default 0
-             */
-            test_shortfall: number;
             /**
              * Version
              * @description Latest version number, null when the evaluator has none.
@@ -9630,7 +9591,7 @@ export interface components {
              * @default human
              */
             source: components["schemas"]["ExpectationSource"];
-            /** @description Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random. */
+            /** @description Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is picked by the server. */
             split?: components["schemas"]["ExpectationSplit"] | null;
             /**
              * @description Whether a person has confirmed the expected result.
@@ -12831,14 +12792,9 @@ export interface components {
         ResultCalibrationStatusResponse: {
             /**
              * Agreement
-             * @description Share of held-out expectations matched, null before the result has enough expectations or any is compared.
+             * @description Share of test expectations matched, null before any is compared.
              */
             agreement: number | null;
-            /**
-             * Answers
-             * @description Test labels per answer, empty for a score or free text.
-             */
-            answers: components["schemas"]["AnswerCoverageResponse"][];
             /**
              * Failures
              * @description Number of those expectations that expect a failure.
@@ -12856,14 +12812,14 @@ export interface components {
             gaps: components["schemas"]["CalibrationGap"][];
             /**
              * Held Out Compared
-             * @description Number of held-out expectations the agreement covers.
+             * @description Number of test expectations the agreement covers.
              */
             held_out_compared: number;
-            /** @description Set the agreement is measured on, the test set when the version compared any of it, else the validation set. */
+            /** @description Set the agreement is measured on, always the test set, null until the version is compared on any of it. */
             held_out_split: components["schemas"]["ExpectationSplit"] | null;
             /**
              * Labeled
-             * @description Number of confirmed expectations.
+             * @description Number of confirmed train and validation expectations.
              */
             labeled: number;
             /**
@@ -12879,7 +12835,7 @@ export interface components {
             name: string;
             /**
              * Proposed
-             * @description Number of expectations awaiting review.
+             * @description Number of train and validation expectations awaiting review.
              */
             proposed: number;
             /** @description Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. */
@@ -12894,7 +12850,7 @@ export interface components {
             test_labels: number;
             /**
              * Unscored
-             * @description Number of confirmed expectations the version has not scored.
+             * @description Number of confirmed train and validation expectations the version has not scored.
              */
             unscored: number;
         };

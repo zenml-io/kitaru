@@ -62,17 +62,6 @@ class SessionDetailWithEvaluationsResponse(ResponseModel):
     )
 
 
-class AnswerCoverageResponse(ResponseModel):
-    """How many test labels expect one answer of a result."""
-
-    answer: str = Field(description="Pass, Fail, or a label of the result.")
-    labels: int = Field(description="Confirmed test expectations with this answer.")
-    minimum: int = Field(description="How many it takes to judge the result on it.")
-    verdict: bool = Field(
-        default=False, description="Whether the answer is Pass or Fail."
-    )
-
-
 class ResultCalibrationStatusResponse(ResponseModel):
     """Calibration status of one evaluator result."""
 
@@ -101,9 +90,6 @@ class ResultCalibrationStatusResponse(ResponseModel):
     )
     test_labels: int = Field(
         default=0, description="Number of confirmed expectations in the test set."
-    )
-    answers: list[AnswerCoverageResponse] = Field(
-        description="Test labels per answer, empty for a score or free text."
     )
     failures: int = Field(
         description="Number of those expectations that expect a failure."

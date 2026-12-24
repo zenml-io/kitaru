@@ -35,7 +35,6 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
 )
 from kitaru.api_models.v1.ui import (
-    AnswerCoverageResponse,
     CalibrationActivityResponse,
     EvaluatorCalibrationStatusResponse,
     ResultCalibrationStatusResponse,
@@ -440,15 +439,6 @@ def evaluator_calibration_status_to_response(
                 held_out_split=result.held_out_split,
                 held_out_compared=result.held_out_compared,
                 test_labels=result.test_labels,
-                answers=[
-                    AnswerCoverageResponse(
-                        answer=item.answer,
-                        labels=item.labels,
-                        minimum=item.minimum,
-                        verdict=item.verdict,
-                    )
-                    for item in result.answers
-                ],
                 failures=result.failures,
                 failures_caught=result.failures_caught,
                 misses_failures=result.misses_failures,

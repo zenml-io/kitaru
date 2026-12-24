@@ -162,64 +162,6 @@
           "title": "ParentKind",
           "type": "string"
         },
-        "RegistryGetAutoCalibrationRequest": {
-          "additionalProperties": false,
-          "description": "Read an auto-calibration, or check whether one may start.\n\nget_auto_calibration: rounds, best version, round in progress, and status;\nauto_run_id omitted reads the newest. preflight_auto_calibration: start\nchecks and estimated session scorings from version (default current).",
-          "properties": {
-            "auto_run_id": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Auto Run Id"
-            },
-            "evaluator_reference": {
-              "minLength": 1,
-              "title": "Evaluator Reference",
-              "type": "string"
-            },
-            "max_rounds": {
-              "default": 5,
-              "maximum": 20,
-              "minimum": 1,
-              "title": "Max Rounds",
-              "type": "integer"
-            },
-            "operation": {
-              "enum": [
-                "get_auto_calibration",
-                "preflight_auto_calibration"
-              ],
-              "title": "Operation",
-              "type": "string"
-            },
-            "version": {
-              "anyOf": [
-                {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Version"
-            }
-          },
-          "required": [
-            "operation",
-            "evaluator_reference"
-          ],
-          "title": "RegistryGetAutoCalibrationRequest",
-          "type": "object"
-        },
         "RegistryGetCalibrationRequest": {
           "additionalProperties": false,
           "description": "One set's calibration.",
@@ -829,7 +771,6 @@
           "discriminator": {
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
-              "get_auto_calibration": "#/$defs/RegistryGetAutoCalibrationRequest",
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
               "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
@@ -839,8 +780,7 @@
               "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
               "list_root_causes": "#/$defs/RegistryListRootCausesRequest",
-              "list_versions": "#/$defs/RegistryListVersionsRequest",
-              "preflight_auto_calibration": "#/$defs/RegistryGetAutoCalibrationRequest"
+              "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
           },
@@ -877,9 +817,6 @@
             },
             {
               "$ref": "#/$defs/RegistryGetVersionChangesRequest"
-            },
-            {
-              "$ref": "#/$defs/RegistryGetAutoCalibrationRequest"
             }
           ],
           "title": "Request"
@@ -1283,22 +1220,6 @@
             "source"
           ],
           "title": "AnalyzerVersionResponse",
-          "type": "object"
-        },
-        "AutoCalibrationRead": {
-          "additionalProperties": false,
-          "description": "Auto-calibration, step instruction, or preflight, with test results withheld.",
-          "properties": {
-            "auto_calibration": {
-              "additionalProperties": true,
-              "title": "Auto Calibration",
-              "type": "object"
-            }
-          },
-          "required": [
-            "auto_calibration"
-          ],
-          "title": "AutoCalibrationRead",
           "type": "object"
         },
         "CalibrationRead": {
@@ -3551,9 +3472,6 @@
             },
             {
               "$ref": "#/$defs/VersionChangesRead"
-            },
-            {
-              "$ref": "#/$defs/AutoCalibrationRead"
             },
             {
               "type": "null"

@@ -84,9 +84,9 @@ async def test_create_expectation_is_always_an_agent_proposal() -> None:
     assert envelope.model_dump(mode="json")["data"]["expectation"]["passed"] is False
 
 
-@pytest.mark.parametrize("field", ["status", "source", "split"])
-def test_create_expectation_rejects_status_source_and_split(field: str) -> None:
-    """Leave no way for an agent to confirm or place its own proposal."""
+@pytest.mark.parametrize("field", ["status", "source"])
+def test_create_expectation_rejects_status_and_source(field: str) -> None:
+    """Leave no way for an agent to confirm its own proposal."""
     with pytest.raises(ValidationError):
         TypeAdapter(EvaluatorsManageRequest).validate_python(
             {
@@ -95,9 +95,37 @@ def test_create_expectation_rejects_status_source_and_split(field: str) -> None:
                 "session_id": str(uuid.uuid4()),
                 "name": "policy_compliant",
                 "passed": True,
-                field: "confirmed" if field == "status" else "train",
+                field: "confirmed" if field == "status" else "person",
             }
         )
+
+
+async def test_create_expectation_sends_the_named_set() -> None:
+    """Forward the set an agent names, still as its own proposal."""
+    requests: list[Any] = []
+
+    async def create_expectation(evaluator_id: uuid.UUID, request: Any) -> Any:
+        requests.append(request)
+        return SimpleNamespace(model_dump=lambda mode: {})
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(create_expectation=create_expectation)
+    )
+    request = TypeAdapter(EvaluatorsManageRequest).validate_python(
+        {
+            "operation": "create_expectation",
+            "evaluator_id": str(EVALUATOR_ID),
+            "session_id": str(uuid.uuid4()),
+            "name": "policy_compliant",
+            "passed": True,
+            "split": "test",
+        }
+    )
+
+    await handle_evaluators_manage(_get_state(client), request)
+
+    assert requests[0].split is ExpectationSplit.TEST
+    assert requests[0].status is ExpectationStatus.PROPOSED
 
 
 async def test_get_calibration_reads_one_set() -> None:

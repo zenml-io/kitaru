@@ -10,6 +10,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
+from kitaru.api_models.v1.calibration_labeling_round import MAX_LABELING_ROUND_TARGET
 from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import (
@@ -216,7 +217,7 @@ class LabelingRoundAction(MCPModel):
     ]
     evaluator_id: uuid.UUID
     round_id: uuid.UUID | None = None
-    target: int | None = Field(default=None, ge=1)
+    target: int | None = Field(default=None, ge=1, le=MAX_LABELING_ROUND_TARGET)
 
     @model_validator(mode="after")
     def _validate_fields(self) -> "LabelingRoundAction":
