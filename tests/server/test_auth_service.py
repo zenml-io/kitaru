@@ -621,6 +621,47 @@ async def test_try_resolve_worker_or_task_returns_none_for_an_account_token(
     assert await service.try_resolve_worker_or_task(token) is None
 
 
+async def test_try_resolve_worker_or_task_rejects_an_expired_worker_token(
+    account_repository: FakeAccountRepository,
+    api_key_repository: FakeApiKeyRepository,
+) -> None:
+    """Reject an expired worker token instead of deferring to the default account."""
+    settings = local_settings(
+        AUTH_SCHEME=AuthScheme.NONE, WORKER_TOKEN_LIFETIME_SECONDS=-1
+    )
+    service = AuthService(
+        settings=settings,
+        account_repository=account_repository,
+        api_key_repository=api_key_repository,
+        password_hasher=FakePasswordHasher(),
+    )
+    account = await create_account(account_repository)
+    token = service.issue_worker_token(
+        worker_id=uuid.uuid4(), account_id=account.id
+    ).token
+
+    with pytest.raises(AuthenticationError, match="expired"):
+        await service.try_resolve_worker_or_task(token)
+
+
+async def test_try_resolve_worker_or_task_ignores_an_expired_account_token(
+    account_repository: FakeAccountRepository,
+    api_key_repository: FakeApiKeyRepository,
+) -> None:
+    """Defer to the default account for an expired account session token."""
+    settings = local_settings(AUTH_SCHEME=AuthScheme.NONE, JWT_LIFETIME_SECONDS=-1)
+    service = AuthService(
+        settings=settings,
+        account_repository=account_repository,
+        api_key_repository=api_key_repository,
+        password_hasher=FakePasswordHasher(),
+    )
+    await create_account(account_repository)
+    token = (await service.login_with_password("alice", "secret")).token
+
+    assert await service.try_resolve_worker_or_task(token) is None
+
+
 async def test_try_resolve_worker_or_task_returns_none_for_garbage(
     account_repository: FakeAccountRepository,
     api_key_repository: FakeApiKeyRepository,

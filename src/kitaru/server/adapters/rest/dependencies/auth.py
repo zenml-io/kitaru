@@ -318,9 +318,15 @@ async def _authenticate(
     """
     if settings.AUTH_SCHEME is AuthScheme.NONE:
         if credential is not None:
-            principal_context = await auth_service.try_resolve_worker_or_task(
-                credential.token
-            )
+            try:
+                principal_context = await auth_service.try_resolve_worker_or_task(
+                    credential.token
+                )
+            except AuthenticationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail=str(exc),
+                ) from exc
             if principal_context is not None:
                 return principal_context
         try:
