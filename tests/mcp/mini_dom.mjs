@@ -272,6 +272,7 @@ export function createDocument({ width = 760 } = {}) {
     documentElement: html, body, listeners: {},
     get activeElement() { return activeElement; },
     createElement: (tag) => new Element(tag),
+    createElementNS: (_ns, tag) => new Element(tag),
     createTextNode: (data) => new Text(data),
     getElementById: (id) => html.descendants().find((el) => el.id === id) ?? null,
     querySelector: (selector) => html.querySelector(selector),

@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from kitaru.mcp.apps import (
     EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
+    INSIGHT_VIEW_URI,
     SESSION_VIEWER_URI,
     ui_meta,
 )
@@ -69,6 +70,12 @@ from kitaru.mcp.models.failure_matrix import (
     FailureMatrixResult,
 )
 from kitaru.mcp.models.feedback import FeedbackDraftRequest, FeedbackDraftResult
+from kitaru.mcp.models.insight_view import (
+    InsightDataRequest,
+    InsightDataResult,
+    InsightViewRequest,
+    InsightViewResult,
+)
 from kitaru.mcp.models.management import CohortsManageRequest, ExperimentsManageRequest
 from kitaru.mcp.models.registry import RegistryReadRequest
 from kitaru.mcp.models.review import ReviewManageRequest, ReviewReadRequest
@@ -106,6 +113,7 @@ from kitaru.mcp.tools.experiment_view import (
 from kitaru.mcp.tools.experiments import handle_experiments_manage
 from kitaru.mcp.tools.failure_matrix import handle_failure_cell, handle_failure_matrix
 from kitaru.mcp.tools.feedback import handle_feedback_draft
+from kitaru.mcp.tools.insight_view import handle_insight_data, handle_insight_view
 from kitaru.mcp.tools.registry import handle_registry_read
 from kitaru.mcp.tools.review import handle_review_manage, handle_review_read
 from kitaru.mcp.tools.sessions import handle_session_read
@@ -510,6 +518,39 @@ TOOL_SPECS = (
         # Only the experiment view calls this; hosts keep it out of the model's
         # tools.
         meta=ui_meta(EXPERIMENT_VIEW_URI, visibility=["app"]),
+    ),
+    ToolSpec(
+        name="kitaru_insight_view",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=_describe(
+            """
+        Open a structured insight report in an interactive viewer.
+
+        Pass `insight_id` for one report, `agent_id` (id or name) for an agent's
+        newest report, or nothing for the newest report; optional `status` filters
+        the pick. Returns a plain-language summary alongside the visual report.
+        """
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=InsightViewRequest,
+        result_type=InsightViewResult,
+        run=handle_insight_view,
+        meta=ui_meta(INSIGHT_VIEW_URI),
+    ),
+    ToolSpec(
+        name="kitaru_insight_data",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=(
+            "Read insight reports or a cited session's transcript and evaluations "
+            "for the insight viewer."
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=InsightDataRequest,
+        result_type=InsightDataResult,
+        run=handle_insight_data,
+        # Only the insight view calls this; hosts keep it out of the model's
+        # tools.
+        meta=ui_meta(INSIGHT_VIEW_URI, visibility=["app"]),
     ),
     ToolSpec(
         name="kitaru_cohorts_manage",

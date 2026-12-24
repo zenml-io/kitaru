@@ -1,15 +1,15 @@
 {
   "budgets": {
-    "maximum_destructive_model_discovery_bytes": 368640,
-    "maximum_model_tools": 20,
+    "maximum_destructive_model_discovery_bytes": 370688,
+    "maximum_model_tools": 21,
     "maximum_tool_schema_bytes": 106496
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 391570,
-      "model_discovery_response_bytes": 366980,
-      "model_tool_count": 20,
-      "tool_count": 24,
+      "discovery_response_bytes": 397856,
+      "model_discovery_response_bytes": 369581,
+      "model_tool_count": 21,
+      "tool_count": 26,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
@@ -109,6 +109,20 @@
           "maximum_nesting_depth": 7,
           "output_bytes": 1444
         },
+        "kitaru_insight_data": {
+          "$defs_count": 4,
+          "combined_bytes": 3327,
+          "input_bytes": 2222,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1105
+        },
+        "kitaru_insight_view": {
+          "$defs_count": 2,
+          "combined_bytes": 2073,
+          "input_bytes": 925,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1148
+        },
         "kitaru_registry_read": {
           "$defs_count": 51,
           "combined_bytes": 37577,
@@ -182,10 +196,10 @@
       }
     },
     "read-only": {
-      "discovery_response_bytes": 192264,
-      "model_discovery_response_bytes": 174151,
-      "model_tool_count": 10,
-      "tool_count": 13,
+      "discovery_response_bytes": 198550,
+      "model_discovery_response_bytes": 176752,
+      "model_tool_count": 11,
+      "tool_count": 15,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
@@ -243,6 +257,20 @@
           "maximum_nesting_depth": 7,
           "output_bytes": 1444
         },
+        "kitaru_insight_data": {
+          "$defs_count": 4,
+          "combined_bytes": 3327,
+          "input_bytes": 2222,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1105
+        },
+        "kitaru_insight_view": {
+          "$defs_count": 2,
+          "combined_bytes": 2073,
+          "input_bytes": 925,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1148
+        },
         "kitaru_registry_read": {
           "$defs_count": 51,
           "combined_bytes": 37577,
@@ -281,10 +309,10 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 379737,
-      "model_discovery_response_bytes": 355147,
-      "model_tool_count": 18,
-      "tool_count": 22,
+      "discovery_response_bytes": 386023,
+      "model_discovery_response_bytes": 357748,
+      "model_tool_count": 19,
+      "tool_count": 24,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
@@ -376,6 +404,20 @@
           "input_bytes": 1118,
           "maximum_nesting_depth": 7,
           "output_bytes": 1444
+        },
+        "kitaru_insight_data": {
+          "$defs_count": 4,
+          "combined_bytes": 3327,
+          "input_bytes": 2222,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1105
+        },
+        "kitaru_insight_view": {
+          "$defs_count": 2,
+          "combined_bytes": 2073,
+          "input_bytes": 925,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 1148
         },
         "kitaru_registry_read": {
           "$defs_count": 51,

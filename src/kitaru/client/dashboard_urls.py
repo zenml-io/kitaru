@@ -157,6 +157,25 @@ def get_job_url(base: str, job_id: uuid.UUID) -> str:
     return f"{base}/jobs/{job_id}"
 
 
+def get_insight_url(
+    base: str,
+    *,
+    agent_id: uuid.UUID,
+    insight_id: uuid.UUID,
+) -> str:
+    """Build the dashboard page URL for an insight report.
+
+    Args:
+        base: Validated dashboard base URL without a trailing slash.
+        agent_id: Agent the insight belongs to.
+        insight_id: Insight report identifier.
+
+    Returns:
+        Absolute insight report page URL.
+    """
+    return f"{base}/agents/{agent_id}/insights/{insight_id}"
+
+
 def get_investigation_review_page_url(
     base: str,
     *,

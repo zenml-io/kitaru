@@ -128,6 +128,8 @@ Tools are gated by a **capability mode**, either `read-only` (the default), `sta
 | `kitaru_viewer_read` | read-only | Read a session, a viewer page, and further nodes for an open viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_experiment_view` | read-only | Show an experiment run's evaluation results, alone or compared with another run, as an interactive [experiment view](#experiment-view) |
 | `kitaru_experiment_data` | read-only | Read experiments, a run, or one replay's sessions and evaluations for an open experiment view; the view calls it, and hosts that support MCP Apps hide it from the assistant |
+| `kitaru_insight_view` | read-only | Open a structured insight report with its findings, visual artifacts, and cited sessions as an interactive [insight report viewer](#insight-report-viewer) |
+| `kitaru_insight_data` | read-only | List insight reports, switch reports, or read a cited session's transcript and evaluations for an open insight viewer; the view calls it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_cohorts_manage` | standard | Create or update cohorts and cohort versions |
 | `kitaru_experiments_manage` | standard | Create or update experiments |
 | `kitaru_session_import` | standard | Import sessions from an already-uploaded blob |
@@ -170,6 +172,13 @@ In hosts that support MCP Apps the result appears as an interactive view: the ru
 - **Choosing the run.** Pass `experiment_id` (an id or the exact name) for an experiment's newest run, `experiment_run_id` for one run, or nothing for the newest run of any experiment. The view's own menus switch experiment and run afterwards.
 - **Comparing two runs.** Pass `compare_run_id`, another run of the same experiment, to measure the opened run against it. The two runs line up on the recordings both replayed. The comparison reads each run over only those shared recordings, or over everything it replayed, which a difference in coverage skews.
 - **Limits.** The server returns per-replay values for a run's 50 most recent replays, so the replay list, the charts, and the shared-recording figures cover those. The baseline and result figures of a single run cover every replay. While a run is still in progress, its change is measured only over the replays that already have both scores.
+
+### Insight report viewer
+
+Ask your assistant something like "open the latest insight report for my support agent" and it calls `kitaru_insight_view`. Structured insight reports require a Kitaru server running `0.28.0` or newer. In hosts that support MCP Apps, the result renders as an interactive viewer showing the report header, coverage, ordered findings, typed visual artifacts, and a cited-session drill-down panel. Other hosts receive a plain-language summary of the report, its findings, and cited sessions.
+
+- **Choosing the report.** Pass `insight_id` for one report, `agent_id` (an id or exact name) for an agent's newest report, optional `status` (`new`, `reviewed`, or `archived`), or nothing for the newest report in the workspace. Switch reports or filter by status inside the view afterwards.
+- **Session drill-down.** Click any cited session in an evidence table, dot strip, failure matrix cell, or finding footer to inspect its compact transcript snippet and evaluations, or send a follow-up to chat by validated IDs only.
 
 ### Trace viewers
 
