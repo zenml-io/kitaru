@@ -29,6 +29,9 @@ from kitaru.server.adapters.db.orm.cohort_version_session import (
 from kitaru.server.adapters.db.orm.connection import ConnectionORM
 from kitaru.server.adapters.db.orm.device import DeviceORM
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
+from kitaru.server.adapters.db.orm.evaluator_expectation import (
+    EvaluatorExpectationORM,
+)
 from kitaru.server.adapters.db.orm.experiment import ExperimentORM, ReplayConfigORM
 from kitaru.server.adapters.db.orm.experiment_run import ExperimentRunORM
 from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
@@ -69,6 +72,7 @@ __all__ = [
     "ConnectionORM",
     "DeviceORM",
     "EvaluationORM",
+    "EvaluatorExpectationORM",
     "ExperimentORM",
     "ExperimentRunORM",
     "IdempotencyKeyORM",

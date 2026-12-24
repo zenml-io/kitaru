@@ -156,6 +156,34 @@ class InvalidPluginAgentScope(ValidationError):
         super().__init__(f"{kind.value.capitalize()} plugins do not carry an agent id")
 
 
+class InvalidCalibratedFrom(ValidationError):
+    """Raised when a new version names a calibration source it cannot have."""
+
+    def __init__(self, plugin_id: uuid.UUID, calibrated_from: int) -> None:
+        """Initialize the error.
+
+        Args:
+            plugin_id: Id of the plugin the new version belongs to.
+            calibrated_from: Version number the new version names as its source.
+        """
+        super().__init__(
+            f"calibrated_from {calibrated_from} is not an existing version of "
+            f"plugin {plugin_id}"
+        )
+
+
+class CalibratedFromNotAllowed(ValidationError):
+    """Raised when a version of a plugin other than an evaluator names one."""
+
+    def __init__(self, kind: str) -> None:
+        """Initialize the error.
+
+        Args:
+            kind: Plugin kind of the version.
+        """
+        super().__init__(f"A {kind} version does not take calibrated_from")
+
+
 class InvalidPluginRequirement(ValidationError):
     """Raised when a package plugin requirement fails validation."""
 
@@ -350,6 +378,28 @@ class Plugin(DomainModel):
             raise EvaluatorSpecRequired
         check_declared_spec(spec)
 
+    def check_calibrated_from(self, calibrated_from: int | None) -> None:
+        """Require the calibration source to be an existing version of this plugin.
+
+        Args:
+            calibrated_from: Version number the new version was calibrated
+                from, None when it was not.
+
+        Raises:
+            CalibratedFromNotAllowed: The plugin is not an evaluator and a
+                source is set.
+            InvalidCalibratedFrom: No version with this number exists.
+        """
+        if calibrated_from is None:
+            return
+        if self.kind is not PluginKind.EVALUATOR:
+            raise CalibratedFromNotAllowed(self.kind.value)
+        # Versions are numbered from 1 without gaps and never deleted on their
+        # own, so every number up to latest_version exists, and the new
+        # version's number is always higher.
+        if not 1 <= calibrated_from <= self.latest_version:
+            raise InvalidCalibratedFrom(self.id, calibrated_from)
+
     @model_validator(mode="after")
     def _check_agent_id(self) -> "Plugin":
         """Reject an agent id on an importer or analyzer plugin.
@@ -419,9 +469,11 @@ class PluginVersion(DomainModel):
     plugin_id: uuid.UUID
     version: int
     display_version: VersionName | None = None
+    description: str | None = None
     source: PluginSource
     spec: EvaluatorSpec | None = None
     spec_origin: EvaluatorSpecOrigin | None = None
+    calibrated_from: int | None = None
     created: datetime | None = None
     updated: datetime | None = None
 
@@ -446,6 +498,14 @@ class PluginVersion(DomainModel):
             display_version: New display version.
         """
         self.display_version = display_version
+
+    def update_description(self, description: str | None) -> None:
+        """Set a new version description.
+
+        Args:
+            description: New description, None clears it.
+        """
+        self.description = description
 
     def update_spec(self, spec: EvaluatorSpec) -> None:
         """Replace the spec with a declared one.

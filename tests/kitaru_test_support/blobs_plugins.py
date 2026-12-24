@@ -548,6 +548,8 @@ class FakePluginRepository:
         source: PluginSource,
         display_version: str | None,
         spec: EvaluatorSpec | None = None,
+        description: str | None = None,
+        calibrated_from: int | None = None,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
 
@@ -556,6 +558,9 @@ class FakePluginRepository:
             source: Plugin code source.
             display_version: Human-readable designator.
             spec: Declared evaluator spec, None for other plugin kinds.
+            description: What changed in this version.
+            calibrated_from: Version number of the same evaluator this
+                version was calibrated from.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -581,9 +586,11 @@ class FakePluginRepository:
             plugin_id=plugin_id,
             version=version_number,
             display_version=display_version,
+            description=description,
             source=source,
             spec=spec,
             spec_origin=EvaluatorSpecOrigin.DECLARED if spec is not None else None,
+            calibrated_from=calibrated_from,
             created=now,
             updated=now,
         )

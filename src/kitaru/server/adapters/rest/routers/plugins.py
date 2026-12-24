@@ -179,6 +179,8 @@ async def create_version(
     response_class: type[PluginVersionResponseT],
     actor: AuthContext,
     spec: EvaluatorSpec | None = None,
+    description: str | None = None,
+    calibrated_from: int | None = None,
 ) -> PluginVersionResponseT:
     """Create a plugin version.
 
@@ -191,6 +193,9 @@ async def create_version(
             ``ImporterVersionResponse``.
         actor: Caller context.
         spec: Declared spec of an evaluator version.
+        description: What changed in this version.
+        calibrated_from: Version number of the same evaluator this version
+            was calibrated from.
 
     Returns:
         Created plugin version response.
@@ -201,6 +206,8 @@ async def create_version(
         display_version=display_version,
         actor=actor,
         spec=spec,
+        description=description,
+        calibrated_from=calibrated_from,
     )
     return plugin_version_to_response(version, response_class)
 
@@ -271,7 +278,7 @@ async def update_version(
     response_class: type[PluginVersionResponseT],
     actor: AuthContext,
 ) -> PluginVersionResponseT:
-    """Update a plugin version's display version.
+    """Update a plugin version's display version or description.
 
     Args:
         service: Plugin service bound to the resource's kind.

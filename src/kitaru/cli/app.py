@@ -33,6 +33,7 @@ from kitaru.cli import (  # noqa: F401
     agent_commands,
     cohort_commands,
     connection_commands,
+    evaluator_calibration_commands,
     experiment_commands,
     investigation_commands,
     plugin_commands,

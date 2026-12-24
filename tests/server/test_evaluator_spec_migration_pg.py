@@ -281,6 +281,8 @@ async def test_upgrade_infers_specs_from_stored_results_and_downgrade_drops_them
         assert all(not result.required for result in spec.results)
         assert json.loads(json.dumps(spec_document))["spec_version"] == 1
 
+        # The ORM maps columns that later revisions add.
+        await alembic.upgrade()
         async with factory() as session:
             repository = SQLPluginRepository(session)
             for version_id in (used, unused, crowded, crowded_default):

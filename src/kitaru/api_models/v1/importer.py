@@ -90,6 +90,9 @@ class ImporterVersionCreateRequest(RequestModel):
     display_version: str | None = Field(
         default=None, description="Human-readable designator."
     )
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
 
 
 class ImporterVersionUpdateRequest(RequestModel):
@@ -97,6 +100,9 @@ class ImporterVersionUpdateRequest(RequestModel):
 
     display_version: str | None = Field(
         default=None, description="New human-readable designator."
+    )
+    description: str | None = Field(
+        default=None, description="New version description, null clears it."
     )
 
 
@@ -107,4 +113,7 @@ class ImporterVersionResponse(TimestampedResponseModel):
     importer_id: uuid.UUID = Field(description="Importer this version belongs to.")
     version: int = Field(description="Server-assigned version number.")
     display_version: str | None = Field(description="Human-readable designator.")
+    description: str | None = Field(
+        default=None, description="What changed in this version, as Markdown."
+    )
     source: PluginSource = Field(description="Importer code to load.")

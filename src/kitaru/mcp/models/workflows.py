@@ -92,8 +92,21 @@ class ExperimentRunStart(MCPModel):
     )
 
 
+class CalibrationStart(MCPModel):
+    """Score a version on one set."""
+
+    operation: Literal["calibration"]
+    evaluator_id: uuid.UUID
+    version: int = Field(ge=1)
+    split: Literal["train", "validation", "test"]
+    idempotency_key: str | None = Field(
+        default=None,
+        description=IDEMPOTENCY_KEY_DESCRIPTION,
+    )
+
+
 WorkflowStartRequest = Annotated[
-    EvaluationStart | AnalysisStart | ExperimentRunStart,
+    EvaluationStart | AnalysisStart | ExperimentRunStart | CalibrationStart,
     Field(discriminator="operation"),
 ]
 

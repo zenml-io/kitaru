@@ -175,6 +175,7 @@ def plugin_version_to_response(
         _VERSION_PARENT_FIELD[response_class]: version.plugin_id,
         "version": version.version,
         "display_version": version.display_version,
+        "description": version.description,
         "source": plugin_source_to_wire(version.source),
         "created": version.created,
         "updated": version.updated,
@@ -190,6 +191,7 @@ def plugin_version_to_response(
         fields["spec"] = spec
         fields["spec_origin"] = origin
         fields["method"] = spec.get_method()
+        fields["calibrated_from"] = version.calibrated_from
     return response_class(**fields)
 
 
