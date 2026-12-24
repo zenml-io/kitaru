@@ -35,7 +35,6 @@ from kitaru.server.domain.calibration_status import (
     get_labeling_round_size,
     get_quality,
     get_result_calibration_status,
-    get_test_labels_needed,
     get_test_shortfall,
     is_measurement,
 )
@@ -245,35 +244,28 @@ def _with_labels(
 
 
 @pytest.mark.parametrize(
-    ("result", "labeled_sessions", "needed"),
+    ("result", "needed"),
     [
-        pytest.param(_measured(13, 8, 5), 40, 7, id="too_few_labels"),
-        pytest.param(_measured(19, 18, 2), 40, 3, id="too_few_failures"),
-        pytest.param(_measured(19, 15, 5), 40, 0, id="enough"),
-        pytest.param(_measured(4, 11, 2), 40, 0, id="surely_low_agreement"),
-        pytest.param(_measured(15, 15, 5, 0), 40, 0, id="surely_misses_failures"),
-        pytest.param(_measured(18, 18, 2, 0), 40, 3, id="few_missed_failures"),
+        pytest.param(_measured(13, 8, 5), 7, id="too_few_labels"),
+        pytest.param(_measured(19, 18, 2), 3, id="too_few_failures"),
+        pytest.param(_measured(19, 15, 5), 0, id="enough"),
+        pytest.param(_measured(4, 11, 2), 0, id="surely_low_agreement"),
+        pytest.param(_measured(15, 15, 5, 0), 0, id="surely_misses_failures"),
+        pytest.param(_measured(18, 18, 2, 0), 3, id="few_missed_failures"),
         pytest.param(
             _with_labels(_measured(19, 18, 2), [1, 1]),
-            40,
             4,
             id="verdict_and_label_from_one_session",
         ),
-        pytest.param(_measured(19, 18, 2), 58, 2, id="up_to_the_cap"),
-        pytest.param(_measured(19, 18, 2), 60, 0, id="at_the_cap"),
         pytest.param(
             _measured(19, 18, 2).model_copy(update={"quality": None}),
-            40,
             0,
             id="not_measured",
         ),
     ],
 )
-def test_get_test_labels_needed(
-    result: ResultCalibrationStatus, labeled_sessions: int, needed: int
-) -> None:
-    shortfall = get_test_shortfall([result])
-    assert get_test_labels_needed(shortfall, labeled_sessions) == needed
+def test_get_test_shortfall(result: ResultCalibrationStatus, needed: int) -> None:
+    assert get_test_shortfall([result]) == needed
 
 
 def test_evaluator_takes_its_least_calibrated_result() -> None:
@@ -472,9 +464,7 @@ def test_labeling_round_size_and_deciding_result() -> None:
     results = [few_failures, lower]
 
     assert get_test_shortfall(results) == 3
-    assert get_labeling_round_size(results, 3, 40) == 3
-    assert get_labeling_round_size(results, 3, 59) == 1
-    assert get_labeling_round_size(results, 3, 60) == 3
+    assert get_labeling_round_size(results, 3) == 3
     unmeasured = few_failures.model_copy(update={"quality": None, "labeled": 12})
-    assert get_labeling_round_size([unmeasured], 0, 12) == 8
+    assert get_labeling_round_size([unmeasured], 0) == 8
     assert min(results, key=ResultCalibrationStatus.get_rank).name == "lower"

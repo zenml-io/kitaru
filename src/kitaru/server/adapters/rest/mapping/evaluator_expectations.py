@@ -418,8 +418,6 @@ def evaluator_calibration_status_to_response(
         quality=status.quality,
         labeled_sessions=status.labeled_sessions,
         test_labels_needed=status.test_labels_needed,
-        test_shortfall=status.test_shortfall,
-        labeling_capped=status.labeling_capped,
         labeling_round_size=status.labeling_round_size,
         quality_result=status.quality_result,
         pending_version=status.pending_version,

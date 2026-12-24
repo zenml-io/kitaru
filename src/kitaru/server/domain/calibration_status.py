@@ -49,8 +49,6 @@ MIN_VERDICT_LABELS = 5
 MIN_CATEGORY_LABELS = 3
 # Test labels a result needs before its agreement says much.
 MIN_TEST_LABELS = 20
-# Past this many labeled sessions no more are asked for.
-MAX_LABELED_SESSIONS = 60
 
 # Worst first: an evaluator takes the status of its least calibrated result.
 _STATE_ORDER = (
@@ -117,8 +115,6 @@ class EvaluatorCalibrationStatus(DomainModel):
     results: list[ResultCalibrationStatus] = Field(default_factory=list)
     labeled_sessions: int = 0
     test_labels_needed: int = 0
-    test_shortfall: int = 0
-    labeling_capped: bool = False
     labeling_round_size: int = MIN_CALIBRATION_LABELS
     quality_result: str | None = None
     pending_version: int | None = None
@@ -227,7 +223,7 @@ def get_test_shortfall(results: Iterable[ResultCalibrationStatus]) -> int:
         results: Status of each result the evaluator applies to.
 
     Returns:
-        Sessions to label, whatever MAX_LABELED_SESSIONS leaves. Zero while
+        Sessions to label. Zero while
         a result has no quality, or once one is surely weak.
     """
     shortfall = 0
@@ -253,40 +249,23 @@ def get_test_shortfall(results: Iterable[ResultCalibrationStatus]) -> int:
     return shortfall
 
 
-def get_test_labels_needed(shortfall: int, labeled_sessions: int) -> int:
-    """Count the sessions still to label before a version can be judged.
-
-    Args:
-        shortfall: Test labels the results lack, from get_test_shortfall.
-        labeled_sessions: Sessions with a confirmed expectation.
-
-    Returns:
-        The test shortfall, at most what MAX_LABELED_SESSIONS leaves.
-    """
-    return min(shortfall, max(0, MAX_LABELED_SESSIONS - labeled_sessions))
-
-
 def get_labeling_round_size(
-    results: list[ResultCalibrationStatus], shortfall: int, labeled_sessions: int
+    results: list[ResultCalibrationStatus], shortfall: int
 ) -> int:
     """Count the sessions the next round of labeling asks for.
 
     Args:
         results: Status of each result the evaluator applies to.
         shortfall: Test labels the results lack, from get_test_shortfall.
-        labeled_sessions: Sessions with a confirmed expectation.
 
     Returns:
-        The test labels needed once the evaluator can be calibrated, or the
-        whole test shortfall past MAX_LABELED_SESSIONS, where whoever labels
-        on chose to. Before that, the labels the least labeled result lacks,
+        The test labels needed once the evaluator can be calibrated. Before
+        that, the labels the least labeled result lacks,
         or MIN_CALIBRATION_LABELS when labels are enough but an answer is
         missing.
     """
     if shortfall:
-        if labeled_sessions >= MAX_LABELED_SESSIONS:
-            return shortfall
-        return get_test_labels_needed(shortfall, labeled_sessions)
+        return shortfall
     labeled = min(
         (result.labeled for result in results), default=MIN_CALIBRATION_LABELS
     )
@@ -538,11 +517,7 @@ def get_evaluator_calibration_status(
         quality=quality,
         results=results,
         labeled_sessions=labeled_sessions,
-        test_labels_needed=get_test_labels_needed(shortfall, labeled_sessions),
-        test_shortfall=shortfall,
-        labeling_capped=labeled_sessions >= MAX_LABELED_SESSIONS,
-        labeling_round_size=get_labeling_round_size(
-            applicable, shortfall, labeled_sessions
-        ),
+        test_labels_needed=shortfall,
+        labeling_round_size=get_labeling_round_size(applicable, shortfall),
         quality_result=worst.name if worst is not None and quality else None,
     )

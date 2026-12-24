@@ -162,16 +162,6 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
         description="Sessions still to label before the test set can tell how "
         "good the version is, 0 once it can or while nothing is measured."
     )
-    test_shortfall: int = Field(
-        default=0,
-        description="Sessions the test set lacks, without the most sessions "
-        "asked for that holds test_labels_needed.",
-    )
-    labeling_capped: bool = Field(
-        default=False,
-        description="Whether the evaluator has as many labeled sessions as are "
-        "asked for.",
-    )
     labeling_round_size: int = Field(
         default=0, description="Sessions the next round of labeling asks for."
     )

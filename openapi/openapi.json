@@ -6353,12 +6353,6 @@
             "title": "Labeled Sessions",
             "type": "integer"
           },
-          "labeling_capped": {
-            "default": false,
-            "description": "Whether the evaluator has as many labeled sessions as are asked for.",
-            "title": "Labeling Capped",
-            "type": "boolean"
-          },
           "labeling_round_size": {
             "default": 0,
             "description": "Sessions the next round of labeling asks for.",
@@ -6437,12 +6431,6 @@
           "test_labels_needed": {
             "description": "Sessions still to label before the test set can tell how good the version is, 0 once it can or while nothing is measured.",
             "title": "Test Labels Needed",
-            "type": "integer"
-          },
-          "test_shortfall": {
-            "default": 0,
-            "description": "Sessions the test set lacks, without the most sessions asked for that holds test_labels_needed.",
-            "title": "Test Shortfall",
             "type": "integer"
           },
           "version": {
@@ -26158,7 +26146,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/preflight": {
       "get": {
-        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 20 confirmed validation labels, at least 3 train\ndisagreements on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
+        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 20 confirmed validation labels, at least 1 train\ndisagreement on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
         "operationId": "preflight_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_preflight_get",
         "parameters": [
           {
@@ -26474,7 +26462,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next": {
       "post": {
-        "description": "Report a round's version and get the next instruction.\n\nThe agent calls this after the version it wrote this round completed\nits train and validation calibration runs. The version must be drafted\nfrom a version the run tested and be newer than all of them. Until both\nruns completed, the action is wait, naming whether they are missing,\nrunning, or failed. Then the stop rules run: target reached on\nvalidation, two rounds without a surely higher validation agreement\nthan the best, fewer than 3 train disagreements left, or the round budget spent.\nA paused run answers stop. Otherwise the action is continue, with the\nround to write and the best version to draft it from. When a stop rule\nfires, the server starts scoring the best version on the test set\nitself. Repeating a call, or calling without a version, returns the\nsame instruction. Clients observe HTTP 200 on success, 404 when the\nevaluator has no auto run with this id or the version does not exist,\nand 422 when the version does not belong to the run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    auto_run_id: Id of the auto run.\n    service: Calibration auto run service.\n    expectation_service: Evaluator expectation service.\n    job_service: Job service.\n    run_service: Calibration run service.\n    session: Request-scoped database session.\n    actor: Caller context.\n    body: Auto run next request, None asks for the current instruction.\n\nReturns:\n    Instruction and the auto run after the step.",
+        "description": "Report a round's version and get the next instruction.\n\nThe agent calls this after the version it wrote this round completed\nits train and validation calibration runs. The version must be drafted\nfrom a version the run tested and be newer than all of them. Until both\nruns completed, the action is wait, naming whether they are missing,\nrunning, or failed. Then the stop rules run: target reached on\nvalidation, two rounds without a surely higher validation agreement\nthan the best, no train disagreements left, or the round budget spent.\nA paused run answers stop. Otherwise the action is continue, with the\nround to write and the best version to draft it from. When a stop rule\nfires, the server starts scoring the best version on the test set\nitself. Repeating a call, or calling without a version, returns the\nsame instruction. Clients observe HTTP 200 on success, 404 when the\nevaluator has no auto run with this id or the version does not exist,\nand 422 when the version does not belong to the run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    auto_run_id: Id of the auto run.\n    service: Calibration auto run service.\n    expectation_service: Evaluator expectation service.\n    job_service: Job service.\n    run_service: Calibration run service.\n    session: Request-scoped database session.\n    actor: Caller context.\n    body: Auto run next request, None asks for the current instruction.\n\nReturns:\n    Instruction and the auto run after the step.",
         "operationId": "next_calibration_auto_run_step_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__next_post",
         "parameters": [
           {
