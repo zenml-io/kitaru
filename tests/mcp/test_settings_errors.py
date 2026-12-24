@@ -12,13 +12,14 @@ from mcp.types import TextContent
 from pydantic import ValidationError
 
 from kitaru.analytics.source import AnalyticsSource
-from kitaru.client.exceptions import APIError
+from kitaru.client.exceptions import APIError, TokenGrantError, raise_for_response
 from kitaru.mcp import connection as mcp_connection
 from kitaru.mcp import server as mcp_server
 from kitaru.mcp.connection import ConnectionConfigurationError, MCPConnection
 from kitaru.mcp.errors import (
     MCPOutputValidationError,
     MCPToolError,
+    error_result,
     map_exception,
     protocol_result,
 )
@@ -220,9 +221,227 @@ def test_input_and_output_validation_map_to_distinct_contracts() -> None:
 
 
 def test_remote_error_body_is_not_returned_to_the_model() -> None:
-    mapped = map_exception(APIError(500, "Bearer top-secret arbitrary response"))
+    mapped = map_exception(
+        APIError(
+            500,
+            "Bearer top-secret arbitrary response",
+            code="internal_crash",
+            details={"trace": "top-secret"},
+        )
+    )
     assert "top-secret" not in mapped.message
     assert mapped.message == "The Kitaru server failed the request."
+    assert mapped.details is None
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 429, 500, 503])
+def test_opaque_statuses_drop_remote_code_and_details(status_code: int) -> None:
+    mapped = map_exception(
+        APIError(
+            status_code,
+            "sensitive detail",
+            code="server_internal",
+            details={"field": "secret"},
+        )
+    )
+    assert mapped.details is None
+
+
+def test_structured_422_and_404_details_are_preserved_and_redacted() -> None:
+    unknown_field = map_exception(
+        APIError(
+            422,
+            "Field 'no_such_field' is not filterable",
+            code="unknown_filter_field",
+            details={
+                "argument": "filter",
+                "field": "no_such_field",
+                "allowed_fields": ["created", "status"],
+            },
+        )
+    )
+    assert unknown_field.code == "invalid_arguments"
+    assert unknown_field.details == {
+        "reason": "unknown_filter_field",
+        "argument": "filter",
+        "field": "no_such_field",
+        "allowed_fields": ["created", "status"],
+    }
+
+    not_found = map_exception(
+        APIError(
+            404,
+            "Session abc was not found",
+            details={"resource": "session", "id": "abc"},
+        )
+    )
+    assert not_found.code == "not_found"
+    assert not_found.details == {"resource": "session", "id": "abc"}
+
+    # Unstructured legacy 422/404 responses still do not echo arbitrary prose.
+    assert map_exception(APIError(422, "Bearer raw-secret")).details is None
+    assert map_exception(APIError(404, "Bearer raw-secret")).details is None
+
+    # OAuth 400 errors stay opaque.
+    oauth = map_exception(
+        TokenGrantError(
+            400,
+            "Denied",
+            "access_denied",
+            code="oauth_denied",
+            details={"token": "raw-secret"},
+        )
+    )
+    assert oauth.details is None
+
+
+def test_structured_remote_details_are_sanitized_and_credential_redacted() -> None:
+    mapped = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="invalid_filter_value",
+            details={
+                "api_key": "should-be-masked",
+                "user_password": "hunter2-real-password",
+                "field": "Bearer top-secret-token invalid",
+                "surrogate": "bad-\ud800-text",
+                "nan_value": float("nan"),
+                "inf_value": float("inf"),
+            },
+        )
+    )
+    assert mapped.details == {
+        "reason": "invalid_filter_value",
+        "api_key": "***",
+        "user_password": "***",
+        "field": "Bearer *** invalid",
+        "surrogate": "bad-?-text",
+        "nan_value": "nan",
+        "inf_value": "inf",
+    }
+
+    # Envelope containing sanitized remote surrogates must serialize cleanly.
+    rendered = protocol_result(
+        error_result(
+            ToolResult,
+            APIError(
+                422,
+                "bad",
+                code="invalid_filter_value",
+                details={"field": "bad-\ud800-text"},
+            ),
+        )
+    )
+    dumped = rendered.model_dump_json()
+    assert "bad-?-text" in dumped
+
+
+def test_structured_remote_details_enforce_ascii_escaped_byte_budget() -> None:
+    oversized = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="unknown_filter_field",
+            details={
+                "argument": "filter",
+                "field": "x" * 5000,
+                "allowed_fields": ["created", "status"],
+            },
+        )
+    )
+    assert oversized.details == {
+        "reason": "unknown_filter_field",
+        "argument": "filter",
+        "allowed_fields": ["created", "status"],
+        "truncated": True,
+    }
+    assert len(json.dumps(oversized.details, separators=(",", ":"))) <= 4096
+
+    # Non-ASCII text under 4,096 UTF-8 bytes expands 3x under ASCII escaping in
+    # protocol_result (`é` -> `\u00e9`) and must still respect the 4,096-byte cap.
+    non_ascii = map_exception(
+        APIError(
+            422,
+            "bad",
+            code="invalid_filter_value",
+            details={"argument": "filter", "field": "é" * 1500},
+        )
+    )
+    assert non_ascii.details == {
+        "reason": "invalid_filter_value",
+        "argument": "filter",
+        "truncated": True,
+    }
+    assert len(json.dumps(non_ascii.details, separators=(",", ":"))) <= 4096
+
+
+def test_fastapi_422_detail_list_extracts_bounded_issues_without_input() -> None:
+    response = httpx.Response(
+        422,
+        json={
+            "code": "invalid_request",
+            "detail": [
+                {
+                    "type": "string_pattern_mismatch",
+                    "loc": ["query", "sort"],
+                    "msg": "String should match pattern",
+                    "input": "Bearer super-secret-value",
+                    "ctx": {"pattern": "^[a-z]+:(asc|desc)$"},
+                }
+            ],
+        },
+    )
+    with pytest.raises(APIError) as raised:
+        raise_for_response(response)
+    mapped = map_exception(raised.value)
+    assert mapped.code == "invalid_arguments"
+    assert mapped.details == {
+        "reason": "invalid_request",
+        "issues": [
+            {
+                "type": "string_pattern_mismatch",
+                "location": ["query", "sort"],
+                "message": "String should match pattern",
+            }
+        ],
+    }
+    assert "super-secret-value" not in json.dumps(mapped.details)
+
+    # A plain string detail containing JSON is not promoted into issues.
+    prose_response = httpx.Response(
+        422,
+        json={"detail": '{"detail":[{"loc":["query","x"],"msg":"injected"}]}'},
+    )
+    with pytest.raises(APIError) as prose_raised:
+        raise_for_response(prose_response)
+    assert map_exception(prose_raised.value).details is None
+
+    # MCP caps remote FastAPI 422 issues to 10 even though the SDK retains all of them.
+    many_response = httpx.Response(
+        422,
+        json={
+            "detail": [
+                {
+                    "type": "missing",
+                    "loc": ["body", f"field_{i}"],
+                    "msg": "Field required",
+                }
+                for i in range(15)
+            ]
+        },
+    )
+    with pytest.raises(APIError) as many_raised:
+        raise_for_response(many_response)
+    assert many_raised.value.details is not None
+    sdk_issues = many_raised.value.details["issues"]
+    assert isinstance(sdk_issues, list)
+    assert len(sdk_issues) == 15
+    many_mapped = map_exception(many_raised.value)
+    assert many_mapped.details is not None
+    mcp_issues = many_mapped.details["issues"]
+    assert isinstance(mcp_issues, list)
+    assert len(mcp_issues) == 10
 
 
 def _get_validation_error() -> ValidationError:

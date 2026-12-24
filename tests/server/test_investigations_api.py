@@ -199,17 +199,23 @@ async def test_create_investigation_missing_session(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
     """Observe HTTP 422 when a linked session does not exist."""
+    missing_session_id = uuid.uuid4()
     response = await client.post(
         "/api/v1/investigations",
         json={
             "agent_id": agent_id,
             "name": "investigation",
             "sessions": [
-                {"session_id": str(uuid.uuid4()), "questions": DEFAULT_QUESTIONS}
+                {"session_id": str(missing_session_id), "questions": DEFAULT_QUESTIONS}
             ],
         },
     )
     assert response.status_code == 422
+    assert response.json() == {
+        "detail": f"Session {missing_session_id} was not found",
+        "code": "session_not_found",
+        "details": {"resource": "session", "id": str(missing_session_id)},
+    }
 
 
 async def test_create_investigation_duplicate_session_ids(

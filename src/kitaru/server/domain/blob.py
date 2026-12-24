@@ -57,7 +57,9 @@ class BlobNotFound(NotFoundError):
         Args:
             blob_id: Id of the missing blob.
         """
-        super().__init__(f"Blob {blob_id} was not found")
+        super().__init__(
+            f"Blob {blob_id} was not found", resource="blob", resource_id=blob_id
+        )
 
 
 class BlobContentNotFound(NotFoundError):
@@ -69,7 +71,11 @@ class BlobContentNotFound(NotFoundError):
         Args:
             sha256: Content hash of the missing blob.
         """
-        super().__init__(f"Blob content for sha256 {sha256} was not found")
+        super().__init__(
+            f"Blob content for sha256 {sha256} was not found",
+            resource="blob_content",
+            details={"sha256": sha256},
+        )
 
 
 class BlobInUse(ConflictError):

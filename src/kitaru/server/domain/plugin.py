@@ -58,7 +58,16 @@ class PluginNotFound(NotFoundError):
         Args:
             plugin: Id or name of the missing plugin.
         """
-        super().__init__(f"Plugin {plugin} was not found")
+        if isinstance(plugin, uuid.UUID):
+            super().__init__(
+                f"Plugin {plugin} was not found", resource="plugin", resource_id=plugin
+            )
+        else:
+            super().__init__(
+                f"Plugin {plugin} was not found",
+                resource="plugin",
+                details={"name": plugin},
+            )
 
 
 class DuplicatePluginName(ConflictError):
@@ -123,7 +132,11 @@ class PluginVersionNotFound(NotFoundError):
             plugin_id: Id of the plugin.
             version: Missing version number.
         """
-        super().__init__(f"Version {version} of plugin {plugin_id} was not found")
+        super().__init__(
+            f"Version {version} of plugin {plugin_id} was not found",
+            resource="plugin_version",
+            details={"plugin_id": str(plugin_id), "version": version},
+        )
 
 
 class PluginVersionIdNotFound(NotFoundError):
@@ -135,7 +148,11 @@ class PluginVersionIdNotFound(NotFoundError):
         Args:
             plugin_version_id: Id of the missing plugin version.
         """
-        super().__init__(f"Plugin version {plugin_version_id} was not found")
+        super().__init__(
+            f"Plugin version {plugin_version_id} was not found",
+            resource="plugin_version",
+            resource_id=plugin_version_id,
+        )
 
 
 class InvalidPluginAgentScope(ValidationError):

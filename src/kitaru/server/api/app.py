@@ -115,13 +115,22 @@ from kitaru.server.domain.base import (
     UpgradeRequiredError,
     ValidationError,
 )
-from kitaru.server.domain.session import DuplicateSessionExternalId
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerBackend
 from kitaru.server.utils import replace_non_finite_floats
 
 _COMMON_ERROR_RESPONSES = error_responses(401, 403, 503) | {
     422: {"model": ValidationErrorBody, "description": "Validation Error"}
 }
+
+
+def _build_domain_error_content(exc: DomainError) -> dict[str, Any]:
+    """Build the JSON response body for a domain exception."""
+    content: dict[str, Any] = {"detail": str(exc)}
+    if exc.code is not None:
+        content["code"] = exc.code
+    if exc.details is not None:
+        content["details"] = exc.details
+    return content
 
 
 def _register_domain_exception_handlers(app: FastAPI) -> None:
@@ -131,8 +140,8 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     409 for ``ConflictError``, 413 for ``PayloadTooLargeError``, 422 for
     ``ValidationError``, 426 for ``UpgradeRequiredError``, 503 for
     ``QueryTimeoutError``, and 500 for other ``DomainError`` subclasses. Each
-    body contains ``detail``. Duplicate session external IDs also include the
-    ``duplicate_session_external_id`` error code.
+    body contains ``detail``, plus optional ``code`` and ``details`` when set
+    on ``NotFoundError``, ``ConflictError``, or ``ValidationError``.
 
     Args:
         app: FastAPI application that will serve the v1 API.
@@ -146,15 +155,12 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(NotFoundError)
     async def not_found(request: Request, exc: NotFoundError) -> JSONResponse:
         _ = request
-        return JSONResponse(status_code=404, content={"detail": str(exc)})
+        return JSONResponse(status_code=404, content=_build_domain_error_content(exc))
 
     @app.exception_handler(ConflictError)
     async def conflict(request: Request, exc: ConflictError) -> JSONResponse:
         _ = request
-        content = {"detail": str(exc)}
-        if isinstance(exc, DuplicateSessionExternalId):
-            content["code"] = "duplicate_session_external_id"
-        return JSONResponse(status_code=409, content=content)
+        return JSONResponse(status_code=409, content=_build_domain_error_content(exc))
 
     @app.exception_handler(UpgradeRequiredError)
     async def upgrade_required(
@@ -173,7 +179,7 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ValidationError)
     async def validation(request: Request, exc: ValidationError) -> JSONResponse:
         _ = request
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
+        return JSONResponse(status_code=422, content=_build_domain_error_content(exc))
 
     @app.exception_handler(QueryTimeoutError)
     async def query_timeout(request: Request, exc: QueryTimeoutError) -> JSONResponse:

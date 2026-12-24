@@ -1,0 +1,1 @@
+- Fixed MCP tool error envelopes dropping server-side validation and not-found explanations by emitting structured error codes and details for filter, sort, cursor, request-validation (`422`), and not-found (`404`) responses and forwarding a bounded, redacted subset in MCP tool errors.

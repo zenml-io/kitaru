@@ -40,7 +40,11 @@ class EvaluationNotFound(NotFoundError):
         Args:
             evaluation_id: Id of the missing evaluation.
         """
-        super().__init__(f"Evaluation {evaluation_id} was not found")
+        super().__init__(
+            f"Evaluation {evaluation_id} was not found",
+            resource="evaluation",
+            resource_id=evaluation_id,
+        )
 
 
 class InvalidEvaluation(ValidationError):

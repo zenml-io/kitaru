@@ -102,7 +102,9 @@ class TaskNotFound(NotFoundError):
         Args:
             task_id: Id of the missing task.
         """
-        super().__init__(f"Task {task_id} was not found")
+        super().__init__(
+            f"Task {task_id} was not found", resource="task", resource_id=task_id
+        )
 
 
 class TaskAccessDenied(ForbiddenError):

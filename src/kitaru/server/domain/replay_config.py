@@ -45,7 +45,11 @@ class ReplayConfigNotFound(NotFoundError):
         Args:
             replay_config_id: Id of the missing replay config.
         """
-        super().__init__(f"Replay config {replay_config_id} was not found")
+        super().__init__(
+            f"Replay config {replay_config_id} was not found",
+            resource="replay_config",
+            resource_id=replay_config_id,
+        )
 
 
 class ReplayConfigInUse(ConflictError):

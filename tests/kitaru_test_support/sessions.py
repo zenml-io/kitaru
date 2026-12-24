@@ -24,7 +24,7 @@ from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.application.models.session import SessionFilter
 from kitaru.server.application.models.tag import TagFilter
 from kitaru.server.application.pagination import decode_cursor, encode_cursor
-from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.base import InvalidCursorError
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import (
     DuplicateSessionExternalId,
@@ -275,16 +275,16 @@ def _parse_start_cursor(payload: str) -> tuple[datetime | None, uuid.UUID]:
     """Parse a ``started_at|id`` cursor payload."""
     started_at, separator, row_id = payload.rpartition("|")
     if not separator:
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     try:
         last_started_at = datetime.fromisoformat(started_at) if started_at else None
         last_id = uuid.UUID(row_id)
     except ValueError as exc:
-        raise ValidationError("Invalid cursor") from exc
+        raise InvalidCursorError() from exc
     if last_started_at is not None and (
         last_started_at.tzinfo is None or last_started_at.utcoffset() is None
     ):
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     return last_started_at, last_id
 
 
@@ -312,16 +312,16 @@ def _parse_int_cursor(payload: str) -> tuple[int, uuid.UUID]:
     """Parse an ``int|id`` cursor payload."""
     raw_value, separator, row_id = payload.rpartition("|")
     if not separator or not raw_value:
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     try:
         last_value = int(raw_value)
         last_id = uuid.UUID(row_id)
     except ValueError as exc:
-        raise ValidationError("Invalid cursor") from exc
+        raise InvalidCursorError() from exc
     if str(last_value) != raw_value or not (
         _PG_INT32_MIN <= last_value <= _PG_INT32_MAX
     ):
-        raise ValidationError("Invalid cursor")
+        raise InvalidCursorError()
     return last_value, last_id
 
 

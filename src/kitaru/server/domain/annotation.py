@@ -33,7 +33,11 @@ class AnnotationNotFound(NotFoundError):
         Args:
             annotation_id: Id of the missing annotation.
         """
-        super().__init__(f"Annotation {annotation_id} was not found")
+        super().__init__(
+            f"Annotation {annotation_id} was not found",
+            resource="annotation",
+            resource_id=annotation_id,
+        )
 
 
 class Annotation(DomainModel):

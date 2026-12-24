@@ -592,14 +592,20 @@ async def test_create_evaluations_rejects_an_unknown_session(
         display_version=None,
     )
 
+    missing_session_id = uuid.uuid4()
     response = await client.post(
         "/api/v1/evaluations",
         json={
-            "input_session_ids": [str(uuid.uuid4())],
+            "input_session_ids": [str(missing_session_id)],
             "evaluators": [{"evaluator": "scorer"}],
         },
     )
     assert response.status_code == 422
+    assert response.json() == {
+        "detail": f"Session {missing_session_id} was not found",
+        "code": "session_not_found",
+        "details": {"resource": "session", "id": str(missing_session_id)},
+    }
 
 
 async def test_create_evaluations_rejects_an_in_progress_session(
