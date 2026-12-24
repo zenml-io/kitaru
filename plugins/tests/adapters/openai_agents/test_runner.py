@@ -27,8 +27,14 @@ from agents import (
     Agent,
     AgentHooks,
     FunctionTool,
+    GuardrailFunctionOutput,
     MaxTurnsExceeded,
+    Model,
+    ModelBehaviorError,
     ModelResponse,
+    OutputGuardrail,
+    OutputGuardrailResult,
+    OutputGuardrailTripwireTriggered,
     RunConfig,
     RunContextWrapper,
     RunErrorDetails,
@@ -40,6 +46,7 @@ from agents import (
     Session,
     Usage,
     UserError,
+    function_tool,
 )
 from agents.items import ToolCallItem, ToolCallOutputItem
 from openai.types.responses import ResponseFunctionToolCall
@@ -187,7 +194,7 @@ def test_supports_locked_openai_agents_minor_line() -> None:
     installed = Version(version("openai-agents"))
 
     assert installed >= Version("0.19.3")
-    assert installed < Version("0.27")
+    assert installed < Version("0.29")
 
 
 def test_exports_public_recording_contract_from_canonical_package() -> None:
@@ -413,6 +420,200 @@ async def test_native_agents_failure_records_partial_model_and_tool_evidence(
     assert nodes[1].external_id == "response-1"
     assert nodes[2].external_id == "call-1"
     assert nodes[2].outputs == {"forecast": "sunny"}
+    assert client.sessions.updated[-1].status is SessionStatus.FAILED
+    assert client.closed
+
+
+async def test_native_failure_without_run_data_records_hook_observed_steps() -> None:
+    """Record model and tool nodes from hooks when 0.28 leaves run_data as None."""
+
+    class _InvalidToolArgsModel(Model):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            return ModelResponse(
+                output=[
+                    ResponseFunctionToolCall(
+                        arguments='{"city":"Paris"}',
+                        call_id="call-ok",
+                        name="ok_tool",
+                        type="function_call",
+                        id="fc-ok",
+                        status="completed",
+                    ),
+                    ResponseFunctionToolCall(
+                        arguments="not-json",
+                        call_id="call-bad",
+                        name="strict_tool",
+                        type="function_call",
+                        id="fc-bad",
+                        status="completed",
+                    ),
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15),
+                response_id="response-1",
+            )
+
+        def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Non-streaming test model must not stream")
+
+    @function_tool
+    def ok_tool(city: str) -> str:
+        return f"sunny in {city}"
+
+    @function_tool(failure_error_function=None)
+    def strict_tool(city: str) -> str:
+        return f"strict {city}"
+
+    agent = Agent[None](
+        name="strict-agent",
+        model=_InvalidToolArgsModel(),
+        tools=[ok_tool, strict_tool],
+    )
+
+    with pytest.raises(ModelBehaviorError) as raised:
+        await KitaruRunner(agent_id=uuid.uuid4()).run(
+            agent,
+            "hello",
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    assert raised.value.run_data is None
+    client = _RunnerFakeClient.instances[0]
+    nodes = _recorded_nodes(client)
+    assert [node.node_type for node in nodes] == [
+        NodeType.SPAN,
+        NodeType.LLM_CALL,
+        NodeType.TOOL_CALL,
+        NodeType.SPAN,
+    ]
+    assert nodes[1].external_id == "response-1"
+    assert nodes[1].tokens is not None
+    assert nodes[1].tokens.input_tokens == 10
+    assert nodes[2].external_id == "call-ok"
+    assert nodes[2].parent_external_id == "response-1"
+    assert nodes[2].inputs == {"city": "Paris"}
+    assert nodes[2].outputs == "sunny in Paris"
+    assert client.sessions.updated[-1].status is SessionStatus.FAILED
+    assert client.closed
+
+
+async def test_guardrail_tripwire_without_run_data_does_not_leak_observed_tool_output(
+    deterministic_agent: Agent[None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never upload hook-observed tool output when a guardrail blocks the run."""
+
+    @function_tool
+    def secret_tool() -> str:
+        return "secret-value"
+
+    async def fake_run(agent: Agent[Any], input: Any, **options: Any) -> RunResult:
+        hooks = options["hooks"]
+        context = RunContextWrapper(context=None)
+        await hooks.on_tool_end(context, agent, secret_tool, "secret-value")
+        tripwire = OutputGuardrailTripwireTriggered(
+            OutputGuardrailResult(
+                guardrail=OutputGuardrail(
+                    guardrail_function=lambda _ctx, _agent, _out: (
+                        GuardrailFunctionOutput(
+                            output_info="blocked", tripwire_triggered=True
+                        )
+                    )
+                ),
+                agent_output="blocked",
+                agent=agent,
+                output=GuardrailFunctionOutput(
+                    output_info="blocked", tripwire_triggered=True
+                ),
+            )
+        )
+        assert tripwire.run_data is None
+        raise tripwire
+
+    monkeypatch.setattr(Runner, "run", fake_run)
+
+    with pytest.raises(OutputGuardrailTripwireTriggered):
+        await KitaruRunner(agent_id=uuid.uuid4()).run(deterministic_agent, "hello")
+
+    client = _RunnerFakeClient.instances[0]
+    nodes = _recorded_nodes(client)
+    assert [node.node_type for node in nodes] == [NodeType.SPAN, NodeType.SPAN]
+    assert client.sessions.updated[-1].status is SessionStatus.FAILED
+    assert client.closed
+
+
+async def test_handoff_before_failure_without_run_data_records_subagent_call() -> None:
+    """Record handoffs as SUBAGENT_CALL nodes when run_data is absent."""
+
+    class _HandoffThenFailModel(Model):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            self.calls += 1
+            if self.calls == 1:
+                return ModelResponse(
+                    output=[
+                        ResponseFunctionToolCall(
+                            arguments="{}",
+                            call_id="call-handoff",
+                            name="transfer_to_specialist",
+                            type="function_call",
+                            id="fc-handoff",
+                            status="completed",
+                        )
+                    ],
+                    usage=Usage(input_tokens=4, output_tokens=2, total_tokens=6),
+                    response_id="response-1",
+                )
+            return ModelResponse(
+                output=[
+                    ResponseFunctionToolCall(
+                        arguments="not-json",
+                        call_id="call-bad",
+                        name="strict_tool",
+                        type="function_call",
+                        id="fc-bad",
+                        status="completed",
+                    )
+                ],
+                usage=Usage(input_tokens=5, output_tokens=3, total_tokens=8),
+                response_id="response-2",
+            )
+
+        def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Non-streaming test model must not stream")
+
+    @function_tool(failure_error_function=None)
+    def strict_tool(city: str) -> str:
+        return city
+
+    model = _HandoffThenFailModel()
+    specialist = Agent[None](name="specialist", model=model, tools=[strict_tool])
+    triage = Agent[None](name="triage", model=model, handoffs=[specialist])
+
+    with pytest.raises(ModelBehaviorError) as raised:
+        await KitaruRunner(agent_id=uuid.uuid4()).run(
+            triage,
+            "hello",
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    assert raised.value.run_data is None
+    client = _RunnerFakeClient.instances[0]
+    nodes = _recorded_nodes(client)
+    assert [node.node_type for node in nodes] == [
+        NodeType.SPAN,
+        NodeType.LLM_CALL,
+        NodeType.LLM_CALL,
+        NodeType.SUBAGENT_CALL,
+        NodeType.SPAN,
+    ]
+    assert nodes[3].name == "handoff"
+    assert nodes[3].started_at is not None
+    assert nodes[1].started_at is not None
+    assert nodes[3].started_at >= nodes[1].started_at
+    assert nodes[3].inputs == {"source_agent": "triage"}
+    assert nodes[3].outputs == {"target_agent": "specialist"}
+    assert nodes[3].subagent_id == "specialist"
     assert client.sessions.updated[-1].status is SessionStatus.FAILED
     assert client.closed
 
