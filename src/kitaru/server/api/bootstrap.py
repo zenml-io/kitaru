@@ -15,6 +15,7 @@
 
 import logging
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -87,6 +88,14 @@ class LangfuseConnection(BaseModel):
     LANGFUSE_SECRET_KEY: SecretStr
     LANGFUSE_BASE_URL: str = Field(
         default="https://cloud.langfuse.com", description="Langfuse host."
+    )
+    LANGFUSE_PLAN: Literal["hobby", "core", "pro"] | None = Field(
+        default=None,
+        description=(
+            "Langfuse Cloud plan, whose API request limit sizes import "
+            "estimates: hobby, core, or pro for Pro and Enterprise. Ignored "
+            "for self-hosted Langfuse."
+        ),
     )
 
 

@@ -210,7 +210,9 @@ async def update_task(
     Clients observe HTTP 200 on success, 403 when the caller holds no task
     token for this task, 404 when no task has this id, 409 when the attempt
     does not match or the transition is illegal, 413 when the result exceeds
-    the size cap, and 422 when the body carries no status.
+    the size cap, and 422 when the body carries neither a status nor a
+    progress report. A running import task may report its partial result
+    without a status.
 
     Args:
         task_id: Id of the task.

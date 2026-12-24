@@ -16,6 +16,7 @@
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.job import JobStatus
@@ -23,6 +24,7 @@ from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
 from kitaru.server.application.events import (
     EventDispatcher,
     JobsSettled,
+    TaskProgressed,
     TaskTerminal,
 )
 from kitaru.server.application.interfaces.import_repository import ImportRepository
@@ -116,6 +118,24 @@ class TaskTransitions:
             return stored
         job = await self.advance_job(stored.job_id)
         await self._track_task_terminal(stored, job)
+        return stored
+
+    async def report_progress(self, task: Task, result: Any) -> Task:
+        """Store a running task's partial result and publish ``TaskProgressed``.
+
+        Args:
+            task: Running task.
+            result: Partial result the running attempt reports.
+
+        Raises:
+            IllegalTaskStatusTransition: The task is not running.
+
+        Returns:
+            Stored task carrying the partial result.
+        """
+        task.report_progress(result)
+        stored = await self._tasks.update(task)
+        await self._dispatcher.dispatch(TaskProgressed(task=stored))
         return stored
 
     async def _write_transition(

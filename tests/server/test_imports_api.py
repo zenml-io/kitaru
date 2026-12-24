@@ -28,6 +28,7 @@ from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_auth_service,
     get_ephemeral_workers,
+    get_import_preflight_service,
     get_import_service,
     get_job_service,
     get_task_service,
@@ -39,6 +40,9 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.application.models.worker import WorkerFilter
+from kitaru.server.application.services.import_preflight_service import (
+    ImportPreflightService,
+)
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
@@ -111,6 +115,17 @@ async def _client(
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with fake-backed import services."""
     app = create_app(settings)
+    app.dependency_overrides[get_import_preflight_service] = lambda: (
+        ImportPreflightService(
+            services.jobs,
+            services.tasks,
+            services.agents,
+            services.plugins,
+            services.connections,
+            services.transitions,
+            settings.IMPORT_PREFLIGHT_CLAIM_TIMEOUT_SECONDS,
+        )
+    )
     app.dependency_overrides[get_import_service] = lambda: services.import_service
     app.dependency_overrides[get_task_service] = lambda: services.task_service
     app.dependency_overrides[get_job_service] = lambda: services.job_service
@@ -930,3 +945,49 @@ async def test_analyzer_minimum_must_be_positive(
         body = await _import_request(services, analyzers=analyzers)
     response = await client.post(path, json=body)
     assert response.status_code == 422
+
+
+async def test_preflight_uses_the_default_connection(
+    client: httpx.AsyncClient, services: JobAndTaskServices
+) -> None:
+    """Create a bounded preflight without requiring an agent."""
+    connection = await create_connection(
+        services.connections, ACCOUNT.id, uuid.uuid4(), default=True
+    )
+    response = await client.post(
+        "/api/v1/import-preflights",
+        json={
+            "importer": "kitaru/langfuse",
+            "source": {
+                "type": "api",
+                "query": {"trace_ids": ["trace1"], "project_id": "demo"},
+            },
+            "budget": {"session_cap": 200},
+            "windows": [3600, 86400],
+        },
+    )
+    assert response.status_code == 201, response.text
+    data = response.json()
+    assert data["connection_id"] == str(connection.id)
+    assert data["status"] == "pending"
+    assert data["budget"]["session_cap"] == 200
+    assert data["windows"] == [3600, 86400]
+    assert data["source"]["query"]["project_id"] == "demo"
+    assert data["result"] is None
+    assert (await client.get(f"/api/v1/import-preflights/{data['id']}")).json() == data
+
+
+async def test_preflight_rejects_bad_selections(client: httpx.AsyncClient) -> None:
+    """Reject oversized budgets, unknown importers and missing tasks."""
+    url = "/api/v1/import-preflights"
+    body = {
+        "importer": "missing",
+        "source": {"type": "api", "query": {"trace_ids": ["x"]}},
+    }
+    assert (await client.post(url, json=body)).status_code == 404
+    assert (await client.get(f"{url}/{uuid.uuid4()}")).status_code == 404
+    invalid = {**body, "budget": {"session_cap": 0}}
+    assert (await client.post(url, json=invalid)).status_code == 422
+    for windows in ([0], [3600] * 11):
+        invalid = {**body, "windows": windows}
+        assert (await client.post(url, json=invalid)).status_code == 422

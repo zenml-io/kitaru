@@ -1520,8 +1520,16 @@ dependencies = [
     { name = "kitaru" },
 ]
 
+[package.optional-dependencies]
+api = [
+    { name = "kitaru" },
+]
+
 [package.metadata]
-requires-dist = [{ name = "kitaru", editable = "../" }]
+requires-dist = [
+    { name = "kitaru", editable = "../" },
+    { name = "kitaru", marker = "extra == 'api'", editable = "../" },
+]
 provides-extras = ["api"]
 
 [[package]]

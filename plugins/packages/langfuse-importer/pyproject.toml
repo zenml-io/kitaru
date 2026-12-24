@@ -28,7 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 api = [
-    "kitaru>=0.27.7",
+    "kitaru==0.31.0+dev",
     "langfuse>=5,<6",
 ]
 adapter = [

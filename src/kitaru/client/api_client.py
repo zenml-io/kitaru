@@ -53,6 +53,7 @@ from kitaru.client.resources.evaluations import EvaluationsResource
 from kitaru.client.resources.evaluators import EvaluatorsResource
 from kitaru.client.resources.experiment_runs import ExperimentRunsResource
 from kitaru.client.resources.experiments import ExperimentsResource
+from kitaru.client.resources.import_preflights import ImportPreflightsResource
 from kitaru.client.resources.importers import ImportersResource
 from kitaru.client.resources.imports import ImportsResource
 from kitaru.client.resources.info import InfoResource
@@ -203,6 +204,7 @@ class KitaruAPIClient:
         self.experiments = ExperimentsResource(self)
         self.experiment_runs = ExperimentRunsResource(self)
         self.importers = ImportersResource(self)
+        self.import_preflights = ImportPreflightsResource(self)
         self.imports = ImportsResource(self)
         self.info = InfoResource(self)
         self.insights = InsightsResource(self)

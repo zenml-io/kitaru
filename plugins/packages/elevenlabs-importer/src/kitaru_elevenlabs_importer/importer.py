@@ -452,6 +452,12 @@ class ElevenLabsImporter:
         """Parse complete conversation exports."""
         return parse(payload, params)
 
+    async def estimate(self, query: Any, budget: Any) -> Any:
+        """Check access and estimate the selection with the API extra."""
+        from kitaru_elevenlabs_importer.preflight import estimate
+
+        return await estimate(query, budget)
+
     async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
         """Fetch complete conversation details matching a validated query."""
         from kitaru_elevenlabs_importer.api import fetch

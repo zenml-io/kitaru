@@ -160,7 +160,12 @@ def test_config_merge_defaults_exclude_agent_claims() -> None:
     default_config = workers.build_worker_config()
     job_pinned = workers.build_worker_config(job_id=job_id)
 
-    expected = {TaskKind.EVALUATOR, TaskKind.IMPORTER, TaskKind.ANALYZER}
+    expected = {
+        TaskKind.EVALUATOR,
+        TaskKind.IMPORTER,
+        TaskKind.IMPORT_PREFLIGHT,
+        TaskKind.ANALYZER,
+    }
     assert {claim.kind for claim in default_config.scope.claims} == expected
     assert {claim.kind for claim in job_pinned.scope.claims} == expected
     assert job_pinned.scope.job_id == job_id

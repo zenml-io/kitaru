@@ -1,0 +1,1 @@
+- Fixed Langfuse import preflights reporting too few or no sessions when records were added to past hours after an earlier preflight, such as by a backfill. Counts are now reused for at most 5 minutes, and an empty count is always checked again.

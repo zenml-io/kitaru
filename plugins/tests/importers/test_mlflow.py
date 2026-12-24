@@ -490,6 +490,43 @@ def test_normalizes_span_id_encodings_to_the_same_node_ids() -> None:
         ]
 
 
+def test_base64_span_ids_starting_with_a_hex_prefix_are_base64() -> None:
+    """Read base64 ids whose text happens to start with 0x or 0X."""
+    child_id, parent_id = "0XZV7rYUJ+w=", "0xZV7rYUJ+w="
+
+    items = parse([trace("tr-a", [span(parent_id), span(child_id, parent=parent_id)])])
+
+    [session] = sessions_by_id(items).values()
+    assert [node.external_id for node in flatten(session.nodes)] == [
+        f"tr-a:{base64.b64decode(parent_id).hex()}",
+        f"tr-a:{base64.b64decode(child_id).hex()}",
+    ]
+
+
+def test_unreadable_spans_fail_their_whole_session() -> None:
+    """Never store a session without one of its traces and call it complete."""
+    items = parse(
+        [
+            trace(
+                "tr-a",
+                [span("0000000000000001")],
+                metadata={"mlflow.trace.session": "chat"},
+            ),
+            trace(
+                "tr-b", [span("not-an-id")], metadata={"mlflow.trace.session": "chat"}
+            ),
+            trace("tr-c", [span("0000000000000001")]),
+        ]
+    )
+
+    [session] = [item for item in items if isinstance(item, ImportedSession)]
+    [failure] = [item for item in items if isinstance(item, ImportFailure)]
+    assert session.external_id == "7:tr-c"
+    assert failure.external_id == "chat"
+    assert "tr-b" in failure.error
+    assert "not hex or base64" in failure.error
+
+
 def test_parses_the_mlflow_2_trace_schema() -> None:
     """Read a trace in the pre-3.0 schema, built from MLflow's 2.x deserializer."""
     legacy = {

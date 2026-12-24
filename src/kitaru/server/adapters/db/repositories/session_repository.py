@@ -338,6 +338,29 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             else None
         )
 
+    async def find_external_ids(
+        self, agent_id: uuid.UUID, imported_from: str, external_ids: Sequence[str]
+    ) -> set[str]:
+        """Find which external ids an agent's sessions from a source carry.
+
+        Args:
+            agent_id: Agent whose sessions are searched.
+            imported_from: Source system the sessions came from.
+            external_ids: External ids to look up.
+
+        Returns:
+            The requested external ids that a session carries.
+        """
+        if not external_ids:
+            return set()
+        statement = select(SessionORM.external_id).where(
+            SessionORM.agent_id == agent_id,
+            SessionORM.imported_from == imported_from,
+            SessionORM.external_id.in_(list(external_ids)),
+        )
+        rows = await self._session.scalars(statement)
+        return {external_id for external_id in rows if external_id is not None}
+
     async def query(
         self, session_filter: SessionFilter, include_payloads: bool
     ) -> tuple[list[Session], str | None]:

@@ -299,6 +299,13 @@ async def import_analyze(
                 "Payload media type.",
             ),
             ParameterSpec(
+                "--preflight",
+                "boolean",
+                "option",
+                False,
+                "Check provider access and estimate volume without importing.",
+            ),
+            ParameterSpec(
                 "--max-upload-mib",
                 "positive integer",
                 "option",
@@ -310,7 +317,7 @@ async def import_analyze(
                 "integer",
                 "option",
                 False,
-                "Stop the import after creating this many sessions.",
+                "Stop the import after creating this many sessions, the newest first.",
             ),
             *WAIT_PARAMETERS,
             ParameterSpec(
@@ -353,6 +360,7 @@ async def session_import(
     analyzer_params: list[str] | None = None,
     analyzer_connection: list[str] | None = None,
     media_type: str | None = None,
+    preflight: bool = False,
     max_upload_mib: int | None = None,
     max_sessions: int | None = None,
     wait: bool = False,
@@ -383,6 +391,7 @@ async def session_import(
             analyzer_params=analyzer_params,
             analyzer_connections=analyzer_connection,
             media_type=media_type,
+            preflight=preflight,
             max_upload_mib=max_upload_mib,
             max_sessions=max_sessions,
             wait=wait,

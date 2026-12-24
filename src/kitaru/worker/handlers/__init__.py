@@ -23,6 +23,7 @@ from kitaru.worker.handlers.imports import ImportHandler
 HANDLERS: dict[TaskKind, TaskHandler] = {
     TaskKind.AGENT: AgentHandler(),
     TaskKind.EVALUATOR: EvaluationHandler(),
+    TaskKind.IMPORT_PREFLIGHT: ImportHandler(),
     TaskKind.IMPORTER: ImportHandler(),
     TaskKind.ANALYZER: AnalysisHandler(),
 }

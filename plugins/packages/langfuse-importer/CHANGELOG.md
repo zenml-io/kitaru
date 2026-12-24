@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Check credentials and estimate the sessions and duration of an import before it starts, from the Langfuse metrics API. On Langfuse Cloud, which reports its rate limit only once it is reached, durations hold to the connection's plan and are also reported for every plan. The `api` extra now requires a Kitaru release with import preflights.
+- Retry transient API failures and report unreadable traces without dropping successful sessions. Detect repeated pagination cursors and explain rejected credentials.
+- Keep only one entry per trace while discovering a time window, so worker memory no longer grows with the number of observations.
+- Skip reading traces of sessions an earlier import already stored, so rerunning an interrupted import reads only what is missing.
+- Report a failed discovery with its HTTP status instead of the provider response.
+- Wait out Langfuse rate limits during imports with Kitaru's own retries instead of the SDK's, so each wait shows in import progress as `rate_limited_until`. Imports allow up to 30 rate-limited retries per read and also retry request timeouts and lock conflicts.
+
 ## 0.6.0 - 2026-11-25
 
 - Import prompt-cache writes from `input_cache_write_tokens`, `cache_write_tokens`, or `cache_creation_input_tokens` usage details, or from the sum of `input_cache_creation`, `input_ephemeral_5m_input_tokens`, and `input_ephemeral_1h_input_tokens`, as `cache_write_input_tokens`.

@@ -239,6 +239,7 @@ async def test_register_ephemeral_worker(service: WorkerService) -> None:
     assert worker.scope == WorkerScope(
         claims=[
             WorkerClaim(kind=TaskKind.IMPORTER),
+            WorkerClaim(kind=TaskKind.IMPORT_PREFLIGHT),
             WorkerClaim(kind=TaskKind.EVALUATOR),
             WorkerClaim(kind=TaskKind.ANALYZER),
         ],

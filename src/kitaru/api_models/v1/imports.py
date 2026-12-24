@@ -15,6 +15,7 @@
 
 import uuid
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
@@ -210,6 +211,16 @@ class ImportFailure(ResponseModel):
     error: str = Field(description="Failure reason.")
 
 
+class ImportPhase(StrEnum):
+    """Import phase."""
+
+    DISCOVERING = "discovering"
+    FETCHING = "fetching"
+    INGESTING = "ingesting"
+    RATE_LIMITED = "rate_limited"
+    COMPLETED = "completed"
+
+
 class ImportStats(ResponseModel):
     """Import stats."""
 
@@ -224,6 +235,37 @@ class ImportStats(ResponseModel):
     limit_reached: bool = Field(
         default=False,
         description="Whether the import stopped at its session limit.",
+    )
+    oldest_session_at: AwareDatetime | None = Field(
+        default=None,
+        description="Earliest start time of the sessions created, null when "
+        "none created carries one.",
+    )
+    newest_session_at: AwareDatetime | None = Field(
+        default=None,
+        description="Latest start time of the sessions created, null when "
+        "none created carries one.",
+    )
+    phase: ImportPhase | None = Field(
+        default=None,
+        description=(
+            "Phase a running import is in, completed once it finished, and "
+            "null when the import failed or ran before phases were reported."
+        ),
+    )
+    rate_limited_until: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "When the provider rate limit the import is waiting out ends, "
+            "set while the phase is rate_limited."
+        ),
+    )
+    incomplete_reason: str | None = Field(
+        default=None,
+        description=(
+            "Why the import stopped before reading everything its source "
+            "selected, null when it read the whole source."
+        ),
     )
 
 
@@ -262,6 +304,9 @@ class ImportResponse(OwnedResponseModel):
         description="Maximum number of sessions created by the import.",
     )
     stats: ImportStats | None = Field(
-        default=None, description="Stats from a completed import."
+        default=None,
+        description=(
+            "Stats of the import, updated while it runs and final once it finished."
+        ),
     )
     error: str | None = Field(default=None, description="Error from a failed import.")

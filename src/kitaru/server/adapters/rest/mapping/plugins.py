@@ -57,7 +57,12 @@ from kitaru.server.application.models.plugin import (
 from kitaru.server.domain.plugin import (
     PackagePluginSource as DomainPackagePluginSource,
 )
-from kitaru.server.domain.plugin import Plugin, PluginKind, PluginVersion
+from kitaru.server.domain.plugin import (
+    Plugin,
+    PluginKind,
+    PluginVersion,
+    get_analyzer_session_limits,
+)
 from kitaru.server.domain.plugin import PluginSource as DomainPluginSource
 from kitaru.server.domain.plugin import (
     ScriptPluginSource as DomainScriptPluginSource,
@@ -151,6 +156,10 @@ def plugin_to_response(
     }
     if plugin.kind is PluginKind.EVALUATOR:
         fields["agent_id"] = plugin.agent_id
+    if plugin.kind is PluginKind.ANALYZER:
+        limits = get_analyzer_session_limits(plugin.name)
+        fields["min_sessions"] = limits.min_sessions
+        fields["max_sessions"] = limits.max_sessions
     return response_class(**fields)
 
 

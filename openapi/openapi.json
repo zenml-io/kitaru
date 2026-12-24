@@ -825,11 +825,30 @@
             "description": "Analyzer logo URL.",
             "title": "Logo Url"
           },
+          "max_sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most sessions the analyzer reads, null when unbounded. An import feeding it needs no more than this many, the newest first.",
+            "title": "Max Sessions"
+          },
           "metadata": {
             "additionalProperties": true,
             "description": "Arbitrary metadata.",
             "title": "Metadata",
             "type": "object"
+          },
+          "min_sessions": {
+            "default": 1,
+            "description": "Fewest eligible sessions the analyzer runs on.",
+            "minimum": 1.0,
+            "title": "Min Sessions",
+            "type": "integer"
           },
           "name": {
             "description": "Analyzer name.",
@@ -2777,6 +2796,57 @@
         },
         "title": "CopyWorkdirHook",
         "type": "object"
+      },
+      "CountStatus": {
+        "description": "Outcome of asking the provider to count the checked range.",
+        "enum": [
+          "counted",
+          "rate_limited",
+          "failed",
+          "unsupported"
+        ],
+        "title": "CountStatus",
+        "type": "string"
+      },
+      "CredentialCheck": {
+        "description": "Provider credential check.",
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider or network detail.",
+            "title": "Message"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CredentialStatus",
+            "description": "Check outcome."
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "CredentialCheck",
+        "type": "object"
+      },
+      "CredentialStatus": {
+        "description": "Outcome of a provider credential check.",
+        "enum": [
+          "ok",
+          "invalid_credentials",
+          "forbidden",
+          "unreachable",
+          "rate_limited",
+          "error",
+          "unknown"
+        ],
+        "title": "CredentialStatus",
+        "type": "string"
       },
       "CycleStep": {
         "additionalProperties": false,
@@ -5330,6 +5400,503 @@
         "title": "ImportFailure",
         "type": "object"
       },
+      "ImportPhase": {
+        "description": "Import phase.",
+        "enum": [
+          "discovering",
+          "fetching",
+          "ingesting",
+          "rate_limited",
+          "completed"
+        ],
+        "title": "ImportPhase",
+        "type": "string"
+      },
+      "ImportPreflightBudget": {
+        "additionalProperties": false,
+        "description": "Limits a suggested import window must stay within.",
+        "properties": {
+          "max_seconds": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seconds an import task may run. When the estimate is longer, the suggestion picks a window that fits. The server sets it from its importer task timeout.",
+            "title": "Max Seconds"
+          },
+          "session_cap": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sessions an import keeps, the newest first. An omitted value takes the session cap of the default insights analyzer; an explicit null estimates an import of every session.",
+            "title": "Session Cap"
+          }
+        },
+        "title": "ImportPreflightBudget",
+        "type": "object"
+      },
+      "ImportPreflightCreateRequest": {
+        "additionalProperties": false,
+        "description": "Import preflight create request.",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent a later import would create sessions under.",
+            "title": "Agent Id"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ImportPreflightBudget",
+            "description": "Limits of a suggested window."
+          },
+          "importer": {
+            "description": "Importer name.",
+            "title": "Importer",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Parameters passed to the importer.",
+            "title": "Params",
+            "type": "object"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ApiImportSource",
+            "description": "Provider selection to check."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Importer version, an omitted value resolves to latest.",
+            "title": "Version"
+          },
+          "windows": {
+            "description": "Look-back windows in seconds, each ending now, to estimate separately. When set, the check covers the longest window instead of the selection's start.",
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 10,
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "importer",
+          "source"
+        ],
+        "title": "ImportPreflightCreateRequest",
+        "type": "object"
+      },
+      "ImportPreflightFailureReason": {
+        "description": "Machine-readable reason a preflight failed.",
+        "enum": [
+          "no_worker"
+        ],
+        "title": "ImportPreflightFailureReason",
+        "type": "string"
+      },
+      "ImportPreflightResponse": {
+        "description": "Import preflight response.",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent a later import would create sessions under.",
+            "title": "Agent Id"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ImportPreflightBudget",
+            "description": "Limits of a suggested window."
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Connection resolved for the preflight.",
+            "title": "Connection Id"
+          },
+          "created": {
+            "description": "Creation time.",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error from a failed preflight.",
+            "title": "Error"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportPreflightFailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Machine-readable reason of a failed preflight, when known."
+          },
+          "id": {
+            "description": "Import preflight id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "importer_version_id": {
+            "description": "Importer version checked.",
+            "format": "uuid",
+            "title": "Importer Version Id",
+            "type": "string"
+          },
+          "job_id": {
+            "description": "Job running the preflight.",
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Parameters passed to the importer.",
+            "title": "Params",
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportPreflightResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Result of a completed preflight."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ApiImportSource",
+            "description": "Provider selection checked."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImportPreflightStatus",
+            "description": "Preflight status."
+          },
+          "updated": {
+            "description": "Last modification time.",
+            "format": "date-time",
+            "title": "Updated",
+            "type": "string"
+          },
+          "windows": {
+            "description": "Look-back windows in seconds.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "id",
+          "job_id",
+          "status",
+          "importer_version_id",
+          "source",
+          "params",
+          "budget"
+        ],
+        "title": "ImportPreflightResponse",
+        "type": "object"
+      },
+      "ImportPreflightResult": {
+        "description": "Import preflight result.",
+        "properties": {
+          "access_check": {
+            "$ref": "#/components/schemas/CredentialCheck",
+            "description": "Credential check."
+          },
+          "analyzer_session_cap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sessions the default insights analyzer reads, the newest first. None when it reads every session or the cap is unknown.",
+            "title": "Analyzer Session Cap"
+          },
+          "count_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CountStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider counted the windows. Unset for checks of listed trace ids and when access failed."
+          },
+          "max_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seconds an import task may run, None when unknown.",
+            "title": "Max Seconds"
+          },
+          "rate_limited_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the provider allows requests again, set when it rate-limited the check. Retry the preflight after this time.",
+            "title": "Rate Limited Until"
+          },
+          "session_cap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sessions an import keeps, the newest first, as the estimate applied it. None when unbounded.",
+            "title": "Session Cap"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportPreflightSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest-first window whose import fits the import task time limit, set only when importing the checked range's kept sessions does not. Unset without counts."
+          },
+          "supported": {
+            "description": "Whether the importer implements a preflight check.",
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "windows": {
+            "description": "Estimates of the requested look-back windows, in request order, or of the selection's own range when none were requested. At most one is suggested, none when no non-empty window fits.",
+            "items": {
+              "$ref": "#/components/schemas/WindowEstimate"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "supported",
+          "access_check"
+        ],
+        "title": "ImportPreflightResult",
+        "type": "object"
+      },
+      "ImportPreflightStatus": {
+        "description": "Import preflight status.",
+        "enum": [
+          "pending",
+          "running",
+          "completed",
+          "failed",
+          "canceled"
+        ],
+        "title": "ImportPreflightStatus",
+        "type": "string"
+      },
+      "ImportPreflightSuggestion": {
+        "description": "Suggested import selection whose import fits the time limit.",
+        "properties": {
+          "reason": {
+            "description": "Why the suggestion was made.",
+            "title": "Reason",
+            "type": "string"
+          },
+          "sessions": {
+            "description": "Estimated sessions the suggested window holds.",
+            "minimum": 1.0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Suggested window start.",
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Suggested window end.",
+            "title": "Until"
+          }
+        },
+        "required": [
+          "sessions",
+          "reason"
+        ],
+        "title": "ImportPreflightSuggestion",
+        "type": "object"
+      },
+      "ImportPreflightTaskDetails": {
+        "description": "Import preflight task details.",
+        "properties": {
+          "analyzer_session_cap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sessions the default insights analyzer reads, the newest first. None when it reads every session.",
+            "title": "Analyzer Session Cap"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ImportPreflightBudget",
+            "description": "Limits of a suggested window."
+          },
+          "kind": {
+            "const": "import_preflight",
+            "default": "import_preflight",
+            "title": "Kind",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Parameters passed to the importer.",
+            "title": "Params",
+            "type": "object"
+          },
+          "plugin": {
+            "description": "Importer plugin to load.",
+            "discriminator": {
+              "mapping": {
+                "package": "#/components/schemas/PackagePluginSpec",
+                "script": "#/components/schemas/ScriptPluginSpec"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ScriptPluginSpec"
+              },
+              {
+                "$ref": "#/components/schemas/PackagePluginSpec"
+              }
+            ],
+            "title": "Plugin"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source system the importer reads.",
+            "title": "Provider"
+          },
+          "query": {
+            "$ref": "#/components/schemas/ImportQuery",
+            "description": "Provider selection to check."
+          },
+          "windows": {
+            "description": "Look-back windows in seconds.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plugin",
+          "query",
+          "params",
+          "budget"
+        ],
+        "title": "ImportPreflightTaskDetails",
+        "type": "object"
+      },
       "ImportQuery": {
         "additionalProperties": true,
         "description": "Import query.",
@@ -5539,7 +6106,7 @@
                 "type": "null"
               }
             ],
-            "description": "Stats from a completed import."
+            "description": "Stats of the import, updated while it runs and final once it finished."
           },
           "updated": {
             "description": "Last modification time.",
@@ -5584,11 +6151,73 @@
             "title": "Failures",
             "type": "array"
           },
+          "incomplete_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the import stopped before reading everything its source selected, null when it read the whole source.",
+            "title": "Incomplete Reason"
+          },
           "limit_reached": {
             "default": false,
             "description": "Whether the import stopped at its session limit.",
             "title": "Limit Reached",
             "type": "boolean"
+          },
+          "newest_session_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest start time of the sessions created, null when none created carries one.",
+            "title": "Newest Session At"
+          },
+          "oldest_session_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Earliest start time of the sessions created, null when none created carries one.",
+            "title": "Oldest Session At"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportPhase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Phase a running import is in, completed once it finished, and null when the import failed or ran before phases were reported."
+          },
+          "rate_limited_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the provider rate limit the import is waiting out ends, set while the phase is rate_limited.",
+            "title": "Rate Limited Until"
           },
           "skipped": {
             "description": "Sessions skipped as duplicates.",
@@ -7307,7 +7936,8 @@
           "import",
           "evaluation",
           "replay",
-          "analysis"
+          "analysis",
+          "import_preflight"
         ],
         "title": "JobKind",
         "type": "string"
@@ -10607,6 +11237,58 @@
         "title": "SessionEvaluationsRequest",
         "type": "object"
       },
+      "SessionExternalIdLookupRequest": {
+        "additionalProperties": false,
+        "description": "Session external id lookup request.",
+        "properties": {
+          "agent_id": {
+            "description": "Agent whose sessions are searched.",
+            "format": "uuid",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "external_ids": {
+            "description": "External ids to look up.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "External Ids",
+            "type": "array"
+          },
+          "imported_from": {
+            "description": "Source system the sessions came from.",
+            "title": "Imported From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "imported_from",
+          "external_ids"
+        ],
+        "title": "SessionExternalIdLookupRequest",
+        "type": "object"
+      },
+      "SessionExternalIdLookupResponse": {
+        "description": "Session external id lookup response.",
+        "properties": {
+          "external_ids": {
+            "description": "Requested external ids that a session already carries.",
+            "items": {
+              "type": "string"
+            },
+            "title": "External Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "external_ids"
+        ],
+        "title": "SessionExternalIdLookupResponse",
+        "type": "object"
+      },
       "SessionIngestRequest": {
         "additionalProperties": false,
         "description": "Session creation with all initial nodes in one transaction.",
@@ -12714,7 +13396,8 @@
           "agent",
           "evaluator",
           "importer",
-          "analyzer"
+          "analyzer",
+          "import_preflight"
         ],
         "title": "TaskKind",
         "type": "string"
@@ -12742,7 +13425,7 @@
                 "type": "null"
               }
             ],
-            "description": "Agent for an analysis task.",
+            "description": "Agent for an analysis or import preflight task.",
             "title": "Agent Id"
           },
           "agent_version_id": {
@@ -12897,7 +13580,7 @@
                 "type": "null"
               }
             ],
-            "description": "Plugin version run by an evaluator task.",
+            "description": "Plugin version run by an evaluator, analyzer, or import preflight task.",
             "title": "Plugin Version Id"
           },
           "result": {
@@ -13001,6 +13684,7 @@
                 "agent": "#/components/schemas/AgentTaskDetails",
                 "analyzer": "#/components/schemas/AnalysisTaskDetails",
                 "evaluator": "#/components/schemas/EvaluationTaskDetails",
+                "import_preflight": "#/components/schemas/ImportPreflightTaskDetails",
                 "importer": "#/components/schemas/ImportTaskDetails"
               },
               "propertyName": "kind"
@@ -13017,6 +13701,9 @@
               },
               {
                 "$ref": "#/components/schemas/AnalysisTaskDetails"
+              },
+              {
+                "$ref": "#/components/schemas/ImportPreflightTaskDetails"
               }
             ],
             "title": "Details"
@@ -13068,7 +13755,7 @@
                 "type": "null"
               }
             ],
-            "description": "Command to run, unset for evaluator, importer, and analyzer tasks."
+            "description": "Command to run, unset for evaluator, importer, analyzer, and import preflight tasks."
           },
           "secret_env": {
             "additionalProperties": {
@@ -13148,7 +13835,7 @@
                 "type": "null"
               }
             ],
-            "description": "New task result.",
+            "description": "New task result, or the partial result of a running import when status is omitted.",
             "title": "Result"
           },
           "status": {
@@ -14206,6 +14893,115 @@
           "type"
         ],
         "title": "ValidationErrorItem",
+        "type": "object"
+      },
+      "WindowEstimate": {
+        "description": "Estimated sessions and import duration of one look-back window.",
+        "properties": {
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated seconds to import the kept sessions, listing the window, reading their traces, and storing them. Unset without counts.",
+            "title": "Duration Seconds"
+          },
+          "imported_sessions": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated sessions an import of the window keeps, the newest up to the session cap. Unset without counts.",
+            "title": "Imported Sessions"
+          },
+          "imported_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated start of the kept sessions, the window start when it holds no more than the session cap. Placed with the provider's counted time buckets, unset when it has none.",
+            "title": "Imported Since"
+          },
+          "plan_durations": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated seconds to import the kept sessions under each plan of a provider whose plans set its request limit, keyed by plan, such as the LANGFUSE_PLAN values of Langfuse Cloud. Unset for other providers and without counts.",
+            "title": "Plan Durations"
+          },
+          "seconds": {
+            "description": "Look-back of the window in seconds.",
+            "minimum": 1.0,
+            "title": "Seconds",
+            "type": "integer"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated sessions in the window, unset when the provider did not count.",
+            "title": "Sessions"
+          },
+          "since": {
+            "description": "Window start.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "suggested": {
+            "description": "Whether this is the largest non-empty window whose import of the kept sessions fits the import task time limit.",
+            "title": "Suggested",
+            "type": "boolean"
+          },
+          "traces": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Traces the provider counted, unset when it did not count.",
+            "title": "Traces"
+          }
+        },
+        "required": [
+          "seconds",
+          "since",
+          "suggested"
+        ],
+        "title": "WindowEstimate",
         "type": "object"
       },
       "WorkerClaim": {
@@ -23142,6 +23938,210 @@
         ]
       }
     },
+    "/api/v1/import-preflights": {
+      "post": {
+        "description": "Check provider access and estimate an API import without creating sessions.\n\nClients observe HTTP 201 when queued, 404 for an unknown importer,\nversion, connection, or agent, and 422 for an invalid selection or budget.\n\nArgs:\n    body: Preflight create request.\n    service: Preflight service.\n    starter: Ephemeral worker starter.\n    actor: Caller context.\n\nReturns:\n    Queued preflight.",
+        "operationId": "create_import_preflight_api_v1_import_preflights_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPreflightCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreflightResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Import Preflight",
+        "tags": [
+          "import-preflights"
+        ]
+      }
+    },
+    "/api/v1/import-preflights/{preflight_id}": {
+      "get": {
+        "description": "Get a provider check and volume estimate.\n\nClients observe HTTP 200 on success and 404 for an unknown preflight.\n\nArgs:\n    preflight_id: Id of the preflight.\n    service: Preflight service.\n    actor: Caller context.\n\nReturns:\n    Current preflight.",
+        "operationId": "get_import_preflight_api_v1_import_preflights__preflight_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preflight_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preflight Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreflightResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Import Preflight",
+        "tags": [
+          "import-preflights"
+        ]
+      }
+    },
     "/api/v1/importers": {
       "get": {
         "description": "List importers.\n\nClients observe HTTP 200 on success and 422 on invalid pagination\nparameters.\n\nArgs:\n    service: Importer service.\n    actor: Caller context.\n    params: Importer list params.\n\nReturns:\n    Page of importers.",
@@ -28085,6 +29085,88 @@
         ]
       }
     },
+    "/api/v1/sessions/external-ids/lookup": {
+      "post": {
+        "description": "Find which external ids an agent's sessions from a source already carry.\n\nClients observe HTTP 200 on success, 403 when a task token does not belong\nto an import task, 404 when its import is gone, and 422 when the agent is\nnot the one the import task creates sessions under or the body is invalid.\n\nArgs:\n    body: Agent, source system, and external ids to look up.\n    service: Session service.\n    actor: Caller context.\n\nReturns:\n    Requested external ids that a session carries, in request order.",
+        "operationId": "lookup_session_external_ids_api_v1_sessions_external_ids_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionExternalIdLookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionExternalIdLookupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Lookup Session External Ids",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/api/v1/sessions/ingest": {
       "post": {
         "description": "Create a session and all its initial nodes atomically.\n\nClients observe HTTP 201 on success, 409 for an existing source identity,\nand 422 on invalid input. A node failure rolls back the session and all\ninitial nodes.\n\nArgs:\n    body: Session and complete initial nodes.\n    service: Session ingestion service.\n    actor: Caller context.\n\nReturns:\n    Created session with its node rollups.",
@@ -29974,7 +31056,7 @@
         ]
       },
       "patch": {
-        "description": "Apply an executor transition to a task.\n\nClients observe HTTP 200 on success, 403 when the caller holds no task\ntoken for this task, 404 when no task has this id, 409 when the attempt\ndoes not match or the transition is illegal, 413 when the result exceeds\nthe size cap, and 422 when the body carries no status.\n\nArgs:\n    task_id: Id of the task.\n    body: Task update request.\n    service: Task service.\n    actor: Caller context.\n\nReturns:\n    Task carrying its new status.",
+        "description": "Apply an executor transition to a task.\n\nClients observe HTTP 200 on success, 403 when the caller holds no task\ntoken for this task, 404 when no task has this id, 409 when the attempt\ndoes not match or the transition is illegal, 413 when the result exceeds\nthe size cap, and 422 when the body carries neither a status nor a\nprogress report. A running import task may report its partial result\nwithout a status.\n\nArgs:\n    task_id: Id of the task.\n    body: Task update request.\n    service: Task service.\n    actor: Caller context.\n\nReturns:\n    Task carrying its new status.",
         "operationId": "update_task_api_v1_tasks__task_id__patch",
         "parameters": [
           {

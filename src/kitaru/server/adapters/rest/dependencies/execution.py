@@ -106,6 +106,9 @@ from kitaru.server.application.services.experiment_run_service import (
     ExperimentRunService,
 )
 from kitaru.server.application.services.experiment_service import ExperimentService
+from kitaru.server.application.services.import_preflight_service import (
+    ImportPreflightService,
+)
 from kitaru.server.application.services.import_service import ImportService
 from kitaru.server.application.services.investigation_service import (
     InvestigationService,
@@ -441,4 +444,32 @@ def get_ephemeral_worker_starter(
         settings=settings,
         server_id=server_id,
         background_tasks=background_tasks,
+    )
+
+
+def get_import_preflight_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    settings: Annotated[APISettings, Depends(get_app_settings)],
+    analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
+) -> ImportPreflightService:
+    """Return a preflight service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+        engine: Application database engine.
+        settings: API settings for this process.
+        analytics: Analytics tracker for the current request.
+
+    Returns:
+        Import preflight service bound to the SQL repositories.
+    """
+    return ImportPreflightService(
+        job_repository=SQLJobRepository(session),
+        task_repository=SQLTaskRepository(session),
+        agent_repository=SQLAgentRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+        connection_repository=SQLConnectionRepository(session),
+        transitions=_build_task_transitions(session, engine, analytics),
+        claim_timeout_seconds=settings.IMPORT_PREFLIGHT_CLAIM_TIMEOUT_SECONDS,
     )

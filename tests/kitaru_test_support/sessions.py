@@ -603,6 +603,29 @@ class FakeSessionRepository:
                 return self._copy(session, include_payloads)
         return None
 
+    async def find_external_ids(
+        self, agent_id: uuid.UUID, imported_from: str, external_ids: Sequence[str]
+    ) -> set[str]:
+        """Find which external ids an agent's sessions from a source carry.
+
+        Args:
+            agent_id: Agent whose sessions are searched.
+            imported_from: Source system the sessions came from.
+            external_ids: External ids to look up.
+
+        Returns:
+            The requested external ids that a session carries.
+        """
+        wanted = set(external_ids)
+        return {
+            session.external_id
+            for session in self._sessions.values()
+            if session.agent_id == agent_id
+            and session.imported_from == imported_from
+            and session.external_id is not None
+            and session.external_id in wanted
+        }
+
     def _session_ids_tagged(self, tag_name: str) -> set[uuid.UUID]:
         """Resolve the ids of sessions linked to a tag by name.
 

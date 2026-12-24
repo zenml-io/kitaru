@@ -18,7 +18,7 @@ import asyncio
 import sys
 
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.task import analyzer, evaluator, importer
+from kitaru.task import analyzer, evaluator, importer, preflight
 from kitaru.task.task_io import get_required_env
 
 
@@ -32,7 +32,7 @@ def _parse_kind(argv: list[str]) -> str:
         Task kind, analyze, evaluate, or import.
     """
     parser = argparse.ArgumentParser(prog="python -m kitaru.task")
-    parser.add_argument("kind", choices=["analyze", "evaluate", "import"])
+    parser.add_argument("kind", choices=["analyze", "evaluate", "import", "preflight"])
     return parser.parse_args(argv).kind
 
 
@@ -48,6 +48,8 @@ async def _run_flow(kind: str, client: KitaruAPIClient, task_id: str) -> None:
         await analyzer.run(client, task_id)
     elif kind == "evaluate":
         await evaluator.run(client, task_id)
+    elif kind == "preflight":
+        await preflight.run(client, task_id)
     else:
         await importer.run(client, task_id)
 

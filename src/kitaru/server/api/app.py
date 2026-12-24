@@ -70,6 +70,7 @@ from kitaru.server.adapters.rest.routers import (
     evaluators,
     experiment_runs,
     experiments,
+    import_preflights,
     importers,
     imports,
     info,
@@ -530,6 +531,12 @@ def create_app(settings: APISettings) -> FastAPI:
         importers.router,
         prefix="/api/v1/importers",
         tags=["importers"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        import_preflights.router,
+        prefix="/api/v1/import-preflights",
+        tags=["import-preflights"],
         responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(
