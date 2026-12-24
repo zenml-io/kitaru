@@ -1,0 +1,1 @@
+- `@zenml-io/kitaru-mastra` now records and replays `generate()` and `stream()` calls on every stable `@mastra/core` 1.x release from 1.67.0, instead of stopping at 1.79. The peer ranges are `@mastra/core >=1.67.0 <2.0.0` and, when installed, `@mastra/memory >=1.30.0 <2.0.0`.

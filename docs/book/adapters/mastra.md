@@ -8,7 +8,7 @@ icon: robot
 The Kitaru Mastra adapter wraps an existing Mastra `Agent` and records `generate()` calls and supported streams as Kitaru [sessions](../concepts/agents-and-sessions.md). Mastra still runs the agent and Kitaru returns the native Mastra result unchanged. For thread-scoped working and observational memory, use the opt-in [isolated memory replay factory](#isolated-memory-replay).
 
 {% hint style="warning" %}
-`@zenml-io/kitaru-mastra` supports Node `>=22.22.0 <23 || >=26 <27`. `Agent.generate()` supports `@mastra/core >=1.51.0 <1.80.0`; recorded `Agent.stream()` calls require a stable Mastra 1.67.x through 1.79.x release.
+`@zenml-io/kitaru-mastra` supports Node `>=22.22.0 <23 || >=26 <27`. `Agent.generate()` and recorded `Agent.stream()` calls support stable `@mastra/core` 1.x releases from 1.67.0. Kitaru's tests run on 1.67.0 and on a recent 1.x release. [Isolated memory replay](#isolated-memory-replay) has a narrower requirement: one exact Mastra release set.
 {% endhint %}
 
 To bring in runs already recorded by Mastra, use [Import existing Mastra traces](#import-existing-mastra-traces). Importing an export does not require the original run to have used `KitaruAgent`.
@@ -18,13 +18,13 @@ To bring in runs already recorded by Mastra, use [Import existing Mastra traces]
 {% tabs %}
 {% tab title="pnpm" %}
 ```bash
-pnpm add @zenml-io/kitaru-mastra @mastra/core@1.79.0
+pnpm add @zenml-io/kitaru-mastra @mastra/core
 ```
 {% endtab %}
 
 {% tab title="npm" %}
 ```bash
-npm install @zenml-io/kitaru-mastra @mastra/core@1.79.0
+npm install @zenml-io/kitaru-mastra @mastra/core
 ```
 {% endtab %}
 {% endtabs %}
@@ -65,7 +65,7 @@ Configure the adapter subprocess with `KITARU_API_URL` and either the worker-pro
 
 ## Stream an agent
 
-On Mastra 1.67.x through 1.79.x, call the public wrapper and consume its native text stream in the ordinary way:
+On Mastra 1.67.0 and later, call the public wrapper and consume its native text stream in the ordinary way:
 
 ```ts
 const output = await recordedAgent.stream(messages, {
@@ -97,7 +97,7 @@ The callback runs once. `stage` is `"setup"`, `"step"`, or `"complete"`, and `se
 
 Failed sessions store a bounded failure category rather than the raw callback message, which can contain request bodies or credentials. Provider errors that carry an HTTP status also keep the status and its category, such as `HTTP 429: rate limited` or `HTTP 401: authentication failed`, so a rate limit, an outage, and a bad key read differently. The provider's own message is never stored, because providers echo request content and credentials in it. The native Mastra error and caller callbacks remain unchanged.
 
-Mastra 1.67 continues model execution in the background when the application leaves the stream unconsumed, exits a loop early, or cancels its reader. Kitaru records the eventual finish callback and completed result. It does not drain the returned reader itself or invent a final output. Kitaru marks the session failed when Mastra exposes an error or abort. User `prepareStep` and input processors are rejected before recording because they can replace tools or structured-output models after preflight. The adapter-owned memory-capture processor remains supported. After queued steps settle, the finish callback chooses the terminal status once. An error or abort observed before that decision records failure; a later abort cannot reverse completion because the API does not reopen terminal sessions.
+Mastra continues model execution in the background when the application leaves the stream unconsumed, exits a loop early, or cancels its reader. Kitaru records the eventual finish callback and completed result. It does not drain the returned reader itself or invent a final output. Kitaru marks the session failed when Mastra exposes an error or abort. User `prepareStep` and input processors are rejected before recording because they can replace tools or structured-output models after preflight. The adapter-owned memory-capture processor remains supported. After queued steps settle, the finish callback chooses the terminal status once. An error or abort observed before that decision records failure; a later abort cannot reverse completion because the API does not reopen terminal sessions.
 
 Mastra default-option and tool resolvers must return the same value for the same request context and must have no side effects. Streaming preflight, tool inventory, and native execution can invoke them more than once. No exact invocation count is guaranteed, and Kitaru cannot detect every changing resolver through Mastra's public API.
 
@@ -183,27 +183,15 @@ A missing, incomplete, or lossy snapshot produces an actionable unsupported-repl
 
 ## Isolated memory replay
 
-Import `createMemoryReplayAgent()` from `@zenml-io/kitaru-mastra/memory` when a consumed stream needs thread-scoped schema working memory, observational memory, or controlled input processors. This opt-in factory requires a Kitaru server newer than 0.27.1 (see [Recording readiness](#recording-readiness) for what happens on an older server) and one of the Mastra release sets below. Install `@mastra/core` and `@mastra/memory` from the same row. For PostgreSQL storage, use that row's `@mastra/pg`, the release Kitaru's PostgreSQL replay tests run with. The factory records at Mastra's storage layer, so it accepts only these exact pairs; Kitaru adds a Mastra release here after the full adapter test suite, including PostgreSQL memory replay, passes on it.
+Import `createMemoryReplayAgent()` from `@zenml-io/kitaru-mastra/memory` when a consumed stream needs thread-scoped schema working memory, observational memory, or controlled input processors. This opt-in factory requires a Kitaru server newer than 0.27.1 (see [Recording readiness](#recording-readiness) for what happens on an older server) and the exact Mastra release set below. For PostgreSQL storage, use the listed `@mastra/pg`, the release Kitaru's PostgreSQL replay tests run with. The factory records at Mastra's storage layer, which changes between Mastra releases, so it accepts only a core and memory pair that the full adapter test suite, including PostgreSQL memory replay, passes on. Newer Mastra releases record and replay through `KitaruAgent` but are not yet accepted here.
 
 | `@mastra/core` | `@mastra/memory` | `@mastra/pg` |
 | --- | --- | --- |
-| 1.67.0 | 1.30.0 | 1.25.0 |
-| 1.68.0 | 1.31.0 | 1.26.0 |
-| 1.69.0 | 1.31.0 | 1.26.0 |
-| 1.70.0 | 1.32.0 | 1.27.0 |
-| 1.71.0 | 1.32.1 | 1.27.1 |
-| 1.72.0 | 1.33.0 | 1.28.0 |
-| 1.73.0 | 1.34.0 | 1.28.1 |
-| 1.74.0 | 1.35.0 | 1.29.0 |
-| 1.75.0 | 1.36.0 | 1.30.0 |
-| 1.76.0 | 1.37.0 | 1.31.0 |
-| 1.77.0 | 1.37.1 | 1.31.1 |
-| 1.78.0 | 1.38.0 | 1.31.2 |
 | 1.79.0 | 1.39.0 | 1.32.0 |
 
-For an upgrade to Mastra 1.77 or later, update core, memory, and the storage adapter together across every process writing to the same database. PostgreSQL storage initialization adds the nullable `supersededBy` column used to retire observational-memory generations. If storage initialization is disabled with `disableInit` or `MASTRA_DISABLE_STORAGE_INIT`, apply Mastra's storage migration before starting the upgraded processes.
+When you upgrade to this release set from Mastra 1.76 or earlier, update core, memory, and the storage adapter together across every process writing to the same database. PostgreSQL storage initialization adds the nullable `supersededBy` column used to retire observational-memory generations. If storage initialization is disabled with `disableInit` or `MASTRA_DISABLE_STORAGE_INIT`, apply Mastra's storage migration before starting the upgraded processes.
 
-With any other combination, including a supported core with another row's memory, a recorded turn answers natively without a recording and reports `version_mismatch`, and a replay fails with an error that lists the supported pairs. The existing `KitaruAgent` wrapper stays at the package root, keeps its history-only memory behavior, and does not require `@mastra/memory`.
+With any other combination, including the listed core with a different memory release, a recorded turn answers natively without a recording and reports `version_mismatch`, and a replay fails with an error that names the supported pair. The existing `KitaruAgent` wrapper stays at the package root, keeps its history-only memory behavior, and does not require `@mastra/memory`.
 
 ```bash
 pnpm add @zenml-io/kitaru-mastra @mastra/core@1.79.0 @mastra/memory@1.39.0 zod
@@ -557,9 +545,9 @@ Run native Mastra scorers against stored and replayed sessions with the [TypeScr
 
 The adapter supports:
 
-- `Agent.generate()` calls on Mastra 1.51 through 1.79.
-- Ordinary consumed `Agent.stream()` calls and replay on stable Mastra 1.67.x through 1.79.x, with schema-only structured output.
-- Opt-in isolated native memory replay through `createMemoryReplayAgent()` on a tested Mastra core and memory pair (core 1.67.0 through 1.79.0, see [Isolated memory replay](#isolated-memory-replay) for the matching memory and `@mastra/pg` releases), against a Kitaru server newer than 0.27.1.
+- `Agent.generate()` calls on stable Mastra 1.x releases from 1.67.0.
+- Ordinary consumed `Agent.stream()` calls and replay on stable Mastra 1.x releases from 1.67.0, with schema-only structured output.
+- Opt-in isolated native memory replay through `createMemoryReplayAgent()` on the tested Mastra release set (core 1.79.0, see [Isolated memory replay](#isolated-memory-replay) for the matching memory and `@mastra/pg` releases), against a Kitaru server newer than 0.27.1.
 - Local function tools, including function-valued tools resolved from the run's `requestContext`.
 - Per-run model, system-instruction, model-setting, and input overrides.
 - Passthrough, static, and same-adapter history tool policies.

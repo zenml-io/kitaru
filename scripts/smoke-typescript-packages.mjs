@@ -2,6 +2,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,7 +14,19 @@ import ts from "typescript";
 import { loadTypescriptPackageMetadata } from "./typescript-packages.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const lowerMastraVersion = "1.51.0";
+// The oldest and newest Mastra releases the adapter's recording tests run
+// against, read from the test packages that pin them.
+const [oldestMastraPins, latestMastraPins] = ["oldest", "latest"].map(
+  (name) =>
+    JSON.parse(
+      readFileSync(
+        join(repositoryRoot, "packages/mastra-compat", name, "package.json"),
+        "utf8",
+      ),
+    ).devDependencies,
+);
+const lowerMastraVersion = oldestMastraPins["@mastra/core"];
+const latestMastraVersion = latestMastraPins["@mastra/core"];
 // The memory factory's tested release sets, read from the built adapter so
 // the consumers install exactly the pairs the factory accepts.
 const { MEMORY_REPLAY_TESTED_VERSIONS: memoryReplayVersions } = await import(
@@ -243,7 +256,6 @@ import { createTool } from "@mastra/core/tools";
 import { KitaruAgent } from "@zenml-io/kitaru-mastra";
 import { z } from "zod";
 
-const mastraVersion = process.argv[2];
 const sessionId = "018f0000-0000-7000-8000-000000000101";
 const replayId = "018f0000-0000-7000-8000-000000000102";
 const calls = [];
@@ -363,67 +375,51 @@ const recorded = new KitaruAgent(agent, {
   requestedModelId: "stream-smoke-model",
 });
 
-if (mastraVersion === "1.51.0") {
-  await recorded.stream("weather").then(
-    () => {
-      throw new Error("Mastra 1.51 stream unexpectedly started");
-    },
-    (error) => {
-      if (!String(error).includes("requires a stable @mastra/core 1.67.x")) {
-        throw error;
-      }
-    },
-  );
-  if (calls.length !== 0 || modelCalls !== 0 || toolCalls !== 0) {
-    throw new Error("Mastra 1.51 stream rejection caused side effects");
-  }
-} else {
-  const output = await recorded.stream("weather");
-  const chunks = [];
-  for await (const chunk of output.textStream) chunks.push(chunk);
-  if (chunks.join("") !== "sunny today" || chunks.length !== 2) {
-    throw new Error("Unexpected native stream chunks: " + JSON.stringify(chunks));
-  }
-  if (modelCalls !== 2 || toolCalls !== 1) {
-    throw new Error("Deterministic stream did not execute two model steps and one tool");
-  }
-  const nodes = calls
-    .filter((call) => call.method === "POST" && call.path.endsWith("/nodes"))
-    .flatMap((call) => call.body.nodes);
-  if (nodes.filter((node) => node.node_type === "llm_call").length !== 2) {
-    throw new Error("Packaged stream omitted its two LLM nodes");
-  }
-  const tool = nodes.find((node) => node.node_type === "tool_call");
-  if (tool?.outputs?.forecast !== "sunny" || tool?.status !== "completed") {
-    throw new Error("Packaged stream omitted its completed tool result");
-  }
-  const completion = calls.find(
-    (call) => call.method === "PATCH" && call.path.endsWith(sessionId),
-  );
-  if (
-    completion?.body.status !== "completed" ||
-    completion.body.outputs?.text !== "sunny today" ||
-    completion.body.outputs?.step_count !== 2
-  ) {
-    throw new Error("Packaged stream did not record its final output");
-  }
+const output = await recorded.stream("weather");
+const chunks = [];
+for await (const chunk of output.textStream) chunks.push(chunk);
+if (chunks.join("") !== "sunny today" || chunks.length !== 2) {
+  throw new Error("Unexpected native stream chunks: " + JSON.stringify(chunks));
+}
+if (modelCalls !== 2 || toolCalls !== 1) {
+  throw new Error("Deterministic stream did not execute two model steps and one tool");
+}
+const nodes = calls
+  .filter((call) => call.method === "POST" && call.path.endsWith("/nodes"))
+  .flatMap((call) => call.body.nodes);
+if (nodes.filter((node) => node.node_type === "llm_call").length !== 2) {
+  throw new Error("Packaged stream omitted its two LLM nodes");
+}
+const tool = nodes.find((node) => node.node_type === "tool_call");
+if (tool?.outputs?.forecast !== "sunny" || tool?.status !== "completed") {
+  throw new Error("Packaged stream omitted its completed tool result");
+}
+const completion = calls.find(
+  (call) => call.method === "PATCH" && call.path.endsWith(sessionId),
+);
+if (
+  completion?.body.status !== "completed" ||
+  completion.body.outputs?.text !== "sunny today" ||
+  completion.body.outputs?.step_count !== 2
+) {
+  throw new Error("Packaged stream did not record its final output");
+}
 
-  process.env.KITARU_REPLAY_ID = replayId;
-  process.env.KITARU_TASK_INPUTS = JSON.stringify("recorded weather");
-  const replay = await recorded.stream("caller weather");
-  const replayChunks = [];
-  for await (const chunk of replay.textStream) replayChunks.push(chunk);
-  delete process.env.KITARU_REPLAY_ID;
-  delete process.env.KITARU_TASK_INPUTS;
-  if (replayChunks.join("") !== "sunny today" || modelCalls !== 4 || toolCalls !== 1) {
-    throw new Error("Packaged stream replay did not mock the history tool");
-  }
-  const replaySession = calls.find(
-    (call) => call.method === "POST" && call.path === "/api/v1/sessions" && call.body.origin === "replay",
-  );
-  if (replaySession?.body.inputs !== "recorded weather") {
-    throw new Error("Packaged stream replay did not use the recorded input");
-  }
+process.env.KITARU_REPLAY_ID = replayId;
+process.env.KITARU_TASK_INPUTS = JSON.stringify("recorded weather");
+const replay = await recorded.stream("caller weather");
+const replayChunks = [];
+for await (const chunk of replay.textStream) replayChunks.push(chunk);
+delete process.env.KITARU_REPLAY_ID;
+delete process.env.KITARU_TASK_INPUTS;
+if (replayChunks.join("") !== "sunny today" || modelCalls !== 4 || toolCalls !== 1) {
+  throw new Error("Packaged stream replay did not mock the history tool");
+}
+const replaySession = calls.find(
+  (call) => call.method === "POST" && call.path === "/api/v1/sessions" && call.body.origin === "replay",
+);
+if (replaySession?.body.inputs !== "recorded weather") {
+  throw new Error("Packaged stream replay did not use the recorded input");
 }
 `,
   );
@@ -499,6 +495,13 @@ function smokeConsumer({ artifactRoot, mastraVersion, npmCache }) {
   const memoryVersion = memoryReplayVersions.find(
     ({ core }) => core === mastraVersion,
   )?.memory;
+  // A recent core with its own memory release installed must still resolve
+  // the adapter's peers and record, although memory replay refuses that pair.
+  const installedMemoryVersion =
+    memoryVersion ??
+    (mastraVersion === latestMastraVersion
+      ? latestMastraPins["@mastra/memory"]
+      : undefined);
   const consumerRoot = join(
     smokeRoot,
     `consumer-mastra-${mastraVersion.replaceAll(".", "-")}`,
@@ -517,7 +520,9 @@ function smokeConsumer({ artifactRoot, mastraVersion, npmCache }) {
       npmCache,
       ...tarballs,
       `@mastra/core@${mastraVersion}`,
-      ...(memoryVersion ? [`@mastra/memory@${memoryVersion}`] : []),
+      ...(installedMemoryVersion
+        ? [`@mastra/memory@${installedMemoryVersion}`]
+        : []),
       "ai@7.0.65",
       "zod@3.25.76",
     ],
@@ -542,14 +547,12 @@ function smokeConsumer({ artifactRoot, mastraVersion, npmCache }) {
     consumerRoot,
   );
   run(process.execPath, ["generate.mjs"], consumerRoot);
-  if (mastraVersion !== lowerMastraVersion) {
-    run(
-      join(repositoryRoot, "node_modules", ".bin", "tsc"),
-      ["-p", "tsconfig.stream.json"],
-      consumerRoot,
-    );
-  }
-  run(process.execPath, ["stream.mjs", mastraVersion], consumerRoot);
+  run(
+    join(repositoryRoot, "node_modules", ".bin", "tsc"),
+    ["-p", "tsconfig.stream.json"],
+    consumerRoot,
+  );
+  run(process.execPath, ["stream.mjs"], consumerRoot);
   if (memoryVersion) {
     copyFileSync(
       join(repositoryRoot, "scripts/fixtures/mastra-memory-smoke.mjs"),
@@ -591,11 +594,11 @@ try {
   }
 
   const npmCache = join(smokeRoot, "npm-cache");
-  for (const mastraVersion of [
+  for (const mastraVersion of new Set([
     lowerMastraVersion,
-    memoryReplayVersions[0].core,
-    memoryReplayVersions.at(-1).core,
-  ]) {
+    ...memoryReplayVersions.map(({ core }) => core),
+    latestMastraVersion,
+  ])) {
     smokeConsumer({ artifactRoot, mastraVersion, npmCache });
   }
 } finally {

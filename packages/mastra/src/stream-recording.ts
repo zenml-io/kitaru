@@ -113,7 +113,7 @@ export function getMastraVersion(): string {
     metadata = createRequire(import.meta.url)("@mastra/core/package.json");
   } catch (error) {
     throw new TypeError(
-      "KitaruAgent.stream() requires a readable stable @mastra/core 1.67.x through 1.79.x package version",
+      "KitaruAgent.stream() requires a readable stable @mastra/core 1.x package version, 1.67.0 or later",
       { cause: error },
     );
   }
@@ -124,7 +124,7 @@ export function getMastraVersion(): string {
 }
 
 export function isSupportedMastraStreamVersion(version: string): boolean {
-  return /^1\.(6[7-9]|7[0-9])\.\d+$/.test(version);
+  return Number(/^1\.(\d+)\.\d+$/.exec(version)?.[1]) >= 67;
 }
 
 export function assertStreamSupported(
@@ -135,7 +135,7 @@ export function assertStreamSupported(
   const version = getMastraVersion();
   if (!isSupportedMastraStreamVersion(version)) {
     throw new Error(
-      `KitaruAgent.stream() requires a stable @mastra/core 1.67.x through 1.79.x installation; found '${version}'`,
+      `KitaruAgent.stream() requires a stable @mastra/core 1.x installation, 1.67.0 or later; found '${version}'`,
     );
   }
   if (typeof agent.stream !== "function") {
