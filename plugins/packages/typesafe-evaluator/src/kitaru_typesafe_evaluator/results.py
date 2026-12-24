@@ -21,9 +21,6 @@ from typesafe_sdk import BoxAnswer, ChoiceAnswer, NoulAnswer, ScoreAnswer
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru_typesafe_evaluator.params import ChoiceQuestion, NoulQuestion, ScoreQuestion
 
-# TypeSafe advises never acting on a choice whose confidence is under 0.5.
-CHOICE_MIN_CONFIDENCE = 0.5
-
 Answer = NoulAnswer | ChoiceAnswer | ScoreAnswer | BoxAnswer
 Question = NoulQuestion | ChoiceQuestion | ScoreQuestion
 
@@ -96,16 +93,31 @@ def build_result(
             explanation=f"{model} · {_explain_noul(question, answer.noul, passed)}",
         )
     if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer):
-        sure = answer.confidence >= CHOICE_MIN_CONFIDENCE
+        threshold = question.decisive_at
+        sure = answer.confidence >= threshold
         passed = (
             answer.choice in question.pass_when if question.pass_when and sure else None
         )
+        conf_str = f"{answer.confidence:.2f}"
+        thresh_str = f"{threshold:.2f}"
+        if question.pass_when and not sure and conf_str == thresh_str:
+            for digits in (4, 6, 12):
+                conf_str = f"{answer.confidence:.{digits}g}"
+                thresh_str = f"{threshold:.{digits}g}"
+                if conf_str != thresh_str:
+                    break
+            else:
+                conf_str = repr(answer.confidence)
+                thresh_str = repr(threshold)
+        explanation = f"{model} · confidence={conf_str}"
+        if question.pass_when and not sure:
+            explanation = f"{explanation} · held: below {thresh_str}"
         return EvaluationResult(
             name=name,
             value=answer.choice,
             score=answer.confidence,
             passed=passed,
-            explanation=f"{model} · confidence={answer.confidence:.2f}",
+            explanation=explanation,
         )
     if isinstance(question, ScoreQuestion) and isinstance(answer, ScoreAnswer):
         return EvaluationResult(
@@ -127,5 +139,25 @@ def build_unavailable_results(
     """Build one unavailable result per question."""
     return [
         EvaluationResult(name=name, value="unavailable", explanation=reason)
+        for name in names
+    ]
+
+
+def build_held_results(names: Iterable[str], reason: str) -> list[EvaluationResult]:
+    """Build one held missing-evidence result per question."""
+    return [
+        EvaluationResult(
+            name=name, value="missing_evidence", passed=None, explanation=reason
+        )
+        for name in names
+    ]
+
+
+def build_skipped_results(names: Iterable[str], reason: str) -> list[EvaluationResult]:
+    """Build one skipped not-applicable result per question."""
+    return [
+        EvaluationResult(
+            name=name, value="not_applicable", passed=None, explanation=reason
+        )
         for name in names
     ]
