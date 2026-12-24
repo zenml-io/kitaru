@@ -37,11 +37,13 @@ from kitaru.server.application.models.calibration_auto_run import (
     CalibrationAutoRunCreate,
     CalibrationAutoRunFilter,
 )
-from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.calibration_run_service import (
     CalibrationRunService,
 )
-from kitaru.server.application.services.plugin_resolution import get_evaluator
+from kitaru.server.application.services.plugin_resolution import (
+    get_evaluator,
+    list_evaluator_versions,
+)
 from kitaru.server.domain.calibration_auto_run import (
     ActiveCalibrationAutoRun,
     CalibrationAutoRun,
@@ -61,7 +63,6 @@ from kitaru.server.domain.calibration_run import CalibrationRun
 from kitaru.server.domain.plugin import (
     PluginVersion,
 )
-from kitaru.server.utils import paginate_all
 
 _ROUND_SPLITS = (ExpectationSplit.TRAIN, ExpectationSplit.VALIDATION)
 _OPEN_STATES = (
@@ -69,6 +70,32 @@ _OPEN_STATES = (
     PluginVersionState.DRAFT,
     PluginVersionState.TESTED,
 )
+
+
+def _get_open_versions(
+    auto_run: CalibrationAutoRun, versions: dict[int, PluginVersion]
+) -> list[PluginVersion]:
+    """Find the undecided versions of the round in progress.
+
+    Args:
+        auto_run: Auto run.
+        versions: Every version of the evaluator, keyed by number.
+
+    Returns:
+        Open versions drafted from a tested version after the newest tested
+        one, in ascending version order.
+    """
+    tested = {item.version for item in auto_run.rounds}
+    return sorted(
+        (
+            item
+            for item in versions.values()
+            if item.version > max(tested)
+            and item.calibrated_from in tested
+            and item.state in _OPEN_STATES
+        ),
+        key=lambda item: item.version,
+    )
 
 
 class CalibrationAutoRunService:
@@ -142,13 +169,12 @@ class CalibrationAutoRunService:
         )
 
     async def _load_round(
-        self, plugin_version: PluginVersion, actor: AuthContext
+        self, plugin_version: PluginVersion
     ) -> CalibrationAutoRunRound | CalibrationAutoRunReason:
         """Build a round from a version's newest train and validation runs.
 
         Args:
             plugin_version: Version to judge.
-            actor: Caller context.
 
         Returns:
             Round with the version's results, or why it cannot be judged.
@@ -183,7 +209,6 @@ class CalibrationAutoRunService:
         evaluator_id: uuid.UUID,
         version: int | None,
         max_rounds: int,
-        actor: AuthContext,
     ) -> tuple[CalibrationAutoRunPreflight, CalibrationAutoRunRound | None]:
         """Run the start checks and estimate the cost.
 
@@ -191,7 +216,6 @@ class CalibrationAutoRunService:
             evaluator_id: Id of the evaluator.
             version: Start version number, None starts from the current one.
             max_rounds: Most rounds the run may take.
-            actor: Caller context.
 
         Raises:
             PluginNotFound: No evaluator has this id.
@@ -206,7 +230,7 @@ class CalibrationAutoRunService:
             evaluator_id, evaluator.get_default_version(version)
         )
         labels = await self._repository.count_confirmed_labels(evaluator_id)
-        loaded = await self._load_round(plugin_version, actor)
+        loaded = await self._load_round(plugin_version)
         start_round = loaded if isinstance(loaded, CalibrationAutoRunRound) else None
         active = await self._repository.get_active(evaluator_id)
         preflight = CalibrationAutoRunPreflight(
@@ -249,7 +273,7 @@ class CalibrationAutoRunService:
         Returns:
             Every start check and the estimated session scorings.
         """
-        preflight, _ = await self._check_start(evaluator_id, version, max_rounds, actor)
+        preflight, _ = await self._check_start(evaluator_id, version, max_rounds)
         return preflight
 
     async def start(
@@ -280,7 +304,7 @@ class CalibrationAutoRunService:
             Started auto run.
         """
         preflight, start_round = await self._check_start(
-            evaluator_id, command.version, command.max_rounds, actor
+            evaluator_id, command.version, command.max_rounds
         )
         failed = preflight.failed_checks
         if any(
@@ -343,7 +367,7 @@ class CalibrationAutoRunService:
         ):
             plugin_version = await self._plugins.get_version(evaluator_id, version)
             auto_run.check_round_version(plugin_version)
-            loaded = await self._load_round(plugin_version, actor)
+            loaded = await self._load_round(plugin_version)
             if isinstance(loaded, CalibrationAutoRunReason):
                 return auto_run, auto_run.wait(loaded)
             auto_run.record_round(loaded)
@@ -518,15 +542,7 @@ class CalibrationAutoRunService:
             auto_run: Auto run a person just finished.
         """
         versions = await self._list_versions(auto_run.evaluator_id)
-        tested = {item.version for item in auto_run.rounds}
-        last_tested = max(tested)
-        open_numbers = sorted(
-            item.version
-            for item in versions.values()
-            if item.version > last_tested
-            and item.calibrated_from in tested
-            and item.state in _OPEN_STATES
-        )
+        open_numbers = [item.version for item in _get_open_versions(auto_run, versions)]
         if not open_numbers:
             return
         # Same lock order as a person's decision: the evaluator, then its
@@ -581,41 +597,28 @@ class CalibrationAutoRunService:
         Returns:
             Versions keyed by version number.
         """
-        versions = await paginate_all(
-            lambda cursor: self._plugins.query_versions(
-                PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
-            )
-        )
+        versions = await list_evaluator_versions(self._plugins, evaluator_id)
         return {item.version: item for item in versions}
 
     async def _get_progress(
         self,
         auto_run: CalibrationAutoRun,
         versions: dict[int, PluginVersion],
-        actor: AuthContext,
     ) -> CalibrationAutoRunProgress | None:
         """Find the version of the round in progress and its scoring progress.
 
         Args:
             auto_run: Running or paused auto run.
             versions: Every version of the evaluator.
-            actor: Caller context.
 
         Returns:
             Newest open version drafted from a tested version after the
             newest tested one, None when the agent has not drafted one yet.
         """
-        tested = {item.version for item in auto_run.rounds}
-        pending = [
-            item
-            for item in versions.values()
-            if item.version > max(tested)
-            and item.calibrated_from in tested
-            and item.state in _OPEN_STATES
-        ]
+        pending = _get_open_versions(auto_run, versions)
         if not pending:
             return None
-        plugin_version = max(pending, key=lambda item: item.version)
+        plugin_version = pending[-1]
         labels = await self._repository.count_confirmed_labels(auto_run.evaluator_id)
         total = scored = 0
         for split in _ROUND_SPLITS:
@@ -630,13 +633,12 @@ class CalibrationAutoRunService:
         )
 
     async def _get_test(
-        self, auto_run: CalibrationAutoRun, actor: AuthContext
+        self, auto_run: CalibrationAutoRun
     ) -> CalibrationAutoRunTest | None:
         """Read the final test scoring of a stopped auto run.
 
         Args:
             auto_run: Auto run.
-            actor: Caller context.
 
         Returns:
             Test scoring, with its score once it completed, None before the
@@ -658,14 +660,12 @@ class CalibrationAutoRunService:
         self,
         auto_run: CalibrationAutoRun,
         versions: dict[int, PluginVersion],
-        actor: AuthContext,
     ) -> CalibrationAutoRunReport:
         """Read an auto run together with its versions, progress, and test.
 
         Args:
             auto_run: Stored auto run.
             versions: Every version of the auto run's evaluator.
-            actor: Caller context.
 
         Returns:
             Auto run report.
@@ -674,10 +674,8 @@ class CalibrationAutoRunService:
         return CalibrationAutoRunReport(
             auto_run=auto_run,
             versions=versions,
-            current=await self._get_progress(auto_run, versions, actor)
-            if active
-            else None,
-            test=await self._get_test(auto_run, actor),
+            current=await self._get_progress(auto_run, versions) if active else None,
+            test=await self._get_test(auto_run),
         )
 
     async def get_report(
@@ -699,7 +697,7 @@ class CalibrationAutoRunService:
         """
         auto_run = await self._get_auto_run(evaluator_id, auto_run_id)
         versions = await self._list_versions(evaluator_id)
-        return await self._build_report(auto_run, versions, actor)
+        return await self._build_report(auto_run, versions)
 
     async def list_reports(
         self, auto_run_filter: CalibrationAutoRunFilter, actor: AuthContext
@@ -720,5 +718,5 @@ class CalibrationAutoRunService:
         auto_runs, next_cursor = await self._repository.query(auto_run_filter)
         versions = await self._list_versions(auto_run_filter.evaluator_id)
         return [
-            await self._build_report(item, versions, actor) for item in auto_runs
+            await self._build_report(item, versions) for item in auto_runs
         ], next_cursor

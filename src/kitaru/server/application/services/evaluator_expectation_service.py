@@ -36,12 +36,14 @@ from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationFilter,
     EvaluatorExpectationUpdate,
 )
-from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.calibration_root_cause_service import (
     SplitAssignments,
     load_calibration_assignments,
 )
-from kitaru.server.application.services.plugin_resolution import get_evaluator
+from kitaru.server.application.services.plugin_resolution import (
+    get_evaluator,
+    list_evaluator_versions,
+)
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.calibration_comparison import (
     CALIBRATION_SPLITS,
@@ -65,7 +67,6 @@ from kitaru.server.domain.plugin import (
     Plugin,
     PluginVersion,
 )
-from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
@@ -500,22 +501,6 @@ class EvaluatorExpectationService:
             ),
         )
 
-    async def _list_versions(self, evaluator_id: uuid.UUID) -> list[PluginVersion]:
-        """List every version of an evaluator.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Returns:
-            Versions in ascending version order.
-        """
-        versions = await paginate_all(
-            lambda cursor: self._plugins.query_versions(
-                PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
-            )
-        )
-        return sorted(versions, key=lambda item: item.version)
-
     async def list_calibration_statuses(
         self, evaluator_ids: list[uuid.UUID], actor: AuthContext
     ) -> list[EvaluatorCalibrationStatus]:
@@ -544,7 +529,9 @@ class EvaluatorExpectationService:
             pending = max(
                 (
                     item
-                    for item in await self._list_versions(evaluator_id)
+                    for item in await list_evaluator_versions(
+                        self._plugins, evaluator_id
+                    )
                     if item.state is PluginVersionState.TESTED
                 ),
                 key=lambda item: item.version,
@@ -651,7 +638,7 @@ class EvaluatorExpectationService:
         confirmed: dict[int, SplitPairs] = {}
         summaries: dict[int, SplitSummaries] = {}
         version_ids: dict[int, uuid.UUID] = {}
-        for item in await self._list_versions(evaluator_id):
+        for item in await list_evaluator_versions(self._plugins, evaluator_id):
             version_ids[item.version] = item.id
             pairs = await self._repository.list_calibration_pairs(evaluator_id, item.id)
             names.update(pair.expectation.name for pair in pairs)

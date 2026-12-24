@@ -241,8 +241,15 @@ async def _list_calibration_runs(
             split=ExpectationSplit(request.split) if request.split else None,
         ),
     )
+    # A test run's label changes would hint at its held-out labels.
+    runs = [
+        item.model_copy(update={"label_changes": None})
+        if item.split is ExpectationSplit.TEST
+        else item
+        for item in page.items
+    ]
     return CalibrationRunPage(
-        runs=[item.model_dump(mode="json") for item in page.items],
+        runs=[item.model_dump(mode="json") for item in runs],
         page=PageMetadata(
             size=request.size,
             next_cursor=page.next_cursor,

@@ -4,7 +4,7 @@
 """Strict evaluator parent and version management inputs."""
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
@@ -252,19 +252,24 @@ class ExpectationCreate(MCPModel):
     )
 
 
-class RootCauseGroupInput(MCPModel):
-    """Disagreements of one root cause, by id or title."""
+class _RootCauseReferenceInput(MCPModel):
+    """Root cause named by id or title."""
 
     root_cause_id: uuid.UUID | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = None
-    expectation_ids: list[uuid.UUID]
 
     @model_validator(mode="after")
-    def _validate_reference(self) -> "RootCauseGroupInput":
+    def _validate_reference(self) -> Self:
         if (self.root_cause_id is None) == (self.title is None):
             raise ValueError("Set exactly one of root_cause_id or title")
         return self
+
+
+class RootCauseGroupInput(_RootCauseReferenceInput):
+    """Disagreements of one root cause, by id or title."""
+
+    description: str | None = None
+    expectation_ids: list[uuid.UUID]
 
 
 class RootCauseAssign(MCPModel):
@@ -307,18 +312,10 @@ class RootCauseUpdate(MCPModel):
         return self
 
 
-class VersionChangeInput(MCPModel):
+class VersionChangeInput(_RootCauseReferenceInput):
     """One-line change for a root cause by id or title; null clears it."""
 
-    root_cause_id: uuid.UUID | None = None
-    title: str | None = Field(default=None, min_length=1, max_length=200)
     change: str | None = Field(max_length=500)
-
-    @model_validator(mode="after")
-    def _validate_reference(self) -> "VersionChangeInput":
-        if (self.root_cause_id is None) == (self.title is None):
-            raise ValueError("Set exactly one of root_cause_id or title")
-        return self
 
 
 class VersionChangesSet(MCPModel):

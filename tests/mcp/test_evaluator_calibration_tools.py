@@ -9,6 +9,8 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationLabelChangeCounts,
+    CalibrationRunResponse,
     EvaluatorCalibrationRunResponse,
     EvaluatorExpectationResponse,
     ExpectationSource,
@@ -459,7 +461,12 @@ def _get_run_client(split: str) -> tuple[Any, list[Any]]:
 
     async def list_calibration_runs(evaluator_id: uuid.UUID, params: Any) -> Any:
         listed.append(params)
-        return SimpleNamespace(items=[dumped({"id": str(run_id)})], next_cursor="n")
+        run = CalibrationRunResponse.model_construct(
+            id=run_id,
+            split=ExpectationSplit(split),
+            label_changes=CalibrationLabelChangeCounts(added=1, removed=0, changed=2),
+        )
+        return SimpleNamespace(items=[run], next_cursor="n")
 
     async def get_calibration_run(evaluator_id: uuid.UUID, run: uuid.UUID) -> Any:
         return SimpleNamespace(
@@ -503,6 +510,20 @@ async def test_list_calibration_runs_reads_one_page() -> None:
     body = envelope.model_dump(mode="json")["data"]
     assert len(body["runs"]) == 1
     assert body["page"]["has_more"] is True
+
+
+@pytest.mark.parametrize("split", ["train", "test"])
+async def test_list_calibration_runs_withholds_test_label_changes(split: str) -> None:
+    """Hide how a test run's held-out labels changed from agents."""
+    client, _ = _get_run_client(split)
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {"operation": "list_calibration_runs", "evaluator_reference": "returns-policy"}
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    [run] = to_json_data(data)["runs"]
+    assert (run["label_changes"] is None) is (split == "test")
 
 
 async def test_get_calibration_run_reads_a_train_run() -> None:
