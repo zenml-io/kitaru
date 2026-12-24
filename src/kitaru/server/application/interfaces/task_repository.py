@@ -72,6 +72,25 @@ class TaskRepository(Protocol):
         """
         ...
 
+    async def lock_shared(self, task_id: uuid.UUID) -> Task:
+        """Load a task by id under a shared row lock, refreshing stored state.
+
+        Holds ``FOR KEY SHARE`` through commit so concurrent status transitions
+        (which must acquire ``FOR UPDATE``) serialize against the caller, while
+        other shared readers and ``FOR NO KEY UPDATE`` heartbeat stamps proceed
+        in parallel.
+
+        Args:
+            task_id: Id of the task.
+
+        Raises:
+            TaskNotFound: No task has this id.
+
+        Returns:
+            Fresh stored task.
+        """
+        ...
+
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:
         """Bulk-load tasks by id, keyed by id, missing ids omitted.
 
@@ -198,10 +217,13 @@ class TaskRepository(Protocol):
     ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:
         """Stamp heartbeat_at on the worker's in-flight tasks among the ids.
 
-        Writes only the heartbeat column, so a stamp cannot overwrite fields
-        concurrent writers committed since the caller last read the tasks. A
-        row locked by another open transaction is left unstamped rather than
-        waited on.
+        Writes only the heartbeat columns under ``FOR NO KEY UPDATE SKIP
+        LOCKED``, so a stamp cannot overwrite concurrent status transitions,
+        skips rows held under an exclusive lock (``FOR UPDATE``) without
+        waiting, and still stamps rows held only under a shared fencing lock
+        (``FOR KEY SHARE``). Rows that already moved to a terminal status, were
+        requeued, or carry a committed cancel request land in neither returned
+        set.
 
         Args:
             task_ids: Candidate task ids.
@@ -210,8 +232,9 @@ class TaskRepository(Protocol):
 
         Returns:
             Cancel request time of the task, falling back to its job's, by id
-            for every stamped task, and the owned in-flight candidates whose
-            lock was held elsewhere and so were left unstamped.
+            for every stamped task, and the owned in-flight uncanceled
+            candidates whose lock was held elsewhere and so were left
+            unstamped.
         """
         ...
 
