@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow genai-prices 0.2 through 0.4 so the adapter installs alongside PydanticAI 2.68 and later.
+
 ## 0.5.1 - 2026-12-15
 
 - Require `langchain>=1.6.0,<2`, `langchain-core>=1.9.4,<2`, `langgraph>=1.3.2,<2`, and `deepagents>=0.7.49,<0.8` so installations replace vulnerable `orjson` with `meteorjson`.
