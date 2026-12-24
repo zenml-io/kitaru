@@ -26,7 +26,7 @@ Phoenix's UI trace download is one flat span object per JSONL line. The file is 
 
 The importer also accepts the JSON written by Phoenix CLI trace retrieval. A CLI trace object contains `traceId` and a `spans` array, with optional trace `annotations` and `notes`. You can import one object, a JSON array of objects, or JSONL with one trace object per line.
 
-The UI and CLI therefore carry the same span objects in different containers. You do not need to reshape either one. See Phoenix's [trace retrieval guide](https://arize.com/docs/phoenix/tracing/how-to-tracing/importing-and-exporting-traces/retrieve-traces-via-cli) for the current CLI commands.
+The UI and CLI therefore carry the same span objects in different containers. You do not need to reshape either one. See the [Phoenix CLI reference](https://arize.com/docs/phoenix/sdk-api-reference/typescript/arizeai-phoenix-cli) for the current CLI commands.
 
 Uploads are capped by the server's configurable blob limit. Split a larger export into smaller files.
 

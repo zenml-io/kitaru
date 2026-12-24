@@ -32,6 +32,7 @@ REPO_SKILLS = (
     "kitaru-dev",
     "kitaru-docs",
     "kitaru-importer-development",
+    "kitaru-pr-artifacts",
     "kitaru-release",
     "kitaru-tests-release",
     "kitaru-ui-api-development",
