@@ -163,11 +163,13 @@ class FakeInsightRepository:
             self._insights[insight.id] = insight
         return [insight.model_copy() for insight in stored]
 
-    async def get(self, insight_id: uuid.UUID) -> Insight:
+    async def get(self, insight_id: uuid.UUID, exclusive: bool = False) -> Insight:
         """Load an insight by id.
 
         Args:
             insight_id: Id of the insight.
+            exclusive: Accepted for Protocol parity; in-memory store has no row
+                locks.
 
         Raises:
             InsightNotFound: No insight has this id.
@@ -175,6 +177,7 @@ class FakeInsightRepository:
         Returns:
             Stored insight.
         """
+        _ = exclusive
         stored = self._insights.get(insight_id)
         if stored is None:
             raise InsightNotFound(insight_id)

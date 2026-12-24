@@ -32,6 +32,7 @@ from kitaru.cli import app as app_module
 from kitaru.cli import insights, invocation_context
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
+from kitaru.cli.workspace_push_references import PUSH_METADATA_KEY
 
 
 @dataclass
@@ -479,6 +480,203 @@ async def test_sparse_update_rejects_conflicts_and_empty_changes() -> None:
             status=None,
         )
     assert client.update_calls == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [_TEXT_INSIGHT, [_TEXT_INSIGHT]],
+    ids=["object", "one-item-array"],
+)
+async def test_update_from_insight_file_replaces_all_report_fields(
+    tmp_path: Path, content: object
+) -> None:
+    """--insight-file sends every InsightInput field so omitted optionals clear."""
+    client = StubInsightClient()
+    insight_file = _write_insight_file(tmp_path, json.dumps(content))
+
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=insight_file,
+    )
+
+    [(insight_id, request)] = client.update_calls
+    assert insight_id == client.insight.id
+    assert set(InsightInput.model_fields) <= request.model_fields_set
+    assert "status" not in request.model_fields_set
+    dumped = request.model_dump(mode="json", exclude_unset=True)
+    assert dumped["name"] == "latency-regressed"
+    assert dumped["title"] == "Latency regressed"
+    assert dumped["summary"] is None
+    assert dumped["source_provider"] is None
+    assert dumped["coverage"] is None
+    assert dumped["highlight"] is None
+    assert dumped["next_step"] is None
+    assert dumped["suggested_questions"] == []
+    assert dumped["metadata"] == {}
+    assert [f["id"] for f in dumped["findings"]] == ["f1"]
+
+
+async def test_update_from_insight_file_preserves_push_marker(tmp_path: Path) -> None:
+    """Replacing report content from a file keeps an existing push marker."""
+    client = StubInsightClient()
+    marker = {
+        "source_insight_id": str(uuid.uuid4()),
+        "source_server": "http://source.example",
+    }
+    client.insight.values["metadata"] = {
+        PUSH_METADATA_KEY: marker,
+        "stale": "removed",
+    }
+    insight_file = _write_insight_file(
+        tmp_path,
+        json.dumps({**_TEXT_INSIGHT, "metadata": {"revision": 2}}),
+    )
+
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=insight_file,
+    )
+
+    assert client.get_calls == [client.insight.id]
+    [(_, request)] = client.update_calls
+    assert request.metadata == {"revision": 2, PUSH_METADATA_KEY: marker}
+
+    # Explicit push marker in the file is kept as-is without refetching.
+    client.get_calls.clear()
+    client.update_calls.clear()
+    custom_marker = {"source_insight_id": str(uuid.uuid4())}
+    explicit_file = _write_insight_file(
+        tmp_path,
+        json.dumps({**_TEXT_INSIGHT, "metadata": {PUSH_METADATA_KEY: custom_marker}}),
+    )
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=explicit_file,
+    )
+    assert client.get_calls == []
+    [(_, explicit_request)] = client.update_calls
+    assert explicit_request.metadata == {PUSH_METADATA_KEY: custom_marker}
+
+
+async def test_update_from_insight_file_allows_status_and_rejects_conflicts(
+    tmp_path: Path,
+) -> None:
+    """--insight-file combines with --status and rejects --title/--summary flags."""
+    client = StubInsightClient()
+    insight_file = _write_insight_file(tmp_path, json.dumps(_TEXT_INSIGHT))
+
+    await insights.update_insight(
+        client,
+        client.insight.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status="reviewed",
+        insight_file=insight_file,
+    )
+    assert client.update_calls[-1][1].status == "reviewed"
+
+    client.update_calls.clear()
+    for title, summary, clear_summary in [
+        ("override", None, False),
+        (None, "override", False),
+        (None, None, True),
+    ]:
+        with pytest.raises(CLIError, match="--insight-file cannot be combined"):
+            await insights.update_insight(
+                client,
+                client.insight.id,
+                title=title,
+                summary=summary,
+                clear_summary=clear_summary,
+                status=None,
+                insight_file=insight_file,
+            )
+    assert client.update_calls == []
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("not-json", "--insight-file is not valid JSON"),
+        ("[]", "--insight-file must contain exactly one insight object"),
+        (
+            json.dumps([_TEXT_INSIGHT, _TEXT_INSIGHT]),
+            "--insight-file must contain exactly one insight object",
+        ),
+        ("null", "--insight-file must contain a JSON object or an array"),
+        (
+            json.dumps({"name": "missing-title"}),
+            "--insight-file item 1 has invalid title: Field required",
+        ),
+    ],
+)
+async def test_update_rejects_bad_insight_files(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    """Bad --insight-file content fails before calling the SDK."""
+    client = StubInsightClient()
+    insight_file = _write_insight_file(tmp_path, content)
+
+    with pytest.raises(CLIError, match=message):
+        await insights.update_insight(
+            client,
+            client.insight.id,
+            title=None,
+            summary=None,
+            clear_summary=False,
+            status=None,
+            insight_file=insight_file,
+        )
+
+    assert client.update_calls == []
+
+
+def test_public_argv_updates_insight_from_insight_file(
+    argv_client: StubInsightClient,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """The public insight update --insight-file option sends a full replacement."""
+    insight_file = _write_insight_file(tmp_path, json.dumps(_TEXT_INSIGHT))
+    insight_id = str(argv_client.insight.id)
+
+    assert (
+        app_module.main(
+            [
+                "insight",
+                "update",
+                insight_id,
+                "--insight-file",
+                str(insight_file),
+                "--status",
+                "reviewed",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "insight.update"
+    [(received_id, request)] = argv_client.update_calls
+    assert received_id == argv_client.insight.id
+    assert request.title == "Latency regressed"
+    assert request.status == "reviewed"
+    assert set(InsightInput.model_fields) <= request.model_fields_set
 
 
 @pytest.fixture

@@ -37,6 +37,7 @@ from kitaru.api_models.v1.insight import (
     InsightFinding,
     InsightHighlight,
     InsightInput,
+    InsightUpdateRequest,
     RateArtifact,
     SankeyLink,
     SankeyNode,
@@ -654,3 +655,49 @@ def test_optional_artifact_title_supported_on_every_artifact_type() -> None:
         RateArtifact(rate=0.5, title="")
     with pytest.raises(ValidationError):
         RateArtifact(rate=0.5, title="x" * 121)
+
+
+def test_insight_update_request_covers_insight_input_and_validates_findings() -> None:
+    """InsightUpdateRequest accepts every InsightInput field and checks findings."""
+    assert set(InsightInput.model_fields) <= set(InsightUpdateRequest.model_fields)
+
+    valid = InsightUpdateRequest(
+        name="updated-report",
+        title="Updated report",
+        summary=None,
+        highlight=InsightHighlight(finding_id="f1", artifact_index=0),
+        findings=[
+            InsightFinding(
+                id="f1", title="First", artifacts=[TextArtifact(content="updated")]
+            )
+        ],
+    )
+    assert valid.model_fields_set == {
+        "name",
+        "title",
+        "summary",
+        "highlight",
+        "findings",
+    }
+
+    with pytest.raises(ValidationError, match="Duplicate finding id"):
+        InsightUpdateRequest(
+            findings=[
+                InsightFinding(
+                    id="same", title="One", artifacts=[TextArtifact(content="a")]
+                ),
+                InsightFinding(
+                    id="same", title="Two", artifacts=[TextArtifact(content="b")]
+                ),
+            ]
+        )
+
+    with pytest.raises(ValidationError, match="does not match any finding"):
+        InsightUpdateRequest(
+            highlight=InsightHighlight(finding_id="missing", artifact_index=0),
+            findings=[
+                InsightFinding(
+                    id="f1", title="First", artifacts=[TextArtifact(content="a")]
+                )
+            ],
+        )

@@ -135,6 +135,40 @@ class InsightORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     params_hash: Mapped[str | None] = mapped_column(String(64))
 
+    def apply_domain(self, insight: Insight) -> None:
+        """Copy mutable report content and status fields onto this row.
+
+        Args:
+            insight: Domain insight carrying updated values.
+        """
+        self.source_provider = insight.source_provider
+        self.name = insight.name
+        self.title = insight.title
+        self.summary = insight.summary
+        self.status = insight.status
+        self.coverage = (
+            insight.coverage.model_dump(mode="json")
+            if insight.coverage is not None
+            else None
+        )
+        self.highlight = (
+            insight.highlight.model_dump(mode="json")
+            if insight.highlight is not None
+            else None
+        )
+        self.next_step = (
+            insight.next_step.model_dump(mode="json")
+            if insight.next_step is not None
+            else None
+        )
+        self.findings = [
+            finding.model_dump(mode="json") for finding in insight.findings
+        ]
+        self.suggested_questions = [
+            question.model_dump(mode="json") for question in insight.suggested_questions
+        ]
+        self.metadata_ = dict(insight.metadata)
+
     @classmethod
     def from_domain(cls, insight: Insight) -> "InsightORM":
         """Build a row from a domain insight.
@@ -145,7 +179,7 @@ class InsightORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Returns:
             Row without timestamps set.
         """
-        return cls(
+        row = cls(
             id=insight.id,
             owner_id=insight.owner_id,
             agent_id=insight.agent_id,
@@ -154,35 +188,11 @@ class InsightORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             import_id=insight.import_id,
             experiment_run_id=insight.experiment_run_id,
             invocation_id=insight.invocation_id,
-            source_provider=insight.source_provider,
-            name=insight.name,
-            title=insight.title,
-            summary=insight.summary,
-            status=insight.status,
-            coverage=(
-                insight.coverage.model_dump(mode="json")
-                if insight.coverage is not None
-                else None
-            ),
-            highlight=(
-                insight.highlight.model_dump(mode="json")
-                if insight.highlight is not None
-                else None
-            ),
-            next_step=(
-                insight.next_step.model_dump(mode="json")
-                if insight.next_step is not None
-                else None
-            ),
-            findings=[finding.model_dump(mode="json") for finding in insight.findings],
-            suggested_questions=[
-                question.model_dump(mode="json")
-                for question in insight.suggested_questions
-            ],
-            metadata_=insight.metadata,
             analyzer_params=insight.analyzer_params,
             params_hash=insight.params_hash,
         )
+        row.apply_domain(insight)
+        return row
 
     def to_domain(self) -> Insight:
         """Build a domain insight from this row.

@@ -1,0 +1,1 @@
+- Added `--insight-file` to `kitaru insight update` and expanded `PATCH /api/v1/insights/{insight_id}` (`InsightUpdateRequest`) so full structured insight report content can be updated in place while preserving the insight UUID and provenance.
