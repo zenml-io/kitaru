@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from conftest import db_settings, lifespan_client
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 
 @pytest.fixture
@@ -58,11 +59,12 @@ async def test_version_numbering_persists_across_requests(
         await client.post("/api/v1/evaluators", json={"name": "accuracy"})
     ).json()
     body = {
+        "spec": OPEN_EVALUATOR_SPEC_JSON,
         "source": {
             "type": "package",
             "requirement": "kitaru-scorer==1.0.0",
             "entrypoint": "pkg:score",
-        }
+        },
     }
     first = await client.post(f"/api/v1/evaluators/{created['id']}/versions", json=body)
     second = await client.post(
@@ -83,11 +85,12 @@ async def test_delete_cascades_versions(client: httpx.AsyncClient) -> None:
     await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
         json={
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
             "source": {
                 "type": "package",
                 "requirement": "kitaru-scorer==1.0.0",
                 "entrypoint": "pkg:score",
-            }
+            },
         },
     )
     response = await client.delete(f"/api/v1/evaluators/{created['id']}")

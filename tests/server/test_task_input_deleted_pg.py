@@ -31,6 +31,7 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.task import EvaluationTask
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 RUNTIME = {"platform": "bare"}
 RACERS = 10
@@ -145,7 +146,8 @@ async def _evaluator_plugin(client: httpx.AsyncClient, name: str) -> dict[str, A
         await client.post(
             f"/api/v1/evaluators/{evaluator['id']}/versions",
             json={
-                "source": {"type": "script", "blob_id": blob_id, "entrypoint": "score"}
+                "spec": OPEN_EVALUATOR_SPEC_JSON,
+                "source": {"type": "script", "blob_id": blob_id, "entrypoint": "score"},
             },
         )
     ).json()

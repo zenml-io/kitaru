@@ -11,6 +11,7 @@ from typing import cast
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.server.api import bootstrap
 from kitaru.server.api.bootstrap import (
     DEFAULT_PLUGIN_DEFINITIONS,
@@ -58,6 +59,7 @@ class _MemoryPluginRepository:
         plugin_id: uuid.UUID,
         source: PluginSource,
         display_version: str | None,
+        spec: EvaluatorSpec | None = None,
     ) -> PluginVersion:
         """Store the next version for one plugin."""
         plugin = self.plugins.get(plugin_id)
@@ -71,6 +73,8 @@ class _MemoryPluginRepository:
             version=version_number,
             display_version=display_version,
             source=source,
+            spec=spec,
+            spec_origin=EvaluatorSpecOrigin.DECLARED if spec is not None else None,
         )
         self.versions[(plugin_id, version_number)] = version
         return version

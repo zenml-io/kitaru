@@ -35,6 +35,8 @@ def evaluate(session: SessionView, **params) -> EvaluationResult:
     )
 ```
 
+Each evaluator version also declares its results in a spec: their names, types, labels, score ranges, whether they set a verdict, and whether code or a model computes them. A script declares it as a top-level `SPEC` literal, or you pass `--spec FILE` on register. The server rejects runs whose results do not fit the spec, and the spec lets anyone read what an evaluator measures before it has run. [Write an evaluator](../guides/write-an-evaluator.md) lists the fields.
+
 `SessionView` gives you the session and all its nodes with payloads. Return one `EvaluationResult` or a list; each becomes one stored evaluation row. `params` are per-run knobs you pass when you attach the evaluator to a replay or experiment.
 
 Scaffold, check that it loads, and register it with the CLI:
@@ -50,7 +52,7 @@ kitaru evaluator register refund-check \
 
 Evaluators are versioned like agents: registering again with `kitaru evaluator version register` creates version 2, and every stored evaluation remembers exactly which evaluator version wrote it. An LLM judge follows the same contract by calling a model inside `evaluate`. The walkthrough is in [Write an evaluator](../guides/write-an-evaluator.md).
 
-A suite of evaluators comes **built in**, registered at server startup under the `kitaru/` namespace: three cheap signals (`kitaru/cost`, `kitaru/latency`, `kitaru/tool-call-patterns`) plus ten deterministic checks over the recording itself, from `kitaru/output-contract` and `kitaru/tool-health` to `kitaru/timing-profile` and `kitaru/workflow-conformance`. None of them make model calls; they are the triage layer, available as `kitaru/cost@latest` before you have written anything.
+A suite of evaluators comes **built in**, registered at server startup under the `kitaru/` namespace: three cheap signals (`kitaru/cost`, `kitaru/latency`, `kitaru/tool-call-patterns`) plus ten deterministic checks over the recording itself, from `kitaru/output-contract` and `kitaru/tool-health` to `kitaru/timing-profile` and `kitaru/workflow-conformance`. None of them make model calls, and their specs declare every result as computed by code; they are the triage layer, available as `kitaru/cost@latest` before you have written anything.
 
 ## The evaluation row
 

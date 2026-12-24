@@ -33,6 +33,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorUpdateRequest,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.api_models.v1.filter import Filter
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
@@ -177,6 +178,7 @@ async def create_version(
     display_version: str | None,
     response_class: type[PluginVersionResponseT],
     actor: AuthContext,
+    spec: EvaluatorSpec | None = None,
 ) -> PluginVersionResponseT:
     """Create a plugin version.
 
@@ -188,6 +190,7 @@ async def create_version(
         response_class: ``EvaluatorVersionResponse`` or
             ``ImporterVersionResponse``.
         actor: Caller context.
+        spec: Declared spec of an evaluator version.
 
     Returns:
         Created plugin version response.
@@ -197,6 +200,7 @@ async def create_version(
         source=plugin_source_to_domain(source),
         display_version=display_version,
         actor=actor,
+        spec=spec,
     )
     return plugin_version_to_response(version, response_class)
 

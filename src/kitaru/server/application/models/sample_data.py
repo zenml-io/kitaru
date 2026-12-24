@@ -18,6 +18,7 @@ import uuid
 from pydantic import Field
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.base import FrozenModel
 from kitaru.server.application.models.agent import AgentCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
@@ -79,6 +80,7 @@ class SampleEvaluator(FrozenModel):
     name: str
     description: str | None = None
     display_version: str
+    spec: EvaluatorSpec
     source: str
 
 

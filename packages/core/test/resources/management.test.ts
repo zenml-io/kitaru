@@ -265,6 +265,17 @@ describe("management resources", () => {
     await client.evaluators.list({ sort: "name:asc" });
     await client.evaluators.createVersion(ID, {
       source: { blob_id: OWNER_ID, entrypoint: "evaluate", type: "script" },
+      spec: {
+        results: [
+          {
+            name: "value",
+            types: ["float"],
+            verdict: "never",
+            method: "code",
+            description: "Recorded value.",
+          },
+        ],
+      },
     });
     await client.evaluators.getVersion(ID, 1);
     await client.evaluators.updateVersion(ID, 1, { display_version: "v1" });

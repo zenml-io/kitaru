@@ -48,8 +48,28 @@ export type EvaluatorCreateRequest =
 export type EvaluatorResponse = components["schemas"]["EvaluatorResponse"];
 export type EvaluatorUpdateRequest =
   components["schemas"]["EvaluatorUpdateRequest"];
-export type EvaluatorVersionCreateRequest =
-  components["schemas"]["EvaluatorVersionCreateRequest"];
+// The generated schemas mark fields with a server default as required, so a
+// spec written by hand may leave out `required` and `spec_version`.
+export type EvaluatorResultSpec = Omit<
+  components["schemas"]["EvaluatorResultSpec"],
+  "required"
+> & { required?: boolean };
+export type EvaluatorSpec = Omit<
+  components["schemas"]["EvaluatorSpec"],
+  "results" | "spec_version"
+> & { results: EvaluatorResultSpec[]; spec_version?: 1 };
+export type DeclaredResultSpec = Omit<
+  components["schemas"]["DeclaredResultSpec"],
+  "required"
+> & { required?: boolean };
+export type DeclaredEvaluatorSpec = Omit<
+  components["schemas"]["DeclaredEvaluatorSpec"],
+  "results" | "spec_version"
+> & { results: DeclaredResultSpec[]; spec_version?: 1 };
+export type EvaluatorVersionCreateRequest = Omit<
+  components["schemas"]["EvaluatorVersionCreateRequest"],
+  "spec"
+> & { spec: DeclaredEvaluatorSpec };
 export type EvaluatorVersionResponse =
   components["schemas"]["EvaluatorVersionResponse"];
 export type EvaluatorVersionUpdateRequest =

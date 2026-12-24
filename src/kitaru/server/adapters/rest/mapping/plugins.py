@@ -34,6 +34,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.api_models.v1.filter import Filter
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
@@ -178,6 +179,17 @@ def plugin_version_to_response(
         "created": version.created,
         "updated": version.updated,
     }
+    if issubclass(response_class, EvaluatorVersionResponse):
+        # Pre-spec servers still running during a rolling upgrade can register
+        # a version without a spec, which reads as having inferred nothing yet.
+        spec = version.spec
+        origin = version.spec_origin
+        if spec is None or origin is None:
+            spec = EvaluatorSpec(results=[])
+            origin = EvaluatorSpecOrigin.INFERRED
+        fields["spec"] = spec
+        fields["spec_origin"] = origin
+        fields["method"] = spec.get_method()
     return response_class(**fields)
 
 
