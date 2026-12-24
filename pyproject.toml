@@ -117,9 +117,11 @@ artifacts = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/kitaru"]
 # The wheel ships only the gzipped sample data (written by the release workflow)
-# and the freshly built MCP docs index (force-included by hatch_build.py).
+# and the freshly built MCP docs index (force-included by hatch_build.py). The
+# MCP app kit is inlined into each view page, so its source stays out.
 exclude = [
     "**/AGENTS.md",
+    "src/kitaru/mcp/ui/mcp-kit/**",
     "src/kitaru/mcp/data/docs_index.json",
     "src/kitaru/server/application/services/sample_data.json",
 ]

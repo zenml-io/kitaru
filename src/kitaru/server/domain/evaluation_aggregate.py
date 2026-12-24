@@ -231,6 +231,49 @@ class EvaluationStats(DomainModel):
             cls._build(data_type, result_evaluations, count_values=count_values),
         )
 
+    @classmethod
+    def aggregate_with_paired(
+        cls,
+        data_type: EvaluationDataType,
+        baseline_evaluations: list[Evaluation],
+        result_evaluations: list[Evaluation],
+        paired_baseline_evaluations: list[Evaluation],
+        paired_result_evaluations: list[Evaluation],
+    ) -> tuple[Self, Self, Self, Self]:
+        """Calculate whole-run and paired statistics with one shared count rule.
+
+        Args:
+            data_type: Shared evaluation data type.
+            baseline_evaluations: All baseline evaluations in the group.
+            result_evaluations: All result evaluations in the group.
+            paired_baseline_evaluations: Baseline evaluations from replays
+                scored on both sides.
+            paired_result_evaluations: Result evaluations from replays scored
+                on both sides.
+
+        Returns:
+            Whole-run baseline, whole-run result, paired baseline, and paired
+            result statistics.
+        """
+        count_values = _can_count_values(
+            data_type, chain(baseline_evaluations, result_evaluations)
+        )
+        return (
+            cls._build(data_type, baseline_evaluations, count_values=count_values),
+            cls._build(data_type, result_evaluations, count_values=count_values),
+            cls._build(
+                data_type, paired_baseline_evaluations, count_values=count_values
+            ),
+            cls._build(data_type, paired_result_evaluations, count_values=count_values),
+        )
+
+
+class PairedEvaluationStats(DomainModel):
+    """Statistics over replays that hold an evaluation on both sides."""
+
+    baseline: EvaluationStats
+    result: EvaluationStats
+
 
 class ReplayEvaluations(DomainModel):
     """A replay's baseline and result evaluations for one aggregate group."""
@@ -250,4 +293,5 @@ class EvaluationAggregate(DomainModel):
     data_type: EvaluationDataType
     baseline: EvaluationStats
     result: EvaluationStats
+    paired: PairedEvaluationStats
     replays: list[ReplayEvaluations]

@@ -29,6 +29,7 @@ from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluation_aggregate import (
     EvaluationAggregate,
     EvaluationStats,
+    PairedEvaluationStats,
     ReplayEvaluations,
 )
 
@@ -116,6 +117,16 @@ class ExperimentRunEvaluationService:
         for session_id in result_session_ids:
             for key, evaluation in session_evaluations.get(session_id, {}).items():
                 result_groups[key].append(evaluation)
+        paired_baseline_groups: dict[GroupKey, list[Evaluation]] = defaultdict(list)
+        paired_result_groups: dict[GroupKey, list[Evaluation]] = defaultdict(list)
+        for replay in replays:
+            if replay.result_session_id is None:
+                continue
+            baseline_by_key = session_evaluations.get(replay.baseline_session_id, {})
+            result_by_key = session_evaluations.get(replay.result_session_id, {})
+            for key in baseline_by_key.keys() & result_by_key.keys():
+                paired_baseline_groups[key].append(baseline_by_key[key])
+                paired_result_groups[key].append(result_by_key[key])
         recent = replays[-MAX_VALUE_REPLAYS:]
         aggregates: list[EvaluationAggregate] = []
         for key in sorted(
@@ -130,10 +141,17 @@ class ExperimentRunEvaluationService:
             evaluator_name, evaluator_version = evaluator_info.get(
                 evaluator_version_id, (None, None)
             )
-            baseline_stats, result_stats = EvaluationStats.aggregate_pair(
+            (
+                baseline_stats,
+                result_stats,
+                paired_baseline_stats,
+                paired_result_stats,
+            ) = EvaluationStats.aggregate_with_paired(
                 data_type,
                 baseline_groups.get(key, []),
                 result_groups.get(key, []),
+                paired_baseline_groups.get(key, []),
+                paired_result_groups.get(key, []),
             )
             aggregates.append(
                 EvaluationAggregate(
@@ -144,6 +162,10 @@ class ExperimentRunEvaluationService:
                     data_type=data_type,
                     baseline=baseline_stats,
                     result=result_stats,
+                    paired=PairedEvaluationStats(
+                        baseline=paired_baseline_stats,
+                        result=paired_result_stats,
+                    ),
                     replays=[
                         ReplayEvaluations(
                             replay_id=replay.id,

@@ -30,6 +30,7 @@ from kitaru.api_models.v1.experiment_run import (
     ExperimentRunJobsListParams,
     ExperimentRunListParams,
     ExperimentRunResponse,
+    PairedEvaluationStats,
     ReplayEvaluationValues,
 )
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
@@ -306,6 +307,28 @@ async def test_get_evaluation_aggregates(
                 min_score=0.0,
                 max_score=1.0,
                 target_score=0.8,
+            ),
+            paired=PairedEvaluationStats(
+                baseline=EvaluationStats(
+                    count=1,
+                    mean=0.4,
+                    min=0.4,
+                    max=0.4,
+                    pass_rate=0.0,
+                    min_score=0.0,
+                    max_score=1.0,
+                    target_score=0.8,
+                ),
+                result=EvaluationStats(
+                    count=1,
+                    mean=0.9,
+                    min=0.9,
+                    max=0.9,
+                    pass_rate=1.0,
+                    min_score=0.0,
+                    max_score=1.0,
+                    target_score=0.8,
+                ),
             ),
             replays=[
                 ReplayEvaluationValues(
