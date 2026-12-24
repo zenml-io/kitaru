@@ -232,6 +232,18 @@ class CalibrationRunService:
             return False
         if not set(in_flight_job_ids) <= {job.job_id for job in run.jobs}:
             return False
+        return await self.has_current_labels(run)
+
+    async def has_current_labels(self, run: CalibrationRun) -> bool:
+        """Tell whether a run's snapshot matches the set's expected results now.
+
+        Args:
+            run: Calibration run.
+
+        Returns:
+            Whether no expected result was added, removed, or changed in a way
+            that decides agreement since the run copied them.
+        """
         return not diff_run_labels(
             await self._repository.list_labels(run.id),
             await self._repository.list_current_labels(run),

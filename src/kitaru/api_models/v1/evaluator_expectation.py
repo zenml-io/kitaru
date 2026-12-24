@@ -371,6 +371,14 @@ class CalibrationRunResponse(OwnedResponseModel):
         default=None,
         description="Changes of the snapshot since the previous run.",
     )
+    labels_current: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the snapshot matches the set's expected results now, "
+            "ignoring notes and other fields that do not decide agreement. "
+            "Set on listed runs."
+        ),
+    )
 
 
 class CalibrationExpectedResult(ResponseModel):
