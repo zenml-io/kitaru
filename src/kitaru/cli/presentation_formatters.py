@@ -123,6 +123,22 @@ def format_evaluation_aggregates(value: Any) -> str:
                 f"Result: {_format_evaluation_stats(aggregate['result'])}",
             )
         )
+        groups = aggregate.get("groups")
+        if groups:
+            lines.append("Groups:")
+            for group in groups:
+                raw_key = group.get("key")
+                if raw_key is None:
+                    label = "(unlabeled)"
+                elif raw_key == "":
+                    label = "(empty)"
+                else:
+                    label = raw_key
+                baseline_text = _format_evaluation_stats(group["baseline"])
+                result_text = _format_evaluation_stats(group["result"])
+                lines.append(
+                    f"  {label}: baseline {baseline_text} | result {result_text}"
+                )
         summaries.append("\n".join(lines))
     return "\n\n".join(summaries)
 
