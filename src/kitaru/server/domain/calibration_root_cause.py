@@ -286,13 +286,18 @@ class RootCauseTally:
         """
         expectation_id = row.expectation.id
         # A root cause explains a disagreement, so a label that now agrees,
-        # say after it was scored again, drops the one its run carried.
+        # say after it was scored again, drops the one its run carried. The same
+        # holds for the version compared with.
         current = (
             self._assignments.get_root_cause(self._current, expectation_id)
             if row.agreement is ExpectationAgreement.MISMATCH
             else None
         )
-        compared = self._assignments.get_root_cause(self._compared, expectation_id)
+        compared = (
+            self._assignments.get_root_cause(self._compared, expectation_id)
+            if row.compared_agreement is ExpectationAgreement.MISMATCH
+            else None
+        )
         if compared is not None:
             summary = self._get_summary(compared)
             summary.compared_disagreements = (summary.compared_disagreements or 0) + 1

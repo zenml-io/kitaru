@@ -193,8 +193,8 @@ class EvaluatorExpectationService:
         Every expectation of the evaluator for one session belongs to the
         same set. The first one for a session takes the command's set, and
         later ones take the session's set. When the command names none, the
-        first sessions of each answer go to test, and the rest are divided over
-        train and validation.
+        sessions of each answer are divided over train and validation, never
+        test.
 
         Args:
             evaluator_id: Id of the evaluator.

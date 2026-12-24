@@ -283,6 +283,9 @@ class SQLCalibrationSessionRepository:
         )
         items = []
         for row in rows:
+            # A session deleted between the two reads has no annotation.
+            if row.id not in annotations:
+                continue
             split, label_status, verdict = annotations[row.id]
             items.append(
                 CalibrationSession(

@@ -54,8 +54,11 @@ _STATE_ORDER = (
     CalibrationState.OUT_OF_DATE,
     CalibrationState.CALIBRATED,
 )
+# A result nothing measured yet must not hide a weak one, nor let the evaluator
+# read as better than what was checked.
 _QUALITY_ORDER = (
     CalibrationQuality.WEAK,
+    None,
     CalibrationQuality.USABLE,
     CalibrationQuality.GOOD,
 )
@@ -84,11 +87,14 @@ class ResultCalibrationStatus(DomainModel):
 
         Returns:
             Index of the state, then of the quality band, with no band
-            ranked below weak, then the agreement.
+            ranked right above weak, then the agreement.
         """
-        quality = _QUALITY_ORDER.index(self.quality) if self.quality is not None else -1
         agreement = self.agreement if self.agreement is not None else 1.0
-        return _STATE_ORDER.index(self.state), quality, agreement
+        return (
+            _STATE_ORDER.index(self.state),
+            _QUALITY_ORDER.index(self.quality),
+            agreement,
+        )
 
 
 class EvaluatorCalibrationStatus(DomainModel):

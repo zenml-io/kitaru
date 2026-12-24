@@ -120,14 +120,29 @@ async def test_create_expectation_sends_the_named_set() -> None:
             "session_id": str(uuid.uuid4()),
             "name": "policy_compliant",
             "passed": True,
-            "split": "test",
+            "split": "validation",
         }
     )
 
     await handle_evaluators_manage(_get_state(client), request)
 
-    assert requests[0].split is ExpectationSplit.TEST
+    assert requests[0].split is ExpectationSplit.VALIDATION
     assert requests[0].status is ExpectationStatus.PROPOSED
+
+
+def test_create_expectation_refuses_the_test_set() -> None:
+    """Keep agents from putting sessions in the set only people label."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(EvaluatorsManageRequest).validate_python(
+            {
+                "operation": "create_expectation",
+                "evaluator_id": str(EVALUATOR_ID),
+                "session_id": str(uuid.uuid4()),
+                "name": "policy_compliant",
+                "passed": True,
+                "split": "test",
+            }
+        )
 
 
 async def test_get_calibration_reads_one_set() -> None:

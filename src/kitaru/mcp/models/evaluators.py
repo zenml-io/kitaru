@@ -11,7 +11,6 @@ from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.calibration_labeling_round import MAX_LABELING_ROUND_TARGET
-from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import (
     PluginSource,
@@ -247,7 +246,7 @@ class ExpectationCreate(MCPModel):
     note: str | None = Field(
         default=None, description="Why this is the expected result, for the reviewer."
     )
-    split: ExpectationSplit | None = Field(
+    split: Literal["train", "validation"] | None = Field(
         default=None, description="The session's set. Omit to let the server pick."
     )
 

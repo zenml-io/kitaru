@@ -26348,14 +26348,19 @@
             "split": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ExpectationSplit"
+                  "enum": [
+                    "train",
+                    "validation"
+                  ],
+                  "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
               "default": null,
-              "description": "The session's set. Omit to let the server pick."
+              "description": "The session's set. Omit to let the server pick.",
+              "title": "Split"
             },
             "tolerance": {
               "anyOf": [
@@ -26391,16 +26396,6 @@
           ],
           "title": "ExpectationCreate",
           "type": "object"
-        },
-        "ExpectationSplit": {
-          "description": "Set an expectation belongs to.",
-          "enum": [
-            "train",
-            "validation",
-            "test"
-          ],
-          "title": "ExpectationSplit",
-          "type": "string"
         },
         "LabelingRoundAction": {
           "additionalProperties": false,

@@ -587,3 +587,31 @@ def test_root_cause_is_dropped_from_a_label_that_now_agrees() -> None:
     assert kept.root_cause is None
     assert counted.root_cause == cause
     assert [item.disagreements for item in tally.summarize()] == [1]
+
+
+def test_a_label_the_compared_version_now_matches_drops_its_root_cause() -> None:
+    """Count the compared version's root causes only on its disagreements."""
+    cause = CalibrationRootCauseRef(id=uuid.uuid4(), title="Accepts any policy")
+    agrees, disagrees = _expectation(passed=True), _expectation(passed=True)
+    assignments = CalibrationAssignments(
+        root_causes={cause.id: cause},
+        compared={
+            ExpectationSplit.TRAIN: {agrees.id: cause.id, disagrees.id: cause.id}
+        },
+    )
+    tally = RootCauseTally(assignments, ExpectationSplit.TRAIN)
+    rows = [
+        tally.record(
+            CalibrationRow(
+                expectation=expectation,
+                agreement=ExpectationAgreement.MATCH,
+                compared_agreement=compared,
+            )
+        )
+        for expectation, compared in (
+            (agrees, ExpectationAgreement.MATCH),
+            (disagrees, ExpectationAgreement.MISMATCH),
+        )
+    ]
+    assert [row.compared_root_cause for row in rows] == [None, cause]
+    assert [item.compared_disagreements for item in tally.summarize()] == [1]

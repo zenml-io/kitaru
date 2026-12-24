@@ -349,8 +349,8 @@ def test_held_out_labels_nothing_can_compare_need_labels() -> None:
     assert status.quality is None
 
 
-def test_no_quality_band_ranks_below_poor() -> None:
-    """Rank a result without measured agreement as the least calibrated."""
+def test_no_quality_band_ranks_between_weak_and_usable() -> None:
+    """Let a weak result outrank an unmeasured one, and that one a usable one."""
     unmeasured = ResultCalibrationStatus(
         name="a", state=CalibrationState.OUT_OF_DATE, quality=None
     )
@@ -358,7 +358,11 @@ def test_no_quality_band_ranks_below_poor() -> None:
         name="b", state=CalibrationState.OUT_OF_DATE, quality=CalibrationQuality.WEAK
     )
 
-    assert unmeasured.get_rank() < poor.get_rank()
+    usable = ResultCalibrationStatus(
+        name="c", state=CalibrationState.OUT_OF_DATE, quality=CalibrationQuality.USABLE
+    )
+
+    assert poor.get_rank() < unmeasured.get_rank() < usable.get_rank()
 
 
 def test_results_the_version_does_not_declare_are_not_applicable() -> None:
