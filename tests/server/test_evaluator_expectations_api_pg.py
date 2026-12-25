@@ -280,7 +280,9 @@ async def test_calibrate_creates_one_job_per_agent(
     path = f"/api/v1/evaluators/{evaluator_id}/versions/1/calibrate"
     response = await client.post(path)
     assert response.status_code == 201
-    assert response.json() == {"jobs": [], "in_flight_jobs": []}
+    assert response.json()["jobs"] == []
+    assert response.json()["in_flight_jobs"] == []
+    assert response.json()["run"]["labels"] == 0
 
     for agent_name in ("assistant", "support"):
         session_id = await _create_session(client, agent_name)
@@ -297,7 +299,8 @@ async def test_calibrate_creates_one_job_per_agent(
 
     response = await client.post(path, json={"params": {}})
     assert response.status_code == 201
-    assert response.json() == {"jobs": [], "in_flight_jobs": []}
+    assert response.json()["jobs"] == []
+    assert response.json()["in_flight_jobs"] == []
     response = await client.post(path, json={"split": "test"})
     assert response.status_code == 201
     jobs = response.json()["jobs"]
@@ -367,6 +370,9 @@ async def test_concurrent_calibrations_score_each_session_once() -> None:
         assert sorted(job["id"] for job in created[0]["in_flight_jobs"]) == sorted(
             job["id"] for job in created[1]["jobs"]
         )
+        # The second call waits on the first call's scoring, so it joins
+        # that run rather than starting another one.
+        assert created[0]["run"]["id"] == created[1]["run"]["id"]
 
 
 async def test_calibration_lists_unscored_expectations(
@@ -414,8 +420,12 @@ async def test_calibration_lists_unscored_expectations(
     assert validation["summary"]["proposed"] == 1
     assert validation["summary"]["scored"] == 0
     assert validation["summary"]["agreement"] is None
+    assert validation["summary"]["agreement_low"] is None
+    assert validation["summary"]["agreement_high"] is None
     assert validation["compared_summary"] is None
     assert validation["changes"] is None
+    assert validation["difference"] is None
+    assert validation["labels_needed"] is None
     assert [item["summary"]["labeled"] for item in body["splits"]] == [0, 1, 0]
     assert "summary" not in body
     assert [item["version"] for item in body["versions"]] == [1]
@@ -432,6 +442,8 @@ async def test_calibration_lists_unscored_expectations(
             "compared_evaluation": None,
             "compared_agreement": None,
             "change": None,
+            "root_cause": None,
+            "compared_root_cause": None,
         }
     ]
     assert body["truncated"] is False
@@ -480,11 +492,11 @@ async def test_confirm_proposed_expectations(
                 "passed": True,
                 "status": "proposed",
                 "source": "agent",
+                "split": "validation",
             },
         )
         assert response.status_code == 201
         assert response.json()["status"] == "proposed"
-        assert response.json()["split"] in ("train", "validation", "test")
         ids.append(response.json()["id"])
 
     filter_expression = {"field": "status", "op": "eq", "value": "proposed"}
@@ -502,6 +514,86 @@ async def test_confirm_proposed_expectations(
     assert response.status_code == 200
     assert [item["status"] for item in response.json()] == ["confirmed", "confirmed"]
     assert [item["source"] for item in response.json()] == ["agent", "agent"]
+
+
+async def test_test_proposal_is_hidden_until_labeled(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Withhold a test proposal, refuse to confirm it, and store a person's label."""
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    response = await client.post(
+        base,
+        json={
+            "session_id": await _create_session(client, "assistant"),
+            "name": "accuracy",
+            "passed": False,
+            "note": "agent reasoning",
+            "status": "proposed",
+            "source": "agent",
+            "split": "test",
+        },
+    )
+    assert response.status_code == 201
+    expectation_id = response.json()["id"]
+    hidden = (await client.get(base)).json()["items"][0]
+    assert hidden["proposal_hidden"] is True
+    assert [hidden[field] for field in ("passed", "score", "value", "note")] == [
+        None,
+        None,
+        None,
+        None,
+    ]
+
+    response = await client.post(
+        f"{base}/confirm", json={"expectation_ids": [expectation_id]}
+    )
+    assert response.status_code == 409
+    for body in ({"status": "confirmed"}, {"passed": True, "status": "proposed"}):
+        response = await client.patch(f"{base}/{expectation_id}", json=body)
+        assert response.status_code == 409
+
+    response = await client.patch(
+        f"{base}/{expectation_id}", json={"passed": True, "status": "confirmed"}
+    )
+    assert response.status_code == 200
+    labeled = (await client.get(base)).json()["items"][0]
+    assert labeled["proposal_hidden"] is False
+    assert [labeled[field] for field in ("passed", "note", "status", "source")] == [
+        True,
+        None,
+        "confirmed",
+        "human",
+    ]
+
+
+async def test_confirm_with_a_hidden_proposal_confirms_nothing(
+    client: httpx.AsyncClient, evaluator_id: str
+) -> None:
+    """Leave every proposal of a batch proposed when one of them is hidden."""
+    base = f"/api/v1/evaluators/{evaluator_id}/expectations"
+    ids = []
+    for name, split in (("validation-agent", "validation"), ("test-agent", "test")):
+        response = await client.post(
+            base,
+            json={
+                "session_id": await _create_session(client, name),
+                "name": "accuracy",
+                "passed": True,
+                "status": "proposed",
+                "source": "agent",
+                "split": split,
+            },
+        )
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+
+    response = await client.post(f"{base}/confirm", json={"expectation_ids": ids})
+
+    assert response.status_code == 409
+    statuses = {
+        item["id"]: item["status"] for item in (await client.get(base)).json()["items"]
+    }
+    assert [statuses[item] for item in ids] == ["proposed", "proposed"]
 
 
 async def test_list_sessions_without_an_expectation_for_an_evaluator(
@@ -573,7 +665,7 @@ async def test_calibration_status_per_evaluator(
             "name": "friendly",
             "passed": True,
             "status": "proposed",
-            "split": "test",
+            "split": "train",
         },
     )
 
@@ -601,9 +693,53 @@ async def test_calibration_status_per_evaluator(
         "unscored": 2,
         "held_out_split": None,
         "held_out_compared": 0,
+        "test_labels": 0,
+        "failures": 0,
+        "failures_caught": 0,
+        "misses_failures": False,
         "agreement": None,
         "quality": None,
     }
+    assert second["pending_version"] is None
+    assert second["activity"] == {
+        "scoring": False,
+        "writing_version": None,
+        "auto_run_id": None,
+        "auto_run_status": None,
+        "labeling_round_id": None,
+    }
+    labeling = (
+        await client.post(
+            f"/api/v1/evaluators/{evaluator_id}/labeling-rounds", json={"target": 5}
+        )
+    ).json()
+    (labeling_status,) = (
+        await client.get(path, params={"evaluator_id": evaluator_id})
+    ).json()
+    assert labeling_status["activity"]["labeling_round_id"] == labeling["id"]
+
+    await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/drafts", json={"calibrated_from": 1}
+    )
+    versions = f"/api/v1/evaluators/{evaluator_id}/versions"
+    writing = (await client.get(path, params={"evaluator_id": evaluator_id})).json()
+    assert writing[0]["activity"]["writing_version"] == 2
+    await client.post(f"{versions}/2/ready")
+    response = await client.post(
+        f"{versions}/2/calibrate", json={"split": "validation"}
+    )
+    assert response.status_code == 201
+    (tested,) = (await client.get(path, params={"evaluator_id": evaluator_id})).json()
+    # The current version keeps the badge; the tested draft waits for a decision.
+    assert (tested["version"], tested["pending_version"]) == (1, 2)
+    assert tested["pending_state"] == "needs_labels"
+    assert tested["activity"]["scoring"] is True
+    assert tested["activity"]["writing_version"] is None
+    by_version = f"/api/v1/ui/evaluators/{evaluator_id}/versions"
+    older = (await client.get(f"{by_version}/2/calibration-status")).json()
+    assert (older["version"], older["state"]) == (2, "needs_labels")
+    assert older["activity"]["scoring"] is True
+    assert (await client.get(f"{by_version}/9/calibration-status")).status_code == 404
 
     missing = await client.get(path, params={"evaluator_id": str(uuid.uuid4())})
     assert missing.status_code == 404

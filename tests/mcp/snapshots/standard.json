@@ -191,11 +191,10 @@
               "type": "string"
             },
             "split": {
-              "description": "Set to read. The test set returns summaries only; its rows, which carry the held-out expected results, are withheld.",
+              "description": "Set to read. The test set is held out, so its rows and summaries are not readable here.",
               "enum": [
                 "train",
-                "validation",
-                "test"
+                "validation"
               ],
               "title": "Split",
               "type": "string"
@@ -213,6 +212,47 @@
             "split"
           ],
           "title": "RegistryGetCalibrationRequest",
+          "type": "object"
+        },
+        "RegistryGetCalibrationRunRequest": {
+          "additionalProperties": false,
+          "description": "One calibration run's results against the labels it copied.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "operation": {
+              "const": "get_calibration_run",
+              "title": "Operation",
+              "type": "string"
+            },
+            "run_id": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "run_id"
+          ],
+          "title": "RegistryGetCalibrationRunRequest",
           "type": "object"
         },
         "RegistryGetRequest": {
@@ -239,6 +279,34 @@
             "reference"
           ],
           "title": "RegistryGetRequest",
+          "type": "object"
+        },
+        "RegistryGetVersionChangesRequest": {
+          "additionalProperties": false,
+          "description": "An evaluator version's one-line change per root cause.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version"
+          ],
+          "title": "RegistryGetVersionChangesRequest",
           "type": "object"
         },
         "RegistryGetVersionRequest": {
@@ -327,6 +395,83 @@
             "worker_id"
           ],
           "title": "RegistryGetWorkerRequest",
+          "type": "object"
+        },
+        "RegistryListCalibrationRunsRequest": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's calibration runs, newest first.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_calibration_runs",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "train",
+                    "validation",
+                    "test"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Split"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListCalibrationRunsRequest",
           "type": "object"
         },
         "RegistryListExpectationsRequest": {
@@ -493,6 +638,53 @@
           "title": "RegistryListRequest",
           "type": "object"
         },
+        "RegistryListRootCausesRequest": {
+          "additionalProperties": false,
+          "description": "One page of the root causes an evaluator's disagreements are grouped by.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListRootCausesRequest",
+          "type": "object"
+        },
         "RegistryListVersionsRequest": {
           "additionalProperties": false,
           "description": "List one bounded page of versions for an exact parent reference.",
@@ -580,10 +772,14 @@
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
+              "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
+              "get_version_changes": "#/$defs/RegistryGetVersionChangesRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
+              "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
+              "list_root_causes": "#/$defs/RegistryListRootCausesRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
@@ -609,6 +805,18 @@
             },
             {
               "$ref": "#/$defs/RegistryListExpectationsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListCalibrationRunsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetCalibrationRunRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListRootCausesRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetVersionChangesRequest"
             }
           ],
           "title": "Request"
@@ -1030,6 +1238,57 @@
           "title": "CalibrationRead",
           "type": "object"
         },
+        "CalibrationRunPage": {
+          "additionalProperties": false,
+          "description": "One page of calibration runs.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "runs": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Runs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "runs",
+            "page"
+          ],
+          "title": "CalibrationRunPage",
+          "type": "object"
+        },
+        "CalibrationRunRead": {
+          "additionalProperties": false,
+          "description": "Calibration run with its results against the labels it copied.",
+          "properties": {
+            "calibration": {
+              "additionalProperties": true,
+              "title": "Calibration",
+              "type": "object"
+            },
+            "label_changes": {
+              "additionalProperties": true,
+              "title": "Label Changes",
+              "type": "object"
+            },
+            "run": {
+              "additionalProperties": true,
+              "title": "Run",
+              "type": "object"
+            }
+          },
+          "required": [
+            "run",
+            "calibration",
+            "label_changes"
+          ],
+          "title": "CalibrationRunRead",
+          "type": "object"
+        },
         "CohortResponse": {
           "description": "Cohort response.",
           "properties": {
@@ -1239,7 +1498,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -1294,6 +1553,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -1620,11 +1885,37 @@
               "description": "Version it was calibrated from.",
               "title": "Calibrated From"
             },
+            "change_request": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Changes a person asked for while the draft is being written again, cleared when it is marked ready.",
+              "title": "Change Request"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
             },
             "description": {
               "anyOf": [
@@ -1693,6 +1984,11 @@
             "spec_origin": {
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
+            },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
             },
             "updated": {
               "description": "Last modification time.",
@@ -2286,6 +2582,19 @@
           "title": "PassthroughConfig",
           "type": "object"
         },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected",
+            "discarded"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
+        },
         "ReplayOverride": {
           "additionalProperties": false,
           "description": "Replay override.",
@@ -2371,6 +2680,29 @@
           ],
           "title": "ResultVerdict",
           "type": "string"
+        },
+        "RootCausePage": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's root causes.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "root_causes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Root Causes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "root_causes",
+            "page"
+          ],
+          "title": "RootCausePage",
+          "type": "object"
         },
         "RunSpec": {
           "additionalProperties": false,
@@ -2810,6 +3142,22 @@
           "title": "ToolPolicyOnMiss",
           "type": "string"
         },
+        "VersionChangesRead": {
+          "additionalProperties": false,
+          "description": "An evaluator version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "additionalProperties": true,
+              "title": "Changes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "changes"
+          ],
+          "title": "VersionChangesRead",
+          "type": "object"
+        },
         "WorkerClaim": {
           "additionalProperties": false,
           "description": "Worker claim.",
@@ -3125,6 +3473,18 @@
             },
             {
               "$ref": "#/$defs/ExpectationPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunRead"
+            },
+            {
+              "$ref": "#/$defs/RootCausePage"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesRead"
             },
             {
               "type": "null"
@@ -4072,7 +4432,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -15268,7 +15628,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -15949,7 +16309,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -24308,7 +24668,7 @@
         },
         "CalibrationStart": {
           "additionalProperties": false,
-          "description": "Score a version on one set.",
+          "description": "Score a version on train or validation; agents cannot score test.",
           "properties": {
             "evaluator_id": {
               "format": "uuid",
@@ -24750,6 +25110,207 @@
           "title": "BaselineEvaluationMode",
           "type": "string"
         },
+        "CalibrationLabelChangeCounts": {
+          "description": "Calibration label change counts.",
+          "properties": {
+            "added": {
+              "description": "Expected results only the run has.",
+              "title": "Added",
+              "type": "integer"
+            },
+            "changed": {
+              "description": "Expected results both runs have, edited.",
+              "title": "Changed",
+              "type": "integer"
+            },
+            "removed": {
+              "description": "Expected results only the previous run has.",
+              "title": "Removed",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "CalibrationLabelChangeCounts",
+          "type": "object"
+        },
+        "CalibrationRunResponse": {
+          "description": "Calibration run response.",
+          "properties": {
+            "compared_version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Version number the run's results compare against.",
+              "title": "Compared Version"
+            },
+            "created": {
+              "description": "Creation time.",
+              "format": "date-time",
+              "title": "Created",
+              "type": "string"
+            },
+            "evaluator_id": {
+              "description": "Evaluator the run calibrates.",
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "finished_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time the last job of the run ended.",
+              "title": "Finished At"
+            },
+            "id": {
+              "description": "Calibration run id.",
+              "format": "uuid",
+              "title": "Id",
+              "type": "string"
+            },
+            "job_ids": {
+              "description": "Jobs whose scores the run waits on, created or in flight.",
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": "Job Ids",
+              "type": "array"
+            },
+            "label_changes": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalibrationLabelChangeCounts"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Changes of the snapshot since the previous run."
+            },
+            "labels": {
+              "description": "Expected results in the run's snapshot.",
+              "title": "Labels",
+              "type": "integer"
+            },
+            "labels_current": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Whether the snapshot matches the set's expected results now, ignoring notes and other fields that do not decide agreement. Set on listed runs.",
+              "title": "Labels Current"
+            },
+            "owner_id": {
+              "description": "Id of the owning account.",
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            },
+            "params_hash": {
+              "description": "Hash of the params the run scored with.",
+              "title": "Params Hash",
+              "type": "string"
+            },
+            "previous_run_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Run of the evaluator on the same set just before this one.",
+              "title": "Previous Run Id"
+            },
+            "split": {
+              "$ref": "#/$defs/ExpectationSplit",
+              "description": "Set the run scored."
+            },
+            "started_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time the first job of the run started.",
+              "title": "Started At"
+            },
+            "status": {
+              "$ref": "#/$defs/CalibrationRunStatus",
+              "description": "Status."
+            },
+            "updated": {
+              "description": "Last modification time.",
+              "format": "date-time",
+              "title": "Updated",
+              "type": "string"
+            },
+            "version": {
+              "description": "Calibrated version number.",
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "created",
+            "updated",
+            "owner_id",
+            "id",
+            "evaluator_id",
+            "version",
+            "split",
+            "params_hash",
+            "status",
+            "job_ids",
+            "labels"
+          ],
+          "title": "CalibrationRunResponse",
+          "type": "object"
+        },
+        "CalibrationRunStatus": {
+          "description": "Progress of a calibration run, derived from its jobs until they all end.",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "canceled"
+          ],
+          "title": "CalibrationRunStatus",
+          "type": "string"
+        },
         "CalibrationStartReceipt": {
           "additionalProperties": false,
           "description": "Queued calibration jobs.",
@@ -24852,6 +25413,18 @@
               },
               "title": "Jobs",
               "type": "array"
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalibrationRunResponse"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Calibration run holding the snapshot of expected results the scores are read against, None from servers without runs."
             }
           },
           "required": [
@@ -24860,6 +25433,16 @@
           ],
           "title": "EvaluatorCalibrationRunResponse",
           "type": "object"
+        },
+        "ExpectationSplit": {
+          "description": "Set an expectation belongs to.",
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ],
+          "title": "ExpectationSplit",
+          "type": "string"
         },
         "ExperimentRunProgress": {
           "description": "Experiment run progress.",
@@ -25330,7 +25913,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Create or update evaluator parents and blob- or package-backed versions.",
+    "description": "Create or update evaluator parents and blob- or package-backed versions; write drafts and accept or reject versions; group calibration disagreements by root cause and record draft changes.",
     "inputSchema": {
       "$defs": {
         "EvaluatorCreate": {
@@ -25408,6 +25991,123 @@
             "name"
           ],
           "title": "EvaluatorCreate",
+          "type": "object"
+        },
+        "EvaluatorDraftAction": {
+          "additionalProperties": false,
+          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted. Accepting and rejecting are a person's decisions: call\naccept_version or reject_version only when asked. note says why a\nversion is rejected or discarded.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Idempotency Key"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "maxLength": 4000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "operation": {
+              "enum": [
+                "create_draft",
+                "update_draft",
+                "mark_ready",
+                "accept_version",
+                "reject_version",
+                "discard_version"
+              ],
+              "title": "Operation",
+              "type": "string"
+            },
+            "rollback": {
+              "default": false,
+              "title": "Rollback",
+              "type": "boolean"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "package": "#/$defs/PackagePluginSource",
+                      "script": "#/$defs/ScriptPluginSource"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/ScriptPluginSource"
+                    },
+                    {
+                      "$ref": "#/$defs/PackagePluginSource"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Source"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Spec"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version"
+          ],
+          "title": "EvaluatorDraftAction",
           "type": "object"
         },
         "EvaluatorUpdate": {
@@ -25672,6 +26372,23 @@
               "title": "Session Id",
               "type": "string"
             },
+            "split": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "train",
+                    "validation"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The session's set. Omit to let the server pick.",
+              "title": "Split"
+            },
             "tolerance": {
               "anyOf": [
                 {
@@ -25707,6 +26424,60 @@
           "title": "ExpectationCreate",
           "type": "object"
         },
+        "LabelingRoundAction": {
+          "additionalProperties": false,
+          "description": "Start (target) before proposing; get, halt on should_stop; then complete.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "enum": [
+                "start_labeling_round",
+                "get_labeling_round",
+                "complete_labeling_round",
+                "stop_labeling_round"
+              ],
+              "title": "Operation",
+              "type": "string"
+            },
+            "round_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Round Id"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Target"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id"
+          ],
+          "title": "LabelingRoundAction",
+          "type": "object"
+        },
         "PackagePluginSource": {
           "additionalProperties": false,
           "description": "Package plugin source.",
@@ -25733,6 +26504,174 @@
             "entrypoint"
           ],
           "title": "PackagePluginSource",
+          "type": "object"
+        },
+        "RootCauseAssign": {
+          "additionalProperties": false,
+          "description": "Group a train or validation run's disagreements by root cause.\n\nA title reuses or creates a root cause, and created ones are\nagent-written. replace drops the run's other assignments first.",
+          "properties": {
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "assign_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "title": "Replace",
+              "type": "boolean"
+            },
+            "root_causes": {
+              "items": {
+                "$ref": "#/$defs/RootCauseGroupInput"
+              },
+              "maxItems": 1000,
+              "title": "Root Causes",
+              "type": "array"
+            },
+            "run_id": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unassign_expectation_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 1000,
+              "title": "Unassign Expectation Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "run_id",
+            "root_causes"
+          ],
+          "title": "RootCauseAssign",
+          "type": "object"
+        },
+        "RootCauseGroupInput": {
+          "additionalProperties": false,
+          "description": "Disagreements of one root cause, by id or title.",
+          "properties": {
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "expectation_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": "Expectation Ids",
+              "type": "array"
+            },
+            "root_cause_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Cause Id"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "expectation_ids"
+          ],
+          "title": "RootCauseGroupInput",
+          "type": "object"
+        },
+        "RootCauseUpdate": {
+          "additionalProperties": false,
+          "description": "Rename a root cause or change its description; it becomes agent-written.",
+          "properties": {
+            "clear_description": {
+              "default": false,
+              "title": "Clear Description",
+              "type": "boolean"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Description"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "update_root_cause",
+              "title": "Operation",
+              "type": "string"
+            },
+            "root_cause_id": {
+              "format": "uuid",
+              "title": "Root Cause Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "root_cause_id"
+          ],
+          "title": "RootCauseUpdate",
           "type": "object"
         },
         "ScriptPluginSource": {
@@ -25763,16 +26702,117 @@
           ],
           "title": "ScriptPluginSource",
           "type": "object"
+        },
+        "VersionChangeInput": {
+          "additionalProperties": false,
+          "description": "One-line change for a root cause by id or title; null clears it.",
+          "properties": {
+            "change": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Change"
+            },
+            "root_cause_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Cause Id"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "change"
+          ],
+          "title": "VersionChangeInput",
+          "type": "object"
+        },
+        "VersionChangesSet": {
+          "additionalProperties": false,
+          "description": "Set or clear a writing or draft version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "items": {
+                "$ref": "#/$defs/VersionChangeInput"
+              },
+              "maxItems": 1000,
+              "minItems": 1,
+              "title": "Changes",
+              "type": "array"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "operation": {
+              "const": "set_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_id",
+            "version",
+            "changes"
+          ],
+          "title": "VersionChangesSet",
+          "type": "object"
         }
       },
       "properties": {
         "request": {
           "discriminator": {
             "mapping": {
+              "accept_version": "#/$defs/EvaluatorDraftAction",
+              "assign_root_causes": "#/$defs/RootCauseAssign",
+              "complete_labeling_round": "#/$defs/LabelingRoundAction",
               "create": "#/$defs/EvaluatorCreate",
+              "create_draft": "#/$defs/EvaluatorDraftAction",
               "create_expectation": "#/$defs/ExpectationCreate",
               "create_version": "#/$defs/EvaluatorVersionCreate",
+              "discard_version": "#/$defs/EvaluatorDraftAction",
+              "get_labeling_round": "#/$defs/LabelingRoundAction",
+              "mark_ready": "#/$defs/EvaluatorDraftAction",
+              "reject_version": "#/$defs/EvaluatorDraftAction",
+              "set_version_changes": "#/$defs/VersionChangesSet",
+              "start_labeling_round": "#/$defs/LabelingRoundAction",
+              "stop_labeling_round": "#/$defs/LabelingRoundAction",
               "update": "#/$defs/EvaluatorUpdate",
+              "update_draft": "#/$defs/EvaluatorDraftAction",
+              "update_root_cause": "#/$defs/RootCauseUpdate",
               "update_version": "#/$defs/EvaluatorVersionUpdate"
             },
             "propertyName": "operation"
@@ -25791,7 +26831,22 @@
               "$ref": "#/$defs/EvaluatorVersionUpdate"
             },
             {
+              "$ref": "#/$defs/EvaluatorDraftAction"
+            },
+            {
               "$ref": "#/$defs/ExpectationCreate"
+            },
+            {
+              "$ref": "#/$defs/RootCauseAssign"
+            },
+            {
+              "$ref": "#/$defs/RootCauseUpdate"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesSet"
+            },
+            {
+              "$ref": "#/$defs/LabelingRoundAction"
             }
           ],
           "title": "Request"
@@ -25862,6 +26917,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -26188,11 +27249,37 @@
               "description": "Version it was calibrated from.",
               "title": "Calibrated From"
             },
+            "change_request": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Changes a person asked for while the draft is being written again, cleared when it is marked ready.",
+              "title": "Change Request"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
             },
             "description": {
               "anyOf": [
@@ -26262,6 +27349,11 @@
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
             },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
+            },
             "updated": {
               "description": "Last modification time.",
               "format": "date-time",
@@ -26305,6 +27397,22 @@
           "title": "ExpectationWrite",
           "type": "object"
         },
+        "LabelingRoundRead": {
+          "additionalProperties": false,
+          "description": "Labeling round.",
+          "properties": {
+            "labeling_round": {
+              "additionalProperties": true,
+              "title": "Labeling Round",
+              "type": "object"
+            }
+          },
+          "required": [
+            "labeling_round"
+          ],
+          "title": "LabelingRoundRead",
+          "type": "object"
+        },
         "PackagePluginSource": {
           "additionalProperties": false,
           "description": "Package plugin source.",
@@ -26333,6 +27441,19 @@
           "title": "PackagePluginSource",
           "type": "object"
         },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected",
+            "discarded"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
+        },
         "ResultMethod": {
           "description": "How a result is computed.",
           "enum": [
@@ -26351,6 +27472,22 @@
           ],
           "title": "ResultVerdict",
           "type": "string"
+        },
+        "RootCauseWrite": {
+          "additionalProperties": false,
+          "description": "Root causes, assignments, or change lines after a write.",
+          "properties": {
+            "result": {
+              "additionalProperties": true,
+              "title": "Result",
+              "type": "object"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "RootCauseWrite",
+          "type": "object"
         },
         "ScriptPluginSource": {
           "additionalProperties": false,
@@ -26445,6 +27582,12 @@
             },
             {
               "$ref": "#/$defs/ExpectationWrite"
+            },
+            {
+              "$ref": "#/$defs/RootCauseWrite"
+            },
+            {
+              "$ref": "#/$defs/LabelingRoundRead"
             },
             {
               "type": "null"

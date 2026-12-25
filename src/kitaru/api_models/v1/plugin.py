@@ -14,6 +14,7 @@
 """Plugin source API models, shared by evaluators and importers."""
 
 import uuid
+from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -24,6 +25,25 @@ from kitaru.api_models.v1.base import (
     PlainStr,
     RequestModel,
 )
+
+
+class PluginVersionState(StrEnum):
+    """Lifecycle state of a plugin version.
+
+    Registered versions start ``accepted``. Only an evaluator draft passes
+    through the other states: ``writing`` while its author fills it in,
+    ``draft`` once it is ready to run and still editable, ``tested`` once a
+    calibration run locked it, then ``accepted`` or ``rejected``. A draft
+    discarded before it ever ran becomes ``discarded``, which never runs and
+    can never be accepted.
+    """
+
+    WRITING = "writing"
+    DRAFT = "draft"
+    TESTED = "tested"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    DISCARDED = "discarded"
 
 
 class ScriptPluginSource(DiscriminatedRequestModel):
@@ -53,7 +73,9 @@ class EvaluatorConfig(RequestModel):
     evaluator: PlainStr = Field(description="Evaluator name.")
     version: int | None = Field(
         default=None,
-        description="Evaluator version, an omitted value resolves to latest.",
+        description=(
+            "Evaluator version, an omitted value resolves to the current version."
+        ),
     )
     params: dict[str, JsonValue] = Field(
         default_factory=dict, description="Parameters passed to the evaluator."

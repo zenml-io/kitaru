@@ -62,16 +62,17 @@ async def test_upgrade_backfills_imports_and_downgrade_preserves_insights() -> N
             agent = await SQLAgentRepository(session).create(
                 Agent(owner_id=owner.id, name="assistant")
             )
-            plugins = SQLPluginRepository(session)
-            plugin = await plugins.create(
-                Plugin(
-                    owner_id=owner.id,
-                    kind=PluginKind.ANALYZER,
-                    name="trends",
-                )
+            # Seed the plugin and version without newer ORM columns such as
+            # current_version and spec, which were added after this migration.
+            plugin = Plugin(owner_id=owner.id, kind=PluginKind.ANALYZER, name="trends")
+            await session.execute(
+                text(
+                    "INSERT INTO plugin (id, owner_id, kind, name, metadata, "
+                    "latest_version, created, updated) VALUES (:id, :owner_id, "
+                    "'analyzer', 'trends', '{}', 1, now(), now())"
+                ),
+                {"id": plugin.id, "owner_id": owner.id},
             )
-            # Seed the version without newer ORM columns such as spec, which
-            # was added after this migration.
             version_id = uuid.uuid4()
             await session.execute(
                 text(

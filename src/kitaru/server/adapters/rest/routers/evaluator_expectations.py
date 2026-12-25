@@ -31,13 +31,17 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorExpectationUpdateRequest,
     ExpectationSplit,
 )
+from kitaru.server.adapters.rest.calibration_jobs import calibrate_version
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    get_calibration_run_service,
     get_evaluator_expectation_service,
     get_job_service,
 )
+from kitaru.server.adapters.rest.mapping.calibration_runs import (
+    calibration_run_to_response,
+)
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
-    evaluator_calibration_create_to_command,
     evaluator_calibration_to_response,
     evaluator_expectation_create_to_command,
     evaluator_expectation_list_params_to_filter,
@@ -49,6 +53,9 @@ from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent, read_only
 from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.calibration_run_service import (
+    CalibrationRunService,
+)
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
@@ -129,7 +136,9 @@ async def list_evaluator_expectations(
     )
 
 
-@router.post("/{evaluator_id}/expectations/confirm", responses=error_responses(404))
+@router.post(
+    "/{evaluator_id}/expectations/confirm", responses=error_responses(404, 409)
+)
 @idempotent
 async def confirm_evaluator_expectations(
     evaluator_id: uuid.UUID,
@@ -141,8 +150,9 @@ async def confirm_evaluator_expectations(
 ) -> list[EvaluatorExpectationResponse]:
     """Confirm expectations of an evaluator.
 
-    Clients observe HTTP 200 on success and 404 when the evaluator has no
-    expectation with one of the ids, in which case none is confirmed.
+    Clients observe HTTP 200 on success, 404 when the evaluator has no
+    expectation with one of the ids, and 409 when one of them is a hidden
+    proposal on the test set; none is confirmed on an error.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -160,7 +170,8 @@ async def confirm_evaluator_expectations(
 
 
 @router.patch(
-    "/{evaluator_id}/expectations/{expectation_id}", responses=error_responses(404)
+    "/{evaluator_id}/expectations/{expectation_id}",
+    responses=error_responses(404, 409),
 )
 async def update_evaluator_expectation(
     evaluator_id: uuid.UUID,
@@ -174,8 +185,11 @@ async def update_evaluator_expectation(
     """Update an expectation of an evaluator.
 
     Clients observe HTTP 200 on success, 404 when the evaluator has no
-    expectation with this id, and 422 when the resulting expected result is
-    incomplete.
+    expectation with this id, 409 when it is a hidden proposal on the test
+    set and the body carries none of score, value, and passed, and 422 when
+    the resulting expected result is incomplete. A body carrying an expected
+    result replaces a hidden proposal's expected result and note as a whole,
+    confirms it, and sets its source to human.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -224,7 +238,7 @@ async def delete_evaluator_expectation(
 @router.post(
     "/{evaluator_id}/versions/{version}/calibrate",
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(400, 404),
+    responses=error_responses(400, 404, 409),
 )
 @idempotent
 async def calibrate_evaluator_version(
@@ -234,6 +248,7 @@ async def calibrate_evaluator_version(
         EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
     ],
     job_service: Annotated[JobService, Depends(get_job_service)],
+    run_service: Annotated[CalibrationRunService, Depends(get_calibration_run_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
     body: EvaluatorCalibrationCreateRequest | None = None,
 ) -> EvaluatorCalibrationRunResponse:
@@ -244,45 +259,39 @@ async def calibrate_evaluator_version(
     version still queued or running are scored, as one job per agent and
     per batch of at most the evaluation pair cap. Only evaluations and
     scoring without params count. The response also lists the earlier jobs
-    still scoring sessions of the set, which this run skips. Clients observe
-    HTTP 201 on success, with no created jobs when every expected session
-    is scored or being scored, 404 when the evaluator, the version, or the
-    connection does not exist, and 422 when the body carries params.
+    still scoring sessions of the set, which this run skips, and the
+    calibration run, which copies the set's confirmed expectations so its
+    results can be read later against the labels it scored. A call that
+    creates no jobs, waits on no job outside the newest run of the version
+    on the set, and would copy the same labels as that run returns that run
+    instead of recording an identical one. A draft version
+    becomes tested, which locks its code. Clients observe HTTP 201
+    on success, with no created jobs when every expected session is scored
+    or being scored, 404 when the evaluator, the version, or the connection
+    does not exist, 409 when the version is still being written, and 422
+    when the body carries params.
 
     Args:
         evaluator_id: Id of the evaluator.
         version: Version number.
         service: Evaluator expectation service.
         job_service: Job service.
+        run_service: Calibration run service.
         actor: Caller context.
         body: Evaluator calibration create request, None scores the
             train set on the provider's default connection.
 
     Returns:
-        Created jobs, per agent and batch, and the jobs still in flight.
+        Created jobs, per agent and batch, the jobs still in flight, and
+        the calibration run.
     """
-    split = body.split if body is not None else ExpectationSplit.TRAIN
-    backlog = await service.get_calibration_backlog(
-        evaluator_id, version, split, actor=actor
+    jobs, in_flight, run = await calibrate_version(
+        evaluator_id, version, body, service, job_service, run_service, actor
     )
-    limit = job_service.evaluation_pair_limit
-    jobs = [
-        await job_service.create_evaluations(
-            evaluator_calibration_create_to_command(
-                backlog.evaluator_name,
-                version,
-                session_ids[start : start + limit],
-                body,
-            ),
-            actor=actor,
-        )
-        for session_ids in backlog.unscored_session_ids.values()
-        for start in range(0, len(session_ids), limit)
-    ]
-    in_flight = await job_service.get_jobs(backlog.scoring_job_ids, actor=actor)
     return EvaluatorCalibrationRunResponse(
         jobs=[job_to_response(job) for job in jobs],
         in_flight_jobs=[job_to_response(job) for job in in_flight],
+        run=calibration_run_to_response(run),
     )
 
 

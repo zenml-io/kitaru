@@ -72,6 +72,7 @@ from kitaru_test_support.blobs_plugins import (
     FakePluginRepository,
     build_payload_store,
 )
+from kitaru_test_support.calibration_runs import FakeCalibrationRunRepository
 from kitaru_test_support.cohorts_workers import (
     FakeCohortRepository,
     FakeCohortVersionRepository,
@@ -85,6 +86,7 @@ from kitaru_test_support.common import (
 )
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
+    FakeEvaluatorExpectationRepository,
     FakeExperimentRunRepository,
 )
 from kitaru_test_support.experiments_replays import (
@@ -499,6 +501,11 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
         session_repository=sessions,
         import_repository=imports,
         insight_repository=insights,
+        calibration_run_repository=FakeCalibrationRunRepository(
+            FakeEvaluatorExpectationRepository(sessions, evaluations),
+            evaluations,
+            jobs,
+        ),
     )
     transitions = TaskTransitions(
         task_repository=tasks,

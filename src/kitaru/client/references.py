@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Literal, Protocol, TypeVar
 
+from kitaru.api_models.v1.evaluator import EvaluatorResponse
 from kitaru.api_models.v1.filter import (
     AndFilter,
     Filter,
@@ -302,6 +303,9 @@ async def resolve_plugin_version(
 ) -> VersionT:
     """Resolve one exact or latest plugin version through its direct endpoint.
 
+    ``latest`` on an evaluator means its current version, the one runs use
+    when none is named, so it never picks an unaccepted draft.
+
     Args:
         parent: Resolved plugin parent resource.
         requested: Positive version number or ``"latest"``.
@@ -318,6 +322,9 @@ async def resolve_plugin_version(
         Matching plugin version.
     """
     version = parent.latest_version if requested == "latest" else requested
+    # A server from before the version lifecycle reports no current version.
+    if requested == "latest" and isinstance(parent, EvaluatorResponse):
+        version = parent.current_version or parent.latest_version
     if requested == "latest" and version < 1:
         raise ReferenceNotFoundError(404, f"{label} {parent.name!r} has no versions.")
     return await get_version(parent.id, version)

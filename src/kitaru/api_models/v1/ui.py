@@ -14,16 +14,20 @@
 """UI API models."""
 
 import uuid
+from datetime import datetime
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
-from kitaru.api_models.v1.base import RequestModel, ResponseModel
+from kitaru.api_models.v1.base import CursorParams, RequestModel, ResponseModel
+from kitaru.api_models.v1.calibration_auto_run import CalibrationAutoRunStatus
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator_expectation import (
     CalibrationGap,
     CalibrationQuality,
     CalibrationState,
     ExpectationSplit,
+    SessionLabelStatus,
+    SessionVerdict,
 )
 from kitaru.api_models.v1.experiment_run import (
     EvaluationAggregateResponse as EvaluationAggregateResponse,
@@ -67,29 +71,69 @@ class ResultCalibrationStatusResponse(ResponseModel):
         description="Why the confirmed expectations are not yet enough, empty "
         "unless the state is needs_labels."
     )
-    labeled: int = Field(description="Number of confirmed expectations.")
-    proposed: int = Field(description="Number of expectations awaiting review.")
+    labeled: int = Field(
+        description="Number of confirmed train and validation expectations."
+    )
+    proposed: int = Field(
+        description="Number of train and validation expectations awaiting review."
+    )
     unscored: int = Field(
-        description="Number of confirmed expectations the version has not scored."
+        description="Number of confirmed train and validation expectations the "
+        "version has not scored."
     )
     held_out_split: ExpectationSplit | None = Field(
-        description="Set the agreement is measured on, the test set when the "
-        "version compared any of it, else the validation set."
+        description="Set the agreement is measured on, always the test set, null "
+        "until the version is compared on any of it."
     )
     held_out_compared: int = Field(
-        description="Number of held-out expectations the agreement covers."
+        description="Number of test expectations the agreement covers."
+    )
+    test_labels: int = Field(
+        default=0, description="Number of confirmed expectations in the test set."
+    )
+    failures: int = Field(
+        description="Number of those expectations that expect a failure."
+    )
+    failures_caught: int = Field(
+        description="Number of expected failures the version also failed."
+    )
+    misses_failures: bool = Field(
+        default=False,
+        description="Whether the version catches too few expected failures, "
+        "which makes the result weak whatever its agreement.",
     )
     agreement: float | None = Field(
-        description="Share of held-out expectations matched, null before the "
-        "result has enough expectations or any is compared."
+        description="Share of test expectations matched, null before any is compared."
     )
     quality: CalibrationQuality | None = Field(
-        description="Band of the agreement: good from 0.9, weak from 0.75, poor below."
+        description="Band of the agreement: good from 0.9, usable from 0.8, weak "
+        "below or when under 0.8 of at least 5 expected failures are caught. "
+        "Usable at best for verdicts with fewer than 5 expected failures, and "
+        "null below 20 compared test expectations."
+    )
+
+
+class CalibrationActivityResponse(ResponseModel):
+    """What is under way in an evaluator's calibration."""
+
+    scoring: bool = Field(description="A calibration run is still scoring.")
+    writing_version: int | None = Field(
+        description="Newest draft still being written or not yet run."
+    )
+    auto_run_id: uuid.UUID | None = Field(
+        description="Running or paused auto-calibrate run."
+    )
+    auto_run_status: CalibrationAutoRunStatus | None = Field(
+        description="Status of that auto-calibrate run."
+    )
+    labeling_round_id: uuid.UUID | None = Field(
+        description="Running labeling round, whose progress the labeling "
+        "rounds endpoint reports."
     )
 
 
 class EvaluatorCalibrationStatusResponse(ResponseModel):
-    """Calibration status of an evaluator's latest version."""
+    """Calibration status of an evaluator's current version."""
 
     evaluator_id: uuid.UUID = Field(description="Id of the evaluator.")
     version: int | None = Field(
@@ -101,11 +145,117 @@ class EvaluatorCalibrationStatusResponse(ResponseModel):
         "result is known."
     )
     quality: CalibrationQuality | None = Field(
-        description="Quality band of the least calibrated result."
+        description="Quality band of the least calibrated result, null until the "
+        "version is compared on the test set."
+    )
+    labeled_sessions: int = Field(
+        description="Number of sessions with a confirmed train or validation "
+        "expectation."
+    )
+    labeling_round_size: int = Field(
+        default=0, description="Sessions the next round of labeling asks for."
+    )
+    quality_result: str | None = Field(
+        default=None,
+        description="Name of the result whose quality is the evaluator's, "
+        "null without a quality.",
     )
     results: list[ResultCalibrationStatusResponse] = Field(
         description="Status of each result the version declares or has "
         "expectations for, by name."
+    )
+    pending_version: int | None = Field(
+        default=None,
+        description="Newest tested version waiting for a person to use or "
+        "keep it, null when none waits.",
+    )
+    pending_state: CalibrationState | None = Field(
+        default=None, description="Calibration state of the pending version."
+    )
+    pending_quality: CalibrationQuality | None = Field(
+        default=None, description="Quality band of the pending version."
+    )
+    activity: CalibrationActivityResponse = Field(
+        description="What is under way in the evaluator's calibration."
+    )
+
+
+class CalibrationSessionListParams(CursorParams):
+    """Calibration session list params."""
+
+    size: int = Field(default=50, ge=1, le=200, description="Items per page.")
+    agent_id: uuid.UUID | None = Field(
+        default=None,
+        description="Agent whose sessions to list, required for an evaluator "
+        "scoped to no agent and, for one scoped to an agent, that agent.",
+    )
+    verdict: SessionVerdict | None = Field(
+        default=None,
+        description="Keep the sessions the current version gave this verdict.",
+    )
+    tag: str | None = Field(
+        default=None, description="Keep the sessions carrying this tag."
+    )
+    labeled: bool | None = Field(
+        default=None,
+        description="Keep the sessions whose label status is confirmed (true) "
+        "or not (false).",
+    )
+
+
+class CalibrationSessionResponse(ResponseModel):
+    """Session a person can label for an evaluator."""
+
+    session_id: uuid.UUID = Field(description="Session id.")
+    title: str | None = Field(description="Session name, null when unnamed.")
+    number: int = Field(description="Session number within the agent.")
+    created: datetime = Field(description="When the session was stored.")
+    split: ExpectationSplit | None = Field(
+        description="Set of the session's expectations, null when it has none."
+    )
+    label_status: SessionLabelStatus = Field(
+        description="none without expectations, proposed while one awaits a "
+        "person's review, confirmed when every one is confirmed."
+    )
+    verdict: SessionVerdict | None = Field(
+        description="Verdict of the evaluator's current version: fail when "
+        "the newest evaluation of any result failed, pass when every one "
+        "carrying a verdict passed, null when none carries a verdict."
+    )
+
+
+class CalibrationSessionCountsResponse(ResponseModel):
+    """Counts over every session matching the filters."""
+
+    # Name the verdict counts by alias because pass is a Python keyword.
+    model_config = ConfigDict(protected_namespaces=(), populate_by_name=True)
+
+    total: int = Field(description="Number of matching sessions.")
+    labeled: int = Field(description="Number of those whose labels are confirmed.")
+    unlabeled: int = Field(
+        default=0, description="Number of those with neither a label nor a proposal."
+    )
+    passed: int = Field(
+        alias="pass",
+        description="Number of those the current version passed.",
+    )
+    failed: int = Field(
+        alias="fail",
+        description="Number of those the current version failed.",
+    )
+
+
+class CalibrationSessionPageResponse(ResponseModel):
+    """Page of calibration sessions with counts over every page."""
+
+    items: list[CalibrationSessionResponse] = Field(
+        description="Sessions on this page, newest first."
+    )
+    next_cursor: str | None = Field(
+        description="Cursor for the next page, null on the last page."
+    )
+    counts: CalibrationSessionCountsResponse = Field(
+        description="Counts over every session matching the filters."
     )
 
 

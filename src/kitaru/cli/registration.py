@@ -833,6 +833,21 @@ def resolve_evaluator_spec(
             "invalid_arguments",
             f"Evaluator versions must declare the results they return: {hint}.",
         )
+    return validate_evaluator_spec(document)
+
+
+def validate_evaluator_spec(document: dict[str, Any]) -> DeclaredEvaluatorSpec:
+    """Validate one evaluator spec mapping.
+
+    Args:
+        document: Spec mapping read from a file or a SPEC literal.
+
+    Raises:
+        CLIError: The spec is invalid.
+
+    Returns:
+        Validated evaluator spec.
+    """
     try:
         return DeclaredEvaluatorSpec.model_validate(document)
     except ValidationError as error:

@@ -1,0 +1,1 @@
+- `GET /api/v1/ui/evaluators/calibration-status` now also returns `pending_version`, `pending_state` and `pending_quality` for the newest tested version waiting for a person to use or keep it, and an `activity` object saying whether a calibration run is still scoring, which draft is being written, and which labeling round is running.

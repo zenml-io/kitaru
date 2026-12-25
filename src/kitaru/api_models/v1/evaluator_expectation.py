@@ -15,6 +15,7 @@
 
 import math
 import uuid
+from datetime import datetime
 from enum import StrEnum
 from typing import Self
 
@@ -23,6 +24,7 @@ from pydantic import Field, model_validator
 from kitaru.api_models.v1.base import (
     FiniteFloat,
     JsonValue,
+    ListParams,
     OwnedResponseModel,
     RequestModel,
     ResponseModel,
@@ -70,7 +72,7 @@ class ExpectationStatus(StrEnum):
 
 
 class ExpectationSource(StrEnum):
-    """Who wrote an expectation's expected result first."""
+    """Who wrote an expectation's stored expected result."""
 
     HUMAN = "human"
     AGENT = "agent"
@@ -98,8 +100,8 @@ class CalibrationState(StrEnum):
 class CalibrationQuality(StrEnum):
     """Band of an evaluator result's agreement on held-out expectations."""
 
-    POOR = "poor"
     WEAK = "weak"
+    USABLE = "usable"
     GOOD = "good"
 
 
@@ -120,6 +122,31 @@ class ExpectationChange(StrEnum):
     STILL_WRONG = "still_wrong"
     STILL_RIGHT = "still_right"
     NEWLY_SCORED = "newly_scored"
+
+
+class CalibrationDifference(StrEnum):
+    """How two evaluator versions' agreement compares on the same expectations."""
+
+    BETTER = "better"
+    WORSE = "worse"
+    INCONCLUSIVE = "inconclusive"
+    NO_DIFFERENCE = "no_difference"
+    NEEDS_TOO_MANY_LABELS = "needs_too_many_labels"
+
+
+class SessionLabelStatus(StrEnum):
+    """How far a session's expectations of an evaluator are labeled."""
+
+    NONE = "none"
+    PROPOSED = "proposed"
+    CONFIRMED = "confirmed"
+
+
+class SessionVerdict(StrEnum):
+    """Pass or fail verdict of an evaluator version on a session."""
+
+    PASS = "pass"
+    FAIL = "fail"
 
 
 class EvaluatorExpectationCreateRequest(RequestModel):
@@ -147,7 +174,7 @@ class EvaluatorExpectationCreateRequest(RequestModel):
         description=(
             "Set. Every expectation of a session belongs to the same set: a "
             "session that already has one keeps its set and rejects a different "
-            "one, and an omitted value for a new session is assigned at random."
+            "one, and an omitted value for a new session is picked by the server."
         ),
     )
 
@@ -192,7 +219,11 @@ class EvaluatorExpectationConfirmRequest(RequestModel):
     """Evaluator expectation confirm request."""
 
     expectation_ids: list[uuid.UUID] = Field(
-        min_length=1, description="Expectations to confirm."
+        min_length=1,
+        description=(
+            "Expectations to confirm. A hidden proposal on the test set is "
+            "rejected and none is confirmed."
+        ),
     )
 
 
@@ -221,6 +252,16 @@ class EvaluatorExpectationResponse(OwnedResponseModel):
         description="Who wrote the expected result first."
     )
     split: ExpectationSplit = Field(description="Set.")
+    proposal_hidden: bool = Field(
+        default=False,
+        description=(
+            "Whether the expectation is a proposal on the test set, whose "
+            "score, value, passed, tolerance, and note are withheld so people "
+            "label the session on their own. Such a proposal cannot be "
+            "confirmed as is; an update carrying an expected result replaces "
+            "it."
+        ),
+    )
 
 
 class EvaluatorCalibrationCreateRequest(RequestModel):
@@ -264,6 +305,122 @@ class EvaluatorCalibrationCreateRequest(RequestModel):
         return self
 
 
+class CalibrationRunStatus(StrEnum):
+    """Progress of a calibration run, derived from its jobs until they all end."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class CalibrationLabelChangeKind(StrEnum):
+    """How an expected result differs between two calibration runs."""
+
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+
+
+class CalibrationRunListParams(ListParams):
+    """Calibration run list params."""
+
+    version: int | None = Field(
+        default=None, ge=1, le=2**31 - 1, description="Version number."
+    )
+    split: ExpectationSplit | None = Field(default=None, description="Set.")
+
+
+class CalibrationLabelChangeCounts(ResponseModel):
+    """Calibration label change counts."""
+
+    added: int = Field(description="Expected results only the run has.")
+    removed: int = Field(description="Expected results only the previous run has.")
+    changed: int = Field(description="Expected results both runs have, edited.")
+
+
+class CalibrationRunResponse(OwnedResponseModel):
+    """Calibration run response."""
+
+    id: uuid.UUID = Field(description="Calibration run id.")
+    evaluator_id: uuid.UUID = Field(description="Evaluator the run calibrates.")
+    version: int = Field(description="Calibrated version number.")
+    compared_version: int | None = Field(
+        default=None,
+        description="Version number the run's results compare against.",
+    )
+    split: ExpectationSplit = Field(description="Set the run scored.")
+    params_hash: str = Field(description="Hash of the params the run scored with.")
+    status: CalibrationRunStatus = Field(description="Status.")
+    started_at: datetime | None = Field(
+        default=None, description="Time the first job of the run started."
+    )
+    finished_at: datetime | None = Field(
+        default=None, description="Time the last job of the run ended."
+    )
+    job_ids: list[uuid.UUID] = Field(
+        description="Jobs whose scores the run waits on, created or in flight."
+    )
+    labels: int = Field(description="Expected results in the run's snapshot.")
+    previous_run_id: uuid.UUID | None = Field(
+        default=None,
+        description="Run of the evaluator on the same set just before this one.",
+    )
+    label_changes: CalibrationLabelChangeCounts | None = Field(
+        default=None,
+        description="Changes of the snapshot since the previous run.",
+    )
+    labels_current: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the snapshot matches the set's expected results now, "
+            "ignoring notes and other fields that do not decide agreement. "
+            "Set on listed runs."
+        ),
+    )
+
+
+class CalibrationExpectedResult(ResponseModel):
+    """Expected result as one calibration run copied it."""
+
+    score: FiniteFloat | None = Field(default=None, description="Expected score.")
+    value: str | None = Field(default=None, description="Expected label.")
+    passed: bool | None = Field(default=None, description="Expected verdict.")
+    tolerance: FiniteFloat | None = Field(
+        default=None, description="Allowed distance from the expected score."
+    )
+
+
+class CalibrationLabelChangeResponse(ResponseModel):
+    """Calibration label change response."""
+
+    expectation_id: uuid.UUID = Field(description="Evaluator expectation id.")
+    session_id: uuid.UUID = Field(description="Session the expectation is for.")
+    name: str = Field(description="Evaluation name.")
+    split: ExpectationSplit = Field(description="Set.")
+    kind: CalibrationLabelChangeKind = Field(description="Kind of change.")
+    before: CalibrationExpectedResult | None = Field(
+        default=None, description="Expected result in the previous run."
+    )
+    after: CalibrationExpectedResult | None = Field(
+        default=None, description="Expected result in this run."
+    )
+
+
+class CalibrationLabelChangesResponse(ResponseModel):
+    """Calibration label changes response."""
+
+    run_id: uuid.UUID = Field(description="Calibration run id.")
+    previous_run_id: uuid.UUID | None = Field(
+        default=None,
+        description="Run the snapshot is compared with, None for the first run.",
+    )
+    changes: list[CalibrationLabelChangeResponse] = Field(
+        description="Changed expected results in expectation id order."
+    )
+
+
 class EvaluatorCalibrationRunResponse(ResponseModel):
     """Evaluator calibration run response."""
 
@@ -275,6 +432,13 @@ class EvaluatorCalibrationRunResponse(ResponseModel):
             "Earlier jobs still scoring expected sessions of the set with the "
             "version, whose sessions this run skipped."
         )
+    )
+    run: CalibrationRunResponse | None = Field(
+        default=None,
+        description=(
+            "Calibration run holding the snapshot of expected results the "
+            "scores are read against, None from servers without runs."
+        ),
     )
 
 
@@ -323,6 +487,12 @@ class EvaluatorCalibrationSummary(ResponseModel):
     )
     agreement: float | None = Field(
         default=None, description="Share of compared expectations that match."
+    )
+    agreement_low: float | None = Field(
+        default=None, description="Lower bound of the 95% Wilson interval of agreement."
+    )
+    agreement_high: float | None = Field(
+        default=None, description="Upper bound of the 95% Wilson interval of agreement."
     )
     coverage: float | None = Field(
         default=None, description="Share of labeled expectations that were scored."
@@ -433,6 +603,34 @@ class EvaluatorCalibrationChanges(ResponseModel):
     )
 
 
+class EvaluatorCalibrationRootCauseRef(ResponseModel):
+    """Root cause a disagreement is assigned to."""
+
+    id: uuid.UUID = Field(description="Root cause id.")
+    title: str = Field(description="Title.")
+
+
+class EvaluatorCalibrationRootCauseSummary(ResponseModel):
+    """Disagreements of one set grouped under one root cause."""
+
+    id: uuid.UUID = Field(description="Root cause id.")
+    title: str = Field(description="Title.")
+    disagreements: int = Field(description="Disagreements assigned to it now.")
+    compared_disagreements: int | None = Field(
+        default=None,
+        description=(
+            "Disagreements assigned to it in the compared version's newest run "
+            "of the set."
+        ),
+    )
+    fixed: int = Field(
+        description="Its disagreements of the compared version that now match."
+    )
+    regressed: int = Field(
+        description="Matches of the compared version that now disagree under it."
+    )
+
+
 class EvaluatorCalibrationSplitSummary(ResponseModel):
     """Evaluator calibration split summary."""
 
@@ -446,6 +644,27 @@ class EvaluatorCalibrationSplitSummary(ResponseModel):
     )
     changes: EvaluatorCalibrationChanges | None = Field(
         default=None, description="Agreement changes since the compared version."
+    )
+    difference: CalibrationDifference | None = Field(
+        default=None,
+        description=(
+            "Agreement compared with the compared version. needs_too_many_labels"
+            " means separating the two would take more than 200 more labels."
+        ),
+    )
+    labels_needed: int | None = Field(
+        default=None,
+        description=(
+            "Expectations to add for the agreement intervals of both versions "
+            "to separate, when the difference is inconclusive."
+        ),
+    )
+    root_causes: list[EvaluatorCalibrationRootCauseSummary] = Field(
+        default_factory=list,
+        description="Root causes of the set's disagreements, largest group first.",
+    )
+    unassigned_disagreements: int = Field(
+        default=0, description="Disagreements of the set without a root cause."
     )
 
 
@@ -490,6 +709,16 @@ class EvaluatorCalibrationRow(ResponseModel):
     )
     change: ExpectationChange | None = Field(
         default=None, description="Change of the agreement since the compared version."
+    )
+    root_cause: EvaluatorCalibrationRootCauseRef | None = Field(
+        default=None,
+        description="Root cause of the disagreement in the version's run of the set.",
+    )
+    compared_root_cause: EvaluatorCalibrationRootCauseRef | None = Field(
+        default=None,
+        description=(
+            "Root cause of the disagreement in the compared version's run of the set."
+        ),
     )
 
 

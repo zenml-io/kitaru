@@ -21,6 +21,8 @@ from kitaru.api_models.v1.evaluator_expectation import (
     EvaluatorCalibrationLabelCount,
     EvaluatorCalibrationLabelMetric,
     EvaluatorCalibrationResponse,
+    EvaluatorCalibrationRootCauseRef,
+    EvaluatorCalibrationRootCauseSummary,
     EvaluatorCalibrationRow,
     EvaluatorCalibrationSplitSummary,
     EvaluatorCalibrationSummary,
@@ -33,6 +35,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
 )
 from kitaru.api_models.v1.ui import (
+    CalibrationActivityResponse,
     EvaluatorCalibrationStatusResponse,
     ResultCalibrationStatusResponse,
 )
@@ -48,8 +51,12 @@ from kitaru.server.application.models.evaluator_expectation import (
 )
 from kitaru.server.application.models.job import EvaluationBatchCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
-from kitaru.server.domain.calibration_status import EvaluatorCalibrationStatus
+from kitaru.server.domain.calibration_status import (
+    CalibrationActivity,
+    EvaluatorCalibrationStatus,
+)
 from kitaru.server.domain.evaluator_expectation import (
+    CalibrationSplitSummary,
     CalibrationSummary,
     EvaluatorCalibration,
     EvaluatorExpectation,
@@ -125,6 +132,10 @@ def evaluator_expectation_to_response(
 ) -> EvaluatorExpectationResponse:
     """Convert an evaluator expectation entity to its response DTO.
 
+    A hidden proposal keeps its stored result but the response withholds its
+    expected fields and note, since each of them reveals what the agent
+    proposed.
+
     Args:
         expectation: Stored evaluator expectation.
 
@@ -133,20 +144,22 @@ def evaluator_expectation_to_response(
     """
     assert expectation.created is not None
     assert expectation.updated is not None
+    hidden = expectation.proposal_hidden
     return EvaluatorExpectationResponse(
         id=expectation.id,
         owner_id=expectation.owner_id,
         evaluator_id=expectation.evaluator_id,
         session_id=expectation.session_id,
         name=expectation.name,
-        score=expectation.score,
-        value=expectation.value,
-        passed=expectation.passed,
-        tolerance=expectation.tolerance,
-        note=expectation.note,
+        score=None if hidden else expectation.score,
+        value=None if hidden else expectation.value,
+        passed=None if hidden else expectation.passed,
+        tolerance=None if hidden else expectation.tolerance,
+        note=None if hidden else expectation.note,
         status=expectation.status,
         source=expectation.source,
         split=expectation.split,
+        proposal_hidden=hidden,
         created=expectation.created,
         updated=expectation.updated,
     )
@@ -202,6 +215,8 @@ def _calibration_summary_to_response(
         incomparable=summary.incomparable,
         matches=summary.matches,
         agreement=summary.agreement,
+        agreement_low=summary.agreement_low,
+        agreement_high=summary.agreement_high,
         coverage=summary.coverage,
         true_pass=summary.true_pass,
         false_pass=summary.false_pass,
@@ -253,6 +268,50 @@ def _calibration_summary_to_response(
     )
 
 
+def _calibration_split_summary_to_response(
+    item: CalibrationSplitSummary,
+) -> EvaluatorCalibrationSplitSummary:
+    """Convert a calibration split summary to its response DTO.
+
+    Args:
+        item: Calibration summary of one set.
+
+    Returns:
+        Evaluator calibration split summary.
+    """
+    comparison = item.get_comparison()
+    return EvaluatorCalibrationSplitSummary(
+        split=item.split,
+        summary=_calibration_summary_to_response(item.summary),
+        compared_summary=_calibration_summary_to_response(item.compared_summary)
+        if item.compared_summary is not None
+        else None,
+        changes=EvaluatorCalibrationChanges(
+            fixed=item.changes.fixed,
+            regressed=item.changes.regressed,
+            still_wrong=item.changes.still_wrong,
+            still_right=item.changes.still_right,
+            newly_scored=item.changes.newly_scored,
+        )
+        if item.changes is not None
+        else None,
+        difference=comparison.difference if comparison is not None else None,
+        labels_needed=comparison.labels_needed if comparison is not None else None,
+        root_causes=[
+            EvaluatorCalibrationRootCauseSummary(
+                id=entry.id,
+                title=entry.title,
+                disagreements=entry.disagreements,
+                compared_disagreements=entry.compared_disagreements,
+                fixed=entry.fixed,
+                regressed=entry.regressed,
+            )
+            for entry in item.root_causes
+        ],
+        unassigned_disagreements=item.unassigned_disagreements,
+    )
+
+
 def evaluator_calibration_to_response(
     calibration: EvaluatorCalibration,
     *,
@@ -282,22 +341,7 @@ def evaluator_calibration_to_response(
         split=calibration.split,
         names=calibration.names,
         splits=[
-            EvaluatorCalibrationSplitSummary(
-                split=item.split,
-                summary=_calibration_summary_to_response(item.summary),
-                compared_summary=_calibration_summary_to_response(item.compared_summary)
-                if item.compared_summary is not None
-                else None,
-                changes=EvaluatorCalibrationChanges(
-                    fixed=item.changes.fixed,
-                    regressed=item.changes.regressed,
-                    still_wrong=item.changes.still_wrong,
-                    still_right=item.changes.still_right,
-                    newly_scored=item.changes.newly_scored,
-                )
-                if item.changes is not None
-                else None,
-            )
+            _calibration_split_summary_to_response(item)
             for item in calibration.splits
             if keep(item.split)
         ],
@@ -337,6 +381,16 @@ def evaluator_calibration_to_response(
                 else None,
                 compared_agreement=row.compared_agreement,
                 change=row.change,
+                root_cause=EvaluatorCalibrationRootCauseRef(
+                    id=row.root_cause.id, title=row.root_cause.title
+                )
+                if row.root_cause is not None
+                else None,
+                compared_root_cause=EvaluatorCalibrationRootCauseRef(
+                    id=row.compared_root_cause.id, title=row.compared_root_cause.title
+                )
+                if row.compared_root_cause is not None
+                else None,
             )
             for row in calibration.rows
         ],
@@ -345,12 +399,13 @@ def evaluator_calibration_to_response(
 
 
 def evaluator_calibration_status_to_response(
-    status: EvaluatorCalibrationStatus,
+    status: EvaluatorCalibrationStatus, activity: CalibrationActivity
 ) -> EvaluatorCalibrationStatusResponse:
     """Convert an evaluator calibration status to its response DTO.
 
     Args:
         status: Evaluator calibration status.
+        activity: What is under way in the evaluator's calibration.
 
     Returns:
         Evaluator calibration status response.
@@ -360,6 +415,19 @@ def evaluator_calibration_status_to_response(
         version=status.version,
         state=status.state,
         quality=status.quality,
+        labeled_sessions=status.labeled_sessions,
+        labeling_round_size=status.labeling_round_size,
+        quality_result=status.quality_result,
+        pending_version=status.pending_version,
+        pending_state=status.pending_state,
+        pending_quality=status.pending_quality,
+        activity=CalibrationActivityResponse(
+            scoring=activity.scoring,
+            writing_version=activity.writing_version,
+            auto_run_id=activity.auto_run_id,
+            auto_run_status=activity.auto_run_status,
+            labeling_round_id=activity.labeling_round_id,
+        ),
         results=[
             ResultCalibrationStatusResponse(
                 name=result.name,
@@ -370,6 +438,10 @@ def evaluator_calibration_status_to_response(
                 unscored=result.unscored,
                 held_out_split=result.held_out_split,
                 held_out_compared=result.held_out_compared,
+                test_labels=result.test_labels,
+                failures=result.failures,
+                failures_caught=result.failures_caught,
+                misses_failures=result.misses_failures,
                 agreement=result.agreement,
                 quality=result.quality,
             )

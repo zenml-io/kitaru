@@ -214,7 +214,7 @@ def build_plugin_version_update_request(
     | AnalyzerVersionUpdateRequest
 ):
     """Validate the version description options and construct the request."""
-    _reject_set_and_clear(description, clear_description, "description")
+    reject_set_and_clear(description, clear_description, "description")
     if description is None and not clear_description:
         raise CLIError(
             "invalid_arguments",
@@ -224,7 +224,7 @@ def build_plugin_version_update_request(
     return request_type(description=description)
 
 
-def _reject_set_and_clear(value: object, clear: bool, option: str) -> None:
+def reject_set_and_clear(value: object, clear: bool, option: str) -> None:
     """Refuse an option given together with its clearing flag."""
     if value is not None and clear:
         raise CLIError(
@@ -245,9 +245,9 @@ def build_plugin_update_request(
     clear_connection_schema: bool,
 ) -> ImporterUpdateRequest | EvaluatorUpdateRequest | AnalyzerUpdateRequest:
     """Validate selected plugin update options and construct the request model."""
-    _reject_set_and_clear(description, clear_description, "description")
-    _reject_set_and_clear(logo_url, clear_logo_url, "logo-url")
-    _reject_set_and_clear(
+    reject_set_and_clear(description, clear_description, "description")
+    reject_set_and_clear(logo_url, clear_logo_url, "logo-url")
+    reject_set_and_clear(
         connection_schema, clear_connection_schema, "connection-schema"
     )
     fields: dict[str, Any] = {}

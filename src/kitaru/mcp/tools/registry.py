@@ -5,14 +5,18 @@
 
 from typing import TypeVar
 
+from pydantic import JsonValue
+
 from kitaru.api_models.v1.agent import AgentListParams
 from kitaru.api_models.v1.agent_version import AgentVersionListParams
 from kitaru.api_models.v1.analyzer import AnalyzerListParams
 from kitaru.api_models.v1.base import ListParams, Page, ResponseModel
+from kitaru.api_models.v1.calibration_root_cause import CalibrationRootCauseListParams
 from kitaru.api_models.v1.cohort import CohortListParams
 from kitaru.api_models.v1.cohort_version import CohortVersionListParams
 from kitaru.api_models.v1.evaluator import EvaluatorListParams
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationRunListParams,
     EvaluatorExpectationListParams,
     ExpectationSplit,
 )
@@ -25,18 +29,26 @@ from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
     CalibrationRead,
+    CalibrationRunPage,
+    CalibrationRunRead,
     ExpectationPage,
     PageData,
     PageMetadata,
     RegistryItem,
+    RootCausePage,
+    VersionChangesRead,
 )
 from kitaru.mcp.models.registry import (
     RegistryGetCalibrationRequest,
+    RegistryGetCalibrationRunRequest,
     RegistryGetRequest,
+    RegistryGetVersionChangesRequest,
     RegistryGetVersionRequest,
     RegistryGetWorkerRequest,
+    RegistryListCalibrationRunsRequest,
     RegistryListExpectationsRequest,
     RegistryListRequest,
+    RegistryListRootCausesRequest,
     RegistryListVersionsRequest,
     RegistryReadRequest,
 )
@@ -58,6 +70,14 @@ async def handle_registry_read(
         return await _get_calibration(state, request)
     if isinstance(request, RegistryListExpectationsRequest):
         return await _list_expectations(state, request)
+    if isinstance(request, RegistryListCalibrationRunsRequest):
+        return await _list_calibration_runs(state, request)
+    if isinstance(request, RegistryGetCalibrationRunRequest):
+        return await _get_calibration_run(state, request)
+    if isinstance(request, RegistryListRootCausesRequest):
+        return await _list_root_causes(state, request)
+    if isinstance(request, RegistryGetVersionChangesRequest):
+        return await _get_version_changes(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -154,30 +174,162 @@ async def _get_version(
     )
 
 
+def _drop_test_splits(item: JsonValue) -> None:
+    """Drop the test set's entry from a dumped summary's split list.
+
+    Args:
+        item: Dumped calibration or version summary, changed in place.
+    """
+    if isinstance(item, dict) and isinstance(splits := item.get("splits"), list):
+        item["splits"] = [
+            entry
+            for entry in splits
+            if not (isinstance(entry, dict) and entry.get("split") == "test")
+        ]
+
+
+def _withhold_test_results(calibration: dict[str, JsonValue]) -> None:
+    """Drop the test set's summaries from a dumped calibration.
+
+    Args:
+        calibration: Dumped calibration, changed in place.
+    """
+    _drop_test_splits(calibration)
+    versions = calibration.get("versions")
+    for version in versions if isinstance(versions, list) else []:
+        _drop_test_splits(version)
+    calibration["test_results_withheld"] = True
+
+
 async def _get_calibration(
     state: MCPServerState, request: RegistryGetCalibrationRequest
 ) -> CalibrationRead:
-    """Read one set's calibration of an evaluator version.
+    """Read one train or validation calibration of an evaluator version.
 
-    Rows of the test set are withheld and only its summaries are returned.
+    Summaries of the test set are withheld.
     """
-    split = ExpectationSplit(request.split)
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
     )
     calibration = await state.client.evaluators.get_calibration(
         evaluator.id,
         request.version,
-        split=split,
+        split=ExpectationSplit(request.split),
         compare_to=request.compare_to,
     )
     dumped = calibration.model_dump(mode="json")
-    # Rows carry each expected result, and an agent that reads the held-out
-    # labels can tune an evaluator to them, which voids the test agreement.
-    if split is ExpectationSplit.TEST:
-        dumped["rows"] = []
-        dumped["rows_withheld"] = True
+    # An agent that sees how its versions score on the held-out test set can
+    # pick the one that fits it, which voids the test agreement.
+    _withhold_test_results(dumped)
     return CalibrationRead(calibration=dumped)
+
+
+async def _list_calibration_runs(
+    state: MCPServerState, request: RegistryListCalibrationRunsRequest
+) -> CalibrationRunPage:
+    """List one page of an evaluator's calibration runs."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    page = await state.client.evaluators.list_calibration_runs(
+        evaluator.id,
+        CalibrationRunListParams(
+            size=request.size,
+            cursor=request.cursor,
+            sort=request.sort,
+            version=request.version,
+            split=ExpectationSplit(request.split) if request.split else None,
+        ),
+    )
+    # A test run's label changes would hint at its held-out labels.
+    runs = [
+        item.model_copy(update={"label_changes": None})
+        if item.split is ExpectationSplit.TEST
+        else item
+        for item in page.items
+    ]
+    return CalibrationRunPage(
+        runs=[item.model_dump(mode="json") for item in runs],
+        page=PageMetadata(
+            size=request.size,
+            next_cursor=page.next_cursor,
+            has_more=page.next_cursor is not None,
+        ),
+    )
+
+
+async def _get_calibration_run(
+    state: MCPServerState, request: RegistryGetCalibrationRunRequest
+) -> CalibrationRunRead:
+    """Read one train or validation calibration run's results and label changes.
+
+    Raises:
+        MCPToolError: The run scored the test set.
+    """
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    resource = state.client.evaluators
+    run = await resource.get_calibration_run(evaluator.id, request.run_id)
+    # Test results and labels are held out, so an agent cannot tune an
+    # evaluator to them.
+    if run.split is ExpectationSplit.TEST:
+        raise MCPToolError(
+            "permission_denied",
+            "Agents cannot read test set calibration runs; a person reads them "
+            "from the Kitaru UI or CLI.",
+            recovery="Read a train or validation run.",
+        )
+    calibration = (
+        await resource.get_calibration_run_calibration(
+            evaluator.id, request.run_id, name=request.name
+        )
+    ).model_dump(mode="json")
+    _withhold_test_results(calibration)
+    changes = await resource.list_calibration_run_label_changes(
+        evaluator.id, request.run_id
+    )
+    return CalibrationRunRead(
+        run=run.model_dump(mode="json"),
+        calibration=calibration,
+        label_changes=changes.model_dump(mode="json"),
+    )
+
+
+async def _list_root_causes(
+    state: MCPServerState, request: RegistryListRootCausesRequest
+) -> RootCausePage:
+    """List one page of an evaluator's root causes."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    page = await state.client.root_causes.list(
+        evaluator.id,
+        CalibrationRootCauseListParams(
+            size=request.size, cursor=request.cursor, sort=request.sort
+        ),
+    )
+    return RootCausePage(
+        root_causes=[item.model_dump(mode="json") for item in page.items],
+        page=PageMetadata(
+            size=request.size,
+            next_cursor=page.next_cursor,
+            has_more=page.next_cursor is not None,
+        ),
+    )
+
+
+async def _get_version_changes(
+    state: MCPServerState, request: RegistryGetVersionChangesRequest
+) -> VersionChangesRead:
+    """Read an evaluator version's change line per root cause."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    changes = await state.client.root_causes.list_version_changes(
+        evaluator.id, request.version
+    )
+    return VersionChangesRead(changes=changes.model_dump(mode="json"))
 
 
 async def _list_expectations(

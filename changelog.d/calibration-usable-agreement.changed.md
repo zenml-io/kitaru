@@ -1,0 +1,2 @@
+- Evaluator agreement is now good from 90%, usable from 80%, and weak below. It is also weak when the evaluator catches fewer than 80% of the sessions labeled Fail. It gets no rating below 20 test labels, and is usable at best while fewer than 5 of a pass or fail result's test labels are Fail.
+- New labels are spread evenly over the train and validation sets, answer by answer. A version has a quality only once it ran on the test set, whose sessions are labeled for it on purpose.

@@ -1,0 +1,1 @@
+- Calibrating a version again after changing labels keeps the root causes of the labels that did not change. A changed label loses its root cause.

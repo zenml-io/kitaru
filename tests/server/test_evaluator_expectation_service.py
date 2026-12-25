@@ -14,11 +14,13 @@
 """Tests for the evaluator expectation service."""
 
 import uuid
+from collections import Counter
 
 import pytest
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationDifference,
     CalibrationState,
     ExpectationAgreement,
     ExpectationChange,
@@ -45,6 +47,7 @@ from kitaru.server.domain.evaluator_expectation import (
     EvaluatorCalibration,
     EvaluatorExpectation,
     EvaluatorExpectationNotFound,
+    HiddenProposalNotConfirmable,
     InvalidEvaluatorExpectation,
 )
 from kitaru.server.domain.plugin import (
@@ -58,6 +61,8 @@ from kitaru.server.domain.plugin import (
 from kitaru.server.domain.session import SessionNotEvaluatable
 from kitaru.server.utils import hash_params
 from kitaru_test_support import (
+    FakeCalibrationRootCauseRepository,
+    FakeCalibrationRunRepository,
     FakeEvaluationRepository,
     FakeEvaluatorExpectationRepository,
     FakePluginRepository,
@@ -86,6 +91,9 @@ class Harness:
             repository=self.expectations,
             plugin_repository=self.plugins,
             session_repository=self.sessions,
+            root_cause_repository=FakeCalibrationRootCauseRepository(
+                FakeCalibrationRunRepository(self.expectations, self.evaluations)
+            ),
         )
 
     async def create_evaluator(self, agent_id: uuid.UUID | None = None) -> Plugin:
@@ -201,6 +209,7 @@ async def test_update_changes_only_the_set_fields(harness: Harness) -> None:
             score=0.8,
             note="first",
             status=ExpectationStatus.PROPOSED,
+            split=ExpectationSplit.VALIDATION,
         ),
         ACTOR,
     )
@@ -362,6 +371,7 @@ async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None
     )
     assert oldest.compared_version is None
     assert all(item.changes is None for item in oldest.splits)
+    assert all(item.get_comparison() is None for item in oldest.splits)
     assert all(row.change is None for row in oldest.rows)
 
 
@@ -407,6 +417,98 @@ async def test_proposed_expectations_are_not_counted(harness: Harness) -> None:
     validation = _get_split(calibration, ExpectationSplit.VALIDATION)
     assert validation.summary.labeled == 2
     assert validation.summary.proposed == 0
+
+
+def _propose_test(session_id: uuid.UUID) -> EvaluatorExpectationCreate:
+    """Build an agent's proposal on the test set."""
+    return EvaluatorExpectationCreate(
+        session_id=session_id,
+        name="accuracy",
+        passed=False,
+        note="looks wrong",
+        status=ExpectationStatus.PROPOSED,
+        source=ExpectationSource.AGENT,
+        split=ExpectationSplit.TEST,
+    )
+
+
+async def test_confirm_rejects_a_hidden_test_proposal(harness: Harness) -> None:
+    """Refuse to confirm a test proposal nobody has seen, by bulk or by status."""
+    evaluator = await harness.create_evaluator()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(await harness.create_session()), ACTOR
+    )
+    with pytest.raises(HiddenProposalNotConfirmable):
+        await harness.service.confirm_expectations(evaluator.id, [proposal.id], ACTOR)
+    for command in (
+        EvaluatorExpectationUpdate(status=ExpectationStatus.CONFIRMED),
+        EvaluatorExpectationUpdate(note="agree"),
+        EvaluatorExpectationUpdate(tolerance=0.1),
+        EvaluatorExpectationUpdate(passed=True, status=ExpectationStatus.PROPOSED),
+    ):
+        with pytest.raises(HiddenProposalNotConfirmable):
+            await harness.service.update_expectation(
+                evaluator.id, proposal.id, command, ACTOR
+            )
+    stored = await harness.expectations.get(proposal.id)
+    assert stored.status is ExpectationStatus.PROPOSED
+    assert stored.passed is False
+
+
+async def test_labeling_a_hidden_proposal_replaces_it(harness: Harness) -> None:
+    """Store only the person's label, confirmed and attributed to a person."""
+    evaluator = await harness.create_evaluator()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(await harness.create_session()), ACTOR
+    )
+
+    labeled = await harness.service.update_expectation(
+        evaluator.id,
+        proposal.id,
+        EvaluatorExpectationUpdate(score=0.9, tolerance=0.05),
+        ACTOR,
+    )
+
+    assert (labeled.score, labeled.tolerance, labeled.passed, labeled.note) == (
+        0.9,
+        0.05,
+        None,
+        None,
+    )
+    assert labeled.status is ExpectationStatus.CONFIRMED
+    assert labeled.source is ExpectationSource.HUMAN
+    assert labeled.split is ExpectationSplit.TEST
+
+
+async def test_test_agreement_counts_only_labeled_proposals(
+    harness: Harness,
+) -> None:
+    """Score the test set against the person's label, never the proposal."""
+    evaluator = await harness.create_evaluator()
+    version = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    session_id = await harness.create_session()
+    proposal = await harness.service.create_expectation(
+        evaluator.id, _propose_test(session_id), ACTOR
+    )
+    await harness.score(version.id, session_id, passed=True)
+
+    calibration = await harness.service.get_calibration(
+        evaluator.id, version.version, None, ExpectationSplit.TEST, None, ACTOR
+    )
+    test = _get_split(calibration, ExpectationSplit.TEST)
+    assert (test.summary.labeled, test.summary.proposed) == (0, 1)
+    assert calibration.rows == []
+
+    await harness.service.update_expectation(
+        evaluator.id, proposal.id, EvaluatorExpectationUpdate(passed=True), ACTOR
+    )
+    calibration = await harness.service.get_calibration(
+        evaluator.id, version.version, None, ExpectationSplit.TEST, None, ACTOR
+    )
+    test = _get_split(calibration, ExpectationSplit.TEST)
+    assert (test.summary.labeled, test.summary.proposed) == (1, 0)
+    assert test.summary.matches == 1
+    assert [row.agreement for row in calibration.rows] == [ExpectationAgreement.MATCH]
 
 
 async def test_confirm_locks_each_row_once_in_id_order(
@@ -549,42 +651,61 @@ async def test_create_rejects_a_set_other_than_the_session_set(
     assert elsewhere.split is ExpectationSplit.TEST
 
 
-async def test_create_draws_one_set_for_a_new_session(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Draw a weighted set once for a new session and share it across results."""
-    draws: list[list[int]] = []
-    outcomes = iter([ExpectationSplit.TRAIN, ExpectationSplit.TEST])
-
-    def choose(
-        population: list[ExpectationSplit], weights: list[int]
-    ) -> list[ExpectationSplit]:
-        draws.append(weights)
-        assert population == list(evaluator_expectation_service.DEFAULT_SPLIT_WEIGHTS)
-        return [next(outcomes)]
-
-    monkeypatch.setattr(evaluator_expectation_service.random, "choices", choose)
+async def test_create_keeps_a_session_in_one_set(harness: Harness) -> None:
+    """Pick a set for a new session once and share it across results."""
     evaluator = await harness.create_evaluator()
-    session_id = await harness.create_session()
-    created = [
-        await harness.service.create_expectation(
-            evaluator.id,
-            EvaluatorExpectationCreate(session_id=session_id, name=name, passed=True),
-            ACTOR,
-        )
-        for name in ("accuracy", "tone", "polite")
+    sessions = [await harness.create_session() for _ in range(2)]
+    picked = [
+        [
+            (
+                await harness.service.create_expectation(
+                    evaluator.id,
+                    EvaluatorExpectationCreate(
+                        session_id=session_id, name=name, score=1.0
+                    ),
+                    ACTOR,
+                )
+            ).split
+            for name in ("accuracy", "tone", "polite")
+        ]
+        for session_id in sessions
     ]
-    assert [item.split for item in created] == [ExpectationSplit.TRAIN] * 3
-    assert draws == [[20, 50, 30]]
-    fresh = await harness.service.create_expectation(
-        evaluator.id,
-        EvaluatorExpectationCreate(
-            session_id=await harness.create_session(), name="accuracy", passed=True
-        ),
-        ACTOR,
+    assert picked == [[ExpectationSplit.TRAIN] * 3, [ExpectationSplit.VALIDATION] * 3]
+
+
+async def _create_splits(
+    harness: Harness, evaluator_id: uuid.UUID, verdicts: list[bool]
+) -> list[ExpectationSplit]:
+    """Label one new session per verdict and return the sets they went to."""
+    return [
+        (
+            await harness.service.create_expectation(
+                evaluator_id,
+                EvaluatorExpectationCreate(
+                    session_id=await harness.create_session(),
+                    name="accuracy",
+                    passed=passed,
+                ),
+                ACTOR,
+            )
+        ).split
+        for passed in verdicts
+    ]
+
+
+async def test_create_spreads_each_answer_over_the_sets(harness: Harness) -> None:
+    """Split passes and the few failures evenly, never into the test set."""
+    evaluator = await harness.create_evaluator()
+    verdicts = [index % 4 != 0 for index in range(20)]
+    splits = await _create_splits(harness, evaluator.id, verdicts)
+    failed = Counter(
+        split for split, passed in zip(splits, verdicts, strict=True) if not passed
     )
-    assert fresh.split is ExpectationSplit.TEST
-    assert len(draws) == 2
+    assert sorted(failed.values()) == [2, 3]
+    assert Counter(splits) == {
+        ExpectationSplit.TRAIN: 10,
+        ExpectationSplit.VALIDATION: 10,
+    }
 
 
 async def test_create_follows_the_earliest_set_of_a_mixed_session(
@@ -688,6 +809,17 @@ async def test_get_calibration_summarizes_every_set(harness: Harness) -> None:
     assert validation_set.changes.regressed == 1
     assert test_set.changes is not None
     assert test_set.changes.newly_scored == 0
+    assert train_set.summary.agreement_low == pytest.approx(0.2065, abs=1e-4)
+    assert train_set.summary.agreement_high == 1.0
+    train_comparison = train_set.get_comparison()
+    assert train_comparison is not None
+    assert train_comparison.difference is CalibrationDifference.INCONCLUSIVE
+    assert train_comparison.labels_needed == 3
+    validation_comparison = validation_set.get_comparison()
+    assert validation_comparison is not None
+    assert validation_comparison.difference is CalibrationDifference.INCONCLUSIVE
+    assert test_set.summary.agreement_low is None
+    assert test_set.get_comparison() is None
     assert {row.expectation.split for row in calibration.rows} == set(ExpectationSplit)
     assert len(calibration.rows) == 4
     assert [item.version for item in calibration.versions] == [1, 2]

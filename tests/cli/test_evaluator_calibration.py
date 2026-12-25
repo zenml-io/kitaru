@@ -34,6 +34,7 @@ from kitaru.api_models.v1.task import (
 from kitaru.cli import app as app_module
 from kitaru.cli import evaluator_calibration, invocation_context, receipts
 from kitaru.cli.evaluator_calibration import get_agreement
+from kitaru.client.held_out import TEST_RESULTS_IN_UI_ONLY
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.evaluator_expectation import EvaluatorExpectation
 from kitaru.task.evaluator import EvaluationResult
@@ -91,12 +92,13 @@ def _calibration(split: ExpectationSplit) -> EvaluatorCalibrationResponse:
     The labeled count follows the set's position, so the sets differ.
     """
     entry = {"split": split, "summary": _summary(SPLITS.index(split) + 1)}
+    current = {**entry, "difference": "inconclusive", "labels_needed": 26}
     return EvaluatorCalibrationResponse(
         version=2,
         compared_version=1,
         split=split,
         names=["policy_compliant"],
-        splits=[entry],
+        splits=[current],
         versions=[{"version": version, "splits": [entry]} for version in (1, 2)],
         rows=[],
         truncated=False,
@@ -368,6 +370,8 @@ def test_calibration_get_flattens_the_chosen_set(
     item = payload["item"]
     assert item["split"] == "validation"
     assert item["summary"]["labeled"] == 2
+    assert item["difference"] == "inconclusive"
+    assert item["labels_needed"] == 26
     assert [entry["summary"]["labeled"] for entry in item["versions"]] == [2, 2]
     assert "splits" not in item
 
@@ -707,3 +711,72 @@ def test_calibration_local_scores_a_script_on_one_set(
     )
     assert {"field": "split", "op": "eq", "value": "train"} in filter_["and"]
     assert {"field": "status", "op": "eq", "value": "confirmed"} in filter_["and"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["evaluator", "expectation", "list", "returns-policy"],
+        ["evaluator", "calibration", "get", "returns-policy@2"],
+        [
+            "evaluator",
+            "calibration",
+            "local",
+            "returns-policy",
+            "--script",
+            "evaluator.py",
+            "--entrypoint",
+            "evaluate",
+        ],
+    ],
+)
+def test_test_set_reads_are_refused(
+    client: StubClient, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    """Refuse every read of the test set's labels or results."""
+    code, payload = _run([*args, "--split", "test"], capsys)
+
+    assert code != 0
+    assert payload["error"]["kind"] == "invalid_arguments"
+    assert payload["error"]["message"] == TEST_RESULTS_IN_UI_ONLY
+    assert client.evaluators.list_params == []
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_calibration_run_on_test_prints_no_results(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    wait: bool,
+) -> None:
+    """Score the test set but leave its agreement to the UI."""
+    pending = _job(JobStatus.PENDING)
+
+    async def wait_for_terminal_tasks(
+        api_client: Any, job_id: uuid.UUID, **kwargs: Any
+    ) -> tuple[JobResponse, list[TaskResponse]]:
+        return pending.model_copy(update={"status": JobStatus.COMPLETED}), []
+
+    async def get_calibration(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("read the test set's calibration")
+
+    monkeypatch.setattr(receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks)
+    monkeypatch.setattr(client.evaluators, "get_calibration", get_calibration)
+    code, payload = _run(
+        [
+            "evaluator",
+            "calibration",
+            "run",
+            "returns-policy@2",
+            "--split",
+            "test",
+            *(["--wait"] if wait else []),
+        ],
+        capsys,
+    )
+
+    assert code == 0, payload
+    assert client.evaluators.calibrate_calls[0][1].split is ExpectationSplit.TEST
+    assert payload["warnings"] == [TEST_RESULTS_IN_UI_ONLY]
+    assert not {"summary", "rows", "versions"} & set(payload["item"])
+    assert "next_actions" not in payload or not payload["next_actions"]

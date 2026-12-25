@@ -30,6 +30,7 @@ from kitaru.api_models.v1.analyzer import (
 from kitaru.api_models.v1.base import ListParams, TimestampedResponseModel
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorDraftCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
@@ -51,6 +52,7 @@ from kitaru.server.application.models.plugin import (
     EvaluatorFilter,
     ImporterFilter,
     PluginCreate,
+    PluginDraftCreate,
     PluginFilter,
     PluginUpdate,
     PluginVersionUpdate,
@@ -152,6 +154,7 @@ def plugin_to_response(
     }
     if plugin.kind is PluginKind.EVALUATOR:
         fields["agent_id"] = plugin.agent_id
+        fields["current_version"] = plugin.current_version
     return response_class(**fields)
 
 
@@ -192,6 +195,9 @@ def plugin_version_to_response(
         fields["spec_origin"] = origin
         fields["method"] = spec.get_method()
         fields["calibrated_from"] = version.calibrated_from
+        fields["state"] = version.state
+        fields["change_request"] = version.change_request
+        fields["decision_note"] = version.decision_note
     return response_class(**fields)
 
 
@@ -257,7 +263,35 @@ def plugin_version_update_to_command(
     Returns:
         Plugin version update command.
     """
-    return PluginVersionUpdate(**body.model_dump(exclude_unset=True))
+    fields = body.model_dump(exclude_unset=True, exclude={"source", "spec"})
+    if isinstance(body, EvaluatorVersionUpdateRequest):
+        if body.source is not None:
+            fields["source"] = plugin_source_to_domain(body.source)
+        if body.spec is not None:
+            fields["spec"] = body.spec
+    return PluginVersionUpdate(**fields)
+
+
+def evaluator_draft_create_to_command(
+    body: EvaluatorDraftCreateRequest,
+) -> PluginDraftCreate:
+    """Convert an evaluator draft create request to a draft command.
+
+    Args:
+        body: Evaluator draft create request.
+
+    Returns:
+        Draft create command.
+    """
+    return PluginDraftCreate(
+        calibrated_from=body.calibrated_from,
+        source=plugin_source_to_domain(body.source)
+        if body.source is not None
+        else None,
+        spec=body.spec,
+        display_version=body.display_version,
+        description=body.description,
+    )
 
 
 def plugin_update_to_command(

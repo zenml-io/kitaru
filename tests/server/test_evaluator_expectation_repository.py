@@ -26,6 +26,7 @@ from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.evaluator_expectation import (
+    ExpectationSource,
     ExpectationSplit,
     ExpectationStatus,
 )
@@ -268,6 +269,28 @@ async def test_update_and_delete(setup: Setup) -> None:
         await setup.repository.get(stored.id)
     with pytest.raises(EvaluatorExpectationNotFound):
         await setup.repository.delete(stored.id)
+
+
+async def test_update_persists_the_source(setup: Setup) -> None:
+    """Store a person as the source of a labeled hidden proposal."""
+    session_id = await _create_session(setup)
+    proposal = _expectation(setup, session_id).model_copy(
+        update={
+            "status": ExpectationStatus.PROPOSED,
+            "source": ExpectationSource.AGENT,
+            "split": ExpectationSplit.TEST,
+        }
+    )
+    stored = await setup.repository.create(proposal)
+    await setup.repository.update(
+        stored.replace_hidden_proposal(
+            score=None, value=None, passed=False, tolerance=None, note=None
+        )
+    )
+    reloaded = await setup.repository.get(stored.id)
+    assert reloaded.source is ExpectationSource.HUMAN
+    assert reloaded.status is ExpectationStatus.CONFIRMED
+    assert reloaded.passed is False
 
 
 async def test_query_is_scoped_to_the_evaluator(setup: Setup) -> None:

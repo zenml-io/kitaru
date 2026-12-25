@@ -191,11 +191,10 @@
               "type": "string"
             },
             "split": {
-              "description": "Set to read. The test set returns summaries only; its rows, which carry the held-out expected results, are withheld.",
+              "description": "Set to read. The test set is held out, so its rows and summaries are not readable here.",
               "enum": [
                 "train",
-                "validation",
-                "test"
+                "validation"
               ],
               "title": "Split",
               "type": "string"
@@ -213,6 +212,47 @@
             "split"
           ],
           "title": "RegistryGetCalibrationRequest",
+          "type": "object"
+        },
+        "RegistryGetCalibrationRunRequest": {
+          "additionalProperties": false,
+          "description": "One calibration run's results against the labels it copied.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "operation": {
+              "const": "get_calibration_run",
+              "title": "Operation",
+              "type": "string"
+            },
+            "run_id": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "run_id"
+          ],
+          "title": "RegistryGetCalibrationRunRequest",
           "type": "object"
         },
         "RegistryGetRequest": {
@@ -239,6 +279,34 @@
             "reference"
           ],
           "title": "RegistryGetRequest",
+          "type": "object"
+        },
+        "RegistryGetVersionChangesRequest": {
+          "additionalProperties": false,
+          "description": "An evaluator version's one-line change per root cause.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_version_changes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version"
+          ],
+          "title": "RegistryGetVersionChangesRequest",
           "type": "object"
         },
         "RegistryGetVersionRequest": {
@@ -327,6 +395,83 @@
             "worker_id"
           ],
           "title": "RegistryGetWorkerRequest",
+          "type": "object"
+        },
+        "RegistryListCalibrationRunsRequest": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's calibration runs, newest first.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_calibration_runs",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "train",
+                    "validation",
+                    "test"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Split"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListCalibrationRunsRequest",
           "type": "object"
         },
         "RegistryListExpectationsRequest": {
@@ -493,6 +638,53 @@
           "title": "RegistryListRequest",
           "type": "object"
         },
+        "RegistryListRootCausesRequest": {
+          "additionalProperties": false,
+          "description": "One page of the root causes an evaluator's disagreements are grouped by.",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "list_root_causes",
+              "title": "Operation",
+              "type": "string"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            },
+            "sort": {
+              "default": "created:desc",
+              "pattern": "^[a-z][a-z0-9_]*:(asc|desc)$",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference"
+          ],
+          "title": "RegistryListRootCausesRequest",
+          "type": "object"
+        },
         "RegistryListVersionsRequest": {
           "additionalProperties": false,
           "description": "List one bounded page of versions for an exact parent reference.",
@@ -580,10 +772,14 @@
             "mapping": {
               "get": "#/$defs/RegistryGetRequest",
               "get_calibration": "#/$defs/RegistryGetCalibrationRequest",
+              "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
+              "get_version_changes": "#/$defs/RegistryGetVersionChangesRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
+              "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
               "list_expectations": "#/$defs/RegistryListExpectationsRequest",
+              "list_root_causes": "#/$defs/RegistryListRootCausesRequest",
               "list_versions": "#/$defs/RegistryListVersionsRequest"
             },
             "propertyName": "operation"
@@ -609,6 +805,18 @@
             },
             {
               "$ref": "#/$defs/RegistryListExpectationsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListCalibrationRunsRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetCalibrationRunRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryListRootCausesRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetVersionChangesRequest"
             }
           ],
           "title": "Request"
@@ -1030,6 +1238,57 @@
           "title": "CalibrationRead",
           "type": "object"
         },
+        "CalibrationRunPage": {
+          "additionalProperties": false,
+          "description": "One page of calibration runs.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "runs": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Runs",
+              "type": "array"
+            }
+          },
+          "required": [
+            "runs",
+            "page"
+          ],
+          "title": "CalibrationRunPage",
+          "type": "object"
+        },
+        "CalibrationRunRead": {
+          "additionalProperties": false,
+          "description": "Calibration run with its results against the labels it copied.",
+          "properties": {
+            "calibration": {
+              "additionalProperties": true,
+              "title": "Calibration",
+              "type": "object"
+            },
+            "label_changes": {
+              "additionalProperties": true,
+              "title": "Label Changes",
+              "type": "object"
+            },
+            "run": {
+              "additionalProperties": true,
+              "title": "Run",
+              "type": "object"
+            }
+          },
+          "required": [
+            "run",
+            "calibration",
+            "label_changes"
+          ],
+          "title": "CalibrationRunRead",
+          "type": "object"
+        },
         "CohortResponse": {
           "description": "Cohort response.",
           "properties": {
@@ -1239,7 +1498,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },
@@ -1294,6 +1553,12 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "current_version": {
+              "default": 0,
+              "description": "Version runs use when none is named, 0 before the first accepted version.",
+              "title": "Current Version",
+              "type": "integer"
             },
             "description": {
               "anyOf": [
@@ -1620,11 +1885,37 @@
               "description": "Version it was calibrated from.",
               "title": "Calibrated From"
             },
+            "change_request": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Changes a person asked for while the draft is being written again, cleared when it is marked ready.",
+              "title": "Change Request"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
             },
             "description": {
               "anyOf": [
@@ -1693,6 +1984,11 @@
             "spec_origin": {
               "$ref": "#/$defs/EvaluatorSpecOrigin",
               "description": "declared, or inferred from stored results."
+            },
+            "state": {
+              "$ref": "#/$defs/PluginVersionState",
+              "default": "accepted",
+              "description": "Lifecycle state."
             },
             "updated": {
               "description": "Last modification time.",
@@ -2286,6 +2582,19 @@
           "title": "PassthroughConfig",
           "type": "object"
         },
+        "PluginVersionState": {
+          "description": "Lifecycle state of a plugin version.\n\nRegistered versions start ``accepted``. Only an evaluator draft passes\nthrough the other states: ``writing`` while its author fills it in,\n``draft`` once it is ready to run and still editable, ``tested`` once a\ncalibration run locked it, then ``accepted`` or ``rejected``. A draft\ndiscarded before it ever ran becomes ``discarded``, which never runs and\ncan never be accepted.",
+          "enum": [
+            "writing",
+            "draft",
+            "tested",
+            "accepted",
+            "rejected",
+            "discarded"
+          ],
+          "title": "PluginVersionState",
+          "type": "string"
+        },
         "ReplayOverride": {
           "additionalProperties": false,
           "description": "Replay override.",
@@ -2371,6 +2680,29 @@
           ],
           "title": "ResultVerdict",
           "type": "string"
+        },
+        "RootCausePage": {
+          "additionalProperties": false,
+          "description": "One page of an evaluator's root causes.",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageMetadata"
+            },
+            "root_causes": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Root Causes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "root_causes",
+            "page"
+          ],
+          "title": "RootCausePage",
+          "type": "object"
         },
         "RunSpec": {
           "additionalProperties": false,
@@ -2810,6 +3142,22 @@
           "title": "ToolPolicyOnMiss",
           "type": "string"
         },
+        "VersionChangesRead": {
+          "additionalProperties": false,
+          "description": "An evaluator version's change line per root cause.",
+          "properties": {
+            "changes": {
+              "additionalProperties": true,
+              "title": "Changes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "changes"
+          ],
+          "title": "VersionChangesRead",
+          "type": "object"
+        },
         "WorkerClaim": {
           "additionalProperties": false,
           "description": "Worker claim.",
@@ -3125,6 +3473,18 @@
             },
             {
               "$ref": "#/$defs/ExpectationPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunPage"
+            },
+            {
+              "$ref": "#/$defs/CalibrationRunRead"
+            },
+            {
+              "$ref": "#/$defs/RootCausePage"
+            },
+            {
+              "$ref": "#/$defs/VersionChangesRead"
             },
             {
               "type": "null"
@@ -4072,7 +4432,7 @@
                 }
               ],
               "default": null,
-              "description": "Evaluator version, an omitted value resolves to latest.",
+              "description": "Evaluator version, an omitted value resolves to the current version.",
               "title": "Version"
             }
           },

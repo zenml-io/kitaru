@@ -19,9 +19,10 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
 from kitaru.base import FrozenModel
 from kitaru.server.base import ListFilter
-from kitaru.server.domain.plugin import PluginKind
+from kitaru.server.domain.plugin import PluginKind, PluginSource
 from kitaru.server.filtering import (
     EQUALITY_OPS,
     NULLABLE_OPS,
@@ -87,6 +88,19 @@ class PluginCreate(FrozenModel):
 class PluginVersionUpdate(FrozenModel):
     """Plugin version update command."""
 
+    display_version: str | None = None
+    description: str | None = None
+    decision_note: str | None = None
+    source: PluginSource | None = None
+    spec: EvaluatorSpec | None = None
+
+
+class PluginDraftCreate(FrozenModel):
+    """Plugin draft create command."""
+
+    calibrated_from: int
+    source: PluginSource | None = None
+    spec: EvaluatorSpec | None = None
     display_version: str | None = None
     description: str | None = None
 

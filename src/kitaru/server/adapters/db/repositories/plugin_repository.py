@@ -18,7 +18,8 @@ from collections.abc import Callable, Mapping
 
 from sqlalchemy import Select, select, update
 
-from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.plugin import (
     PLUGIN_AGENT_ID_FOREIGN_KEY,
@@ -96,11 +97,12 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         await self._add(row, constraints)
         return row.to_domain()
 
-    async def get(self, plugin_id: uuid.UUID) -> Plugin:
+    async def get(self, plugin_id: uuid.UUID, exclusive: bool = False) -> Plugin:
         """Load a plugin by id.
 
         Args:
             plugin_id: Id of the plugin.
+            exclusive: Lock the row until the transaction ends.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -108,7 +110,22 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         Returns:
             Stored plugin.
         """
-        row = await self._get_row(plugin_id)
+        if not exclusive:
+            return (await self._get_row(plugin_id)).to_domain()
+        # FOR NO KEY UPDATE leaves inserts free to take the FOR KEY SHARE lock
+        # their foreign key to the plugin needs, so a decision that holds the
+        # plugin and waits for a version cannot deadlock a calibration that
+        # holds the version and inserts its run. Refresh a row already in the
+        # session so the caller reads what another transaction committed.
+        statement = (
+            select(PluginORM)
+            .where(PluginORM.id == plugin_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        if row is None:
+            raise PluginNotFound(plugin_id)
         return row.to_domain()
 
     async def get_by_name(self, kind: PluginKind, name: str) -> Plugin:
@@ -186,6 +203,27 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         )
         return row.to_domain()
 
+    async def set_current_version(self, plugin_id: uuid.UUID, version: int) -> None:
+        """Point a plugin's current version at a version number.
+
+        Args:
+            plugin_id: Id of the plugin.
+            version: Version number to make current.
+
+        Raises:
+            PluginNotFound: No plugin has this id.
+        """
+        # Update the one column so a concurrent registration's latest_version
+        # bump or plugin edit is never overwritten with a stale value.
+        result = await self._session.execute(
+            update(PluginORM)
+            .where(PluginORM.id == plugin_id)
+            .values(current_version=version)
+            .returning(PluginORM.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise PluginNotFound(plugin_id)
+
     async def delete(self, plugin_id: uuid.UUID) -> None:
         """Delete a plugin by id, cascading its versions.
 
@@ -205,17 +243,24 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         spec: EvaluatorSpec | None = None,
         description: str | None = None,
         calibrated_from: int | None = None,
+        state: PluginVersionState = PluginVersionState.ACCEPTED,
+        spec_origin: EvaluatorSpecOrigin = EvaluatorSpecOrigin.DECLARED,
     ) -> PluginVersion:
         """Persist a new plugin version with a server-assigned version number.
+
+        An accepted version also becomes the plugin's current version, in the
+        same statement that assigns its number.
 
         Args:
             plugin_id: Id of the plugin.
             source: Plugin code source.
             display_version: Human-readable designator.
-            spec: Declared evaluator spec, None for other plugin kinds.
+            spec: Evaluator spec, None for other plugin kinds.
             description: What changed in this version.
             calibrated_from: Version number of the same evaluator this
                 version was calibrated from.
+            state: Lifecycle state.
+            spec_origin: Where the spec came from, ignored without a spec.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -225,10 +270,15 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         Returns:
             Stored plugin version with timestamps set.
         """
+        values = {"latest_version": PluginORM.latest_version + 1}
+        if state is PluginVersionState.ACCEPTED:
+            # SET expressions read the row's old values, so both columns get
+            # the same new number.
+            values["current_version"] = PluginORM.latest_version + 1
         result = await self._session.execute(
             update(PluginORM)
             .where(PluginORM.id == plugin_id)
-            .values(latest_version=PluginORM.latest_version + 1)
+            .values(values)
             .returning(PluginORM.latest_version)
         )
         version_number = result.scalar_one_or_none()
@@ -242,6 +292,8 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             spec,
             description,
             calibrated_from,
+            state,
+            spec_origin,
         )
         constraints: dict[str, Callable[[], DomainError]] = {
             PLUGIN_VERSION_PLUGIN_ID_VERSION_UNIQUE_CONSTRAINT: lambda: (
@@ -279,12 +331,15 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
             raise PluginVersionNotFound(plugin_id, version)
         return row
 
-    async def get_version(self, plugin_id: uuid.UUID, version: int) -> PluginVersion:
+    async def get_version(
+        self, plugin_id: uuid.UUID, version: int, exclusive: bool = False
+    ) -> PluginVersion:
         """Load a plugin version by plugin id and version number.
 
         Args:
             plugin_id: Id of the plugin.
             version: Version number.
+            exclusive: Lock the row until the transaction ends.
 
         Raises:
             PluginVersionNotFound: No version with this number exists for
@@ -296,6 +351,14 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         statement = select(PluginVersionORM).where(
             PluginVersionORM.plugin_id == plugin_id, PluginVersionORM.version == version
         )
+        if exclusive:
+            # FOR NO KEY UPDATE leaves evaluation inserts free to take the FOR
+            # KEY SHARE lock their foreign key needs. Refresh a row already in
+            # the session so the caller reads what another transaction
+            # committed while it waited.
+            statement = statement.with_for_update(key_share=True).execution_options(
+                populate_existing=True
+            )
         row = await self._get_version_row(statement, plugin_id, version)
         return row.to_domain()
 
@@ -358,6 +421,16 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         )
         row.display_version = plugin_version.display_version
         row.description = plugin_version.description
+        row.state = plugin_version.state.value
+        row.change_request = plugin_version.change_request
+        row.decision_note = plugin_version.decision_note
+        row.set_source(plugin_version.source)
         row.set_spec(plugin_version.spec, plugin_version.spec_origin)
-        await self._flush()
+        source = plugin_version.source
+        constraints: dict[str, Callable[[], DomainError]] = {}
+        if isinstance(source, ScriptPluginSource):
+            constraints[PLUGIN_VERSION_BLOB_ID_FOREIGN_KEY] = lambda: BlobNotFound(
+                source.blob_id
+            )
+        await self._flush(constraints)
         return row.to_domain()

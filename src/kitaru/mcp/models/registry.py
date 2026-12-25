@@ -73,10 +73,10 @@ class RegistryGetCalibrationRequest(MCPModel):
     operation: Literal["get_calibration"]
     evaluator_reference: str = Field(min_length=1)
     version: int = Field(ge=1)
-    split: Literal["train", "validation", "test"] = Field(
+    split: Literal["train", "validation"] = Field(
         description=(
-            "Set to read. The test set returns summaries only; its rows, which "
-            "carry the held-out expected results, are withheld."
+            "Set to read. The test set is held out, so its rows and summaries "
+            "are not readable here."
         )
     )
     compare_to: int | None = Field(
@@ -104,6 +104,39 @@ class RegistryListExpectationsRequest(PageOptions):
     name: str | None = Field(default=None, min_length=1)
 
 
+class RegistryListCalibrationRunsRequest(PageOptions):
+    """One page of an evaluator's calibration runs, newest first."""
+
+    operation: Literal["list_calibration_runs"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int | None = Field(default=None, ge=1)
+    split: Literal["train", "validation", "test"] | None = None
+
+
+class RegistryGetCalibrationRunRequest(MCPModel):
+    """One calibration run's results against the labels it copied."""
+
+    operation: Literal["get_calibration_run"]
+    evaluator_reference: str = Field(min_length=1)
+    run_id: uuid.UUID
+    name: str | None = Field(default=None, min_length=1)
+
+
+class RegistryListRootCausesRequest(PageOptions):
+    """One page of the root causes an evaluator's disagreements are grouped by."""
+
+    operation: Literal["list_root_causes"]
+    evaluator_reference: str = Field(min_length=1)
+
+
+class RegistryGetVersionChangesRequest(MCPModel):
+    """An evaluator version's one-line change per root cause."""
+
+    operation: Literal["get_version_changes"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -111,6 +144,10 @@ RegistryReadRequest = Annotated[
     | RegistryGetWorkerRequest
     | RegistryGetVersionRequest
     | RegistryGetCalibrationRequest
-    | RegistryListExpectationsRequest,
+    | RegistryListExpectationsRequest
+    | RegistryListCalibrationRunsRequest
+    | RegistryGetCalibrationRunRequest
+    | RegistryListRootCausesRequest
+    | RegistryGetVersionChangesRequest,
     Field(discriminator="operation"),
 ]

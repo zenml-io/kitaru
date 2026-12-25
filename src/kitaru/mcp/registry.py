@@ -516,7 +516,9 @@ TOOL_SPECS = (
         name="kitaru_evaluators_manage",
         minimum_mode=CapabilityMode.STANDARD,
         description=(
-            "Create or update evaluator parents and blob- or package-backed versions."
+            "Create or update evaluator parents and blob- or package-backed "
+            "versions; write drafts and accept or reject versions; group "
+            "calibration disagreements by root cause and record draft changes."
         ),
         annotations=_annotations(read_only=False, destructive=False, idempotent=False),
         request_type=EvaluatorsManageRequest,

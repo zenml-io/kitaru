@@ -16,7 +16,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.analytics.source import analytics_event_context
@@ -29,6 +29,8 @@ from kitaru.api_models.v1.evaluator_expectation import (
 from kitaru.api_models.v1.experiment_run import EvaluationAggregateResponse
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.ui import (
+    CalibrationSessionListParams,
+    CalibrationSessionPageResponse,
     EvaluatorCalibrationStatusResponse,
     SampleDataCreateRequest,
     SampleDataResponse,
@@ -37,12 +39,18 @@ from kitaru.api_models.v1.ui import (
 )
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    get_calibration_activity_service,
+    get_calibration_session_service,
     get_evaluation_service,
     get_evaluator_expectation_service,
     get_experiment_run_evaluation_service,
     get_sample_data_seeder,
     get_session,
     get_session_service,
+)
+from kitaru.server.adapters.rest.mapping.calibration_sessions import (
+    calibration_session_list_params_to_filter,
+    calibration_session_page_to_response,
 )
 from kitaru.server.adapters.rest.mapping.evaluations import evaluation_to_response
 from kitaru.server.adapters.rest.mapping.evaluator_expectations import (
@@ -64,6 +72,12 @@ from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.calibration_activity_service import (
+    CalibrationActivityService,
+)
+from kitaru.server.application.services.calibration_session_service import (
+    CalibrationSessionService,
+)
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
@@ -230,29 +244,80 @@ async def list_evaluator_calibration_statuses(
     service: Annotated[
         EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
     ],
+    activity_service: Annotated[
+        CalibrationActivityService, Depends(get_calibration_activity_service)
+    ],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> list[EvaluatorCalibrationStatusResponse]:
-    """Work out how far each evaluator's latest version is calibrated.
+    """Work out how far each evaluator's current version is calibrated.
 
-    A result needs at least 20 confirmed expectations, one outside the train
-    set, and, for a verdict, both outcomes. Agreement is measured on the
-    test set when the latest version compared any of it, else on the
-    validation set. A code result that never sets a verdict and returns
-    only numbers or free text is not applicable until someone labels it. An
-    evaluator takes the status of its least calibrated applicable result.
+    A result needs at least 20 confirmed train and validation expectations,
+    one of them for validation, and, for a verdict, both outcomes. Agreement
+    and quality are measured on the test set alone. A code result that never
+    sets a verdict and returns only numbers or free text is not applicable
+    until someone labels it. An evaluator takes the status of its least
+    calibrated applicable result.
+    Each status also names the newest tested version waiting for a person's
+    decision (pending_version) and what is under way (activity): a run still
+    scoring, a draft being written, or an active auto-calibrate run.
     Clients observe HTTP 200 on success, 404 when no evaluator has one of
     the ids, and 422 for no id or more than 100.
 
     Args:
         evaluator_id: Ids of the evaluators.
         service: Evaluator expectation service.
+        activity_service: Calibration activity service.
         actor: Caller context.
 
     Returns:
         One status per id, in the order given.
     """
     statuses = await service.list_calibration_statuses(evaluator_id, actor=actor)
-    return [evaluator_calibration_status_to_response(item) for item in statuses]
+    activities = await activity_service.list_activities(evaluator_id, actor=actor)
+    return [
+        evaluator_calibration_status_to_response(item, activity)
+        for item, activity in zip(statuses, activities, strict=True)
+    ]
+
+
+@router.get(
+    "/evaluators/{evaluator_id}/versions/{version}/calibration-status",
+    responses=error_responses(404),
+)
+@read_only
+async def get_evaluator_version_calibration_status(
+    evaluator_id: uuid.UUID,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
+    service: Annotated[
+        EvaluatorExpectationService, Depends(get_evaluator_expectation_service)
+    ],
+    activity_service: Annotated[
+        CalibrationActivityService, Depends(get_calibration_activity_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+) -> EvaluatorCalibrationStatusResponse:
+    """Work out how far one version of an evaluator is calibrated.
+
+    Uses the same rules as the evaluator status list, for any version rather
+    than the current one, so older versions and drafts can show their band.
+    The pending fields stay null. Clients observe HTTP 200 on success and 404
+    when the evaluator or version does not exist.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        version: Version number.
+        service: Evaluator expectation service.
+        activity_service: Calibration activity service.
+        actor: Caller context.
+
+    Returns:
+        Calibration status of the version.
+    """
+    status_ = await service.get_version_calibration_status(
+        evaluator_id, version, actor=actor
+    )
+    (activity,) = await activity_service.list_activities([evaluator_id], actor=actor)
+    return evaluator_calibration_status_to_response(status_, activity)
 
 
 @router.get("/evaluators/{evaluator_id}/calibration", responses=error_responses(404))
@@ -317,6 +382,45 @@ async def get_evaluator_calibration(
         evaluator_id, version, name, split, compare_to, actor=actor
     )
     return evaluator_calibration_to_response(calibration)
+
+
+@router.get(
+    "/evaluators/{evaluator_id}/calibration-sessions", responses=error_responses(404)
+)
+@read_only
+async def list_calibration_sessions(
+    evaluator_id: uuid.UUID,
+    service: Annotated[
+        CalibrationSessionService, Depends(get_calibration_session_service)
+    ],
+    actor: Annotated[AuthContext, Depends(authorize)],
+    params: Annotated[CalibrationSessionListParams, Query()],
+) -> CalibrationSessionPageResponse:
+    """List the finished sessions a person can label for an evaluator.
+
+    The pool is the finished sessions of the evaluator's agent, or of the
+    agent_id parameter for an evaluator scoped to no agent, newest first.
+    Each session carries its set and label status for the evaluator and the
+    current version's verdict; a hidden test proposal shows only as a
+    proposed status. The counts cover every session matching the filters,
+    not only the page. Clients observe HTTP 200 on success, 404 when no
+    evaluator has this id, and 422 for invalid parameters, a missing
+    agent_id on an evaluator scoped to no agent, or an agent_id other than
+    the evaluator's agent.
+
+    Args:
+        evaluator_id: Id of the evaluator.
+        service: Calibration session service.
+        actor: Caller context.
+        params: Calibration session list params.
+
+    Returns:
+        Page of sessions with counts over every page.
+    """
+    page = await service.list_sessions(
+        evaluator_id, calibration_session_list_params_to_filter(params), actor=actor
+    )
+    return calibration_session_page_to_response(page)
 
 
 @router.post(
