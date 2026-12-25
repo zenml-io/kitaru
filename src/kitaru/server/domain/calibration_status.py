@@ -43,6 +43,8 @@ MIN_CALIBRATION_LABELS = 20
 GOOD_AGREEMENT = 0.9
 USABLE_AGREEMENT = 0.8
 MIN_FAILURE_RECALL = 0.8
+# Test labels it takes to rate a result at all.
+MIN_TEST_LABELS = 20
 # Test labels expecting a failure it takes to judge how many are caught.
 MIN_VERDICT_LABELS = 5
 
@@ -162,25 +164,37 @@ def misses_failures(failures: int, failures_caught: int) -> bool:
 
 
 def get_quality(
-    agreement: float, failures: int = 0, failures_caught: int = 0
-) -> CalibrationQuality:
+    agreement: float,
+    compared: int,
+    verdicts: int = 0,
+    failures: int = 0,
+    failures_caught: int = 0,
+) -> CalibrationQuality | None:
     """Band an agreement ratio.
 
     Args:
         agreement: Share of compared expectations the evaluator matched.
-        failures: Number of compared expectations that expect a failure.
-        failures_caught: Number of those the evaluator also failed.
+        compared: Number of compared expectations.
+        verdicts: Number of those that expect a pass or a failure.
+        failures: Number of those that expect a failure.
+        failures_caught: Number of failures the evaluator also failed.
 
     Returns:
-        Weak when the evaluator misses too many failures, judged from
-        MIN_VERDICT_LABELS of them on. Else good from GOOD_AGREEMENT, usable
-        from USABLE_AGREEMENT, weak below.
+        None below MIN_TEST_LABELS compared expectations. Weak when the
+        evaluator misses too many failures, judged from MIN_VERDICT_LABELS
+        of them on. Else good from GOOD_AGREEMENT, usable from
+        USABLE_AGREEMENT, weak below. Verdicts with fewer than
+        MIN_VERDICT_LABELS failures are usable at best.
     """
+    if compared < MIN_TEST_LABELS:
+        return None
     # Where most sessions pass, an evaluator that never fails one still
     # agrees with most labels, so agreement alone would call it good.
     if misses_failures(failures, failures_caught):
         return CalibrationQuality.WEAK
-    if agreement >= GOOD_AGREEMENT:
+    # Too few failures to tell whether it catches them.
+    unproven = verdicts > 0 and failures < MIN_VERDICT_LABELS
+    if agreement >= GOOD_AGREEMENT and not unproven:
         return CalibrationQuality.GOOD
     if agreement >= USABLE_AGREEMENT:
         return CalibrationQuality.USABLE
@@ -322,7 +336,11 @@ def _set_quality(status: ResultCalibrationStatus, test: list[CalibrationPair]) -
     status.failures_caught = summary.true_fail
     status.misses_failures = misses_failures(status.failures, status.failures_caught)
     status.quality = get_quality(
-        summary.agreement, status.failures, status.failures_caught
+        summary.agreement,
+        compared=summary.compared,
+        verdicts=status.failures + summary.true_pass + summary.false_fail,
+        failures=status.failures,
+        failures_caught=status.failures_caught,
     )
 
 

@@ -12838,7 +12838,7 @@ export interface components {
              * @description Number of train and validation expectations awaiting review.
              */
             proposed: number;
-            /** @description Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. */
+            /** @description Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. Usable at best for verdicts with fewer than 5 expected failures, and null below 20 compared test expectations. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /** @description How far calibration has come. */
             state: components["schemas"]["CalibrationState"];

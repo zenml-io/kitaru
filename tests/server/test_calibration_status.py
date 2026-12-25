@@ -151,15 +151,14 @@ def test_partly_scored_labels_are_out_of_date() -> None:
 
 def test_agreement_is_measured_on_the_test_set_alone() -> None:
     test = [
-        _pair(True, False, ExpectationSplit.TEST),
-        _pair(False, False, ExpectationSplit.TEST),
+        _pair(expected, False, ExpectationSplit.TEST) for expected in [True, False] * 10
     ]
 
     status = get_result_calibration_status("safe", [*_balanced(), *test])
 
     assert status.state is CalibrationState.CALIBRATED
     assert status.held_out_split is ExpectationSplit.TEST
-    assert status.held_out_compared == 2
+    assert status.held_out_compared == 20
     assert status.agreement == 0.5
     assert status.quality is CalibrationQuality.WEAK
 
@@ -207,7 +206,31 @@ def test_test_labels_do_not_change_the_state() -> None:
     ],
 )
 def test_get_quality(agreement: float, quality: CalibrationQuality) -> None:
-    assert get_quality(agreement) is quality
+    assert get_quality(agreement, compared=20) is quality
+
+
+@pytest.mark.parametrize(
+    ("compared", "failures", "quality"),
+    [
+        (1, 0, None),
+        (19, 9, None),
+        (20, 4, CalibrationQuality.USABLE),
+        (20, 5, CalibrationQuality.GOOD),
+    ],
+)
+def test_good_takes_enough_test_labels_and_failures(
+    compared: int, failures: int, quality: CalibrationQuality | None
+) -> None:
+    """Full agreement on little evidence is not rated good."""
+    pairs = [
+        _pair(index >= failures, index >= failures, ExpectationSplit.TEST)
+        for index in range(compared)
+    ]
+
+    status = get_result_calibration_status("safe", pairs)
+
+    assert status.agreement == 1.0
+    assert status.quality is quality
 
 
 def test_missed_failures_make_high_agreement_weak() -> None:
@@ -221,13 +244,13 @@ def test_missed_failures_make_high_agreement_weak() -> None:
     assert status.quality is CalibrationQuality.WEAK
 
 
-def test_few_failures_do_not_decide_the_quality() -> None:
+def test_few_failures_do_not_make_it_weak() -> None:
     passes = [_pair(True, True, ExpectationSplit.TEST) for _ in range(18)]
     failures = [_pair(False, True, ExpectationSplit.TEST) for _ in range(2)]
 
     status = get_result_calibration_status("safe", [*passes, *failures])
 
-    assert status.quality is CalibrationQuality.GOOD
+    assert status.quality is CalibrationQuality.USABLE
 
 
 def test_evaluator_takes_its_least_calibrated_result() -> None:
@@ -437,8 +460,8 @@ def test_labeled_sessions_leave_out_the_test_set() -> None:
 def test_quality_names_the_result_it_comes_from() -> None:
     """Name the lowest result, and none before anything is compared on test."""
     weak = [
-        _pair(True, index > 2, ExpectationSplit.TEST, name="tone")
-        for index in range(10)
+        _pair(True, index > 5, ExpectationSplit.TEST, name="tone")
+        for index in range(20)
     ]
     pairs = [
         *_balanced(),
