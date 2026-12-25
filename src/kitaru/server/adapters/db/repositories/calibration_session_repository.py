@@ -26,7 +26,6 @@ from sqlalchemy import (
     null,
     select,
 )
-from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -112,28 +111,36 @@ def _build_verdict_subquery(
             )
         ),
     )
-    # DISTINCT ON keeps the newest evaluation of each result, as the UUIDv7
-    # id sorts by creation time.
-    newest = (
-        select(EvaluationORM.session_id, verdict.label("verdict"))
+    # Rank instead of DISTINCT ON, whose SQLAlchemy spelling differs between the
+    # supported 2.0 and 2.1 releases. The UUIDv7 id sorts by creation time.
+    ranked = (
+        select(
+            EvaluationORM.session_id,
+            verdict.label("verdict"),
+            func.row_number()
+            .over(
+                partition_by=(EvaluationORM.session_id, EvaluationORM.name),
+                order_by=EvaluationORM.id.desc(),
+            )
+            .label("recency"),
+        )
         .where(
             EvaluationORM.evaluator_version_id == evaluator_version_id,
             EvaluationORM.params_hash == DEFAULT_PARAMS_HASH,
             EvaluationORM.session_id.in_(sessions),
         )
-        .ext(distinct_on(EvaluationORM.session_id, EvaluationORM.name))
-        .order_by(EvaluationORM.session_id, EvaluationORM.name, EvaluationORM.id.desc())
-        .subquery("newest")
+        .subquery("ranked")
     )
     return (
         select(
-            newest.c.session_id,
+            ranked.c.session_id,
             case(
-                (func.bool_or(newest.c.verdict.is_(False)), SessionVerdict.FAIL.value),
-                (func.bool_or(newest.c.verdict.is_(True)), SessionVerdict.PASS.value),
+                (func.bool_or(ranked.c.verdict.is_(False)), SessionVerdict.FAIL.value),
+                (func.bool_or(ranked.c.verdict.is_(True)), SessionVerdict.PASS.value),
             ).label("verdict"),
         )
-        .group_by(newest.c.session_id)
+        .where(ranked.c.recency == 1)
+        .group_by(ranked.c.session_id)
         .subquery("verdicts")
     )
 
