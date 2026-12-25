@@ -1904,6 +1904,19 @@
               "title": "Created",
               "type": "string"
             },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
+            },
             "description": {
               "anyOf": [
                 {
@@ -25982,7 +25995,7 @@
         },
         "EvaluatorDraftAction": {
           "additionalProperties": false,
-          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted. Accepting and rejecting are a person's decisions: call\naccept_version or reject_version only when asked.",
+          "description": "Write or decide on a draft version.\n\ncreate_draft: start the next version from version, in writing state,\ncopying its source and spec unless given. update_draft: edit a writing or\ndraft version in place; description null clears it. mark_ready: writing\nto draft. accept_version: make a tested version current; rollback true\nconfirms replacing the current version with one not drafted from it.\nreject_version: reject a version that has run. discard_version: discard\na writing or draft version that never ran; it can never run or be\naccepted. Accepting and rejecting are a person's decisions: call\naccept_version or reject_version only when asked. note says why a\nversion is rejected or discarded.",
           "properties": {
             "description": {
               "anyOf": [
@@ -26012,6 +26025,20 @@
               ],
               "default": null,
               "title": "Idempotency Key"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "maxLength": 4000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
             },
             "operation": {
               "enum": [
@@ -27240,6 +27267,19 @@
               "format": "date-time",
               "title": "Created",
               "type": "string"
+            },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
             },
             "description": {
               "anyOf": [

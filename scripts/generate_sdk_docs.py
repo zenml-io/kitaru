@@ -341,6 +341,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "EvaluatorChangeRequest",
                 "EvaluatorDraftCreateRequest",
                 "EvaluatorVersionAcceptRequest",
+                "EvaluatorVersionDecisionRequest",
             }
         ),
     ),

@@ -451,7 +451,9 @@ async def test_decision_note_says_why_a_version_was_turned_down(
     )
     again = await service.reject_version(plugin.id, tested.version, actor=ACTOR)
     edited = await service.update_version(plugin.id, tested.version, edit, actor=ACTOR)
-    accepted = await service.accept_version(plugin.id, tested.version, actor=ACTOR)
+    accepted = await service.accept_version(
+        plugin.id, tested.version, actor=ACTOR, rollback=True
+    )
 
     assert rejected.decision_note == "Too strict"
     assert again.decision_note == "Too strict"

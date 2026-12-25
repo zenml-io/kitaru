@@ -1904,6 +1904,19 @@
               "title": "Created",
               "type": "string"
             },
+            "decision_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the version was rejected or discarded.",
+              "title": "Decision Note"
+            },
             "description": {
               "anyOf": [
                 {

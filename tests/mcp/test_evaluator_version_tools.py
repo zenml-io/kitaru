@@ -294,7 +294,10 @@ async def test_version_decisions_call_their_endpoint(
         ),
     )
 
-    kwargs = {"rollback": False} if method == "accept_version" else {}
+    kwargs = {
+        "mark_version_ready": {},
+        "accept_version": {"rollback": False},
+    }.get(method, {"note": None})
     assert calls == [f"{method}:3:{kwargs}"]
 
 
