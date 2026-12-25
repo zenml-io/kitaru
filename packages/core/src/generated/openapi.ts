@@ -2808,6 +2808,7 @@ export interface paths {
          *         version: Version number.
          *         service: Evaluator service.
          *         actor: Caller context.
+         *         body: Evaluator version decision request, omitted means no note.
          *
          *     Returns:
          *         Discarded version.
@@ -2877,6 +2878,7 @@ export interface paths {
          *         version: Version number.
          *         service: Evaluator service.
          *         actor: Caller context.
+         *         body: Evaluator version decision request, omitted means no note.
          *
          *     Returns:
          *         Rejected version.
@@ -10065,6 +10067,17 @@ export interface components {
             spec: components["schemas"]["DeclaredEvaluatorSpec"];
         };
         /**
+         * EvaluatorVersionDecisionRequest
+         * @description Evaluator version reject or discard request.
+         */
+        EvaluatorVersionDecisionRequest: {
+            /**
+             * Note
+             * @description Why the version is turned down.
+             */
+            note?: string | null;
+        };
+        /**
          * EvaluatorVersionResponse
          * @description Evaluator version response.
          */
@@ -10085,6 +10098,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Decision Note
+             * @description Why the version was rejected or discarded.
+             */
+            decision_note?: string | null;
             /**
              * Description
              * @description What changed in this version, as Markdown.
@@ -10140,6 +10158,11 @@ export interface components {
          * @description Evaluator version update request.
          */
         EvaluatorVersionUpdateRequest: {
+            /**
+             * Decision Note
+             * @description Why the version was turned down, null clears it. Only for a rejected or discarded version.
+             */
+            decision_note?: string | null;
             /**
              * Description
              * @description New version description, null clears it.
@@ -23569,7 +23592,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionDecisionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -23723,7 +23750,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionDecisionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

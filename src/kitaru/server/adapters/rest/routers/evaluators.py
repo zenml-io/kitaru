@@ -35,6 +35,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorUpdateRequest,
     EvaluatorVersionAcceptRequest,
     EvaluatorVersionCreateRequest,
+    EvaluatorVersionDecisionRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
@@ -461,6 +462,7 @@ async def reject_evaluator_version(
     version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
+    body: EvaluatorVersionDecisionRequest | None = None,
 ) -> EvaluatorVersionResponse:
     """Reject an evaluator version that has run.
 
@@ -475,11 +477,14 @@ async def reject_evaluator_version(
         version: Version number.
         service: Evaluator service.
         actor: Caller context.
+        body: Evaluator version decision request, omitted means no note.
 
     Returns:
         Rejected version.
     """
-    plugin_version = await service.reject_version(evaluator_id, version, actor=actor)
+    plugin_version = await service.reject_version(
+        evaluator_id, version, actor=actor, note=body.note if body else None
+    )
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)
 
 
@@ -492,6 +497,7 @@ async def discard_evaluator_version(
     version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
+    body: EvaluatorVersionDecisionRequest | None = None,
 ) -> EvaluatorVersionResponse:
     """Discard an evaluator draft that never ran.
 
@@ -507,9 +513,12 @@ async def discard_evaluator_version(
         version: Version number.
         service: Evaluator service.
         actor: Caller context.
+        body: Evaluator version decision request, omitted means no note.
 
     Returns:
         Discarded version.
     """
-    plugin_version = await service.discard_version(evaluator_id, version, actor=actor)
+    plugin_version = await service.discard_version(
+        evaluator_id, version, actor=actor, note=body.note if body else None
+    )
     return plugin_version_to_response(plugin_version, EvaluatorVersionResponse)

@@ -139,9 +139,13 @@ async def _handle_draft_action(
             request.evaluator_id, request.version, rollback=request.rollback
         )
     if request.operation == "reject_version":
-        return await evaluators.reject_version(request.evaluator_id, request.version)
+        return await evaluators.reject_version(
+            request.evaluator_id, request.version, note=request.note
+        )
     if request.operation == "discard_version":
-        return await evaluators.discard_version(request.evaluator_id, request.version)
+        return await evaluators.discard_version(
+            request.evaluator_id, request.version, note=request.note
+        )
     await check_script_blob(state, request.source)
     fields: dict[str, object] = {}
     # An explicit null description clears it on update_draft.

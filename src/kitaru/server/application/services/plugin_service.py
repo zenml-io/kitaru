@@ -287,7 +287,8 @@ class PluginService:
             PluginVersionNotFound: No version with this number exists for
                 this plugin.
             InvalidPluginVersionState: The command changes the code or spec
-                of a version that has run or was decided on.
+                of a version that has run or was decided on, or the decision
+                note of one that was not turned down.
             BlobNotFound: The new script source names an unknown blob.
             InvalidEvaluatorSpec: The new spec is incomplete.
 
@@ -306,6 +307,8 @@ class PluginService:
             plugin_version.update_display_version(command.display_version)
         if "description" in command.model_fields_set:
             plugin_version.update_description(command.description)
+        if "decision_note" in command.model_fields_set:
+            plugin_version.update_decision_note(command.decision_note)
         if command.spec is not None:
             plugin.check_version_spec(command.spec)
             plugin_version.check_editable()
@@ -511,7 +514,11 @@ class PluginService:
         return updated
 
     async def reject_version(
-        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+        self,
+        plugin_id: uuid.UUID,
+        version: int,
+        actor: AuthContext,
+        note: str | None = None,
     ) -> PluginVersion:
         """Reject a version that has run, keeping it in the history.
 
@@ -519,6 +526,7 @@ class PluginService:
             plugin_id: Id of the plugin.
             version: Version number.
             actor: Caller context.
+            note: Why it was rejected, None keeps an earlier note.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -533,11 +541,15 @@ class PluginService:
         """
         _ = actor
         plugin, plugin_version = await self._lock_version(plugin_id, version)
-        plugin_version.reject(plugin.current_version)
+        plugin_version.reject(plugin.current_version, note)
         return await self._repository.update_version(plugin_version)
 
     async def discard_version(
-        self, plugin_id: uuid.UUID, version: int, actor: AuthContext
+        self,
+        plugin_id: uuid.UUID,
+        version: int,
+        actor: AuthContext,
+        note: str | None = None,
     ) -> PluginVersion:
         """Discard a draft that never ran, keeping it in the history.
 
@@ -545,6 +557,7 @@ class PluginService:
             plugin_id: Id of the plugin.
             version: Version number.
             actor: Caller context.
+            note: Why it was discarded, None keeps an earlier note.
 
         Raises:
             PluginNotFound: No plugin has this id.
@@ -557,5 +570,5 @@ class PluginService:
         """
         _ = actor
         _, plugin_version = await self._lock_version(plugin_id, version)
-        plugin_version.discard()
+        plugin_version.discard(note)
         return await self._repository.update_version(plugin_version)

@@ -146,7 +146,8 @@ class EvaluatorDraftAction(MCPModel):
     reject_version: reject a version that has run. discard_version: discard
     a writing or draft version that never ran; it can never run or be
     accepted. Accepting and rejecting are a person's decisions: call
-    accept_version or reject_version only when asked.
+    accept_version or reject_version only when asked. note says why a
+    version is rejected or discarded.
     """
 
     operation: Literal[
@@ -162,6 +163,7 @@ class EvaluatorDraftAction(MCPModel):
     source: PluginSource | None = None
     spec: dict[str, JsonValue] | None = None
     description: str | None = None
+    note: str | None = Field(default=None, min_length=1, max_length=4000)
     rollback: bool = False
     idempotency_key: str | None = None
 
@@ -184,6 +186,11 @@ class EvaluatorDraftAction(MCPModel):
             raise ValueError(f"{self.operation} takes no source, spec, or description")
         if self.rollback and self.operation != "accept_version":
             raise ValueError("only accept_version takes rollback")
+        if self.note is not None and self.operation not in (
+            "reject_version",
+            "discard_version",
+        ):
+            raise ValueError("only reject_version and discard_version take note")
         return self
 
 

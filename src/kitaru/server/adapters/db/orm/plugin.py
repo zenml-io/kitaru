@@ -223,6 +223,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         String(16), server_default=text(f"'{PluginVersionState.ACCEPTED.value}'")
     )
     change_request: Mapped[str | None] = mapped_column(Text)
+    decision_note: Mapped[str | None] = mapped_column(Text)
 
     @classmethod
     def from_domain(
@@ -329,6 +330,7 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             calibrated_from=self.calibrated_from,
             state=PluginVersionState(self.state),
             change_request=self.change_request,
+            decision_note=self.decision_note,
             created=self.created,
             updated=self.updated,
         )

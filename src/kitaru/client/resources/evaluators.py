@@ -28,6 +28,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorUpdateRequest,
     EvaluatorVersionAcceptRequest,
     EvaluatorVersionCreateRequest,
+    EvaluatorVersionDecisionRequest,
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
@@ -483,13 +484,14 @@ class EvaluatorsResource:
         )
 
     async def reject_version(
-        self, evaluator_id: uuid.UUID, version: int
+        self, evaluator_id: uuid.UUID, version: int, note: str | None = None
     ) -> EvaluatorVersionResponse:
         """Reject a version that has run, keeping it in the history.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
+            note: Why it is rejected.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -499,16 +501,20 @@ class EvaluatorsResource:
         Returns:
             Rejected version.
         """
-        return await self._transition_version(evaluator_id, version, "reject")
+        request = EvaluatorVersionDecisionRequest(note=note)
+        return await self._transition_version(
+            evaluator_id, version, "reject", request.model_dump(mode="json")
+        )
 
     async def discard_version(
-        self, evaluator_id: uuid.UUID, version: int
+        self, evaluator_id: uuid.UUID, version: int, note: str | None = None
     ) -> EvaluatorVersionResponse:
         """Discard a draft that never ran, keeping it in the history.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
+            note: Why it is discarded.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -517,7 +523,10 @@ class EvaluatorsResource:
         Returns:
             Discarded version.
         """
-        return await self._transition_version(evaluator_id, version, "discard")
+        request = EvaluatorVersionDecisionRequest(note=note)
+        return await self._transition_version(
+            evaluator_id, version, "discard", request.model_dump(mode="json")
+        )
 
     async def create_expectation(
         self,

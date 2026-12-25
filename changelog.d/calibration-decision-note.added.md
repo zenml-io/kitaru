@@ -1,0 +1,1 @@
+- Rejecting or discarding an evaluator version can record why: `POST .../reject` and `.../discard` take an optional `note`, `kitaru evaluator version reject|discard` take `--note`, and versions return it as `decision_note`. `PATCH` changes it later.

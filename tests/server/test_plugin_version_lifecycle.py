@@ -436,6 +436,29 @@ async def test_reject_keeps_number_and_current(
     assert next_draft.version == 3
 
 
+async def test_decision_note_says_why_a_version_was_turned_down(
+    service: PluginService, repository: FakePluginRepository
+) -> None:
+    """Keep the note of a rejection until it is changed or the version accepted."""
+    plugin = await _create_evaluator(service)
+    tested = await _create_tested_draft(service, repository, plugin)
+    edit = PluginVersionUpdate(decision_note="Misses late refunds")
+
+    with pytest.raises(InvalidPluginVersionState):
+        await service.update_version(plugin.id, tested.version, edit, actor=ACTOR)
+    rejected = await service.reject_version(
+        plugin.id, tested.version, actor=ACTOR, note="Too strict"
+    )
+    again = await service.reject_version(plugin.id, tested.version, actor=ACTOR)
+    edited = await service.update_version(plugin.id, tested.version, edit, actor=ACTOR)
+    accepted = await service.accept_version(plugin.id, tested.version, actor=ACTOR)
+
+    assert rejected.decision_note == "Too strict"
+    assert again.decision_note == "Too strict"
+    assert edited.decision_note == "Misses late refunds"
+    assert accepted.decision_note is None
+
+
 @pytest.mark.parametrize("ready", [False, True])
 async def test_discard_unrun_draft(service: PluginService, ready: bool) -> None:
     """Discard a draft that never ran; rejecting it instead conflicts."""

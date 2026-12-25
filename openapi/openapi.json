@@ -8096,6 +8096,28 @@
         "title": "EvaluatorVersionCreateRequest",
         "type": "object"
       },
+      "EvaluatorVersionDecisionRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator version reject or discard request.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version is turned down.",
+            "title": "Note"
+          }
+        },
+        "title": "EvaluatorVersionDecisionRequest",
+        "type": "object"
+      },
       "EvaluatorVersionResponse": {
         "description": "Evaluator version response.",
         "properties": {
@@ -8128,6 +8150,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "decision_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version was rejected or discarded.",
+            "title": "Decision Note"
           },
           "description": {
             "anyOf": [
@@ -8232,6 +8266,20 @@
         "additionalProperties": false,
         "description": "Evaluator version update request.",
         "properties": {
+          "decision_note": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version was turned down, null clears it. Only for a rejected or discarded version.",
+            "title": "Decision Note"
+          },
           "description": {
             "anyOf": [
               {
@@ -30304,7 +30352,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard": {
       "post": {
-        "description": "Discard an evaluator draft that never ran.\n\nMoves a writing or draft version to discarded, which never runs and can\nnever be accepted or edited; it keeps its number and stays in the\nhistory. Discarding a discarded version again succeeds. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run (reject it\ninstead).\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Discarded version.",
+        "description": "Discard an evaluator draft that never ran.\n\nMoves a writing or draft version to discarded, which never runs and can\nnever be accepted or edited; it keeps its number and stays in the\nhistory. Discarding a discarded version again succeeds. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run (reject it\ninstead).\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version decision request, omitted means no note.\n\nReturns:\n    Discarded version.",
         "operationId": "discard_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__discard_post",
         "parameters": [
           {
@@ -30329,6 +30377,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorVersionDecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -30514,7 +30579,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject": {
       "post": {
-        "description": "Reject an evaluator version that has run.\n\nRejects a tested version or an accepted version that is not current. The\nversion keeps its number and stays in the history. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when it is the evaluator's current\nversion, has not run yet (discard it instead), or was discarded.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Rejected version.",
+        "description": "Reject an evaluator version that has run.\n\nRejects a tested version or an accepted version that is not current. The\nversion keeps its number and stays in the history. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when it is the evaluator's current\nversion, has not run yet (discard it instead), or was discarded.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version decision request, omitted means no note.\n\nReturns:\n    Rejected version.",
         "operationId": "reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post",
         "parameters": [
           {
@@ -30539,6 +30604,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorVersionDecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

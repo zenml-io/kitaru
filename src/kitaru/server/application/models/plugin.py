@@ -90,6 +90,7 @@ class PluginVersionUpdate(FrozenModel):
 
     display_version: str | None = None
     description: str | None = None
+    decision_note: str | None = None
     source: PluginSource | None = None
     spec: EvaluatorSpec | None = None
 

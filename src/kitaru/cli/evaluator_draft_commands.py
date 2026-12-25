@@ -236,8 +236,16 @@ async def evaluator_version_edit(
     return CommandResult(item=_get_version_item(updated))
 
 
+_DECISION_NOTE = ParameterSpec(
+    "--note", "string", "option", False, "Why the version is turned down."
+)
+
+
 async def _decide(
-    evaluator_version: str, decision: Decision, rollback: bool = False
+    evaluator_version: str,
+    decision: Decision,
+    rollback: bool = False,
+    note: str | None = None,
 ) -> CommandResult:
     """Apply one lifecycle decision to an evaluator version."""
     async with invocation_context.open_asset_client() as client:
@@ -252,9 +260,13 @@ async def _decide(
                 evaluator.id, version.version, rollback=rollback
             )
         elif decision == "reject":
-            result = await evaluators.reject_version(evaluator.id, version.version)
+            result = await evaluators.reject_version(
+                evaluator.id, version.version, note=note
+            )
         else:
-            result = await evaluators.discard_version(evaluator.id, version.version)
+            result = await evaluators.discard_version(
+                evaluator.id, version.version, note=note
+            )
     return CommandResult(item=_get_version_item(result))
 
 
@@ -312,11 +324,14 @@ async def evaluator_version_accept(
     _build_decision_spec(
         "reject",
         "Reject a version that has run, keeping it in the history.",
+        _DECISION_NOTE,
     ),
 )
-async def evaluator_version_reject(evaluator_version: str, /) -> CommandResult:
+async def evaluator_version_reject(
+    evaluator_version: str, /, *, note: str | None = None
+) -> CommandResult:
     """Reject an evaluator version that has run."""
-    return await _decide(evaluator_version, "reject")
+    return await _decide(evaluator_version, "reject", note=note)
 
 
 @register_command(
@@ -324,8 +339,11 @@ async def evaluator_version_reject(evaluator_version: str, /) -> CommandResult:
     _build_decision_spec(
         "discard",
         "Discard a draft that never ran, keeping it in the history.",
+        _DECISION_NOTE,
     ),
 )
-async def evaluator_version_discard(evaluator_version: str, /) -> CommandResult:
+async def evaluator_version_discard(
+    evaluator_version: str, /, *, note: str | None = None
+) -> CommandResult:
     """Discard an evaluator draft that never ran."""
-    return await _decide(evaluator_version, "discard")
+    return await _decide(evaluator_version, "discard", note=note)

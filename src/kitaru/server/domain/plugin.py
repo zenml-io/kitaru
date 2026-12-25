@@ -655,6 +655,7 @@ class PluginVersion(DomainModel):
     calibrated_from: int | None = None
     state: PluginVersionState = PluginVersionState.ACCEPTED
     change_request: str | None = None
+    decision_note: str | None = None
     created: datetime | None = None
     updated: datetime | None = None
 
@@ -687,6 +688,23 @@ class PluginVersion(DomainModel):
             description: New description, None clears it.
         """
         self.description = description
+
+    def update_decision_note(self, note: str | None) -> None:
+        """Set why the version was turned down.
+
+        Args:
+            note: New note, None clears it.
+
+        Raises:
+            InvalidPluginVersionState: The version was not rejected or
+                discarded.
+        """
+        if self.state not in (
+            PluginVersionState.REJECTED,
+            PluginVersionState.DISCARDED,
+        ):
+            self._raise_state("have a note on why it was turned down")
+        self.decision_note = note
 
     def update_spec(self, spec: EvaluatorSpec) -> None:
         """Replace the spec with a declared one.
@@ -821,12 +839,14 @@ class PluginVersion(DomainModel):
         if self.state is PluginVersionState.DISCARDED:
             self._raise_state("be accepted")
         self.state = PluginVersionState.ACCEPTED
+        self.decision_note = None
 
-    def reject(self, current_version: int) -> None:
+    def reject(self, current_version: int, note: str | None = None) -> None:
         """Reject a version that has run, keeping its number in history.
 
         Args:
             current_version: The plugin's current version number.
+            note: Why it was rejected, None keeps an earlier note.
 
         Raises:
             InvalidPluginVersionState: The version has not run yet or was
@@ -840,21 +860,27 @@ class PluginVersion(DomainModel):
         if self.version == current_version:
             raise CurrentPluginVersionRejection(self.plugin_id, self.version)
         self.state = PluginVersionState.REJECTED
+        if note is not None:
+            self.update_decision_note(note)
 
-    def discard(self) -> None:
+    def discard(self, note: str | None = None) -> None:
         """Discard a draft that never ran, keeping its number in history.
 
         A discarded version stays discarded, so retrying is safe.
+
+        Args:
+            note: Why it was discarded, None keeps an earlier note.
 
         Raises:
             InvalidPluginVersionState: The version has run, so it is
                 rejected instead.
         """
-        if self.state is PluginVersionState.DISCARDED:
-            return
-        if not self.is_editable():
-            self._raise_state("be discarded after it has run; reject it instead")
-        self.state = PluginVersionState.DISCARDED
+        if self.state is not PluginVersionState.DISCARDED:
+            if not self.is_editable():
+                self._raise_state("be discarded after it has run; reject it instead")
+            self.state = PluginVersionState.DISCARDED
+        if note is not None:
+            self.update_decision_note(note)
 
 
 class PluginConfig(FrozenModel):
