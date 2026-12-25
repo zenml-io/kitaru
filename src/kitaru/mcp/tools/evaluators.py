@@ -15,6 +15,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorDraftCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
+    EvaluatorVersionDecisionRequest,
     EvaluatorVersionUpdateRequest,
 )
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -140,11 +141,19 @@ async def _handle_draft_action(
         )
     if request.operation == "reject_version":
         return await evaluators.reject_version(
-            request.evaluator_id, request.version, note=request.note
+            request.evaluator_id,
+            request.version,
+            EvaluatorVersionDecisionRequest.model_validate(
+                request.model_dump(include={"note"}, exclude_none=True)
+            ),
         )
     if request.operation == "discard_version":
         return await evaluators.discard_version(
-            request.evaluator_id, request.version, note=request.note
+            request.evaluator_id,
+            request.version,
+            EvaluatorVersionDecisionRequest.model_validate(
+                request.model_dump(include={"note"}, exclude_none=True)
+            ),
         )
     await check_script_blob(state, request.source)
     fields: dict[str, object] = {}

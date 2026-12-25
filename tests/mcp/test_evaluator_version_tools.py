@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
+from kitaru.api_models.v1.evaluator import EvaluatorVersionDecisionRequest
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.evaluators import EvaluatorDraftAction, EvaluatorVersionCreate
@@ -272,8 +273,14 @@ async def test_version_decisions_call_their_endpoint(
     calls: list[str] = []
 
     def record(name: str) -> Any:
-        async def call(_id: uuid.UUID, version: int, **kwargs: object) -> object:
-            calls.append(f"{name}:{version}:{kwargs}")
+        async def call(
+            _id: uuid.UUID,
+            version: int,
+            request: EvaluatorVersionDecisionRequest | None = None,
+            **kwargs: object,
+        ) -> object:
+            sent = request.model_dump(exclude_unset=True) if request else kwargs
+            calls.append(f"{name}:{version}:{sent}")
             return SimpleNamespace()
 
         return call
@@ -294,10 +301,7 @@ async def test_version_decisions_call_their_endpoint(
         ),
     )
 
-    kwargs = {
-        "mark_version_ready": {},
-        "accept_version": {"rollback": False},
-    }.get(method, {"note": None})
+    kwargs = {"rollback": False} if method == "accept_version" else {}
     assert calls == [f"{method}:3:{kwargs}"]
 
 

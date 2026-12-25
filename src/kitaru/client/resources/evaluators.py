@@ -484,14 +484,17 @@ class EvaluatorsResource:
         )
 
     async def reject_version(
-        self, evaluator_id: uuid.UUID, version: int, note: str | None = None
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        request: EvaluatorVersionDecisionRequest | None = None,
     ) -> EvaluatorVersionResponse:
         """Reject a version that has run, keeping it in the history.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
-            note: Why it is rejected.
+            request: Why the version is turned down.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -501,20 +504,26 @@ class EvaluatorsResource:
         Returns:
             Rejected version.
         """
-        request = EvaluatorVersionDecisionRequest(note=note)
+        request = request or EvaluatorVersionDecisionRequest()
         return await self._transition_version(
-            evaluator_id, version, "reject", request.model_dump(mode="json")
+            evaluator_id,
+            version,
+            "reject",
+            request.model_dump(mode="json", exclude_unset=True),
         )
 
     async def discard_version(
-        self, evaluator_id: uuid.UUID, version: int, note: str | None = None
+        self,
+        evaluator_id: uuid.UUID,
+        version: int,
+        request: EvaluatorVersionDecisionRequest | None = None,
     ) -> EvaluatorVersionResponse:
         """Discard a draft that never ran, keeping it in the history.
 
         Args:
             evaluator_id: Id of the evaluator.
             version: Version number.
-            note: Why it is discarded.
+            request: Why the version is turned down.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -523,9 +532,12 @@ class EvaluatorsResource:
         Returns:
             Discarded version.
         """
-        request = EvaluatorVersionDecisionRequest(note=note)
+        request = request or EvaluatorVersionDecisionRequest()
         return await self._transition_version(
-            evaluator_id, version, "discard", request.model_dump(mode="json")
+            evaluator_id,
+            version,
+            "discard",
+            request.model_dump(mode="json", exclude_unset=True),
         )
 
     async def create_expectation(

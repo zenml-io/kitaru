@@ -21,8 +21,8 @@ from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 
-RUN_REVISION = "035_calibration_run"
-PREVIOUS_REVISION = "034_evaluator_version_state"
+RUN_REVISION = "034_calibration_workflow"
+PREVIOUS_REVISION = "033_evaluator_calibration"
 TABLES = ["calibration_run", "calibration_run_job", "calibration_run_label"]
 
 
