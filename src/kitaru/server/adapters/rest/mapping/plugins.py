@@ -197,6 +197,7 @@ def plugin_version_to_response(
         fields["calibrated_from"] = version.calibrated_from
         fields["state"] = version.state
         fields["change_request"] = version.change_request
+        fields["decision_note"] = version.decision_note
     return response_class(**fields)
 
 

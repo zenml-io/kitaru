@@ -25,7 +25,7 @@ from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 
-STATE_REVISION = "034_evaluator_version_state"
+STATE_REVISION = "034_calibration_workflow"
 PREVIOUS_REVISION = "033_evaluator_calibration"
 
 

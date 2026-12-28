@@ -109,13 +109,12 @@ async def _start_calibration(
     """Queue calibration jobs for the train or validation set."""
     # An agent that scores versions on the held-out test set can pick the
     # one that fits it, which voids the test agreement. People score test
-    # from the UI, CLI, or REST, and auto-calibration scores it server side.
+    # from the UI, CLI, or REST.
     if request.split == ExpectationSplit.TEST:
         raise MCPToolError(
             "permission_denied",
             "Agents cannot score the test set. Calibrate on train or "
-            "validation; a person scores test from the Kitaru UI or CLI, and "
-            "auto-calibration scores its best version on test itself.",
+            "validation; a person scores test from the Kitaru UI or CLI.",
             recovery="Use split train or validation.",
         )
     run = await state.client.evaluators.calibrate_version(

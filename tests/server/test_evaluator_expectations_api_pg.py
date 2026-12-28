@@ -665,7 +665,7 @@ async def test_calibration_status_per_evaluator(
             "name": "friendly",
             "passed": True,
             "status": "proposed",
-            "split": "test",
+            "split": "train",
         },
     )
 
@@ -693,6 +693,10 @@ async def test_calibration_status_per_evaluator(
         "unscored": 2,
         "held_out_split": None,
         "held_out_compared": 0,
+        "test_labels": 0,
+        "failures": 0,
+        "failures_caught": 0,
+        "misses_failures": False,
         "agreement": None,
         "quality": None,
     }

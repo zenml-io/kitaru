@@ -9,6 +9,8 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from kitaru.api_models.v1.evaluator_expectation import (
+    CalibrationLabelChangeCounts,
+    CalibrationRunResponse,
     EvaluatorCalibrationRunResponse,
     EvaluatorExpectationResponse,
     ExpectationSource,
@@ -84,9 +86,9 @@ async def test_create_expectation_is_always_an_agent_proposal() -> None:
     assert envelope.model_dump(mode="json")["data"]["expectation"]["passed"] is False
 
 
-@pytest.mark.parametrize("field", ["status", "source", "split"])
-def test_create_expectation_rejects_status_source_and_split(field: str) -> None:
-    """Leave no way for an agent to confirm or place its own proposal."""
+@pytest.mark.parametrize("field", ["status", "source"])
+def test_create_expectation_rejects_status_and_source(field: str) -> None:
+    """Leave no way for an agent to confirm its own proposal."""
     with pytest.raises(ValidationError):
         TypeAdapter(EvaluatorsManageRequest).validate_python(
             {
@@ -95,7 +97,50 @@ def test_create_expectation_rejects_status_source_and_split(field: str) -> None:
                 "session_id": str(uuid.uuid4()),
                 "name": "policy_compliant",
                 "passed": True,
-                field: "confirmed" if field == "status" else "train",
+                field: "confirmed" if field == "status" else "person",
+            }
+        )
+
+
+async def test_create_expectation_sends_the_named_set() -> None:
+    """Forward the set an agent names, still as its own proposal."""
+    requests: list[Any] = []
+
+    async def create_expectation(evaluator_id: uuid.UUID, request: Any) -> Any:
+        requests.append(request)
+        return SimpleNamespace(model_dump=lambda mode: {})
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(create_expectation=create_expectation)
+    )
+    request = TypeAdapter(EvaluatorsManageRequest).validate_python(
+        {
+            "operation": "create_expectation",
+            "evaluator_id": str(EVALUATOR_ID),
+            "session_id": str(uuid.uuid4()),
+            "name": "policy_compliant",
+            "passed": True,
+            "split": "validation",
+        }
+    )
+
+    await handle_evaluators_manage(_get_state(client), request)
+
+    assert requests[0].split is ExpectationSplit.VALIDATION
+    assert requests[0].status is ExpectationStatus.PROPOSED
+
+
+def test_create_expectation_refuses_the_test_set() -> None:
+    """Keep agents from putting sessions in the set only people label."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(EvaluatorsManageRequest).validate_python(
+            {
+                "operation": "create_expectation",
+                "evaluator_id": str(EVALUATOR_ID),
+                "session_id": str(uuid.uuid4()),
+                "name": "policy_compliant",
+                "passed": True,
+                "split": "test",
             }
         )
 
@@ -431,7 +476,12 @@ def _get_run_client(split: str) -> tuple[Any, list[Any]]:
 
     async def list_calibration_runs(evaluator_id: uuid.UUID, params: Any) -> Any:
         listed.append(params)
-        return SimpleNamespace(items=[dumped({"id": str(run_id)})], next_cursor="n")
+        run = CalibrationRunResponse.model_construct(
+            id=run_id,
+            split=ExpectationSplit(split),
+            label_changes=CalibrationLabelChangeCounts(added=1, removed=0, changed=2),
+        )
+        return SimpleNamespace(items=[run], next_cursor="n")
 
     async def get_calibration_run(evaluator_id: uuid.UUID, run: uuid.UUID) -> Any:
         return SimpleNamespace(
@@ -475,6 +525,20 @@ async def test_list_calibration_runs_reads_one_page() -> None:
     body = envelope.model_dump(mode="json")["data"]
     assert len(body["runs"]) == 1
     assert body["page"]["has_more"] is True
+
+
+@pytest.mark.parametrize("split", ["train", "test"])
+async def test_list_calibration_runs_withholds_test_label_changes(split: str) -> None:
+    """Hide how a test run's held-out labels changed from agents."""
+    client, _ = _get_run_client(split)
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {"operation": "list_calibration_runs", "evaluator_reference": "returns-policy"}
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    [run] = to_json_data(data)["runs"]
+    assert (run["label_changes"] is None) is (split == "test")
 
 
 async def test_get_calibration_run_reads_a_train_run() -> None:

@@ -44,6 +44,10 @@ from kitaru.server.application.services.evaluator_expectation_service import (
     EvaluatorExpectationService,
 )
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.calibration_root_cause import (
+    CalibrationRootCause,
+    RootCauseAssignment,
+)
 from kitaru.server.domain.calibration_run import (
     CalibrationLabelChangeCounts,
     CalibrationRun,
@@ -362,6 +366,42 @@ async def test_label_change_records_a_new_run(harness: Harness, edit: str) -> No
         removed=int(edit == "remove"),
         changed=int(edit == "change"),
     )
+
+
+async def test_new_run_keeps_root_causes_of_unchanged_labels(
+    harness: Harness,
+) -> None:
+    """Carry root causes over, except the one of a label that changed."""
+    evaluator_id = await harness.create_evaluator()
+    await harness.create_version(evaluator_id)
+    kept = await harness.expect(evaluator_id, True)
+    corrected = await harness.expect(evaluator_id, True)
+    first = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    root_cause = await harness.root_causes.create(
+        CalibrationRootCause(
+            owner_id=ACCOUNT.id,
+            evaluator_id=evaluator_id,
+            title="Too strict",
+        )
+    )
+    await harness.root_causes.save_assignments(
+        [
+            RootCauseAssignment(
+                run_id=first.id, expectation_id=label.id, root_cause_id=root_cause.id
+            )
+            for label in (kept, corrected)
+        ]
+    )
+    await harness.expectations.update_expectation(
+        evaluator_id, corrected.id, EvaluatorExpectationUpdate(passed=False), ACTOR
+    )
+    second = await harness.service.start_run(evaluator_id, 1, SPLIT, [], [], ACTOR)
+    assert second.id != first.id
+    assert await harness.root_causes.list_run_assignments(second.id) == [
+        RootCauseAssignment(
+            run_id=second.id, expectation_id=kept.id, root_cause_id=root_cause.id
+        )
+    ]
 
 
 async def test_replacing_a_removed_label_records_a_new_run(

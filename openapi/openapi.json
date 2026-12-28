@@ -3063,8 +3063,8 @@
       "CalibrationQuality": {
         "description": "Band of an evaluator result's agreement on held-out expectations.",
         "enum": [
-          "poor",
           "weak",
+          "usable",
           "good"
         ],
         "title": "CalibrationQuality",
@@ -3446,6 +3446,18 @@
             "title": "Labels",
             "type": "integer"
           },
+          "labels_current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the snapshot matches the set's expected results now, ignoring notes and other fields that do not decide agreement. Set on listed runs.",
+            "title": "Labels Current"
+          },
           "owner_id": {
             "description": "Id of the owning account.",
             "format": "uuid",
@@ -3552,6 +3564,12 @@
           "total": {
             "description": "Number of matching sessions.",
             "title": "Total",
+            "type": "integer"
+          },
+          "unlabeled": {
+            "default": 0,
+            "description": "Number of those with neither a label nor a proposal.",
+            "title": "Unlabeled",
             "type": "integer"
           }
         },
@@ -6297,6 +6315,17 @@
             "title": "Evaluator Id",
             "type": "string"
           },
+          "labeled_sessions": {
+            "description": "Number of sessions with a confirmed train or validation expectation.",
+            "title": "Labeled Sessions",
+            "type": "integer"
+          },
+          "labeling_round_size": {
+            "default": 0,
+            "description": "Sessions the next round of labeling asks for.",
+            "title": "Labeling Round Size",
+            "type": "integer"
+          },
           "pending_quality": {
             "anyOf": [
               {
@@ -6340,7 +6369,19 @@
                 "type": "null"
               }
             ],
-            "description": "Quality band of the least calibrated result."
+            "description": "Quality band of the least calibrated result, null until the version is compared on the test set."
+          },
+          "quality_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of the result whose quality is the evaluator's, null without a quality.",
+            "title": "Quality Result"
           },
           "results": {
             "description": "Status of each result the version declares or has expectations for, by name.",
@@ -6372,6 +6413,7 @@
           "version",
           "state",
           "quality",
+          "labeled_sessions",
           "results",
           "activity"
         ],
@@ -7151,7 +7193,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random."
+            "description": "Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is picked by the server."
           },
           "status": {
             "$ref": "#/components/schemas/ExpectationStatus",
@@ -8054,6 +8096,28 @@
         "title": "EvaluatorVersionCreateRequest",
         "type": "object"
       },
+      "EvaluatorVersionDecisionRequest": {
+        "additionalProperties": false,
+        "description": "Evaluator version reject or discard request.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version is turned down.",
+            "title": "Note"
+          }
+        },
+        "title": "EvaluatorVersionDecisionRequest",
+        "type": "object"
+      },
       "EvaluatorVersionResponse": {
         "description": "Evaluator version response.",
         "properties": {
@@ -8086,6 +8150,18 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "decision_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version was rejected or discarded.",
+            "title": "Decision Note"
           },
           "description": {
             "anyOf": [
@@ -8190,6 +8266,20 @@
         "additionalProperties": false,
         "description": "Evaluator version update request.",
         "properties": {
+          "decision_note": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the version was turned down, null clears it. Only for a rejected or discarded version.",
+            "title": "Decision Note"
+          },
           "description": {
             "anyOf": [
               {
@@ -13443,8 +13533,18 @@
                 "type": "null"
               }
             ],
-            "description": "Share of held-out expectations matched, null before the result has enough expectations or any is compared.",
+            "description": "Share of test expectations matched, null before any is compared.",
             "title": "Agreement"
+          },
+          "failures": {
+            "description": "Number of those expectations that expect a failure.",
+            "title": "Failures",
+            "type": "integer"
+          },
+          "failures_caught": {
+            "description": "Number of expected failures the version also failed.",
+            "title": "Failures Caught",
+            "type": "integer"
           },
           "gaps": {
             "description": "Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.",
@@ -13455,7 +13555,7 @@
             "type": "array"
           },
           "held_out_compared": {
-            "description": "Number of held-out expectations the agreement covers.",
+            "description": "Number of test expectations the agreement covers.",
             "title": "Held Out Compared",
             "type": "integer"
           },
@@ -13468,12 +13568,18 @@
                 "type": "null"
               }
             ],
-            "description": "Set the agreement is measured on, the test set when the version compared any of it, else the validation set."
+            "description": "Set the agreement is measured on, always the test set, null until the version is compared on any of it."
           },
           "labeled": {
-            "description": "Number of confirmed expectations.",
+            "description": "Number of confirmed train and validation expectations.",
             "title": "Labeled",
             "type": "integer"
+          },
+          "misses_failures": {
+            "default": false,
+            "description": "Whether the version catches too few expected failures, which makes the result weak whatever its agreement.",
+            "title": "Misses Failures",
+            "type": "boolean"
           },
           "name": {
             "description": "Result name.",
@@ -13481,7 +13587,7 @@
             "type": "string"
           },
           "proposed": {
-            "description": "Number of expectations awaiting review.",
+            "description": "Number of train and validation expectations awaiting review.",
             "title": "Proposed",
             "type": "integer"
           },
@@ -13494,14 +13600,20 @@
                 "type": "null"
               }
             ],
-            "description": "Band of the agreement: good from 0.9, weak from 0.75, poor below."
+            "description": "Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. Usable at best for verdicts with fewer than 5 expected failures, and null below 20 compared test expectations."
           },
           "state": {
             "$ref": "#/components/schemas/CalibrationState",
             "description": "How far calibration has come."
           },
+          "test_labels": {
+            "default": 0,
+            "description": "Number of confirmed expectations in the test set.",
+            "title": "Test Labels",
+            "type": "integer"
+          },
           "unscored": {
-            "description": "Number of confirmed expectations the version has not scored.",
+            "description": "Number of confirmed train and validation expectations the version has not scored.",
             "title": "Unscored",
             "type": "integer"
           }
@@ -13515,6 +13627,8 @@
           "unscored",
           "held_out_split",
           "held_out_compared",
+          "failures",
+          "failures_caught",
           "agreement",
           "quality"
         ],
@@ -26032,7 +26146,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/preflight": {
       "get": {
-        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 20 confirmed validation labels, at least 3 train\ndisagreements on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
+        "description": "Check whether an auto run may start and estimate its scorings.\n\nThe checks need finished train and validation runs of the start\nversion, at least 1 confirmed validation label, at least 1 train\ndisagreement on the start version, confirmed test labels, and no\nrunning or paused auto run of the evaluator. The estimate counts session\nscorings: every round scores the train and validation labels, and the\nbest version scores the test labels once. Clients observe HTTP 200\non success, failed checks included, and 404 when the evaluator or the\nversion does not exist.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    service: Calibration auto run service.\n    actor: Caller context.\n    version: Start version number, None starts from the current one.\n    max_rounds: Most rounds the run may take.\n\nReturns:\n    Start checks and cost estimate.",
         "operationId": "preflight_calibration_auto_run_api_v1_evaluators__evaluator_id__calibration_auto_runs_preflight_get",
         "parameters": [
           {
@@ -26348,7 +26462,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/calibration-auto-runs/{auto_run_id}/next": {
       "post": {
-        "description": "Report a round's version and get the next instruction.\n\nThe agent calls this after the version it wrote this round completed\nits train and validation calibration runs. The version must be drafted\nfrom a version the run tested and be newer than all of them. Until both\nruns completed, the action is wait, naming whether they are missing,\nrunning, or failed. Then the stop rules run: target reached on\nvalidation, two rounds without a surely higher validation agreement\nthan the best, fewer than 3 train disagreements left, or the round budget spent.\nA paused run answers stop. Otherwise the action is continue, with the\nround to write and the best version to draft it from. When a stop rule\nfires, the server starts scoring the best version on the test set\nitself. Repeating a call, or calling without a version, returns the\nsame instruction. Clients observe HTTP 200 on success, 404 when the\nevaluator has no auto run with this id or the version does not exist,\nand 422 when the version does not belong to the run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    auto_run_id: Id of the auto run.\n    service: Calibration auto run service.\n    expectation_service: Evaluator expectation service.\n    job_service: Job service.\n    run_service: Calibration run service.\n    session: Request-scoped database session.\n    actor: Caller context.\n    body: Auto run next request, None asks for the current instruction.\n\nReturns:\n    Instruction and the auto run after the step.",
+        "description": "Report a round's version and get the next instruction.\n\nThe agent calls this after the version it wrote this round completed\nits train and validation calibration runs. The version must be drafted\nfrom a version the run tested and be newer than all of them. Until both\nruns completed, the action is wait, naming whether they are missing,\nrunning, or failed. Then the stop rules run: target reached on\nvalidation, two rounds without a surely higher validation agreement\nthan the best, no train disagreements left, or the round budget spent.\nA paused run answers stop. Otherwise the action is continue, with the\nround to write and the best version to draft it from. When a stop rule\nfires, the server starts scoring the best version on the test set\nitself. Repeating a call, or calling without a version, returns the\nsame instruction. Clients observe HTTP 200 on success, 404 when the\nevaluator has no auto run with this id or the version does not exist,\nand 422 when the version does not belong to the run.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    auto_run_id: Id of the auto run.\n    service: Calibration auto run service.\n    expectation_service: Evaluator expectation service.\n    job_service: Job service.\n    run_service: Calibration run service.\n    session: Request-scoped database session.\n    actor: Caller context.\n    body: Auto run next request, None asks for the current instruction.\n\nReturns:\n    Instruction and the auto run after the step.",
         "operationId": "next_calibration_auto_run_step_api_v1_evaluators__evaluator_id__calibration_auto_runs__auto_run_id__next_post",
         "parameters": [
           {
@@ -28204,7 +28318,7 @@
         ]
       },
       "post": {
-        "description": "Start a round in which an agent proposes expected results.\n\nThe agent names how many sessions it plans to propose labels for, reads\nthe round between proposals, and stops once should_stop is true.\nProgress counts the evaluator's expectations created while the round\nruns. Clients observe HTTP 201 on success, 404 when the evaluator does\nnot exist, and 409 when the evaluator already has a running round.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Labeling round create request.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Started labeling round.",
+        "description": "Start a round in which an agent proposes expected results.\n\nThe agent names how many sessions it plans to propose labels for, reads\nthe round between proposals, and stops once should_stop is true.\nProgress counts the evaluator's expectations created while the round\nruns. Clients observe HTTP 201 on success, 404 when the evaluator does\nnot exist, and 409 when the evaluator already has a running round or its\nagent has fewer than 20 finished sessions.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    body: Labeling round create request.\n    service: Calibration labeling round service.\n    actor: Caller context.\n\nReturns:\n    Started labeling round.",
         "operationId": "start_labeling_round_api_v1_evaluators__evaluator_id__labeling_rounds_post",
         "parameters": [
           {
@@ -30238,7 +30352,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/discard": {
       "post": {
-        "description": "Discard an evaluator draft that never ran.\n\nMoves a writing or draft version to discarded, which never runs and can\nnever be accepted or edited; it keeps its number and stays in the\nhistory. Discarding a discarded version again succeeds. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run (reject it\ninstead).\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Discarded version.",
+        "description": "Discard an evaluator draft that never ran.\n\nMoves a writing or draft version to discarded, which never runs and can\nnever be accepted or edited; it keeps its number and stays in the\nhistory. Discarding a discarded version again succeeds. Clients observe\nHTTP 200 on success, 403 when the evaluator is server-managed, 404 when\nthe version does not exist, and 409 when the version has run (reject it\ninstead).\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version decision request, omitted means no note.\n\nReturns:\n    Discarded version.",
         "operationId": "discard_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__discard_post",
         "parameters": [
           {
@@ -30263,6 +30377,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorVersionDecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -30448,7 +30579,7 @@
     },
     "/api/v1/evaluators/{evaluator_id}/versions/{version}/reject": {
       "post": {
-        "description": "Reject an evaluator version that has run.\n\nRejects a tested version or an accepted version that is not current. The\nversion keeps its number and stays in the history. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when it is the evaluator's current\nversion, has not run yet (discard it instead), or was discarded.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n\nReturns:\n    Rejected version.",
+        "description": "Reject an evaluator version that has run.\n\nRejects a tested version or an accepted version that is not current. The\nversion keeps its number and stays in the history. Clients observe HTTP\n200 on success, 403 when the evaluator is server-managed, 404 when the\nversion does not exist, and 409 when it is the evaluator's current\nversion, has not run yet (discard it instead), or was discarded.\n\nArgs:\n    evaluator_id: Id of the evaluator.\n    version: Version number.\n    service: Evaluator service.\n    actor: Caller context.\n    body: Evaluator version decision request, omitted means no note.\n\nReturns:\n    Rejected version.",
         "operationId": "reject_evaluator_version_api_v1_evaluators__evaluator_id__versions__version__reject_post",
         "parameters": [
           {
@@ -30473,6 +30604,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EvaluatorVersionDecisionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -38984,7 +39132,7 @@
     },
     "/api/v1/ui/evaluators/calibration-status": {
       "get": {
-        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed expectations, one outside the train\nset, and, for a verdict, both outcomes. Agreement is measured on the\ntest set when the current version compared any of it, else on the\nvalidation set. A code result that never sets a verdict and returns\nonly numbers or free text is not applicable until someone labels it. An\nevaluator takes the status of its least calibrated applicable result.\nEach status also names the newest tested version waiting for a person's\ndecision (pending_version) and what is under way (activity): a run still\nscoring, a draft being written, or an active auto-calibrate run.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
+        "description": "Work out how far each evaluator's current version is calibrated.\n\nA result needs at least 20 confirmed train and validation expectations,\none of them for validation, and, for a verdict, both outcomes. Agreement\nand quality are measured on the test set alone. A code result that never\nsets a verdict and returns only numbers or free text is not applicable\nuntil someone labels it. An evaluator takes the status of its least\ncalibrated applicable result.\nEach status also names the newest tested version waiting for a person's\ndecision (pending_version) and what is under way (activity): a run still\nscoring, a draft being written, or an active auto-calibrate run.\nClients observe HTTP 200 on success, 404 when no evaluator has one of\nthe ids, and 422 for no id or more than 100.\n\nArgs:\n    evaluator_id: Ids of the evaluators.\n    service: Evaluator expectation service.\n    activity_service: Calibration activity service.\n    actor: Caller context.\n\nReturns:\n    One status per id, in the order given.",
         "operationId": "list_evaluator_calibration_statuses_api_v1_ui_evaluators_calibration_status_get",
         "parameters": [
           {

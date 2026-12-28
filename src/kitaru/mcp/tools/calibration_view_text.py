@@ -41,10 +41,7 @@ def describe_result_needs(
     elif result.unscored:
         noun = "session" if result.unscored == 1 else "sessions"
         needs.append(f"run on {result.unscored} {noun}")
-    if include_quality and result.quality in (
-        CalibrationQuality.POOR,
-        CalibrationQuality.WEAK,
-    ):
+    if include_quality and result.quality is CalibrationQuality.WEAK:
         needs.append("a better version")
     if not needs:
         return "Nothing"
@@ -63,11 +60,11 @@ def _get_labeling_needs(result: ResultCalibrationStatusResponse) -> list[str]:
         remaining = MIN_CALIBRATION_LABELS - result.labeled
         needs.append(f"{remaining} more labels")
     if CalibrationGap.NO_HELD_OUT in result.gaps:
-        needs.append("Labels in Validation or Test")
+        needs.append("Labels in Validation")
     if CalibrationGap.ONE_OUTCOME in result.gaps:
         needs.append("Both passes and fails")
     if CalibrationGap.INCOMPARABLE in result.gaps:
-        needs.append("Held-out labels the evaluator returned this result for")
+        needs.append("Validation labels the evaluator returned this result for")
     return needs
 
 

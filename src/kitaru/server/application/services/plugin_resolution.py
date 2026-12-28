@@ -22,6 +22,7 @@ from kitaru.server.application.interfaces.connection_repository import (
     ConnectionRepository,
 )
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
+from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.connection_resolution import (
     resolve_connection_id,
 )
@@ -36,6 +37,7 @@ from kitaru.server.domain.plugin import (
 )
 from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import RESERVED_LABEL_PREFIX
+from kitaru.server.utils import paginate_all
 
 
 async def resolve_plugin(
@@ -76,6 +78,26 @@ async def get_evaluator(
     if plugin.kind is not PluginKind.EVALUATOR:
         raise PluginNotFound(evaluator_id)
     return plugin
+
+
+async def list_evaluator_versions(
+    repository: PluginRepository, evaluator_id: uuid.UUID
+) -> list[PluginVersion]:
+    """List every version of an evaluator.
+
+    Args:
+        repository: Plugin repository.
+        evaluator_id: Id of the evaluator.
+
+    Returns:
+        Versions in ascending version order.
+    """
+    versions = await paginate_all(
+        lambda cursor: repository.query_versions(
+            PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
+        )
+    )
+    return sorted(versions, key=lambda item: item.version)
 
 
 async def resolve_plugin_version(

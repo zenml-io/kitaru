@@ -136,6 +136,14 @@ def test_action_fields_are_checked() -> None:
         adapter.validate_python(
             {"operation": "start_labeling_round", "evaluator_id": str(EVALUATOR_ID)}
         )
+    with pytest.raises(ValidationError, match="less than or equal to 10000"):
+        adapter.validate_python(
+            {
+                "operation": "start_labeling_round",
+                "evaluator_id": str(EVALUATOR_ID),
+                "target": 10001,
+            }
+        )
     with pytest.raises(ValidationError, match="requires round_id"):
         adapter.validate_python(
             {"operation": "stop_labeling_round", "evaluator_id": str(EVALUATOR_ID)}

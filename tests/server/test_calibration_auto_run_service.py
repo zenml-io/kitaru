@@ -78,8 +78,8 @@ async def test_preflight_passes_and_estimates_scorings(harness: Harness) -> None
 async def test_start_refuses_with_failed_checks() -> None:
     """Refuse to start without enough labels or train disagreements."""
     harness = Harness()
-    await harness.setup(validation=19, test=0)
-    await harness.tested_version(None, train_wrong=2, validation_right=10)
+    await harness.setup(validation=0, test=0)
+    await harness.tested_version(None, train_wrong=0, validation_right=0)
     preflight = await harness.service.preflight(harness.evaluator_id, None, 5, ACTOR)
     assert {check.check for check in preflight.failed_checks} == {
         CalibrationAutoRunCheck.VALIDATION_LABELS,
@@ -185,7 +185,7 @@ async def test_out_of_signal_stops_and_frees_the_evaluator(harness: Harness) -> 
     """Stop when train disagreements run out; a new run may then start."""
     await harness.tested_version(None, train_wrong=6, validation_right=10)
     auto_run_id = await harness.start()
-    await harness.tested_version(1, train_wrong=2, validation_right=12)
+    await harness.tested_version(1, train_wrong=0, validation_right=12)
     step = await harness.next(auto_run_id, 2)
     assert step.reason is CalibrationAutoRunReason.OUT_OF_SIGNAL
     assert step.base_version == 2

@@ -4,13 +4,13 @@
 """Strict evaluator parent and version management inputs."""
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
-from kitaru.api_models.v1.calibration_auto_run import MAX_ROUNDS_LIMIT
+from kitaru.api_models.v1.calibration_labeling_round import MAX_LABELING_ROUND_TARGET
 from kitaru.api_models.v1.evaluator_spec import DeclaredEvaluatorSpec
 from kitaru.api_models.v1.plugin import (
     PluginSource,
@@ -146,7 +146,8 @@ class EvaluatorDraftAction(MCPModel):
     reject_version: reject a version that has run. discard_version: discard
     a writing or draft version that never ran; it can never run or be
     accepted. Accepting and rejecting are a person's decisions: call
-    accept_version or reject_version only when asked.
+    accept_version or reject_version only when asked. note says why a
+    version is rejected or discarded.
     """
 
     operation: Literal[
@@ -162,6 +163,7 @@ class EvaluatorDraftAction(MCPModel):
     source: PluginSource | None = None
     spec: dict[str, JsonValue] | None = None
     description: str | None = None
+    note: str | None = Field(default=None, min_length=1, max_length=4000)
     rollback: bool = False
     idempotency_key: str | None = None
 
@@ -184,6 +186,11 @@ class EvaluatorDraftAction(MCPModel):
             raise ValueError(f"{self.operation} takes no source, spec, or description")
         if self.rollback and self.operation != "accept_version":
             raise ValueError("only accept_version takes rollback")
+        if self.note is not None and self.operation not in (
+            "reject_version",
+            "discard_version",
+        ):
+            raise ValueError("only reject_version and discard_version take note")
         return self
 
 
@@ -205,55 +212,6 @@ class EvaluatorVersionUpdate(MCPModel):
         return self
 
 
-class AutoCalibrationAction(MCPModel):
-    """Drive a hands-free auto-calibration of an evaluator.
-
-    start_auto_calibration: start from version (default current) once the
-    preflight checks pass. next_auto_calibration: after the round's draft
-    completed train and validation calibration, report it as version (omit
-    to reread the instruction); answers continue (draft round from
-    base_version, or finish pending_version), wait, or stop. The server
-    scores test itself. pause_/resume_auto_calibration by auto_run_id;
-    finish_auto_calibration stops now and tests the best version so far.
-    """
-
-    operation: Literal[
-        "start_auto_calibration",
-        "next_auto_calibration",
-        "pause_auto_calibration",
-        "resume_auto_calibration",
-        "finish_auto_calibration",
-    ]
-    evaluator_id: uuid.UUID
-    auto_run_id: uuid.UUID | None = None
-    version: int | None = Field(default=None, ge=1)
-    max_rounds: int | None = Field(default=None, ge=1, le=MAX_ROUNDS_LIMIT)
-    target_agreement: float | None = Field(default=None, gt=0, le=1)
-    idempotency_key: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_fields(self) -> "AutoCalibrationAction":
-        starts = self.operation == "start_auto_calibration"
-        if starts != (self.auto_run_id is None):
-            raise ValueError(
-                "auto_run_id is required, except for start_auto_calibration"
-            )
-        settings = self.max_rounds, self.target_agreement, self.idempotency_key
-        if not starts and any(item is not None for item in settings):
-            raise ValueError(
-                "max_rounds, target_agreement, and idempotency_key are only "
-                "for start_auto_calibration"
-            )
-        pauses = self.operation in (
-            "pause_auto_calibration",
-            "resume_auto_calibration",
-            "finish_auto_calibration",
-        )
-        if pauses and self.version is not None:
-            raise ValueError(f"{self.operation} takes no version")
-        return self
-
-
 class LabelingRoundAction(MCPModel):
     """Start (target) before proposing; get, halt on should_stop; then complete."""
 
@@ -265,7 +223,7 @@ class LabelingRoundAction(MCPModel):
     ]
     evaluator_id: uuid.UUID
     round_id: uuid.UUID | None = None
-    target: int | None = Field(default=None, ge=1)
+    target: int | None = Field(default=None, ge=1, le=MAX_LABELING_ROUND_TARGET)
 
     @model_validator(mode="after")
     def _validate_fields(self) -> "LabelingRoundAction":
@@ -295,21 +253,29 @@ class ExpectationCreate(MCPModel):
     note: str | None = Field(
         default=None, description="Why this is the expected result, for the reviewer."
     )
+    split: Literal["train", "validation"] | None = Field(
+        default=None, description="The session's set. Omit to let the server pick."
+    )
 
 
-class RootCauseGroupInput(MCPModel):
-    """Disagreements of one root cause, by id or title."""
+class _RootCauseReferenceInput(MCPModel):
+    """Root cause named by id or title."""
 
     root_cause_id: uuid.UUID | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = None
-    expectation_ids: list[uuid.UUID]
 
     @model_validator(mode="after")
-    def _validate_reference(self) -> "RootCauseGroupInput":
+    def _validate_reference(self) -> Self:
         if (self.root_cause_id is None) == (self.title is None):
             raise ValueError("Set exactly one of root_cause_id or title")
         return self
+
+
+class RootCauseGroupInput(_RootCauseReferenceInput):
+    """Disagreements of one root cause, by id or title."""
+
+    description: str | None = None
+    expectation_ids: list[uuid.UUID]
 
 
 class RootCauseAssign(MCPModel):
@@ -352,18 +318,10 @@ class RootCauseUpdate(MCPModel):
         return self
 
 
-class VersionChangeInput(MCPModel):
+class VersionChangeInput(_RootCauseReferenceInput):
     """One-line change for a root cause by id or title; null clears it."""
 
-    root_cause_id: uuid.UUID | None = None
-    title: str | None = Field(default=None, min_length=1, max_length=200)
     change: str | None = Field(max_length=500)
-
-    @model_validator(mode="after")
-    def _validate_reference(self) -> "VersionChangeInput":
-        if (self.root_cause_id is None) == (self.title is None):
-            raise ValueError("Set exactly one of root_cause_id or title")
-        return self
 
 
 class VersionChangesSet(MCPModel):
@@ -385,7 +343,6 @@ EvaluatorsManageRequest = Annotated[
     | RootCauseAssign
     | RootCauseUpdate
     | VersionChangesSet
-    | AutoCalibrationAction
     | LabelingRoundAction,
     Field(discriminator="operation"),
 ]

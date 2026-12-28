@@ -155,6 +155,17 @@ class EvaluatorChangeRequest(RequestModel):
     )
 
 
+class EvaluatorVersionDecisionRequest(RequestModel):
+    """Evaluator version reject or discard request."""
+
+    note: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4000,
+        description="Why the version is turned down.",
+    )
+
+
 class EvaluatorVersionUpdateRequest(RequestModel):
     """Evaluator version update request."""
 
@@ -163,6 +174,13 @@ class EvaluatorVersionUpdateRequest(RequestModel):
     )
     description: str | None = Field(
         default=None, description="New version description, null clears it."
+    )
+    decision_note: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4000,
+        description="Why the version was turned down, null clears it. Only for "
+        "a rejected or discarded version.",
     )
     source: PluginSource | None = Field(
         default=None,
@@ -235,4 +253,8 @@ class EvaluatorVersionResponse(TimestampedResponseModel):
         default=None,
         description="Changes a person asked for while the draft is being "
         "written again, cleared when it is marked ready.",
+    )
+    decision_note: str | None = Field(
+        default=None,
+        description="Why the version was rejected or discarded.",
     )

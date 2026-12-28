@@ -1637,8 +1637,8 @@ export interface paths {
          * @description Check whether an auto run may start and estimate its scorings.
          *
          *     The checks need finished train and validation runs of the start
-         *     version, at least 20 confirmed validation labels, at least 3 train
-         *     disagreements on the start version, confirmed test labels, and no
+         *     version, at least 1 confirmed validation label, at least 1 train
+         *     disagreement on the start version, confirmed test labels, and no
          *     running or paused auto run of the evaluator. The estimate counts session
          *     scorings: every round scores the train and validation labels, and the
          *     best version scores the test labels once. Clients observe HTTP 200
@@ -1756,7 +1756,7 @@ export interface paths {
          *     runs completed, the action is wait, naming whether they are missing,
          *     running, or failed. Then the stop rules run: target reached on
          *     validation, two rounds without a surely higher validation agreement
-         *     than the best, fewer than 3 train disagreements left, or the round budget spent.
+         *     than the best, no train disagreements left, or the round budget spent.
          *     A paused run answers stop. Otherwise the action is continue, with the
          *     round to write and the best version to draft it from. When a stop rule
          *     fires, the server starts scoring the best version on the test set
@@ -2262,7 +2262,8 @@ export interface paths {
          *     the round between proposals, and stops once should_stop is true.
          *     Progress counts the evaluator's expectations created while the round
          *     runs. Clients observe HTTP 201 on success, 404 when the evaluator does
-         *     not exist, and 409 when the evaluator already has a running round.
+         *     not exist, and 409 when the evaluator already has a running round or its
+         *     agent has fewer than 20 finished sessions.
          *
          *     Args:
          *         evaluator_id: Id of the evaluator.
@@ -2807,6 +2808,7 @@ export interface paths {
          *         version: Version number.
          *         service: Evaluator service.
          *         actor: Caller context.
+         *         body: Evaluator version decision request, omitted means no note.
          *
          *     Returns:
          *         Discarded version.
@@ -2876,6 +2878,7 @@ export interface paths {
          *         version: Version number.
          *         service: Evaluator service.
          *         actor: Caller context.
+         *         body: Evaluator version decision request, omitted means no note.
          *
          *     Returns:
          *         Rejected version.
@@ -5004,12 +5007,12 @@ export interface paths {
          * List Evaluator Calibration Statuses
          * @description Work out how far each evaluator's current version is calibrated.
          *
-         *     A result needs at least 20 confirmed expectations, one outside the train
-         *     set, and, for a verdict, both outcomes. Agreement is measured on the
-         *     test set when the current version compared any of it, else on the
-         *     validation set. A code result that never sets a verdict and returns
-         *     only numbers or free text is not applicable until someone labels it. An
-         *     evaluator takes the status of its least calibrated applicable result.
+         *     A result needs at least 20 confirmed train and validation expectations,
+         *     one of them for validation, and, for a verdict, both outcomes. Agreement
+         *     and quality are measured on the test set alone. A code result that never
+         *     sets a verdict and returns only numbers or free text is not applicable
+         *     until someone labels it. An evaluator takes the status of its least
+         *     calibrated applicable result.
          *     Each status also names the newest tested version waiting for a person's
          *     decision (pending_version) and what is under way (activity): a run still
          *     scoring, a draft being written, or an active auto-calibrate run.
@@ -7358,7 +7361,7 @@ export interface components {
          * @description Band of an evaluator result's agreement on held-out expectations.
          * @enum {string}
          */
-        CalibrationQuality: "poor" | "weak" | "good";
+        CalibrationQuality: "weak" | "usable" | "good";
         /**
          * CalibrationRootCauseAssignRequest
          * @description Calibration root cause assign request.
@@ -7585,6 +7588,11 @@ export interface components {
              */
             labels: number;
             /**
+             * Labels Current
+             * @description Whether the snapshot matches the set's expected results now, ignoring notes and other fields that do not decide agreement. Set on listed runs.
+             */
+            labels_current?: boolean | null;
+            /**
              * Owner Id
              * Format: uuid
              * @description Id of the owning account.
@@ -7652,6 +7660,12 @@ export interface components {
              * @description Number of matching sessions.
              */
             total: number;
+            /**
+             * Unlabeled
+             * @description Number of those with neither a label nor a proposal.
+             * @default 0
+             */
+            unlabeled: number;
         };
         /**
          * CalibrationSessionPageResponse
@@ -9143,6 +9157,17 @@ export interface components {
              * @description Id of the evaluator.
              */
             evaluator_id: string;
+            /**
+             * Labeled Sessions
+             * @description Number of sessions with a confirmed train or validation expectation.
+             */
+            labeled_sessions: number;
+            /**
+             * Labeling Round Size
+             * @description Sessions the next round of labeling asks for.
+             * @default 0
+             */
+            labeling_round_size: number;
             /** @description Quality band of the pending version. */
             pending_quality?: components["schemas"]["CalibrationQuality"] | null;
             /** @description Calibration state of the pending version. */
@@ -9152,8 +9177,13 @@ export interface components {
              * @description Newest tested version waiting for a person to use or keep it, null when none waits.
              */
             pending_version?: number | null;
-            /** @description Quality band of the least calibrated result. */
+            /** @description Quality band of the least calibrated result, null until the version is compared on the test set. */
             quality: components["schemas"]["CalibrationQuality"] | null;
+            /**
+             * Quality Result
+             * @description Name of the result whose quality is the evaluator's, null without a quality.
+             */
+            quality_result?: string | null;
             /**
              * Results
              * @description Status of each result the version declares or has expectations for, by name.
@@ -9563,7 +9593,7 @@ export interface components {
              * @default human
              */
             source: components["schemas"]["ExpectationSource"];
-            /** @description Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is assigned at random. */
+            /** @description Set. Every expectation of a session belongs to the same set: a session that already has one keeps its set and rejects a different one, and an omitted value for a new session is picked by the server. */
             split?: components["schemas"]["ExpectationSplit"] | null;
             /**
              * @description Whether a person has confirmed the expected result.
@@ -10037,6 +10067,17 @@ export interface components {
             spec: components["schemas"]["DeclaredEvaluatorSpec"];
         };
         /**
+         * EvaluatorVersionDecisionRequest
+         * @description Evaluator version reject or discard request.
+         */
+        EvaluatorVersionDecisionRequest: {
+            /**
+             * Note
+             * @description Why the version is turned down.
+             */
+            note?: string | null;
+        };
+        /**
          * EvaluatorVersionResponse
          * @description Evaluator version response.
          */
@@ -10057,6 +10098,11 @@ export interface components {
              * @description Creation time.
              */
             created: string;
+            /**
+             * Decision Note
+             * @description Why the version was rejected or discarded.
+             */
+            decision_note?: string | null;
             /**
              * Description
              * @description What changed in this version, as Markdown.
@@ -10112,6 +10158,11 @@ export interface components {
          * @description Evaluator version update request.
          */
         EvaluatorVersionUpdateRequest: {
+            /**
+             * Decision Note
+             * @description Why the version was turned down, null clears it. Only for a rejected or discarded version.
+             */
+            decision_note?: string | null;
             /**
              * Description
              * @description New version description, null clears it.
@@ -12764,9 +12815,19 @@ export interface components {
         ResultCalibrationStatusResponse: {
             /**
              * Agreement
-             * @description Share of held-out expectations matched, null before the result has enough expectations or any is compared.
+             * @description Share of test expectations matched, null before any is compared.
              */
             agreement: number | null;
+            /**
+             * Failures
+             * @description Number of those expectations that expect a failure.
+             */
+            failures: number;
+            /**
+             * Failures Caught
+             * @description Number of expected failures the version also failed.
+             */
+            failures_caught: number;
             /**
              * Gaps
              * @description Why the confirmed expectations are not yet enough, empty unless the state is needs_labels.
@@ -12774,16 +12835,22 @@ export interface components {
             gaps: components["schemas"]["CalibrationGap"][];
             /**
              * Held Out Compared
-             * @description Number of held-out expectations the agreement covers.
+             * @description Number of test expectations the agreement covers.
              */
             held_out_compared: number;
-            /** @description Set the agreement is measured on, the test set when the version compared any of it, else the validation set. */
+            /** @description Set the agreement is measured on, always the test set, null until the version is compared on any of it. */
             held_out_split: components["schemas"]["ExpectationSplit"] | null;
             /**
              * Labeled
-             * @description Number of confirmed expectations.
+             * @description Number of confirmed train and validation expectations.
              */
             labeled: number;
+            /**
+             * Misses Failures
+             * @description Whether the version catches too few expected failures, which makes the result weak whatever its agreement.
+             * @default false
+             */
+            misses_failures: boolean;
             /**
              * Name
              * @description Result name.
@@ -12791,16 +12858,22 @@ export interface components {
             name: string;
             /**
              * Proposed
-             * @description Number of expectations awaiting review.
+             * @description Number of train and validation expectations awaiting review.
              */
             proposed: number;
-            /** @description Band of the agreement: good from 0.9, weak from 0.75, poor below. */
+            /** @description Band of the agreement: good from 0.9, usable from 0.8, weak below or when under 0.8 of at least 5 expected failures are caught. Usable at best for verdicts with fewer than 5 expected failures, and null below 20 compared test expectations. */
             quality: components["schemas"]["CalibrationQuality"] | null;
             /** @description How far calibration has come. */
             state: components["schemas"]["CalibrationState"];
             /**
+             * Test Labels
+             * @description Number of confirmed expectations in the test set.
+             * @default 0
+             */
+            test_labels: number;
+            /**
              * Unscored
-             * @description Number of confirmed expectations the version has not scored.
+             * @description Number of confirmed train and validation expectations the version has not scored.
              */
             unscored: number;
         };
@@ -23519,7 +23592,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionDecisionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -23673,7 +23750,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EvaluatorVersionDecisionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

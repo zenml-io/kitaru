@@ -41,6 +41,7 @@ class CalibrationSessionCounts(DomainModel):
 
     total: int = 0
     labeled: int = 0
+    unlabeled: int = 0
     passed: int = 0
     failed: int = 0
 

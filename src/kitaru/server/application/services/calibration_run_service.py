@@ -99,7 +99,8 @@ class CalibrationRunService:
         that created no jobs, waits on no job the newest run of the version
         on the set does not already wait on, and would copy the same
         expected results as that run returns that run instead of recording
-        an identical one.
+        an identical one. A new run keeps the root causes the version's
+        newest run on the set assigned to labels that did not change.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -127,12 +128,13 @@ class CalibrationRunService:
         # newest runs, so concurrent calibrations of different versions chain
         # their runs in id order and each diffs against the run just before.
         await self._repository.lock_runs(evaluator_id, split)
-        if not created_job_ids:
-            latest = await self._repository.get_latest_run(evaluator_version.id, split)
-            if latest is not None and await self._repeats_run(
-                latest, in_flight_job_ids
-            ):
-                return latest
+        latest = await self._repository.get_latest_run(evaluator_version.id, split)
+        if (
+            latest is not None
+            and not created_job_ids
+            and await self._repeats_run(latest, in_flight_job_ids)
+        ):
+            return latest
         run = await self._repository.create(
             CalibrationRun(
                 owner_id=actor.account.id,
@@ -146,6 +148,8 @@ class CalibrationRunService:
             sorted({*created_job_ids, *in_flight_job_ids}),
         )
         labels = await self._repository.snapshot_labels(run)
+        if latest is not None:
+            await self._carry_root_causes(latest, run)
         previous = await self._repository.get_previous_run(run)
         changes = (
             count_label_changes(
@@ -175,6 +179,41 @@ class CalibrationRunService:
         run.settle()
         return await self._repository.update(run)
 
+    async def _carry_root_causes(
+        self, source: CalibrationRun, target: CalibrationRun
+    ) -> None:
+        """Copy root causes to a newer run of the same version and set.
+
+        A label whose expected result changed is left without one, since it
+        may no longer disagree.
+
+        Args:
+            source: Run to copy the assignments from.
+            target: Run to copy the assignments to.
+        """
+        if source.params_hash != target.params_hash:
+            return
+        assignments = await self._root_causes.list_run_assignments(source.id)
+        if not assignments:
+            return
+        before = {
+            label.expectation_id: label
+            for label in await self._repository.list_labels(source.id)
+        }
+        unchanged = {
+            label.expectation_id
+            for label in await self._repository.list_labels(target.id)
+            if label.expectation_id in before
+            and label.has_same_expected(before[label.expectation_id])
+        }
+        await self._root_causes.save_assignments(
+            [
+                item.model_copy(update={"run_id": target.id})
+                for item in assignments
+                if item.expectation_id in unchanged
+            ]
+        )
+
     async def _repeats_run(
         self, run: CalibrationRun, in_flight_job_ids: list[uuid.UUID]
     ) -> bool:
@@ -193,6 +232,18 @@ class CalibrationRunService:
             return False
         if not set(in_flight_job_ids) <= {job.job_id for job in run.jobs}:
             return False
+        return await self.has_current_labels(run)
+
+    async def has_current_labels(self, run: CalibrationRun) -> bool:
+        """Tell whether a run's snapshot matches the set's expected results now.
+
+        Args:
+            run: Calibration run.
+
+        Returns:
+            Whether no expected result was added, removed, or changed in a way
+            that decides agreement since the run copied them.
+        """
         return not diff_run_labels(
             await self._repository.list_labels(run.id),
             await self._repository.list_current_labels(run),

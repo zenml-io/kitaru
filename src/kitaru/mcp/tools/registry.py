@@ -39,7 +39,6 @@ from kitaru.mcp.models.common import (
     VersionChangesRead,
 )
 from kitaru.mcp.models.registry import (
-    RegistryGetAutoCalibrationRequest,
     RegistryGetCalibrationRequest,
     RegistryGetCalibrationRunRequest,
     RegistryGetRequest,
@@ -59,7 +58,6 @@ from kitaru.mcp.references import (
     resolve_parent,
     resolve_plugin_version,
 )
-from kitaru.mcp.tools.auto_calibration import read_auto_calibration
 from kitaru.mcp.tools.params import build_list_params
 
 
@@ -80,8 +78,6 @@ async def handle_registry_read(
         return await _list_root_causes(state, request)
     if isinstance(request, RegistryGetVersionChangesRequest):
         return await _get_version_changes(state, request)
-    if isinstance(request, RegistryGetAutoCalibrationRequest):
-        return await read_auto_calibration(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -245,8 +241,15 @@ async def _list_calibration_runs(
             split=ExpectationSplit(request.split) if request.split else None,
         ),
     )
+    # A test run's label changes would hint at its held-out labels.
+    runs = [
+        item.model_copy(update={"label_changes": None})
+        if item.split is ExpectationSplit.TEST
+        else item
+        for item in page.items
+    ]
     return CalibrationRunPage(
-        runs=[item.model_dump(mode="json") for item in page.items],
+        runs=[item.model_dump(mode="json") for item in runs],
         page=PageMetadata(
             size=request.size,
             next_cursor=page.next_cursor,

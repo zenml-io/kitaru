@@ -905,4 +905,5 @@ def get_calibration_labeling_round_service(
     return CalibrationLabelingRoundService(
         repository=SQLCalibrationLabelingRoundRepository(session),
         plugin_repository=SQLPluginRepository(session),
+        session_repository=SQLCalibrationSessionRepository(session),
     )

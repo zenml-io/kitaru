@@ -100,8 +100,8 @@ class CalibrationState(StrEnum):
 class CalibrationQuality(StrEnum):
     """Band of an evaluator result's agreement on held-out expectations."""
 
-    POOR = "poor"
     WEAK = "weak"
+    USABLE = "usable"
     GOOD = "good"
 
 
@@ -174,7 +174,7 @@ class EvaluatorExpectationCreateRequest(RequestModel):
         description=(
             "Set. Every expectation of a session belongs to the same set: a "
             "session that already has one keeps its set and rejects a different "
-            "one, and an omitted value for a new session is assigned at random."
+            "one, and an omitted value for a new session is picked by the server."
         ),
     )
 
@@ -370,6 +370,14 @@ class CalibrationRunResponse(OwnedResponseModel):
     label_changes: CalibrationLabelChangeCounts | None = Field(
         default=None,
         description="Changes of the snapshot since the previous run.",
+    )
+    labels_current: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the snapshot matches the set's expected results now, "
+            "ignoring notes and other fields that do not decide agreement. "
+            "Set on listed runs."
+        ),
     )
 
 

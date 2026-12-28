@@ -195,6 +195,7 @@ async def test_calibration_data_loads_workbench_sessions_transcript_and_diff() -
         )
     )
     assert wb["selected_version"] == 2
+    assert wb["status"]["labeled_sessions"] == 22
     assert (
         wb["status"]["results"][0]["needs"] == "Review 2 proposals, run on 3 sessions"
     )
@@ -445,11 +446,16 @@ async def test_app_only_calibration_tools_refuse_non_apps_sessions() -> None:
     assert allowed["evaluators"][0]["name"] == "refund_policy_judge"
 
 
-async def test_headless_server_and_held_out_test_quality_withheld() -> None:
+@pytest.mark.parametrize(
+    ("quality", "needs_better_version"), [("weak", True), ("usable", False)]
+)
+async def test_headless_server_and_held_out_test_quality_withheld(
+    quality: str, needs_better_version: bool
+) -> None:
     client = FakeCalibrationClient(
         server_version="0.32.0",
         dashboard_url=None,
-        status_quality="weak",
+        status_quality=quality,
         status_unscored=0,
         status_proposed=0,
     )
@@ -484,7 +490,10 @@ async def test_headless_server_and_held_out_test_quality_withheld() -> None:
             ctx,
         )
     )
-    assert "better version" in wb["status"]["results"][0]["needs"].lower()
+    assert wb["status"]["quality"] == quality
+    assert (
+        "better version" in wb["status"]["results"][0]["needs"].lower()
+    ) is needs_better_version
 
 
 async def test_save_expectation_patch_preserves_explicit_nulls() -> None:

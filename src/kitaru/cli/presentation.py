@@ -178,6 +178,7 @@ _VERSION_SECTIONS = (
 _CALIBRATED_FROM = HumanField("calibrated_from", "Calibrated from")
 _VERSION_STATE = HumanField("state", "State")
 _CHANGE_REQUEST = HumanField("change_request", "Change request")
+_DECISION_NOTE = HumanField("decision_note", "Why not used")
 _EVALUATOR_VERSION_FIELDS = (
     *_VERSION_FIELDS[:2],
     _VERSION_STATE,
@@ -192,6 +193,7 @@ _EVALUATOR_VERSION_SECTIONS = (
             _VERSION_STATE,
             _CALIBRATED_FROM,
             _CHANGE_REQUEST,
+            _DECISION_NOTE,
             *_VERSION_SECTIONS[0].fields[2:],
         ),
     ),

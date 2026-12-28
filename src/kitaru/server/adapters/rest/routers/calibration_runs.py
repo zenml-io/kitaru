@@ -74,7 +74,12 @@ async def list_calibration_runs(
         calibration_run_list_params_to_filter(evaluator_id, params), actor=actor
     )
     return Page(
-        items=[calibration_run_to_response(run) for run in runs],
+        items=[
+            calibration_run_to_response(
+                run, labels_current=await service.has_current_labels(run)
+            )
+            for run in runs
+        ],
         next_cursor=next_cursor,
     )
 

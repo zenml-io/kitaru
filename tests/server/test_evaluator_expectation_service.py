@@ -14,6 +14,7 @@
 """Tests for the evaluator expectation service."""
 
 import uuid
+from collections import Counter
 
 import pytest
 
@@ -650,42 +651,61 @@ async def test_create_rejects_a_set_other_than_the_session_set(
     assert elsewhere.split is ExpectationSplit.TEST
 
 
-async def test_create_draws_one_set_for_a_new_session(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Draw a weighted set once for a new session and share it across results."""
-    draws: list[list[int]] = []
-    outcomes = iter([ExpectationSplit.TRAIN, ExpectationSplit.TEST])
-
-    def choose(
-        population: list[ExpectationSplit], weights: list[int]
-    ) -> list[ExpectationSplit]:
-        draws.append(weights)
-        assert population == list(evaluator_expectation_service.DEFAULT_SPLIT_WEIGHTS)
-        return [next(outcomes)]
-
-    monkeypatch.setattr(evaluator_expectation_service.random, "choices", choose)
+async def test_create_keeps_a_session_in_one_set(harness: Harness) -> None:
+    """Pick a set for a new session once and share it across results."""
     evaluator = await harness.create_evaluator()
-    session_id = await harness.create_session()
-    created = [
-        await harness.service.create_expectation(
-            evaluator.id,
-            EvaluatorExpectationCreate(session_id=session_id, name=name, passed=True),
-            ACTOR,
-        )
-        for name in ("accuracy", "tone", "polite")
+    sessions = [await harness.create_session() for _ in range(2)]
+    picked = [
+        [
+            (
+                await harness.service.create_expectation(
+                    evaluator.id,
+                    EvaluatorExpectationCreate(
+                        session_id=session_id, name=name, score=1.0
+                    ),
+                    ACTOR,
+                )
+            ).split
+            for name in ("accuracy", "tone", "polite")
+        ]
+        for session_id in sessions
     ]
-    assert [item.split for item in created] == [ExpectationSplit.TRAIN] * 3
-    assert draws == [[20, 50, 30]]
-    fresh = await harness.service.create_expectation(
-        evaluator.id,
-        EvaluatorExpectationCreate(
-            session_id=await harness.create_session(), name="accuracy", passed=True
-        ),
-        ACTOR,
+    assert picked == [[ExpectationSplit.TRAIN] * 3, [ExpectationSplit.VALIDATION] * 3]
+
+
+async def _create_splits(
+    harness: Harness, evaluator_id: uuid.UUID, verdicts: list[bool]
+) -> list[ExpectationSplit]:
+    """Label one new session per verdict and return the sets they went to."""
+    return [
+        (
+            await harness.service.create_expectation(
+                evaluator_id,
+                EvaluatorExpectationCreate(
+                    session_id=await harness.create_session(),
+                    name="accuracy",
+                    passed=passed,
+                ),
+                ACTOR,
+            )
+        ).split
+        for passed in verdicts
+    ]
+
+
+async def test_create_spreads_each_answer_over_the_sets(harness: Harness) -> None:
+    """Split passes and the few failures evenly, never into the test set."""
+    evaluator = await harness.create_evaluator()
+    verdicts = [index % 4 != 0 for index in range(20)]
+    splits = await _create_splits(harness, evaluator.id, verdicts)
+    failed = Counter(
+        split for split, passed in zip(splits, verdicts, strict=True) if not passed
     )
-    assert fresh.split is ExpectationSplit.TEST
-    assert len(draws) == 2
+    assert sorted(failed.values()) == [2, 3]
+    assert Counter(splits) == {
+        ExpectationSplit.TRAIN: 10,
+        ExpectationSplit.VALIDATION: 10,
+    }
 
 
 async def test_create_follows_the_earliest_set_of_a_mixed_session(

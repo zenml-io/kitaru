@@ -88,6 +88,7 @@ def calibration_session_page_to_response(
         counts=CalibrationSessionCountsResponse(
             total=page.counts.total,
             labeled=page.counts.labeled,
+            unlabeled=page.counts.unlabeled,
             passed=page.counts.passed,
             failed=page.counts.failed,
         ),

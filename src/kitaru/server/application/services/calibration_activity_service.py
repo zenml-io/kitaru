@@ -35,10 +35,11 @@ from kitaru.server.application.models.calibration_labeling_round import (
     CalibrationLabelingRoundFilter,
 )
 from kitaru.server.application.models.calibration_run import CalibrationRunFilter
-from kitaru.server.application.models.plugin import PluginVersionFilter
-from kitaru.server.application.services.plugin_resolution import get_evaluator
+from kitaru.server.application.services.plugin_resolution import (
+    get_evaluator,
+    list_evaluator_versions,
+)
 from kitaru.server.domain.calibration_status import CalibrationActivity
-from kitaru.server.utils import paginate_all
 
 # Unfinished runs are among the newest, so one page is enough to spot one.
 _RECENT_RUNS = 50
@@ -101,11 +102,7 @@ class CalibrationActivityService:
             Calibration activity of the evaluator.
         """
         await get_evaluator(self._plugins, evaluator_id)
-        versions = await paginate_all(
-            lambda cursor: self._plugins.query_versions(
-                PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
-            )
-        )
+        versions = await list_evaluator_versions(self._plugins, evaluator_id)
         runs, _ = await self._runs.query(
             CalibrationRunFilter(evaluator_id=evaluator_id, size=_RECENT_RUNS)
         )

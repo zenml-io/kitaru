@@ -53,11 +53,15 @@ def calibration_run_list_params_to_filter(
     )
 
 
-def calibration_run_to_response(run: CalibrationRun) -> CalibrationRunResponse:
+def calibration_run_to_response(
+    run: CalibrationRun, labels_current: bool | None = None
+) -> CalibrationRunResponse:
     """Convert a calibration run entity to its response DTO.
 
     Args:
         run: Stored calibration run.
+        labels_current: Whether the run's snapshot matches the set's expected
+            results now, when known.
 
     Returns:
         Calibration run response.
@@ -84,6 +88,7 @@ def calibration_run_to_response(run: CalibrationRun) -> CalibrationRunResponse:
         )
         if changes is not None
         else None,
+        labels_current=labels_current,
         created=run.created,
         updated=run.updated,
     )

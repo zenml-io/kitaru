@@ -265,6 +265,7 @@ class FakeCalibrationClient:
             "version": version,
             "state": "out_of_date" if self.status_unscored else "calibrated",
             "quality": self.status_quality,
+            "labeled_sessions": 22,
             "results": [
                 {
                     "name": "policy_accuracy",
@@ -275,7 +276,11 @@ class FakeCalibrationClient:
                     "unscored": self.status_unscored,
                     "held_out_split": "test",
                     "held_out_compared": 20,
-                    "agreement": 0.9 if self.status_quality == "good" else 0.72,
+                    "failures": 7,
+                    "failures_caught": 6,
+                    "agreement": {"good": 0.9, "usable": 0.85, "weak": 0.7}[
+                        self.status_quality
+                    ],
                     "quality": self.status_quality,
                 }
             ],

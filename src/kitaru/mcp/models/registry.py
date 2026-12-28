@@ -8,10 +8,6 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from kitaru.api_models.v1.calibration_auto_run import (
-    DEFAULT_MAX_ROUNDS,
-    MAX_ROUNDS_LIMIT,
-)
 from kitaru.api_models.v1.filter import Filter
 from kitaru.mcp.models.common import MCPModel, PageOptions
 from kitaru.mcp.references import ParentKind
@@ -141,21 +137,6 @@ class RegistryGetVersionChangesRequest(MCPModel):
     version: int = Field(ge=1)
 
 
-class RegistryGetAutoCalibrationRequest(MCPModel):
-    """Read an auto-calibration, or check whether one may start.
-
-    get_auto_calibration: rounds, best version, round in progress, and status;
-    auto_run_id omitted reads the newest. preflight_auto_calibration: start
-    checks and estimated session scorings from version (default current).
-    """
-
-    operation: Literal["get_auto_calibration", "preflight_auto_calibration"]
-    evaluator_reference: str = Field(min_length=1)
-    auto_run_id: uuid.UUID | None = None
-    version: int | None = Field(default=None, ge=1)
-    max_rounds: int = Field(default=DEFAULT_MAX_ROUNDS, ge=1, le=MAX_ROUNDS_LIMIT)
-
-
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -167,7 +148,6 @@ RegistryReadRequest = Annotated[
     | RegistryListCalibrationRunsRequest
     | RegistryGetCalibrationRunRequest
     | RegistryListRootCausesRequest
-    | RegistryGetVersionChangesRequest
-    | RegistryGetAutoCalibrationRequest,
+    | RegistryGetVersionChangesRequest,
     Field(discriminator="operation"),
 ]

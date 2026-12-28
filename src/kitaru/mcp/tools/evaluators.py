@@ -15,6 +15,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorDraftCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
+    EvaluatorVersionDecisionRequest,
     EvaluatorVersionUpdateRequest,
 )
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -27,7 +28,6 @@ from kitaru.mcp.errors import map_exception
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ExpectationWrite, RootCauseWrite
 from kitaru.mcp.models.evaluators import (
-    AutoCalibrationAction,
     EvaluatorCreate,
     EvaluatorDraftAction,
     EvaluatorsManageRequest,
@@ -39,7 +39,6 @@ from kitaru.mcp.models.evaluators import (
     RootCauseUpdate,
     VersionChangesSet,
 )
-from kitaru.mcp.tools.auto_calibration import handle_auto_calibration_action
 from kitaru.mcp.tools.labeling_rounds import handle_labeling_round_action
 from kitaru.mcp.tools.sources import check_script_blob
 
@@ -49,10 +48,7 @@ async def handle_evaluators_manage(
 ) -> object:
     """Perform one evaluator parent, version, or expectation mutation."""
     if isinstance(request, ExpectationCreate):
-        # An agent may only propose; confirming is a person's judgment. The
-        # server puts the proposal in the session's set, or a random one for
-        # a session without expectations, so an agent cannot choose where its
-        # own proposals land.
+        # An agent may only propose; confirming is a person's judgment.
         fields = request.model_dump(
             include={
                 "session_id",
@@ -62,6 +58,7 @@ async def handle_evaluators_manage(
                 "score",
                 "tolerance",
                 "note",
+                "split",
             },
             exclude_none=True,
         )
@@ -119,8 +116,6 @@ async def handle_evaluators_manage(
         return await _handle_draft_action(state, request)
     if isinstance(request, RootCauseAssign | RootCauseUpdate | VersionChangesSet):
         return await _handle_root_cause_write(state, request)
-    if isinstance(request, AutoCalibrationAction):
-        return await handle_auto_calibration_action(state, request)
     if isinstance(request, LabelingRoundAction):
         return await handle_labeling_round_action(state, request)
     display_version = None if request.clear_display_version else request.display_version
@@ -145,9 +140,21 @@ async def _handle_draft_action(
             request.evaluator_id, request.version, rollback=request.rollback
         )
     if request.operation == "reject_version":
-        return await evaluators.reject_version(request.evaluator_id, request.version)
+        return await evaluators.reject_version(
+            request.evaluator_id,
+            request.version,
+            EvaluatorVersionDecisionRequest.model_validate(
+                request.model_dump(include={"note"}, exclude_none=True)
+            ),
+        )
     if request.operation == "discard_version":
-        return await evaluators.discard_version(request.evaluator_id, request.version)
+        return await evaluators.discard_version(
+            request.evaluator_id,
+            request.version,
+            EvaluatorVersionDecisionRequest.model_validate(
+                request.model_dump(include={"note"}, exclude_none=True)
+            ),
+        )
     await check_script_blob(state, request.source)
     fields: dict[str, object] = {}
     # An explicit null description clears it on update_draft.

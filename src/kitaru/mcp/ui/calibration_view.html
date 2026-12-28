@@ -2439,14 +2439,14 @@ const VERSION_STATE_LABELS = { writing: "Draft", draft: "Draft", tested: "Tested
 const AUTO_STOP_REASONS = {
   target_reached: "Stopped at the target agreement.",
   no_progress: "Stopped after rounds without improvement.",
-  out_of_signal: "Stopped with too few Train disagreements left.",
+  out_of_signal: "Stopped with no Train disagreements left.",
   budget: "Stopped at its budget.",
   finished_by_user: "Finished by reviewer.",
 };
 const QUALITY_HELP = {
-  good: "The evaluator agrees with your labels on most held-out sessions, so its results can be trusted.",
-  weak: "The evaluator agrees with your labels on only some held-out sessions. Improve it before relying on its results.",
-  poor: "The evaluator often disagrees with your labels on held-out sessions. Don't rely on its results yet.",
+  good: "The evaluator agrees with your labels on most held-out Test sessions.",
+  usable: "The evaluator showed usable agreement on held-out Test sessions, but the result is not yet rated Good.",
+  weak: "The evaluator disagrees with too many Test labels or misses too many expected failures. Improve it before relying on its results.",
 };
 
 const S = {
@@ -3115,7 +3115,7 @@ function defaultTabFor(wb) {
   const selected = selectedVersionObj(wb);
   if (selected && (selected.state === "draft" || selected.state === "writing")) return "changes";
   const groups = buildDisagreementGroups(wb);
-  if (wb?.status?.quality && (wb.status.quality === "poor" || wb.status.quality === "weak") && groups.length) return "disagreements";
+  if (wb?.status?.quality === "weak" && groups.length) return "disagreements";
   return "results";
 }
 function selectedVersionObj(wb = S.workbench) {
@@ -3246,13 +3246,13 @@ function qualityBadge(status) {
   if (!status) return null;
   const out = [];
   if (status.quality) {
-    const tone = status.quality === "good" ? "success" : status.quality === "weak" ? "warning" : "destructive";
+    const tone = status.quality === "good" ? "success" : status.quality === "usable" ? null : "warning";
     const label = status.quality[0].toUpperCase() + status.quality.slice(1);
     out.push(h("span", { class: "cal-badge", "data-tone": tone, tabindex: "0", "data-tooltip": QUALITY_HELP[status.quality] },
       label, h("span", { class: "sr-only" }, `. ${QUALITY_HELP[status.quality]}`)));
   }
   if (status.state === "out_of_date") {
-    const help = "This version has not run on every labeled session yet. Run it to bring quality up to date.";
+    const help = "This version has not run on every labeled Train and Validation session yet.";
     out.push(h("span", { class: "cal-badge", "data-tone": "warning-bold", tabindex: "0", "data-tooltip": help },
       "Out of date", h("span", { class: "sr-only" }, `. ${help}`)));
   }
@@ -3862,7 +3862,7 @@ function renderResultsTab() {
     rows.push({ version: `v${wb.selected_version}`, summary: sum });
 
     const fewTestHelp = `Fewer than ${FEW_TEST_LABELS} Test labels were compared, so the agreement range is wide.`;
-    const valFallbackHelp = "No held-out Test labels have been compared yet; quality is measured on Validation.";
+    const valFallbackHelp = "No held-out Test labels have been compared yet; this is Validation agreement, not Test quality.";
 
     kids.push(h("section", { class: "cal-card", "aria-label": "Measured agreement" },
       h("div", { class: "cal-results-head" },

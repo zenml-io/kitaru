@@ -26,6 +26,7 @@ export function createEvaluatorVersionFixture(
       ],
     },
     spec_origin: "declared",
+    state: "accepted",
     updated: "2026-08-14T00:00:00Z",
     version: 1,
   };

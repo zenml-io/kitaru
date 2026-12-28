@@ -13,7 +13,6 @@
 #  permissions and limitations under the License.
 """Evaluator expectation use cases."""
 
-import random
 import uuid
 
 from kitaru.api_models.v1.evaluator_expectation import (
@@ -37,12 +36,14 @@ from kitaru.server.application.models.evaluator_expectation import (
     EvaluatorExpectationFilter,
     EvaluatorExpectationUpdate,
 )
-from kitaru.server.application.models.plugin import PluginVersionFilter
 from kitaru.server.application.services.calibration_root_cause_service import (
     SplitAssignments,
     load_calibration_assignments,
 )
-from kitaru.server.application.services.plugin_resolution import get_evaluator
+from kitaru.server.application.services.plugin_resolution import (
+    get_evaluator,
+    list_evaluator_versions,
+)
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.calibration_comparison import (
     CALIBRATION_SPLITS,
@@ -66,24 +67,44 @@ from kitaru.server.domain.plugin import (
     Plugin,
     PluginVersion,
 )
-from kitaru.server.utils import paginate_all
 
 MAX_CALIBRATION_ROWS = 1000
 
-# Share of new sessions assigned to each set when the caller names none.
-DEFAULT_SPLIT_WEIGHTS: dict[ExpectationSplit, int] = {
-    ExpectationSplit.TRAIN: 20,
-    ExpectationSplit.VALIDATION: 50,
-    ExpectationSplit.TEST: 30,
-}
+# Sets a session goes in when the caller names none. The test set only gets
+# sessions labeled for it.
+DEFAULT_SPLITS = (ExpectationSplit.TRAIN, ExpectationSplit.VALIDATION)
+
+
+def _pick_split(
+    session_counts: dict[ExpectationSplit, int],
+    answer_counts: dict[ExpectationSplit, int] | None,
+) -> ExpectationSplit:
+    """Pick the set of a session no caller named one for.
+
+    Args:
+        session_counts: Sessions of the evaluator in each set.
+        answer_counts: Sessions in each set with the same expected answer,
+            None for a score, which has no fixed answers.
+
+    Returns:
+        The default set with the fewest sessions expecting this answer, then
+        the one with the fewest sessions.
+    """
+    # Dealt per answer rather than drawn, so a rare answer does not end up in
+    # one set by chance.
+    counts = session_counts if answer_counts is None else answer_counts
+    return min(
+        DEFAULT_SPLITS,
+        key=lambda split: (counts.get(split, 0), session_counts.get(split, 0)),
+    )
 
 
 def _get_session_split(
     session_id: uuid.UUID,
     requested: ExpectationSplit | None,
     existing: ExpectationSplit | None,
-) -> ExpectationSplit:
-    """Pick the set of a new expectation for a session.
+) -> ExpectationSplit | None:
+    """Get the set a new expectation for a session has to go in.
 
     Args:
         session_id: Id of the session.
@@ -96,8 +117,7 @@ def _get_session_split(
             session's.
 
     Returns:
-        The session's set, else the named set, else one at random weighted
-        by DEFAULT_SPLIT_WEIGHTS.
+        The session's set, else the named set, None when neither is known.
     """
     if existing is not None:
         if requested is not None and requested is not existing:
@@ -107,12 +127,7 @@ def _get_session_split(
                 f"set, so it cannot go in the {requested.value} set"
             )
         return existing
-    if requested is not None:
-        return requested
-    return random.choices(
-        list(DEFAULT_SPLIT_WEIGHTS),
-        weights=list(DEFAULT_SPLIT_WEIGHTS.values()),
-    )[0]
+    return requested
 
 
 class EvaluatorExpectationService:
@@ -176,9 +191,10 @@ class EvaluatorExpectationService:
         """Create an expectation of an evaluator for a session.
 
         Every expectation of the evaluator for one session belongs to the
-        same set. The first one for a session takes the command's set, or
-        one at random weighted by DEFAULT_SPLIT_WEIGHTS when the command
-        names none, and later ones take the session's set.
+        same set. The first one for a session takes the command's set, and
+        later ones take the session's set. When the command names none, the
+        sessions of each answer are divided over train and validation, never
+        test.
 
         Args:
             evaluator_id: Id of the evaluator.
@@ -217,6 +233,18 @@ class EvaluatorExpectationService:
             command.split,
             await self._repository.get_session_split(evaluator_id, command.session_id),
         )
+        if split is None:
+            split = _pick_split(
+                await self._repository.count_split_sessions(evaluator_id),
+                await self._repository.count_split_sessions(
+                    evaluator_id,
+                    name=command.name,
+                    passed=command.passed,
+                    value=command.value,
+                )
+                if command.passed is not None or command.value is not None
+                else None,
+            )
         expectation = EvaluatorExpectation(
             owner_id=actor.account.id,
             evaluator_id=evaluator_id,
@@ -473,22 +501,6 @@ class EvaluatorExpectationService:
             ),
         )
 
-    async def _list_versions(self, evaluator_id: uuid.UUID) -> list[PluginVersion]:
-        """List every version of an evaluator.
-
-        Args:
-            evaluator_id: Id of the evaluator.
-
-        Returns:
-            Versions in ascending version order.
-        """
-        versions = await paginate_all(
-            lambda cursor: self._plugins.query_versions(
-                PluginVersionFilter(plugin_id=evaluator_id, cursor=cursor, size=1000)
-            )
-        )
-        return sorted(versions, key=lambda item: item.version)
-
     async def list_calibration_statuses(
         self, evaluator_ids: list[uuid.UUID], actor: AuthContext
     ) -> list[EvaluatorCalibrationStatus]:
@@ -517,7 +529,9 @@ class EvaluatorExpectationService:
             pending = max(
                 (
                     item
-                    for item in await self._list_versions(evaluator_id)
+                    for item in await list_evaluator_versions(
+                        self._plugins, evaluator_id
+                    )
                     if item.state is PluginVersionState.TESTED
                 ),
                 key=lambda item: item.version,
@@ -624,7 +638,7 @@ class EvaluatorExpectationService:
         confirmed: dict[int, SplitPairs] = {}
         summaries: dict[int, SplitSummaries] = {}
         version_ids: dict[int, uuid.UUID] = {}
-        for item in await self._list_versions(evaluator_id):
+        for item in await list_evaluator_versions(self._plugins, evaluator_id):
             version_ids[item.version] = item.id
             pairs = await self._repository.list_calibration_pairs(evaluator_id, item.id)
             names.update(pair.expectation.name for pair in pairs)
