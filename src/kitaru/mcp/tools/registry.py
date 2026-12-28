@@ -37,6 +37,7 @@ from kitaru.mcp.models.common import (
     RegistryItem,
     RootCausePage,
     VersionChangesRead,
+    VersionScriptRead,
 )
 from kitaru.mcp.models.registry import (
     RegistryGetCalibrationRequest,
@@ -44,6 +45,7 @@ from kitaru.mcp.models.registry import (
     RegistryGetRequest,
     RegistryGetVersionChangesRequest,
     RegistryGetVersionRequest,
+    RegistryGetVersionScriptRequest,
     RegistryGetWorkerRequest,
     RegistryListCalibrationRunsRequest,
     RegistryListExpectationsRequest,
@@ -59,6 +61,7 @@ from kitaru.mcp.references import (
     resolve_plugin_version,
 )
 from kitaru.mcp.tools.params import build_list_params
+from kitaru.mcp.tools.sources import get_script_source
 
 
 async def handle_registry_read(
@@ -78,6 +81,8 @@ async def handle_registry_read(
         return await _list_root_causes(state, request)
     if isinstance(request, RegistryGetVersionChangesRequest):
         return await _get_version_changes(state, request)
+    if isinstance(request, RegistryGetVersionScriptRequest):
+        return await _get_version_script(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -330,6 +335,20 @@ async def _get_version_changes(
         evaluator.id, request.version
     )
     return VersionChangesRead(changes=changes.model_dump(mode="json"))
+
+
+async def _get_version_script(
+    state: MCPServerState, request: RegistryGetVersionScriptRequest
+) -> VersionScriptRead:
+    """Read the script of a script-backed evaluator version."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    source = await get_script_source(state, evaluator.id, request.version)
+    content = await state.client.blobs.download(source.blob_id)
+    return VersionScriptRead(
+        script=content.decode("utf-8"), entrypoint=source.entrypoint
+    )
 
 
 async def _list_expectations(

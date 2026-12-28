@@ -22,6 +22,8 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 
+from kitaru.mcp.calibration_page import find_refused_requests, read_calibration_page
+
 EXPECTED_TOOLS = {
     "read-only": [
         "kitaru_registry_read",
@@ -35,6 +37,8 @@ EXPECTED_TOOLS = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_calibration_window",
+        "kitaru_calibration_read",
     ],
     "standard": [
         "kitaru_registry_read",
@@ -48,6 +52,8 @@ EXPECTED_TOOLS = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_calibration_window",
+        "kitaru_calibration_read",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -57,6 +63,7 @@ EXPECTED_TOOLS = {
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
         "kitaru_viewer_write",
+        "kitaru_calibration_write",
     ],
     "destructive": [
         "kitaru_registry_read",
@@ -70,6 +77,8 @@ EXPECTED_TOOLS = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_calibration_window",
+        "kitaru_calibration_read",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -79,6 +88,7 @@ EXPECTED_TOOLS = {
         "kitaru_analyzers_manage",
         "kitaru_connections_manage",
         "kitaru_viewer_write",
+        "kitaru_calibration_write",
         "kitaru_workflow_cancel",
         "kitaru_delete",
     ],
@@ -213,7 +223,18 @@ async def _probe_mode(
         client_session.LATEST_HANDSHAKE_VERSION = original_version
 
 
+def _check_calibration_page() -> None:
+    """Require this server to allow every request the bundled page can send."""
+    page = read_calibration_page()
+    # CI also probes wheels built without the Kitaru UI.
+    if page is None:
+        return
+    refused = find_refused_requests(page)
+    assert not refused, f"The MCP server refuses calibration page requests: {refused}"
+
+
 async def _run(console: Path) -> None:
+    _check_calibration_page()
     with _stub_server() as server_url:
         await _probe_mode(console, server_url, "read-only")
         await _probe_mode(

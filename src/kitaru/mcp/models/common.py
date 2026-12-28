@@ -180,6 +180,13 @@ class LabelingRoundRead(MCPModel):
     labeling_round: dict[str, JsonValue]
 
 
+class VersionScriptRead(MCPModel):
+    """An evaluator version's script."""
+
+    script: str
+    entrypoint: str
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
@@ -192,6 +199,7 @@ class RegistryReadResult(ToolResult):
         | CalibrationRunRead
         | RootCausePage
         | VersionChangesRead
+        | VersionScriptRead
         | None
     ) = None
 

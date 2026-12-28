@@ -40,7 +40,7 @@ from kitaru.mcp.models.evaluators import (
     VersionChangesSet,
 )
 from kitaru.mcp.tools.labeling_rounds import handle_labeling_round_action
-from kitaru.mcp.tools.sources import check_script_blob
+from kitaru.mcp.tools.sources import check_script_blob, upload_script
 
 
 async def handle_evaluators_manage(
@@ -155,13 +155,19 @@ async def _handle_draft_action(
                 request.model_dump(include={"note"}, exclude_none=True)
             ),
         )
-    await check_script_blob(state, request.source)
+    source = request.source
+    if request.script is not None:
+        source = await upload_script(
+            state, request.evaluator_id, request.version, request.script
+        )
+    else:
+        await check_script_blob(state, source)
     fields: dict[str, object] = {}
     # An explicit null description clears it on update_draft.
     if "description" in request.model_fields_set:
         fields["description"] = request.description
-    if request.source is not None:
-        fields["source"] = request.source
+    if source is not None:
+        fields["source"] = source
     if request.spec is not None:
         fields["spec"] = DeclaredEvaluatorSpec.model_validate(request.spec)
     if request.operation == "create_draft":

@@ -137,6 +137,14 @@ class RegistryGetVersionChangesRequest(MCPModel):
     version: int = Field(ge=1)
 
 
+class RegistryGetVersionScriptRequest(MCPModel):
+    """The full script text of a script-backed evaluator version."""
+
+    operation: Literal["get_version_script"]
+    evaluator_reference: str = Field(min_length=1)
+    version: int = Field(ge=1)
+
+
 RegistryReadRequest = Annotated[
     RegistryListRequest
     | RegistryGetRequest
@@ -148,6 +156,7 @@ RegistryReadRequest = Annotated[
     | RegistryListCalibrationRunsRequest
     | RegistryGetCalibrationRunRequest
     | RegistryListRootCausesRequest
-    | RegistryGetVersionChangesRequest,
+    | RegistryGetVersionChangesRequest
+    | RegistryGetVersionScriptRequest,
     Field(discriminator="operation"),
 ]

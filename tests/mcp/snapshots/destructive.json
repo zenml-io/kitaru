@@ -375,6 +375,34 @@
           "title": "RegistryGetVersionRequest",
           "type": "object"
         },
+        "RegistryGetVersionScriptRequest": {
+          "additionalProperties": false,
+          "description": "The full script text of a script-backed evaluator version.",
+          "properties": {
+            "evaluator_reference": {
+              "minLength": 1,
+              "title": "Evaluator Reference",
+              "type": "string"
+            },
+            "operation": {
+              "const": "get_version_script",
+              "title": "Operation",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation",
+            "evaluator_reference",
+            "version"
+          ],
+          "title": "RegistryGetVersionScriptRequest",
+          "type": "object"
+        },
         "RegistryGetWorkerRequest": {
           "additionalProperties": false,
           "description": "Get one worker by its exact UUID.",
@@ -775,6 +803,7 @@
               "get_calibration_run": "#/$defs/RegistryGetCalibrationRunRequest",
               "get_version": "#/$defs/RegistryGetVersionRequest",
               "get_version_changes": "#/$defs/RegistryGetVersionChangesRequest",
+              "get_version_script": "#/$defs/RegistryGetVersionScriptRequest",
               "get_worker": "#/$defs/RegistryGetWorkerRequest",
               "list": "#/$defs/RegistryListRequest",
               "list_calibration_runs": "#/$defs/RegistryListCalibrationRunsRequest",
@@ -817,6 +846,9 @@
             },
             {
               "$ref": "#/$defs/RegistryGetVersionChangesRequest"
+            },
+            {
+              "$ref": "#/$defs/RegistryGetVersionScriptRequest"
             }
           ],
           "title": "Request"
@@ -3158,6 +3190,26 @@
           "title": "VersionChangesRead",
           "type": "object"
         },
+        "VersionScriptRead": {
+          "additionalProperties": false,
+          "description": "An evaluator version's script.",
+          "properties": {
+            "entrypoint": {
+              "title": "Entrypoint",
+              "type": "string"
+            },
+            "script": {
+              "title": "Script",
+              "type": "string"
+            }
+          },
+          "required": [
+            "script",
+            "entrypoint"
+          ],
+          "title": "VersionScriptRead",
+          "type": "object"
+        },
         "WorkerClaim": {
           "additionalProperties": false,
           "description": "Worker claim.",
@@ -3485,6 +3537,9 @@
             },
             {
               "$ref": "#/$defs/VersionChangesRead"
+            },
+            {
+              "$ref": "#/$defs/VersionScriptRead"
             },
             {
               "type": "null"
@@ -14488,6 +14543,393 @@
         "ok"
       ],
       "title": "ViewerReadResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/calibration-window.html"
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Open an evaluator in Kitaru's own page, where the person calibrates it.\n\nThey label sessions, confirm labels you proposed, read where the evaluator\ndisagrees with the labels, and keep or use a new version. Set `calibrate`\nto open the calibration steps right away. The page saves to Kitaru and can\nsend you a message asking for labels or a new version; read the state back\nwith `kitaru_registry_read`.",
+    "inputSchema": {
+      "$defs": {
+        "CalibrationWindowRequest": {
+          "additionalProperties": false,
+          "description": "Open an evaluator's page.",
+          "properties": {
+            "calibrate": {
+              "default": false,
+              "description": "Open the calibration steps instead of the evaluator's page.",
+              "title": "Calibrate",
+              "type": "boolean"
+            },
+            "evaluator": {
+              "description": "Evaluator name or UUID.",
+              "minLength": 1,
+              "title": "Evaluator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "evaluator"
+          ],
+          "title": "CalibrationWindowRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/CalibrationWindowRequest"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "calibration_window_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_calibration_window",
+    "outputSchema": {
+      "$defs": {
+        "CalibrationWindowData": {
+          "additionalProperties": false,
+          "description": "The evaluator the page shows.",
+          "properties": {
+            "agent_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            },
+            "calibrate": {
+              "title": "Calibrate",
+              "type": "boolean"
+            },
+            "can_write": {
+              "title": "Can Write",
+              "type": "boolean"
+            },
+            "evaluator_id": {
+              "format": "uuid",
+              "title": "Evaluator Id",
+              "type": "string"
+            },
+            "evaluator_name": {
+              "title": "Evaluator Name",
+              "type": "string"
+            },
+            "session_url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard URL of a session, with `{session_id}` for its id.",
+              "title": "Session Url"
+            }
+          },
+          "required": [
+            "evaluator_id",
+            "evaluator_name",
+            "agent_id",
+            "calibrate",
+            "can_write",
+            "session_url"
+          ],
+          "title": "CalibrationWindowData",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Calibration window result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalibrationWindowData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "CalibrationWindowResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/calibration-window.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Pass one read of the calibration page to Kitaru.",
+    "inputSchema": {
+      "$defs": {
+        "CalibrationPageRead": {
+          "additionalProperties": false,
+          "description": "One read of the calibration page.",
+          "properties": {
+            "path": {
+              "maxLength": 8000,
+              "minLength": 1,
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "title": "CalibrationPageRead",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/CalibrationPageRead"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "calibration_read_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_calibration_read",
+    "outputSchema": {
+      "$defs": {
+        "CalibrationPageAnswer": {
+          "additionalProperties": false,
+          "description": "The Kitaru server's answer to the page.",
+          "properties": {
+            "body": {
+              "description": "Parsed JSON for a JSON content type, else the text.",
+              "title": "Body"
+            },
+            "content_type": {
+              "title": "Content Type",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status",
+            "content_type",
+            "body"
+          ],
+          "title": "CalibrationPageAnswer",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Calibration page request result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalibrationPageAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "CalibrationPageResult",
       "type": "object"
     }
   },
@@ -26057,6 +26499,20 @@
               "title": "Rollback",
               "type": "boolean"
             },
+            "script": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Full new script text, uploaded for you, instead of source. Start from kitaru_registry_read get_version_script.",
+              "title": "Script"
+            },
             "source": {
               "anyOf": [
                 {
@@ -29221,6 +29677,196 @@
         "ok"
       ],
       "title": "ViewerWriteResult",
+      "type": "object"
+    }
+  },
+  {
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://kitaru/calibration-window.html",
+        "visibility": [
+          "app"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Pass one change made in the calibration page to Kitaru.",
+    "inputSchema": {
+      "$defs": {
+        "CalibrationPageWrite": {
+          "additionalProperties": false,
+          "description": "One change made in the calibration page.",
+          "properties": {
+            "body": {
+              "default": null,
+              "title": "Body"
+            },
+            "method": {
+              "enum": [
+                "POST",
+                "PATCH",
+                "DELETE"
+              ],
+              "title": "Method",
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 8000,
+              "minLength": 1,
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "path"
+          ],
+          "title": "CalibrationPageWrite",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/CalibrationPageWrite"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "calibration_write_toolArguments",
+      "type": "object"
+    },
+    "name": "kitaru_calibration_write",
+    "outputSchema": {
+      "$defs": {
+        "CalibrationPageAnswer": {
+          "additionalProperties": false,
+          "description": "The Kitaru server's answer to the page.",
+          "properties": {
+            "body": {
+              "description": "Parsed JSON for a JSON content type, else the text.",
+              "title": "Body"
+            },
+            "content_type": {
+              "title": "Content Type",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status",
+            "content_type",
+            "body"
+          ],
+          "title": "CalibrationPageAnswer",
+          "type": "object"
+        },
+        "ToolError": {
+          "additionalProperties": false,
+          "description": "Stable, bounded error returned by a tool handler.",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Recovery"
+            },
+            "retryable": {
+              "default": false,
+              "title": "Retryable",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ToolError",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Calibration page request result.",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalibrationPageAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "CalibrationPageResult",
       "type": "object"
     }
   },
