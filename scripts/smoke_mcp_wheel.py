@@ -17,7 +17,9 @@ class SmokeFailure(RuntimeError):
     """Raised when an installed-wheel contract fails."""
 
 
-def _run(arguments: list[str], *, environment: dict[str, str] | None = None):
+def _run(
+    arguments: list[str], *, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         arguments,
         env=environment,
@@ -103,6 +105,7 @@ def _smoke_mcp(uv: str, root: Path, wheel: Path, repository: Path) -> None:
 
 
 def main() -> int:
+    """Smoke test a built wheel's base and MCP installations."""
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "wheel",

@@ -18,27 +18,40 @@
 """Langfuse JSON and JSONL trace importer plugin."""
 
 import json
+import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any
+
+from pydantic_core import PydanticSerializationError
 
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
-from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import (
-    ImportedNode,
-    ImportedSession,
-)
+from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
+from kitaru.task.importer import ImportedNode, ImportedSession
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+SOURCE_PARENT_LINK_KIND = "source_parent"
+MAX_TREE_DEPTH = 64
+MAX_TOOL_SCAN_DEPTH = 64
 _TRACE_SHAPE = "trace"
 _OBSERVATION_SHAPE = "observation"
 _EVENT_SHAPE = "ingestion_event"
+_CACHE_READ_KEYS = ("input_cached_tokens", "cache_read_tokens", "cached_input_tokens")
+_CACHE_WRITE_KEYS = (
+    "input_cache_write_tokens",
+    "cache_write_tokens",
+    "cache_creation_input_tokens",
+)
+_CACHE_WRITE_DETAIL_KEYS = (
+    "input_cache_creation",
+    "input_ephemeral_5m_input_tokens",
+    "input_ephemeral_1h_input_tokens",
+)
 _METADATA_KEYS = {
     "agent_name",
     "deployment.environment.name",
@@ -66,6 +79,19 @@ _TRACE_CONTEXT_FIELDS = {
     "traceTags": "tags",
     "traceVersion": "version",
 }
+
+_TOOL_CALL_KINDS = {"function-call", "tool-call", "tool-use"}
+_TOOL_ARGUMENT_TEXT_KEYS = (
+    "customer_reply",
+    "final_answer",
+    "answer",
+    "result",
+    "response",
+    "output",
+    "text",
+    "content",
+    "message",
+)
 
 
 _FRAMEWORK_PATTERNS = (
@@ -128,6 +154,18 @@ def _role(value: dict[str, Any]) -> str | None:
     return None
 
 
+def _kind(value: dict[str, Any]) -> str | None:
+    """Return a normalized provider payload kind."""
+    return next(
+        (
+            candidate.lower().replace("_", "-")
+            for key in ("type", "part_kind", "kind", "event.name")
+            if isinstance((candidate := value.get(key)), str)
+        ),
+        None,
+    )
+
+
 def _content_match(
     value: Any,
     selector: str = "",
@@ -159,21 +197,12 @@ def _content_match(
     if not isinstance(value, dict):
         return None
     if visible_output_only:
-        kind = next(
-            (
-                candidate.lower().replace("_", "-")
-                for key in ("type", "part_kind", "kind", "event.name")
-                if isinstance((candidate := value.get(key)), str)
-            ),
-            None,
-        )
+        kind = _kind(value)
         if value.get("thought") is True or kind in {
             "reasoning",
             "redacted-thinking",
             "thinking",
-            "tool-call",
-            "tool-use",
-            "function-call",
+            *_TOOL_CALL_KINDS,
         }:
             return None
     for key in ("text", "content", "parts", "kwargs", "data"):
@@ -239,6 +268,70 @@ def _message_matches(
     return matches
 
 
+def _normalize_tool_call_arguments(value: Any, depth: int = 0) -> Any:
+    """Decode JSON arguments on recognized tool-call parts."""
+    if depth > 12:
+        return value
+    if isinstance(value, list):
+        return [_normalize_tool_call_arguments(item, depth + 1) for item in value]
+    if not isinstance(value, dict):
+        return value
+    normalized = {
+        key: _normalize_tool_call_arguments(child, depth + 1)
+        for key, child in value.items()
+    }
+    if _kind(value) in _TOOL_CALL_KINDS and "arguments" in value:
+        normalized["arguments"] = _decode_json(value["arguments"])
+    return normalized
+
+
+def _tool_argument_text_matches(
+    value: Any,
+    selector: str = "",
+    depth: int = 0,
+) -> list[_TextMatch]:
+    """Return human-readable text inside structured tool arguments."""
+    if depth > 12:
+        return []
+    if isinstance(value, list):
+        return [
+            match
+            for index, item in enumerate(value)
+            for match in _tool_argument_text_matches(
+                item,
+                _child_selector(selector, index),
+                depth + 1,
+            )
+        ]
+    if not isinstance(value, dict):
+        return []
+    if _kind(value) in _TOOL_CALL_KINDS:
+        arguments = value.get("arguments")
+        arguments_selector = _child_selector(selector, "arguments")
+        if isinstance(arguments, str):
+            text = arguments.strip()
+            return [_TextMatch(arguments_selector, text)] if text else []
+        if isinstance(arguments, dict):
+            for key in _TOOL_ARGUMENT_TEXT_KEYS:
+                if key in arguments and (
+                    match := _content_match(
+                        arguments[key],
+                        _child_selector(arguments_selector, key),
+                    )
+                ):
+                    return [match]
+        return []
+    return [
+        match
+        for key, child in value.items()
+        for match in _tool_argument_text_matches(
+            child,
+            _child_selector(selector, key),
+            depth + 1,
+        )
+    ]
+
+
 def _input_text_selector(value: Any) -> str | None:
     """Return the primary user input selector."""
     messages = _message_matches(value, "user")
@@ -272,6 +365,9 @@ def _output_text_selector(value: Any) -> str | None:
                 )
             ):
                 return match.selector
+    tool_argument_matches = _tool_argument_text_matches(value)
+    if len(tool_argument_matches) == 1:
+        return tool_argument_matches[0].selector
     return None
 
 
@@ -305,16 +401,16 @@ def _system_prompt_match(value: Any) -> _TextMatch | None:
     return found[-1] if found else None
 
 
-def _reasoning(value: Any) -> str | None:
-    """Return visible reasoning from a provider payload."""
+def _reasoning_selectors(value: Any) -> list[str]:
+    """Return the JSON Pointers selecting visible reasoning in a provider payload."""
     found: list[str] = []
 
-    def _collect(item: Any, depth: int = 0) -> None:
+    def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
         if depth > 12:
             return
         if isinstance(item, list):
-            for child in item:
-                _collect(child, depth + 1)
+            for index, child in enumerate(item):
+                _collect(child, _child_selector(selector, index), depth + 1)
             return
         if not isinstance(item, dict):
             return
@@ -323,17 +419,23 @@ def _reasoning(value: Any) -> str | None:
         if kind in {"reasoning", "reasoning-content", "thinking", "thought"}:
             for key in ("text", "content", "summary"):
                 if key in item and (
-                    match := _content_match(item[key], depth=depth + 1)
+                    match := _content_match(
+                        item[key], _child_selector(selector, key), depth + 1
+                    )
                 ):
-                    found.append(match.text)
+                    found.append(match.selector)
         for key in ("reasoning", "reasoning_content", "thinking", "thought"):
-            if key in item and (match := _content_match(item[key], depth=depth + 1)):
-                found.append(match.text)
-        for child in item.values():
-            _collect(child, depth + 1)
+            if key in item and (
+                match := _content_match(
+                    item[key], _child_selector(selector, key), depth + 1
+                )
+            ):
+                found.append(match.selector)
+        for key, child in item.items():
+            _collect(child, _child_selector(selector, key), depth + 1)
 
     _collect(value)
-    return found[-1] if found else None
+    return found
 
 
 def _detect_framework(value: Any) -> str | None:
@@ -366,6 +468,7 @@ def _detect_framework(value: Any) -> str | None:
 def _populate_node_fields(nodes: list[ImportedNode]) -> None:
     """Populate normalized node fields."""
     for node in nodes:
+        node.outputs = _normalize_tool_call_arguments(node.outputs)
         node.input_text_selector = _input_text_selector(node.inputs)
         node.output_text_selector = _output_text_selector(node.outputs)
         if node.node_type is NodeType.LLM_CALL:
@@ -373,7 +476,7 @@ def _populate_node_fields(nodes: list[ImportedNode]) -> None:
             node.system_prompt_selector = (
                 system_prompt.selector if system_prompt is not None else None
             )
-            node.reasoning = _reasoning(node.outputs) or _reasoning(node.inputs)
+            node.reasoning_selectors = _reasoning_selectors(node.outputs)
 
 
 class InvalidImport(ValueError):
@@ -417,8 +520,12 @@ def _decode_json(value: Any) -> Any:
         return value
     try:
         return json.loads(stripped)
+    except RecursionError as exc:
+        raise InvalidImport("Nested JSON exceeds the decoding depth limit") from exc
     except json.JSONDecodeError:
         return value
+    except ValueError as exc:
+        raise InvalidImport("Embedded JSON contains an invalid value") from exc
 
 
 def _datetime(value: Any) -> datetime | None:
@@ -442,19 +549,31 @@ def _decimal(value: Any) -> Decimal | None:
     if value is None or value == "":
         return None
     try:
-        return Decimal(str(value))
+        result = Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
+    if not result.is_finite() or result < 0:
+        raise InvalidImport("Langfuse cost must be finite and nonnegative")
+    return result
 
 
 def _integer(value: Any) -> int | None:
     """Parse one provider integer."""
     if value is None or value == "":
         return None
+    if isinstance(value, (int, float)) and value < 0:
+        raise InvalidImport("Langfuse token count must be nonnegative")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise InvalidImport("Langfuse token count must be finite and nonnegative")
     try:
-        return int(value)
+        result = int(value)
+    except OverflowError as exc:
+        raise InvalidImport("Langfuse token count exceeds the supported range") from exc
     except (TypeError, ValueError):
         return None
+    if result < 0:
+        raise InvalidImport("Langfuse token count must be nonnegative")
+    return result
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -628,8 +747,7 @@ def _detect_shape(record: dict[str, Any]) -> str:
         return _TRACE_SHAPE
     event_type = str(record.get("type", "")).lower()
     if isinstance(record.get("body"), dict) and (
-        event_type.endswith("-create")
-        or event_type.endswith("-update")
+        event_type.endswith(("-create", "-update"))
         or event_type in {"trace", "span", "generation", "event"}
     ):
         return _EVENT_SHAPE
@@ -640,8 +758,6 @@ def _detect_shape(record: dict[str, Any]) -> str:
 
 def _parse_records(content: bytes) -> list[dict[str, Any]]:
     """Parse non-empty JSON or JSONL records."""
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise InvalidImport("Langfuse import exceeds the 50 MiB upload limit")
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -650,14 +766,16 @@ def _parse_records(content: bytes) -> list[dict[str, Any]]:
         raise InvalidImport("Import file contains no JSON records")
     try:
         decoded = json.loads(text)
-    except json.JSONDecodeError:
+    except RecursionError as exc:
+        raise InvalidImport("JSON document exceeds the decoding depth limit") from exc
+    except ValueError:
         records = []
         for line_number, line in enumerate(text.splitlines(), start=1):
             if not line.strip():
                 continue
             try:
                 value = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise InvalidImport(f"Line {line_number} is not valid JSON") from exc
             if not isinstance(value, dict):
                 raise InvalidImport(
@@ -681,10 +799,21 @@ def _parse_records(content: bytes) -> list[dict[str, Any]]:
     return records
 
 
-def _events_to_traces(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _events_to_traces(
+    records: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[ImportFailure]]:
     """Apply legacy ingestion events into trace rows."""
     traces: dict[str, dict[str, Any]] = {}
     observations: dict[tuple[str, str], dict[str, Any]] = {}
+    observation_trace_ids: dict[str, set[str]] = defaultdict(set)
+    project_records: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in records:
+        body = dict(event["body"])
+        observation_id = _first(body, "id", "observationId")
+        trace_id = _first(body, "traceId", "trace_id")
+        if observation_id not in (None, "") and trace_id not in (None, ""):
+            observation_trace_ids[str(observation_id)].add(str(trace_id))
+
     for event in records:
         event_type = str(event.get("type", "")).lower()
         body = dict(event["body"])
@@ -692,6 +821,7 @@ def _events_to_traces(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             trace_id = str(_first(body, "id", "traceId", "trace_id") or "")
             if not trace_id:
                 raise InvalidImport("A Langfuse trace event has no trace id")
+            project_records[trace_id].append(body)
             traces.setdefault(trace_id, {"id": trace_id, "observations": []}).update(
                 body
             )
@@ -699,13 +829,9 @@ def _events_to_traces(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         observation_id = str(_first(body, "id", "observationId") or "")
         trace_id = str(_first(body, "traceId", "trace_id") or "")
         if observation_id and not trace_id:
-            matches = [
-                candidate_trace_id
-                for candidate_trace_id, candidate_id in observations
-                if candidate_id == observation_id
-            ]
+            matches = observation_trace_ids.get(observation_id, set())
             if len(matches) == 1:
-                trace_id = matches[0]
+                trace_id = next(iter(matches))
         if not observation_id or not trace_id:
             raise InvalidImport(
                 "A Langfuse observation event lacks an id or resolvable trace id"
@@ -716,12 +842,32 @@ def _events_to_traces(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             body.setdefault("type", "EVENT")
         else:
             body.setdefault("type", "SPAN")
+        project_records[trace_id].append(body)
         key = (trace_id, observation_id)
         observations.setdefault(key, {}).update(body)
     for (trace_id, _), observation in observations.items():
         trace = traces.setdefault(trace_id, {"id": trace_id, "observations": []})
         trace["observations"].append(observation)
-    return list(traces.values())
+    failures: list[ImportFailure] = []
+    for trace_id, rows in project_records.items():
+        try:
+            project_ids = _get_project_identities(rows)
+            if len(project_ids) > 1:
+                raise InvalidImport(
+                    f"Trace '{trace_id}' contains conflicting Langfuse project ids"
+                )
+            if project_ids:
+                traces[trace_id]["projectId"] = next(iter(project_ids))
+        except InvalidImport as exc:
+            traces.pop(trace_id, None)
+            failures.append(
+                ImportFailure(
+                    line=len(failures) + 1,
+                    external_id=_safe_failure_text(trace_id),
+                    error=_safe_failure_text(str(exc)),
+                )
+            )
+    return list(traces.values()), failures
 
 
 def _trace_rows_to_observations(
@@ -733,6 +879,14 @@ def _trace_rows_to_observations(
         trace_id = str(_first(trace, "id", "traceId", "trace_id") or "")
         if not trace_id:
             raise InvalidImport("A Langfuse trace row has no trace id")
+        project_records = [
+            trace,
+            *(row for row in trace.get("observations", []) if isinstance(row, dict)),
+        ]
+        if len(_get_project_identities(project_records)) > 1:
+            raise InvalidImport(
+                f"Trace '{trace_id}' contains conflicting Langfuse project ids"
+            )
         for raw in trace.get("observations", []):
             if not isinstance(raw, dict):
                 raise InvalidImport(f"Trace '{trace_id}' has a non-object observation")
@@ -753,7 +907,12 @@ def _trace_rows_to_observations(
                 ("tags", "traceTags"),
                 ("version", "traceVersion"),
             ):
-                if source in trace and target not in observation:
+                if target == "projectId":
+                    if _normalize_identity(observation.get(target), target) is None:
+                        observation[target] = _normalize_identity(
+                            trace.get(source), source
+                        )
+                elif source in trace and target not in observation:
                     observation[target] = trace[source]
             observations.append(observation)
     return observations
@@ -809,62 +968,232 @@ def _node_status(record: dict[str, Any]) -> NodeStatus:
 def _tokens(record: dict[str, Any]) -> TokenUsage | None:
     """Map Langfuse usage data."""
     usage = _dict(_first(record, "usageDetails", "usage_details"))
-    counts = (
-        _integer(
-            _first(record, "inputUsage", "input_usage")
-            or usage.get("input")
-            or usage.get("input_tokens")
-        ),
-        _integer(
-            _first(record, "outputUsage", "output_usage")
-            or usage.get("output")
-            or usage.get("output_tokens")
-        ),
-        _integer(
-            usage.get("input_cached_tokens")
-            or usage.get("cache_read_tokens")
-            or usage.get("cached_input_tokens")
-        ),
-        _integer(usage.get("reasoning_tokens")),
+    input_usage = _first_nonempty(record, "inputUsage", "input_usage")
+    if input_usage is None:
+        input_usage = _first_nonempty(usage, "input", "input_tokens")
+    output_usage = _first_nonempty(record, "outputUsage", "output_usage")
+    if output_usage is None:
+        output_usage = _first_nonempty(usage, "output", "output_tokens")
+    # Langfuse prefixes LangChain's input details with `input_`, and
+    # langchain-anthropic zeroes `cache_creation` when Anthropic splits the
+    # writes by cache lifetime.
+    writes = [_integer(usage.get(key)) for key in _CACHE_WRITE_DETAIL_KEYS]
+    cache_writes = _integer(_first_nonempty(usage, *_CACHE_WRITE_KEYS))
+    if cache_writes is None and any(c is not None for c in writes):
+        cache_writes = sum(c or 0 for c in writes)
+    counts = {
+        "input_tokens": _integer(input_usage),
+        "output_tokens": _integer(output_usage),
+        "cached_input_tokens": _integer(_first_nonempty(usage, *_CACHE_READ_KEYS)),
+        "cache_write_input_tokens": cache_writes,
+        "reasoning_tokens": _integer(usage.get("reasoning_tokens")),
+    }
+    return None if set(counts.values()) == {None} else TokenUsage(**counts)
+
+
+def _tool_call_ids(value: Any) -> set[str]:
+    """Return tool-call ids emitted by one model output."""
+    result: set[str] = set()
+
+    def walk(item: Any, depth: int = 0, *, tool_call: bool = False) -> None:
+        if depth > MAX_TOOL_SCAN_DEPTH:
+            raise InvalidImport("Tool-call output exceeds the scanning depth limit")
+        decoded = _decode_json(item)
+        if isinstance(item, str) and decoded != item:
+            walk(decoded, depth + 1, tool_call=tool_call)
+            return
+        item = decoded
+        if isinstance(item, list):
+            for child in item:
+                walk(child, depth + 1, tool_call=tool_call)
+            return
+        if not isinstance(item, dict):
+            return
+
+        item_type = str(item.get("type") or "").lower()
+        is_tool_call = tool_call or item_type in {
+            "function_call",
+            "tool_call",
+            "tool_use",
+        }
+        if is_tool_call:
+            call_id = _first(item, "id", "toolCallId", "tool_call_id")
+            if call_id not in (None, ""):
+                result.add(str(call_id))
+
+        for key, child in item.items():
+            walk(child, depth + 1, tool_call=key in {"toolCalls", "tool_calls"})
+
+    walk(value)
+    return result
+
+
+def _tool_call_id(record: dict[str, Any]) -> str | None:
+    """Return the causal tool-call id recorded on one tool observation."""
+    value = _first(record, "toolCallId", "tool_call_id") or _metadata_value(
+        record,
+        "gen_ai.tool.call.id",
+        "tool_call_id",
+        "toolCallId",
     )
-    if all(value is None for value in counts):
-        return None
-    return TokenUsage(
-        input_tokens=counts[0],
-        output_tokens=counts[1],
-        cached_input_tokens=counts[2],
-        reasoning_tokens=counts[3],
+    return str(value) if value not in (None, "") else None
+
+
+def _infer_tool_call_parents(
+    nodes_with_parents: list[tuple[str, str | None, dict[str, Any]]],
+) -> dict[str, str]:
+    """Match tool observations to the model outputs that requested them."""
+    primary_parents = {
+        external_id: parent
+        for external_id, parent, _ in nodes_with_parents
+        if parent is not None
+    }
+    requesting_nodes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for external_id, _, record in nodes_with_parents:
+        node_type, _ = _node_type(record)
+        if node_type is not NodeType.LLM_CALL:
+            continue
+        trace_id = str(_first(record, "traceId", "trace_id") or "")
+        for call_id in _tool_call_ids(record.get("output")):
+            requesting_nodes[(trace_id, call_id)].add(external_id)
+
+    inferred: dict[str, str] = {}
+    for external_id, primary_parent, record in nodes_with_parents:
+        node_type, _ = _node_type(record)
+        if node_type is not NodeType.TOOL_CALL:
+            continue
+        call_id = _tool_call_id(record)
+        if call_id is None:
+            continue
+        trace_id = str(_first(record, "traceId", "trace_id") or "")
+        candidates = requesting_nodes.get((trace_id, call_id), set())
+        if len(candidates) != 1:
+            continue
+        requesting_node = next(iter(candidates))
+        if requesting_node == primary_parent:
+            continue
+        requesting_ancestors: set[str] = set()
+        current: str | None = requesting_node
+        while current is not None and current not in requesting_ancestors:
+            requesting_ancestors.add(current)
+            current = primary_parents.get(current)
+        if external_id not in requesting_ancestors:
+            inferred[external_id] = requesting_node
+    return inferred
+
+
+def _flatten_node_tree(roots: list[ImportedNode]) -> list[ImportedNode]:
+    """Flatten an imported node tree in ingestion order."""
+    flattened: list[ImportedNode] = []
+
+    pending = list(reversed(roots))
+    while pending:
+        node = pending.pop()
+        flattened.append(node)
+        pending.extend(reversed(node.children))
+    return flattened
+
+
+def _apply_source_parent_links(
+    roots: list[ImportedNode], source_parents: dict[str, list[str]]
+) -> None:
+    """Link each re-parented node to the parent the source recorded."""
+    for node in _flatten_node_tree(roots):
+        node.links = [
+            *node.links,
+            *(
+                NodeLink(external_id=external_id, kind=SOURCE_PARENT_LINK_KIND)
+                for external_id in source_parents.get(node.external_id or "", [])
+            ),
+        ]
+
+
+def _validate_node_graph(nodes_with_parents: list[tuple[str, str | None]]) -> None:
+    """Reject cycles and excessive depth with one completed walk per node."""
+    parents = dict(nodes_with_parents)
+    if len(parents) != len(nodes_with_parents):
+        raise InvalidImport("The imported node graph contains duplicate external ids")
+    depths: dict[str, int] = {}
+    for external_id in parents:
+        path: list[str] = []
+        active: set[str] = set()
+        current: str | None = external_id
+        while current is not None and current in parents and current not in depths:
+            if current in active:
+                raise InvalidImport("The imported node graph contains a parent cycle")
+            active.add(current)
+            path.append(current)
+            current = parents[current]
+        depth = depths.get(current, 0) if current is not None else 0
+        for node_id in reversed(path):
+            depth += 1
+            if depth > MAX_TREE_DEPTH:
+                raise InvalidImport(
+                    f"The imported node graph exceeds depth {MAX_TREE_DEPTH}"
+                )
+            depths[node_id] = depth
+
+
+def _safe_failure_text(value: str) -> str:
+    """Escape unencodable text in failure diagnostics only."""
+    return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+def _validate_model_fields(record: dict[str, Any]) -> None:
+    """Require optional model and provider fields to contain strings."""
+    for key in (
+        "providedModelName",
+        "provided_model_name",
+        "model",
+        "modelId",
+        "model_id",
+        "modelProvider",
+        "model_provider",
+    ):
+        value = record.get(key)
+        if value is not None and not isinstance(value, str):
+            raise InvalidImport(f"Langfuse {key} must be a string or null")
+    metadata = _dict(record.get("metadata"))
+    sources = (
+        metadata,
+        _dict(metadata.get("attributes")),
+        _dict(metadata.get("resourceAttributes")),
     )
+    for key in (
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.provider.name",
+        "gen_ai.system",
+    ):
+        for source in sources:
+            value = source.get(key)
+            if value is not None and not isinstance(value, str):
+                raise InvalidImport(f"Langfuse {key} must be a string or null")
+        for prefix in ("attributes", "resourceAttributes"):
+            value = metadata.get(f"{prefix}.{key}")
+            if value is not None and not isinstance(value, str):
+                raise InvalidImport(f"Langfuse {key} must be a string or null")
 
 
 def _build_node_tree(
     nodes_with_parents: list[tuple[ImportedNode, str | None]],
+    source_parents: dict[str, list[str]] | None = None,
 ) -> list[ImportedNode]:
     """Build and validate the parsed-node tree."""
-    external_ids = [node.external_id for node, _ in nodes_with_parents]
-    if any(external_id is None for external_id in external_ids):
+    if any(node.external_id is None for node, _ in nodes_with_parents):
         raise InvalidImport("The imported node graph contains a missing external id")
-    if len(external_ids) != len(set(external_ids)):
-        raise InvalidImport("The imported node graph contains duplicate external ids")
-
+    _validate_node_graph(
+        [
+            (node.external_id, parent)
+            for node, parent in nodes_with_parents
+            if node.external_id is not None
+        ]
+    )
     converted = {
         node.external_id: node
         for node, _ in nodes_with_parents
         if node.external_id is not None
     }
-    parents = {
-        node.external_id: parent_external_id
-        for node, parent_external_id in nodes_with_parents
-        if node.external_id is not None and parent_external_id in converted
-    }
-    for external_id in external_ids:
-        seen: set[str] = set()
-        current = external_id
-        while current in parents:
-            if current in seen:
-                raise InvalidImport("The imported node graph contains a parent cycle")
-            seen.add(current)
-            current = parents[current]
 
     roots: list[ImportedNode] = []
     for node, parent_external_id in nodes_with_parents:
@@ -874,7 +1203,45 @@ def _build_node_tree(
             roots.append(node)
     if nodes_with_parents and not roots:
         raise InvalidImport("The imported node graph contains no root node")
+    if source_parents:
+        _apply_source_parent_links(roots, source_parents)
     return roots
+
+
+def _normalize_identity(value: Any, field: str) -> str | None:
+    """Validate and trim a project identity without coercing other types."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidImport(f"{field} must be a string")
+    return value.strip() or None
+
+
+def _get_project_identities(records: list[dict[str, Any]]) -> set[str]:
+    """Read embedded identity before applying import parameter overrides."""
+    identities: set[str] = set()
+    for record in records:
+        values = [
+            _normalize_identity(record.get(field), field)
+            for field in ("projectId", "project_id")
+        ]
+        identities.update(value for value in values if value is not None)
+    return identities
+
+
+def _get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
+    """Resolve explicit identity, its provider alias, then embedded identity."""
+    selected = _normalize_identity(params.get("source_instance"), "source_instance")
+    alias = _normalize_identity(params.get("project_id"), "project_id")
+    source = selected or alias or next(iter(projects), None)
+    if source is None:
+        raise InvalidImport(
+            "Langfuse export has no project identity; provide source_instance "
+            "or project_id in import params, for example "
+            '--params \'{"source_instance":"my-langfuse-project"}\'. '
+            "Reuse the same value for subsequent exports from this project."
+        )
+    return source
 
 
 class LangfuseJSONLImporter:
@@ -892,13 +1259,28 @@ class LangfuseJSONLImporter:
         Returns:
             Imported sessions and isolated import failures.
         """
+        infer_tool_call_links = params.get("infer_tool_call_links", True)
+        if not isinstance(infer_tool_call_links, bool):
+            raise InvalidImport("infer_tool_call_links must be a boolean")
         records = _parse_records(content)
         shape = _detect_shape(records[0])
+        failures: list[ImportFailure] = []
         if shape == _EVENT_SHAPE:
-            records = _events_to_traces(records)
+            records, failures = _events_to_traces(records)
             shape = _TRACE_SHAPE
         if shape == _TRACE_SHAPE:
-            records = _trace_rows_to_observations(records)
+            observations = []
+            for trace in records:
+                try:
+                    observations.extend(_trace_rows_to_observations([trace]))
+                except InvalidImport as exc:
+                    failures.append(
+                        ImportFailure(
+                            line=len(failures) + 1,
+                            error=_safe_failure_text(str(exc)),
+                        )
+                    )
+            records = observations
         file_framework = _detect_framework(
             [record.get("metadata") for record in records]
         )
@@ -915,7 +1297,6 @@ class LangfuseJSONLImporter:
         )
         join_paths: dict[str, set[str]] = defaultdict(set)
         fallback_sessions: set[str] = set()
-        failures: list[ImportFailure] = []
         for trace_id, observations in trace_records.items():
             try:
                 session_id, join_path, fallback = _join_value(
@@ -925,8 +1306,8 @@ class LangfuseJSONLImporter:
                 failures.append(
                     ImportFailure(
                         line=len(failures) + 1,
-                        external_id=trace_id,
-                        error=str(exc),
+                        external_id=_safe_failure_text(trace_id),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
                 continue
@@ -936,7 +1317,9 @@ class LangfuseJSONLImporter:
                 fallback_sessions.add(session_id)
 
         sessions: list[ImportedSession] = []
-        for source_id, traces in sorted(session_traces.items()):
+        # Emit sessions in payload order, not sorted by session id, so
+        # ingestion follows the fetch or upload order.
+        for source_id, traces in session_traces.items():
             try:
                 sessions.append(
                     self._parse_session(
@@ -946,14 +1329,15 @@ class LangfuseJSONLImporter:
                         join_paths=join_paths[source_id],
                         trace_fallback=source_id in fallback_sessions,
                         file_framework=file_framework,
+                        infer_tool_call_links=infer_tool_call_links,
                     )
                 )
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
                         line=len(failures) + 1,
-                        external_id=source_id,
-                        error=str(exc),
+                        external_id=_safe_failure_text(source_id),
+                        error=_safe_failure_text(str(exc)),
                     )
                 )
         return [*sessions, *failures]
@@ -967,29 +1351,17 @@ class LangfuseJSONLImporter:
         join_paths: set[str],
         trace_fallback: bool,
         file_framework: str | None,
+        infer_tool_call_links: bool,
     ) -> ImportedSession:
         """Parse one grouped Langfuse session."""
-        project_ids = {
-            str(value)
-            for _, observations in traces
-            for record in observations
-            if (value := _first(record, "projectId", "project_id"))
-        }
+        project_ids = _get_project_identities(
+            [record for _, observations in traces for record in observations]
+        )
         if len(project_ids) > 1:
             raise InvalidImport(
                 f"Session '{source_id}' contains conflicting Langfuse project ids"
             )
-        selected_source = params.get("source_instance")
-        filename = params.get("filename")
-        source_instance = (
-            str(selected_source) if selected_source not in (None, "") else None
-        ) or next(iter(project_ids), None)
-        if not source_instance and isinstance(filename, str):
-            source_instance = Path(filename).stem.strip() or None
-        if not source_instance:
-            raise InvalidImport(
-                f"Session '{source_id}' has no project id; provide source_instance"
-            )
+        source_instance = _get_source_instance(project_ids, params)
 
         warnings: list[str] = []
         if trace_fallback:
@@ -1019,6 +1391,25 @@ class LangfuseJSONLImporter:
                 or str(_first(record, "parentObservationId", "parent_observation_id"))
                 not in ids
             ]
+            logical_roots = [
+                record for record in ordered if record.get("isRootObservation") is True
+            ]
+            if logical_roots:
+                roots = logical_roots
+            if any("isRootObservation" in record for record in ordered) and not any(
+                record.get("isRootObservation") is True
+                or (
+                    record.get("isRootObservation") is None
+                    and not _first(
+                        record, "parentObservationId", "parent_observation_id"
+                    )
+                )
+                for record in ordered
+            ):
+                warnings.append(
+                    f"Trace '{trace_id}' has no exported root observation; "
+                    "trace input/output are unavailable"
+                )
             if len(roots) != 1:
                 warnings.append(
                     f"Trace '{trace_id}' has {len(roots)} root observations"
@@ -1087,10 +1478,27 @@ class LangfuseJSONLImporter:
                 item[0],
             )
         )
+        _validate_node_graph([(node_id, parent) for node_id, parent, _ in raw_nodes])
+        inferred_parents = (
+            _infer_tool_call_parents(raw_nodes) if infer_tool_call_links else {}
+        )
+        source_parents = {
+            source_node_id: [parent_source_id]
+            for source_node_id, parent_source_id, _ in raw_nodes
+            if source_node_id in inferred_parents
+            and parent_source_id is not None
+            and parent_source_id != inferred_parents[source_node_id]
+        }
         nodes_with_parents: list[tuple[ImportedNode, str | None]] = []
         for source_node_id, parent_source_id, record in raw_nodes:
+            _validate_model_fields(record)
             node_type, tool_name = _node_type(record)
             status = _node_status(record)
+            total_cost = _first_nonempty(record, "totalCost", "total_cost")
+            if total_cost is None:
+                total_cost = _dict(_first(record, "costDetails", "cost_details")).get(
+                    "total"
+                )
             nodes_with_parents.append(
                 (
                     ImportedNode(
@@ -1132,12 +1540,7 @@ class LangfuseJSONLImporter:
                             )
                         ),
                         tokens=_tokens(record),
-                        cost=_decimal(
-                            _first(record, "totalCost", "total_cost")
-                            or _dict(_first(record, "costDetails", "cost_details")).get(
-                                "total"
-                            )
-                        ),
+                        cost=_decimal(total_cost),
                         model_params=_dict(
                             _first(record, "modelParameters", "model_parameters")
                         )
@@ -1150,12 +1553,13 @@ class LangfuseJSONLImporter:
                         metadata=_source_metadata(record),
                         children=[],
                     ),
-                    parent_source_id,
+                    inferred_parents.get(source_node_id, parent_source_id),
                 )
             )
 
         nodes = [node for node, _ in nodes_with_parents]
         _populate_node_fields(nodes)
+        node_tree = _build_node_tree(nodes_with_parents, source_parents)
         latest_turn = turns[-1]
         latest_root = root_by_trace[latest_turn.trace_id]
         latest_root_status = _node_status(latest_root)
@@ -1230,6 +1634,8 @@ class LangfuseJSONLImporter:
             "source_completeness": "unknown",
             "normalization_warnings": warnings,
         }
+        if infer_tool_call_links:
+            metadata["langfuse.inferred_tool_call_link_count"] = len(inferred_parents)
         framework = (
             _detect_framework(params.get("framework"))
             or _detect_framework(
@@ -1237,7 +1643,7 @@ class LangfuseJSONLImporter:
             )
             or file_framework
         )
-        return ImportedSession(
+        session = ImportedSession(
             external_id=f"{source_instance}:{source_id}",
             name=trace_names[-1] if trace_names else None,
             status=session_status,
@@ -1259,8 +1665,32 @@ class LangfuseJSONLImporter:
             ended_at=ended_at,
             metadata=metadata,
             framework=framework,
-            nodes=_build_node_tree(nodes_with_parents),
+            nodes=node_tree,
         )
+
+        try:
+            session.model_dump_json()
+        except PydanticSerializationError as exc:
+            raise InvalidImport(f"Session cannot be serialized: {exc}") from exc
+        return session
+
+    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
+        """Fetch parser payloads from the Langfuse API.
+
+        Args:
+            query: Fetch query.
+
+        Yields:
+            Parser payload bytes.
+        """
+        from .api import fetch
+
+        async with aclosing(fetch(query)) as payloads:
+            async for payload in payloads:
+                yield payload
+
+
+importer = LangfuseJSONLImporter()
 
 
 def parse(

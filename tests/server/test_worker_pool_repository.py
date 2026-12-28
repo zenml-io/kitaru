@@ -21,17 +21,16 @@ from typing import Any, NamedTuple
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conftest import (
-    FakeTaskRepository,
-    FakeWorkerPoolRepository,
-    FakeWorkerRepository,
-    pg_session,
-    postgres_available,
-)
+from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind
 from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import LabelSelector, WorkerRuntime, WorkerScope
+from kitaru.api_models.v1.worker import (
+    LabelSelector,
+    WorkerClaim,
+    WorkerRuntime,
+    WorkerScope,
+)
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -66,6 +65,12 @@ from kitaru.server.domain.worker_pool import (
     WorkerPoolNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+)
 
 Setup = tuple[WorkerPoolRepository, uuid.UUID]
 WorkerSetup = tuple[WorkerPoolRepository, WorkerRepository, uuid.UUID]
@@ -135,7 +140,7 @@ async def _seed_postgres_task_setup(session: AsyncSession) -> TaskSetup:
         Worker(
             owner_id=owner.id,
             name="worker-1",
-            scope=WorkerScope(),
+            scope=UNSCOPED_WORKER_SCOPE,
             runtime=WorkerRuntime(platform="bare"),
             last_seen_at=datetime.now(UTC),
         )
@@ -205,7 +210,7 @@ def _worker_pool(
     return WorkerPool(
         owner_id=owner_id,
         name=name,
-        scope=scope if scope is not None else WorkerScope(),
+        scope=scope if scope is not None else UNSCOPED_WORKER_SCOPE,
     )
 
 
@@ -232,7 +237,7 @@ def _referencing_worker(
         owner_id=owner_id,
         name=name,
         pool_id=pool_id,
-        scope=WorkerScope(),
+        scope=UNSCOPED_WORKER_SCOPE,
         runtime=WorkerRuntime(platform="bare"),
         concurrency=concurrency,
         last_seen_at=last_seen_at if last_seen_at is not None else datetime.now(UTC),
@@ -243,11 +248,11 @@ async def test_create_sets_timestamps(setup: Setup) -> None:
     """Store a new worker pool with both timestamps set."""
     repository, owner_id = setup
     worker_pool = await repository.create(
-        _worker_pool(owner_id, scope=WorkerScope(kinds=["agent"]))
+        _worker_pool(owner_id, scope=WorkerScope(claims=[WorkerClaim(kind="agent")]))
     )
     assert worker_pool.name == "pool-1"
     assert worker_pool.owner_id == owner_id
-    assert worker_pool.scope == WorkerScope(kinds=["agent"])
+    assert worker_pool.scope == WorkerScope(claims=[WorkerClaim(kind="agent")])
     assert worker_pool.created is not None
     assert worker_pool.updated is not None
 
@@ -337,13 +342,13 @@ async def test_update(setup: Setup) -> None:
     """Persist field changes and renew the updated timestamp."""
     repository, owner_id = setup
     created = await repository.create(
-        _worker_pool(owner_id, scope=WorkerScope(kinds=["agent"]))
+        _worker_pool(owner_id, scope=WorkerScope(claims=[WorkerClaim(kind="agent")]))
     )
     created.update_name("renamed")
-    created.update_scope(WorkerScope(kinds=["importer"]))
+    created.update_scope(WorkerScope(claims=[WorkerClaim(kind="importer")]))
     updated = await repository.update(created)
     assert updated.name == "renamed"
-    assert updated.scope == WorkerScope(kinds=["importer"])
+    assert updated.scope == WorkerScope(claims=[WorkerClaim(kind="importer")])
     assert updated.created == created.created
     assert updated.updated is not None
     assert created.updated is not None
@@ -419,7 +424,7 @@ async def test_delete_after_the_worker_is_deleted(worker_setup: WorkerSetup) -> 
 
 async def test_get_queue_stats_empty(task_setup: TaskSetup) -> None:
     """Report zero counts and no oldest pending task when nothing is queued."""
-    stats = await task_setup.tasks.get_queue_stats(WorkerScope())
+    stats = await task_setup.tasks.get_queue_stats(UNSCOPED_WORKER_SCOPE)
     assert stats == QueueStats(pending=0, in_flight=0, oldest_pending_created=None)
 
 
@@ -432,7 +437,7 @@ async def test_get_queue_stats_counts_pending_and_in_flight(
     in_flight.claim(task_setup.worker_id, datetime.now(UTC))
     await task_setup.tasks.update(in_flight)
 
-    stats = await task_setup.tasks.get_queue_stats(WorkerScope())
+    stats = await task_setup.tasks.get_queue_stats(UNSCOPED_WORKER_SCOPE)
     assert stats.pending == 1
     assert stats.in_flight == 1
     assert stats.oldest_pending_created == pending.created
@@ -443,11 +448,13 @@ async def test_get_queue_stats_narrows_by_kind(task_setup: TaskSetup) -> None:
     await task_setup.tasks.create(_agent_task(task_setup))
 
     stats = await task_setup.tasks.get_queue_stats(
-        WorkerScope(kinds=[TaskKind.IMPORTER])
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)])
     )
     assert stats.pending == 0
 
-    stats = await task_setup.tasks.get_queue_stats(WorkerScope(kinds=[TaskKind.AGENT]))
+    stats = await task_setup.tasks.get_queue_stats(
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)])
+    )
     assert stats.pending == 1
 
 
@@ -460,7 +467,8 @@ async def test_get_queue_stats_narrows_by_required_selector(
 
     stats = await task_setup.tasks.get_queue_stats(
         WorkerScope(
-            selectors=[LabelSelector(key="env", values=["prod"], required=True)]
+            claims=UNSCOPED_WORKER_SCOPE.claims,
+            selectors=[LabelSelector(key="env", values=["prod"], required=True)],
         )
     )
     assert stats.pending == 1
@@ -471,7 +479,7 @@ async def test_get_queue_stats_oldest_created(task_setup: TaskSetup) -> None:
     first = await task_setup.tasks.create(_agent_task(task_setup))
     await task_setup.tasks.create(_agent_task(task_setup))
 
-    stats = await task_setup.tasks.get_queue_stats(WorkerScope())
+    stats = await task_setup.tasks.get_queue_stats(UNSCOPED_WORKER_SCOPE)
     assert stats.oldest_pending_created == first.created
 
 

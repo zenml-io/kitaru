@@ -1,0 +1,20 @@
+{
+  "name": "@zenml-io/kitaru-example-vercel-ai-support-triage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.0 <23 || >=24 <25 || >=26 <27"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.130",
+    "@zenml-io/kitaru": "workspace:*",
+    "@zenml-io/kitaru-vercel-ai": "workspace:*",
+    "ai": "7.1.1"
+  },
+  "scripts": {
+    "build": "node ../../../scripts/clean-typescript-dist.mjs && tsc -p tsconfig.json",
+    "lint": "biome check .",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

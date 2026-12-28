@@ -11,13 +11,14 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Analytics source tracking."""
+"""Analytics source and event context tracking."""
 
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from importlib.metadata import version
-
-CLIENT_HEADER = "X-Kitaru-Client"
+from typing import Any
 
 
 class AnalyticsSource(StrEnum):
@@ -26,40 +27,34 @@ class AnalyticsSource(StrEnum):
     PYTHON = "kitaru-python"
     CLI = "kitaru-cli"
     MCP = "kitaru-mcp"
+    TYPESCRIPT = "kitaru-typescript"
     API = "kitaru-api"
     UI = "kitaru-ui"
 
 
-current_source: ContextVar[AnalyticsSource] = ContextVar(
-    "kitaru_analytics_source", default=AnalyticsSource.PYTHON
+@dataclass(frozen=True)
+class EventContext:
+    """Event context."""
+
+    source: AnalyticsSource = AnalyticsSource.PYTHON
+    properties: Mapping[str, Any] = field(default_factory=dict)
+
+
+_DEFAULT_CONTEXT = EventContext()
+
+current_event_context: ContextVar[EventContext] = ContextVar(
+    "kitaru_analytics_event_context", default=_DEFAULT_CONTEXT
 )
 
 
-def format_client_header(source: AnalyticsSource) -> str:
-    """Format the client identification header value.
-
-    Args:
-        source: Client sending the requests.
-
-    Returns:
-        ``<source>/<version>`` header value.
-    """
-    return f"{source.value}/{version('kitaru')}"
-
-
-def parse_client_header(value: str) -> AnalyticsSource | None:
-    """Parse the source from a client identification header value.
-
-    Args:
-        value: ``<source>/<version>`` header value.
-
-    Returns:
-        Parsed source, or None for an unknown client.
-    """
-    if not value:
-        return None
-    name, _, _ = value.partition("/")
+@contextmanager
+def analytics_event_context(**properties: Any) -> Generator[None]:
+    """Merge properties into every analytics event tracked inside the block."""
+    current = current_event_context.get()
+    token = current_event_context.set(
+        replace(current, properties={**current.properties, **properties})
+    )
     try:
-        return AnalyticsSource(name)
-    except ValueError:
-        return None
+        yield
+    finally:
+        current_event_context.reset(token)

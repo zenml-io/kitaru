@@ -31,17 +31,17 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
 async def test_worker_pools_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
     response = await client.post(
-        "/v1/worker-pools",
-        json={"name": "pool-1", "scope": {"kinds": ["agent"]}},
+        "/api/v1/worker-pools",
+        json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
     )
     assert response.status_code == 201
     created = response.json()
 
-    response = await client.get(f"/v1/worker-pools/{created['id']}")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 200
     assert response.json() == created
 
-    response = await client.get("/v1/worker-pools")
+    response = await client.get("/api/v1/worker-pools")
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
@@ -50,10 +50,10 @@ async def test_worker_pools_persist_across_requests(client: httpx.AsyncClient) -
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
-    body = {"name": "pool-1", "scope": {}}
-    response = await client.post("/v1/worker-pools", json=body)
+    body = {"name": "pool-1"}
+    response = await client.post("/api/v1/worker-pools", json=body)
     assert response.status_code == 201
-    response = await client.post("/v1/worker-pools", json=body)
+    response = await client.post("/api/v1/worker-pools", json=body)
     assert response.status_code == 409
     assert response.json() == {
         "detail": "Worker pool name 'pool-1' is already registered"
@@ -63,31 +63,31 @@ async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
 async def test_update_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist an update across requests."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}",
-        json={"name": "renamed", "scope": {"kinds": ["importer"]}},
+        f"/api/v1/worker-pools/{created['id']}",
+        json={"name": "renamed", "scope": {"claims": [{"kind": "importer"}]}},
     )
     assert response.status_code == 200
 
-    response = await client.get(f"/v1/worker-pools/{created['id']}")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 200
     body = response.json()
     assert body["name"] == "renamed"
-    assert body["scope"]["kinds"] == ["importer"]
+    assert [claim["kind"] for claim in body["scope"]["claims"]] == ["importer"]
     assert body["updated"] > created["updated"]
 
 
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist a deletion across requests."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
-    response = await client.delete(f"/v1/worker-pools/{created['id']}")
+    response = await client.delete(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 204
 
-    response = await client.get(f"/v1/worker-pools/{created['id']}")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 404
 
 
@@ -97,35 +97,34 @@ async def test_stats_reflects_registered_worker_and_pending_task(
     """Compute live worker and queue counts from real tables."""
     pool = (
         await client.post(
-            "/v1/worker-pools",
-            json={"name": "pool-1", "scope": {"kinds": ["agent"]}},
+            "/api/v1/worker-pools",
+            json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
         )
     ).json()
 
     await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
             "pool": pool["name"],
-            "scope": {},
             "runtime": {"platform": "bare"},
             "metadata": {},
         },
     )
 
-    agent = (await client.post("/v1/agents", json={"name": "assistant"})).json()
+    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
     version = (
         await client.post(
-            f"/v1/agents/{agent['id']}/versions",
+            f"/api/v1/agents/{agent['id']}/versions",
             json={"run_spec": {"command": "run.sh", "timeout_seconds": 60}},
         )
     ).json()
     await client.post(
-        "/v1/session-runs",
+        "/api/v1/session-runs",
         json={"agent_version_id": version["id"], "inputs": {"q": "hi"}},
     )
 
-    response = await client.get(f"/v1/worker-pools/{pool['id']}/stats")
+    response = await client.get(f"/api/v1/worker-pools/{pool['id']}/stats")
     assert response.status_code == 200
     body = response.json()
     assert body["pending_tasks"] == 1
@@ -134,7 +133,7 @@ async def test_stats_reflects_registered_worker_and_pending_task(
     assert body["live_workers"] == 1
     assert body["capacity"] == 1
 
-    by_name = await client.get(f"/v1/worker-pools/{pool['name']}/stats")
+    by_name = await client.get(f"/api/v1/worker-pools/{pool['name']}/stats")
     assert by_name.status_code == 200
     assert by_name.json()["pending_tasks"] == 1
     assert by_name.json()["live_workers"] == 1

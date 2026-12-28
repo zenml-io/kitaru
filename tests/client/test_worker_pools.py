@@ -18,14 +18,9 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import (
-    FakeTaskRepository,
-    FakeWorkerPoolRepository,
-    FakeWorkerRepository,
-    asgi_api_client,
-)
+from conftest import asgi_api_client
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
-from kitaru.api_models.v1.worker import WorkerScope
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.api_models.v1.worker_pool import (
     WorkerPoolCreateRequest,
     WorkerPoolListParams,
@@ -40,6 +35,12 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.worker_pool_service import WorkerPoolService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -69,12 +70,14 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
 async def test_create(api_client: KitaruAPIClient) -> None:
     """Create a worker pool through the SDK."""
     worker_pool = await api_client.worker_pools.create(
-        WorkerPoolCreateRequest(name="pool-1", scope=WorkerScope(kinds=["agent"]))
+        WorkerPoolCreateRequest(
+            name="pool-1", scope=WorkerScope(claims=[WorkerClaim(kind="agent")])
+        )
     )
     assert isinstance(worker_pool, WorkerPoolResponse)
     assert worker_pool.name == "pool-1"
     assert worker_pool.owner_id == ACCOUNT.id
-    assert worker_pool.scope == WorkerScope(kinds=["agent"])
+    assert worker_pool.scope == WorkerScope(claims=[WorkerClaim(kind="agent")])
 
 
 async def test_create_duplicate_name(api_client: KitaruAPIClient) -> None:
@@ -91,7 +94,8 @@ async def test_create_scope_pins_job(api_client: KitaruAPIClient) -> None:
     with pytest.raises(APIError) as exc_info:
         await api_client.worker_pools.create(
             WorkerPoolCreateRequest(
-                name="pool-1", scope=WorkerScope(job_id=uuid.uuid4())
+                name="pool-1",
+                scope=UNSCOPED_WORKER_SCOPE.model_copy(update={"job_id": uuid.uuid4()}),
             )
         )
     assert exc_info.value.status_code == 422
@@ -168,14 +172,18 @@ async def test_iter(api_client: KitaruAPIClient) -> None:
 async def test_update(api_client: KitaruAPIClient) -> None:
     """Update a worker pool through the SDK."""
     created = await api_client.worker_pools.create(
-        WorkerPoolCreateRequest(name="pool-1", scope=WorkerScope(kinds=["agent"]))
+        WorkerPoolCreateRequest(
+            name="pool-1", scope=WorkerScope(claims=[WorkerClaim(kind="agent")])
+        )
     )
     updated = await api_client.worker_pools.update(
         created.id,
-        WorkerPoolUpdateRequest(name="renamed", scope=WorkerScope(kinds=["importer"])),
+        WorkerPoolUpdateRequest(
+            name="renamed", scope=WorkerScope(claims=[WorkerClaim(kind="importer")])
+        ),
     )
     assert updated.name == "renamed"
-    assert updated.scope == WorkerScope(kinds=["importer"])
+    assert updated.scope == WorkerScope(claims=[WorkerClaim(kind="importer")])
 
 
 async def test_delete(api_client: KitaruAPIClient) -> None:

@@ -18,7 +18,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import FakeBlobRepository, FakePluginRepository, asgi_api_client
+from conftest import asgi_api_client
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
@@ -37,6 +37,11 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PluginKind
+from kitaru_test_support import (
+    FakeBlobRepository,
+    FakePluginRepository,
+    override_idempotency,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -58,6 +63,7 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     )
     app.dependency_overrides[get_importer_service] = lambda: service
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
+    override_idempotency(app, ACCOUNT)
     async with asgi_api_client(app) as client:
         yield client
 

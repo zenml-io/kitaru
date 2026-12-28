@@ -16,23 +16,32 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.source import (
-    CLIENT_HEADER,
     AnalyticsSource,
-    current_source,
-    parse_client_header,
+    EventContext,
+    current_event_context,
 )
+from kitaru.api_models.v1.base import ValidationErrorBody
 from kitaru.api_models.v1.info import AuthScheme
+from kitaru.headers import CLIENT_HEADER, SKILL_HEADER
 from kitaru.server.adapters.auth.control_plane import ControlPlaneClient
-from kitaru.server.adapters.db.errors import is_deadlock
+from kitaru.server.adapters.db.errors import (
+    is_connection_unavailable,
+    is_deadlock,
+    is_invalid_value,
+)
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -42,16 +51,20 @@ from kitaru.server.adapters.db.repositories.plugin_repository import (
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
     SQLServerSettingsRepository,
 )
+from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.routers import (
     accounts,
     agent_versions,
     agents,
+    analyses,
+    analyzers,
     annotations,
     api_keys,
     auth,
     blobs,
     cohort_versions,
     cohorts,
+    connections,
     devices,
     evaluations,
     evaluators,
@@ -60,14 +73,18 @@ from kitaru.server.adapters.rest.routers import (
     importers,
     imports,
     info,
+    insights,
     investigations,
     jobs,
     replays,
     secrets,
+    service_accounts,
     session_runs,
     sessions,
     tags,
     tasks,
+    ui,
+    users,
     worker_pools,
     workers,
 )
@@ -81,10 +98,13 @@ from kitaru.server.api.bootstrap import (
 from kitaru.server.api.config import APISettings
 from kitaru.server.api.otel import configure_otel, instrument_engine, shutdown_otel
 from kitaru.server.api.task_sweeper import start_task_sweeper, stop_task_sweeper
+from kitaru.server.api.ui import get_ui_version, register_ui
+from kitaru.server.api.user_activity import UserActivityRecorder
 from kitaru.server.application.services.server_analytics import (
     ServerAnalytics,
     build_analytics_context,
 )
+from kitaru.server.client_identity import parse_client_identity
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.base import (
     ConflictError,
@@ -93,8 +113,16 @@ from kitaru.server.domain.base import (
     NotFoundError,
     PayloadTooLargeError,
     QueryTimeoutError,
+    UpgradeRequiredError,
     ValidationError,
 )
+from kitaru.server.domain.session import DuplicateSessionExternalId
+from kitaru.server.ephemeral_worker_settings import EphemeralWorkerBackend
+from kitaru.server.utils import replace_non_finite_floats
+
+_COMMON_ERROR_RESPONSES = error_responses(401, 403, 503) | {
+    422: {"model": ValidationErrorBody, "description": "Validation Error"}
+}
 
 
 def _register_domain_exception_handlers(app: FastAPI) -> None:
@@ -102,8 +130,10 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
 
     Clients receive HTTP 403 for ``ForbiddenError``, 404 for ``NotFoundError``,
     409 for ``ConflictError``, 413 for ``PayloadTooLargeError``, 422 for
-    ``ValidationError``, 503 for ``QueryTimeoutError``, and 500 for other
-    ``DomainError`` subclasses. Each body is ``{"detail": "<message>"}``.
+    ``ValidationError``, 426 for ``UpgradeRequiredError``, 503 for
+    ``QueryTimeoutError``, and 500 for other ``DomainError`` subclasses. Each
+    body contains ``detail``. Duplicate session external IDs also include the
+    ``duplicate_session_external_id`` error code.
 
     Args:
         app: FastAPI application that will serve the v1 API.
@@ -122,7 +152,17 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def conflict(request: Request, exc: ConflictError) -> JSONResponse:
         _ = request
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        content = {"detail": str(exc)}
+        if isinstance(exc, DuplicateSessionExternalId):
+            content["code"] = "duplicate_session_external_id"
+        return JSONResponse(status_code=409, content=content)
+
+    @app.exception_handler(UpgradeRequiredError)
+    async def upgrade_required(
+        request: Request, exc: UpgradeRequiredError
+    ) -> JSONResponse:
+        _ = request
+        return JSONResponse(status_code=426, content={"detail": str(exc)})
 
     @app.exception_handler(PayloadTooLargeError)
     async def payload_too_large(
@@ -147,22 +187,57 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
-def _register_deadlock_exception_handler(app: FastAPI) -> None:
-    """Register the JSON error response for a deadlock-canceled transaction.
+def _register_request_validation_exception_handler(app: FastAPI) -> None:
+    """Register the JSON error response for a request that fails validation.
 
-    Clients receive HTTP 503 with the usual ``detail`` message. Any other
-    database error propagates unchanged.
+    Clients receive HTTP 422 with FastAPI's usual list of errors. A rejected
+    inf or nan echoed in an error's ``input`` is sent as a string such as
+    ``"inf"``, because JSON cannot represent it.
+
+    Args:
+        app: FastAPI application that will serve the v1 API.
+    """
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        _ = request
+        errors = replace_non_finite_floats(jsonable_encoder(exc.errors()))
+        return JSONResponse(status_code=422, content={"detail": errors})
+
+
+def _register_database_exception_handler(app: FastAPI) -> None:
+    """Register the JSON error response for a retryable or invalid database error.
+
+    A deadlock-canceled transaction and a lost or unavailable connection both
+    yield HTTP 503. A value the database cannot store yields HTTP 422. Each
+    of these responses carries a ``detail`` message. Any other database
+    error propagates unchanged.
 
     Args:
         app: FastAPI application that will serve the v1 API.
     """
 
     @app.exception_handler(DBAPIError)
-    async def deadlock(request: Request, exc: DBAPIError) -> JSONResponse:
+    async def database_error(request: Request, exc: DBAPIError) -> JSONResponse:
         _ = request
-        if not is_deadlock(exc):
-            raise exc
-        return JSONResponse(status_code=503, content={"detail": "Deadlock detected"})
+        if is_deadlock(exc):
+            return JSONResponse(
+                status_code=503, content={"detail": "Deadlock detected"}
+            )
+        if is_connection_unavailable(exc):
+            return JSONResponse(
+                status_code=503, content={"detail": "Database connection unavailable"}
+            )
+        if is_invalid_value(exc):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": "Request contained a value the database cannot store"
+                },
+            )
+        raise exc
 
 
 def _register_pool_timeout_exception_handler(app: FastAPI) -> None:
@@ -203,10 +278,10 @@ def _register_token_grant_exception_handler(app: FastAPI) -> None:
         )
 
 
-async def _set_analytics_source(
+async def _set_event_context(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    """Set the analytics source for the request from the client header.
+    """Set the analytics event context for the request from the client headers.
 
     Args:
         request: Incoming request.
@@ -215,12 +290,23 @@ async def _set_analytics_source(
     Returns:
         HTTP response.
     """
-    source = parse_client_header(request.headers.get(CLIENT_HEADER, ""))
-    token = current_source.set(source or AnalyticsSource.API)
+    identity = parse_client_identity(request.headers.get(CLIENT_HEADER, ""))
+    source = identity.source if identity else AnalyticsSource.API
+    properties: dict[str, Any] = {}
+    if identity is not None and identity.version is not None:
+        properties["client_version"] = f"{source.value}/{identity.version}"
+    if identity is not None and identity.analytics_id is not None:
+        properties["client_id"] = str(identity.analytics_id)
+    skill = request.headers.get(SKILL_HEADER)
+    if skill:
+        properties["skill"] = skill
+    token = current_event_context.set(
+        EventContext(source=source, properties=properties)
+    )
     try:
         return await call_next(request)
     finally:
-        current_source.reset(token)
+        current_event_context.reset(token)
 
 
 def create_app(settings: APISettings) -> FastAPI:
@@ -245,11 +331,24 @@ def create_app(settings: APISettings) -> FastAPI:
         app.state.database = database
         if settings.AUTH_SCHEME is AuthScheme.CONTROL_PLANE:
             app.state.control_plane_client = ControlPlaneClient(settings)
-        async for session in database.get_async_session():
-            server_id = await ensure_server_id(
-                SQLServerSettingsRepository(session), settings.SERVER_ID
+        if settings.BLOB_STORAGE.s3 is not None:
+            from kitaru.server.adapters.blobstore.s3 import S3BlobDataStore
+
+            app.state.s3_blob_data_store = S3BlobDataStore(settings.BLOB_STORAGE.s3)
+        if settings.EPHEMERAL_WORKER.backend is EphemeralWorkerBackend.MODAL:
+            from kitaru.server.adapters.ephemeral_workers.modal import (
+                ModalEphemeralWorkers,
             )
+
+            app.state.ephemeral_workers = ModalEphemeralWorkers(
+                settings.EPHEMERAL_WORKER
+            )
+        async for session in database.get_async_session():
+            repository = SQLServerSettingsRepository(session)
+            server_id = await ensure_server_id(repository, settings.SERVER_ID)
+            workspace = await repository.get_workspace_identity()
             await session.commit()
+            app.state.server_id = server_id
             analytics.set_context(
                 build_analytics_context(
                     server_id=server_id,
@@ -259,6 +358,9 @@ def create_app(settings: APISettings) -> FastAPI:
                     workspace_name=settings.WORKSPACE_NAME,
                 )
             )
+            if workspace is not None:
+                # What the control plane reported wins over the settings.
+                analytics.update_context(workspace.model_dump())
         # The control plane owns every account under its auth scheme, so there
         # is no local default account to fall back on.
         if settings.AUTH_SCHEME is not AuthScheme.CONTROL_PLANE:
@@ -273,11 +375,13 @@ def create_app(settings: APISettings) -> FastAPI:
         async for session in database.get_async_session():
             await register_default_plugins(SQLPluginRepository(session))
             await session.commit()
+        app.state.user_activity = UserActivityRecorder(database)
         sweep_task = start_task_sweeper(database, settings, analytics)
         try:
             yield
         finally:
             await stop_task_sweeper(sweep_task)
+            await app.state.user_activity.aclose()
             await analytics.aclose()
             if app.state.control_plane_client is not None:
                 await app.state.control_plane_client.close()
@@ -293,6 +397,7 @@ def create_app(settings: APISettings) -> FastAPI:
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,
@@ -304,61 +409,221 @@ def create_app(settings: APISettings) -> FastAPI:
     app.state.analytics = analytics
     # Replaced with a live client at startup under the control plane scheme.
     app.state.control_plane_client = None
+    # Replaced with the persisted server id at startup.
+    app.state.server_id = None
+    # Replaced with a live recorder at startup.
+    app.state.user_activity = None
+    # Replaced with a live store at startup when S3 blob storage is configured.
+    app.state.s3_blob_data_store = None
+    # Replaced with a live backend at startup when an ephemeral worker backend
+    # is configured.
+    app.state.ephemeral_workers = None
     _register_domain_exception_handlers(app)
-    _register_deadlock_exception_handler(app)
+    _register_request_validation_exception_handler(app)
+    _register_database_exception_handler(app)
     _register_pool_timeout_exception_handler(app)
     _register_token_grant_exception_handler(app)
-    app.middleware("http")(_set_analytics_source)
+    app.middleware("http")(_set_event_context)
     # FastAPIInstrumentor registers its middleware last, which makes the
     # OTel span the outermost layer, so this call must come after every
     # other middleware registration.
     configure_otel(settings, app)
     app.include_router(health.router, prefix="/health", tags=["health"])
-    app.include_router(info.router, prefix="/v1/info", tags=["info"])
-    app.include_router(auth.router, prefix="/v1", tags=["auth"])
-    app.include_router(accounts.router, prefix="/v1/accounts", tags=["accounts"])
-    app.include_router(agents.router, prefix="/v1/agents", tags=["agents"])
+    app.include_router(info.router, prefix="/api/v1/info", tags=["info"])
+    app.include_router(auth.router, prefix="/api/v1", tags=["auth"])
     app.include_router(
-        agent_versions.router, prefix="/v1/agent-versions", tags=["agent-versions"]
+        accounts.router,
+        prefix="/api/v1/accounts",
+        tags=["accounts"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(
-        annotations.router, prefix="/v1/annotations", tags=["annotations"]
+        agents.router,
+        prefix="/api/v1/agents",
+        tags=["agents"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(api_keys.router, prefix="/v1/api-keys", tags=["api-keys"])
-    app.include_router(blobs.router, prefix="/v1/blobs", tags=["blobs"])
-    app.include_router(cohorts.router, prefix="/v1/cohorts", tags=["cohorts"])
     app.include_router(
-        cohort_versions.router, prefix="/v1/cohort-versions", tags=["cohort-versions"]
+        agent_versions.router,
+        prefix="/api/v1/agent-versions",
+        tags=["agent-versions"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(devices.router, prefix="/v1/devices", tags=["devices"])
     app.include_router(
-        evaluations.router, prefix="/v1/evaluations", tags=["evaluations"]
+        analyzers.router,
+        prefix="/api/v1/analyzers",
+        tags=["analyzers"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(evaluators.router, prefix="/v1/evaluators", tags=["evaluators"])
     app.include_router(
-        experiments.router, prefix="/v1/experiments", tags=["experiments"]
+        annotations.router,
+        prefix="/api/v1/annotations",
+        tags=["annotations"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        api_keys.router,
+        prefix="/api/v1/api-keys",
+        tags=["api-keys"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        blobs.router,
+        prefix="/api/v1/blobs",
+        tags=["blobs"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        cohorts.router,
+        prefix="/api/v1/cohorts",
+        tags=["cohorts"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        cohort_versions.router,
+        prefix="/api/v1/cohort-versions",
+        tags=["cohort-versions"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        connections.router,
+        prefix="/api/v1/connections",
+        tags=["connections"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        devices.router,
+        prefix="/api/v1/devices",
+        tags=["devices"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        analyses.router,
+        prefix="/api/v1/analyses",
+        tags=["analyses"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        evaluations.router,
+        prefix="/api/v1/evaluations",
+        tags=["evaluations"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        evaluators.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        experiments.router,
+        prefix="/api/v1/experiments",
+        tags=["experiments"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(
         experiment_runs.router,
-        prefix="/v1/experiment-runs",
+        prefix="/api/v1/experiment-runs",
         tags=["experiment-runs"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(importers.router, prefix="/v1/importers", tags=["importers"])
-    app.include_router(imports.router, prefix="/v1/imports", tags=["imports"])
     app.include_router(
-        investigations.router, prefix="/v1/investigations", tags=["investigations"]
+        importers.router,
+        prefix="/api/v1/importers",
+        tags=["importers"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(jobs.router, prefix="/v1/jobs", tags=["jobs"])
-    app.include_router(replays.router, prefix="/v1/replays", tags=["replays"])
-    app.include_router(secrets.router, prefix="/v1/secrets", tags=["secrets"])
     app.include_router(
-        session_runs.router, prefix="/v1/session-runs", tags=["session-runs"]
+        imports.router,
+        prefix="/api/v1/imports",
+        tags=["imports"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(sessions.router, prefix="/v1/sessions", tags=["sessions"])
-    app.include_router(tags.router, prefix="/v1/tags", tags=["tags"])
-    app.include_router(tasks.router, prefix="/v1/tasks", tags=["tasks"])
     app.include_router(
-        worker_pools.router, prefix="/v1/worker-pools", tags=["worker-pools"]
+        insights.router,
+        prefix="/api/v1/insights",
+        tags=["insights"],
+        responses=_COMMON_ERROR_RESPONSES,
     )
-    app.include_router(workers.router, prefix="/v1/workers", tags=["workers"])
+    app.include_router(
+        investigations.router,
+        prefix="/api/v1/investigations",
+        tags=["investigations"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        jobs.router,
+        prefix="/api/v1/jobs",
+        tags=["jobs"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        replays.router,
+        prefix="/api/v1/replays",
+        tags=["replays"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        secrets.router,
+        prefix="/api/v1/secrets",
+        tags=["secrets"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        service_accounts.router,
+        prefix="/api/v1/service-accounts",
+        tags=["service-accounts"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        session_runs.router,
+        prefix="/api/v1/session-runs",
+        tags=["session-runs"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        sessions.router,
+        prefix="/api/v1/sessions",
+        tags=["sessions"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        tags.router,
+        prefix="/api/v1/tags",
+        tags=["tags"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        tasks.router,
+        prefix="/api/v1/tasks",
+        tags=["tasks"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        ui.router,
+        prefix="/api/v1/ui",
+        tags=["ui"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        users.router,
+        prefix="/api/v1/users",
+        tags=["users"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        worker_pools.router,
+        prefix="/api/v1/worker-pools",
+        tags=["worker-pools"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        workers.router,
+        prefix="/api/v1/workers",
+        tags=["workers"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.state.ui_version = None if settings.EXTERNAL_UI else get_ui_version()
+    # Register last so the UI catch-all only sees paths no API route matched.
+    register_ui(app, settings)
     return app

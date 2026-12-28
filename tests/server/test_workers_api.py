@@ -21,28 +21,12 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from conftest import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeBlobRepository,
-    FakeJobRepository,
-    FakePluginRepository,
-    FakeReplayRepository,
-    FakeSecretRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    FakeWorkerPoolRepository,
-    FakeWorkerRepository,
-    create_agent_task,
-    create_job,
-    create_worker,
-    create_worker_pool,
-    local_settings,
-    mint_worker_token,
-)
+from conftest import local_settings, stub_auth_session
+from kitaru.headers import CLIENT_HEADER
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     get_auth_service,
+    get_auth_session,
     get_task_service,
     get_worker_service,
 )
@@ -55,10 +39,30 @@ from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeBlobRepository,
+    FakeConnectionRepository,
+    FakeImportRepository,
+    FakeJobRepository,
+    FakePluginRepository,
+    FakeReplayRepository,
+    FakeSecretRepository,
+    FakeSessionRepository,
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+    create_agent_task,
+    create_job,
+    create_worker,
+    create_worker_pool,
+    mint_worker_token,
+)
 
 RUNTIME = {"platform": "bare"}
-RETENTION_SECONDS = 86400
-SWEEP_BATCH_LIMIT = 100
+SCOPE = {"claims": [{"kind": "agent"}]}
 
 
 @pytest.fixture
@@ -105,8 +109,7 @@ async def client(
     service = WorkerService(
         repository=repository,
         worker_pool_repository=worker_pool_repository,
-        retention_seconds=RETENTION_SECONDS,
-        sweep_batch_limit=SWEEP_BATCH_LIMIT,
+        liveness_timeout_seconds=local_settings().WORKER_LIVENESS_TIMEOUT_SECONDS,
     )
     transitions = TaskTransitions(
         task_repository=task_repository,
@@ -115,20 +118,25 @@ async def client(
     )
     agents = FakeAgentRepository()
     task_policy = TaskPolicy()
+    sessions = FakeSessionRepository()
     spec_builder = TaskSpecBuilder(
         agent_version_repository=FakeAgentVersionRepository(agents),
         plugin_repository=FakePluginRepository(),
         blob_repository=FakeBlobRepository(),
         secret_repository=FakeSecretRepository(),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        connection_repository=FakeConnectionRepository(),
+        session_repository=sessions,
         policy=task_policy,
     )
     task_service = TaskService(
         repository=task_repository,
         worker_repository=repository,
         worker_pool_repository=worker_pool_repository,
-        session_repository=FakeSessionRepository(),
+        session_repository=sessions,
         job_repository=job_repository,
+        replay_repository=FakeReplayRepository(),
         spec_builder=spec_builder,
         transitions=transitions,
         policy=task_policy,
@@ -136,6 +144,7 @@ async def client(
     app.dependency_overrides[get_worker_service] = lambda: service
     app.dependency_overrides[get_task_service] = lambda: task_service
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport,
@@ -148,10 +157,10 @@ async def client(
 async def test_register_worker(client: httpx.AsyncClient, account: Account) -> None:
     """Register a worker and observe a worker record plus a bearer token."""
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {},
+            "scope": SCOPE,
             "runtime": RUNTIME,
             "concurrency": 3,
             "metadata": {"region": "eu"},
@@ -169,14 +178,14 @@ async def test_register_worker(client: httpx.AsyncClient, account: Account) -> N
     assert body["token_expires_at"]
 
 
-async def test_register_worker_upsert(client: httpx.AsyncClient) -> None:
-    """Re-registering under the same name keeps the id and renews the state."""
+async def test_register_worker_same_name(client: httpx.AsyncClient) -> None:
+    """Registering under an existing name creates a separate worker."""
     first = (
         await client.post(
-            "/v1/workers",
+            "/api/v1/workers",
             json={
                 "name": "worker-1",
-                "scope": {"kinds": ["agent"]},
+                "scope": {"claims": [{"kind": "agent"}]},
                 "runtime": RUNTIME,
                 "metadata": {"region": "eu"},
             },
@@ -184,29 +193,127 @@ async def test_register_worker_upsert(client: httpx.AsyncClient) -> None:
     ).json()
     second = (
         await client.post(
-            "/v1/workers",
+            "/api/v1/workers",
             json={
                 "name": "worker-1",
-                "scope": {"kinds": ["importer"]},
+                "scope": {"claims": [{"kind": "importer"}]},
                 "runtime": {"platform": "docker"},
                 "metadata": {"region": "us"},
             },
         )
     ).json()
-    assert second["worker"]["id"] == first["worker"]["id"]
-    assert second["worker"]["created"] == first["worker"]["created"]
-    assert second["worker"]["scope"]["kinds"] == ["importer"]
-    assert second["worker"]["runtime"]["platform"] == "docker"
-    assert second["worker"]["metadata"] == {"region": "us"}
-    assert second["worker"]["updated"] > first["worker"]["updated"]
+    assert second["worker"]["id"] != first["worker"]["id"]
     assert isinstance(second["token"], str) and second["token"]
+    response = await client.get(f"/api/v1/workers/{first['worker']['id']}")
+    assert response.json()["scope"]["claims"] == [
+        {"kind": "agent", "agent_version_id": None}
+    ]
+
+
+async def test_renew_worker_token(client: httpx.AsyncClient) -> None:
+    """Renew a worker token and observe a fresh token plus a seen stamp."""
+    created = (
+        await client.post(
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
+        )
+    ).json()
+    response = await client.post(f"/api/v1/workers/{created['worker']['id']}/token")
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["token"], str) and body["token"]
+    assert body["token_expires_at"]
+    response = await client.get(f"/api/v1/workers/{created['worker']['id']}")
+    assert response.json()["last_seen_at"] >= created["worker"]["last_seen_at"]
+
+
+async def test_renew_worker_token_not_found(client: httpx.AsyncClient) -> None:
+    """Observe HTTP 404 when renewing an unknown worker."""
+    response = await client.post(f"/api/v1/workers/{uuid.uuid4()}/token")
+    assert response.status_code == 404
+
+
+async def test_renew_worker_token_of_another_account(
+    client: httpx.AsyncClient,
+    auth_service: AuthService,
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Observe HTTP 403 when renewing a worker owned by another account."""
+    created = (
+        await client.post(
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
+        )
+    ).json()
+    other = await account_repository.create(Account(name="bob"))
+    token = auth_service.issue_token(AuthContext(account=other)).token
+    response = await client.post(
+        f"/api/v1/workers/{created['worker']['id']}/token",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "client_header",
+    ["kitaru-python/0.22.2", "kitaru-python/0.22.0rc10", "kitaru-python/0.9"],
+)
+async def test_register_worker_rejects_reregistering_client(
+    client: httpx.AsyncClient, client_header: str
+) -> None:
+    """Observe HTTP 426 for an SDK version that renews by re-registering."""
+    response = await client.post(
+        "/api/v1/workers",
+        json={"name": "worker-1", "scope": SCOPE, "runtime": RUNTIME, "metadata": {}},
+        headers={CLIENT_HEADER: client_header},
+    )
+    assert response.status_code == 426
+    assert "newer than 0.22.2" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "client_header",
+    [
+        "kitaru-python/0.22.3.dev0",
+        "kitaru-python/0.23.0.dev0",
+        "kitaru-python/1.0.0",
+        "kitaru-cli/0.22.2",
+        "kitaru-mcp/0.9",
+        "kitaru-ui/0.9",
+        "kitaru-typescript/0.1.1",
+        "curl/8.4.0",
+        "kitaru-python",
+        "kitaru-python/not-a-version",
+        "",
+    ],
+)
+async def test_register_worker_admits_supported_client(
+    client: httpx.AsyncClient, client_header: str
+) -> None:
+    """Admit any non-SDK client and every SDK at or above the minimum."""
+    response = await client.post(
+        "/api/v1/workers",
+        json={"name": "worker-1", "scope": SCOPE, "runtime": RUNTIME, "metadata": {}},
+        headers={CLIENT_HEADER: client_header},
+    )
+    assert response.status_code == 200
 
 
 async def test_register_worker_invalid_name(client: httpx.AsyncClient) -> None:
     """Observe HTTP 422 for an invalid worker name."""
     response = await client.post(
-        "/v1/workers",
-        json={"name": "in valid", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+        "/api/v1/workers",
+        json={"name": "in valid", "scope": SCOPE, "runtime": RUNTIME, "metadata": {}},
     )
     assert response.status_code == 422
 
@@ -214,10 +321,10 @@ async def test_register_worker_invalid_name(client: httpx.AsyncClient) -> None:
 async def test_register_worker_invalid_concurrency(client: httpx.AsyncClient) -> None:
     """Observe HTTP 422 for a concurrency below one."""
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {},
+            "scope": SCOPE,
             "runtime": RUNTIME,
             "concurrency": 0,
             "metadata": {},
@@ -234,10 +341,9 @@ async def test_register_worker_with_pool_returns_pool_id(
     """Register with a pool name returns the resolved pool_id."""
     pool = await create_worker_pool(worker_pool_repository, account.id, name="pool-1")
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {},
             "runtime": RUNTIME,
             "metadata": {},
             "pool": "pool-1",
@@ -250,10 +356,9 @@ async def test_register_worker_with_pool_returns_pool_id(
 async def test_register_worker_unknown_pool(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 when the pool does not resolve."""
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {},
             "runtime": RUNTIME,
             "metadata": {},
             "pool": "missing",
@@ -267,10 +372,10 @@ async def test_register_worker_pool_and_scope_is_invalid(
 ) -> None:
     """Observe HTTP 422 when both pool and a non-empty scope are set."""
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {"kinds": ["agent"]},
+            "scope": {"claims": [{"kind": "agent"}]},
             "runtime": RUNTIME,
             "metadata": {},
             "pool": "pool-1",
@@ -283,11 +388,16 @@ async def test_get_worker(client: httpx.AsyncClient) -> None:
     """Get a worker by id using the registering account's credential."""
     created = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-1", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()
-    response = await client.get(f"/v1/workers/{created['worker']['id']}")
+    response = await client.get(f"/api/v1/workers/{created['worker']['id']}")
     assert response.status_code == 200
     assert response.json() == created["worker"]
 
@@ -298,14 +408,19 @@ async def test_get_worker_with_its_own_token(
     """Get a worker using its own worker token."""
     created = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-1", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()
     worker_id = uuid.UUID(created["worker"]["id"])
     token = mint_worker_token(auth_service, worker_id, account)
     response = await client.get(
-        f"/v1/workers/{worker_id}", headers={"Authorization": f"Bearer {token}"}
+        f"/api/v1/workers/{worker_id}", headers={"Authorization": f"Bearer {token}"}
     )
     assert response.status_code == 200
     assert response.json() == created["worker"]
@@ -317,19 +432,29 @@ async def test_get_worker_with_a_different_workers_token_is_forbidden(
     """Observe HTTP 403 when a worker token names a different worker."""
     first = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-1", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()
     second = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-2", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-2",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()
     token = mint_worker_token(auth_service, uuid.UUID(first["worker"]["id"]), account)
     response = await client.get(
-        f"/v1/workers/{second['worker']['id']}",
+        f"/api/v1/workers/{second['worker']['id']}",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 403
@@ -338,7 +463,7 @@ async def test_get_worker_with_a_different_workers_token_is_forbidden(
 async def test_get_worker_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for an unknown worker id."""
     missing_id = uuid.uuid4()
-    response = await client.get(f"/v1/workers/{missing_id}")
+    response = await client.get(f"/api/v1/workers/{missing_id}")
     assert response.status_code == 404
     assert response.json() == {"detail": f"Worker {missing_id} was not found"}
 
@@ -347,12 +472,12 @@ async def test_list_workers(client: httpx.AsyncClient) -> None:
     """List workers newest-first with filters."""
     for name in ["worker-1", "worker-2", "worker-3"]:
         response = await client.post(
-            "/v1/workers",
-            json={"name": name, "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={"name": name, "scope": SCOPE, "runtime": RUNTIME, "metadata": {}},
         )
         assert response.status_code == 200
 
-    response = await client.get("/v1/workers")
+    response = await client.get("/api/v1/workers")
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
@@ -364,29 +489,53 @@ async def test_list_workers(client: httpx.AsyncClient) -> None:
 
     filter_expression = {"field": "name", "op": "eq", "value": "worker-2"}
     response = await client.get(
-        "/v1/workers", params={"filter": json.dumps(filter_expression)}
+        "/api/v1/workers", params={"filter": json.dumps(filter_expression)}
     )
     assert response.status_code == 200
     assert response.json()["items"][0]["name"] == "worker-2"
+
+
+async def test_list_workers_hides_stale_unless_asked(
+    client: httpx.AsyncClient, repository: FakeWorkerRepository, account: Account
+) -> None:
+    """Leave stale workers out of the list unless include_stale is set."""
+    await create_worker(repository, account.id, name="live")
+    await create_worker(
+        repository,
+        account.id,
+        name="stale",
+        last_seen_at=datetime.now(UTC) - timedelta(minutes=5),
+    )
+
+    response = await client.get("/api/v1/workers")
+    assert [item["name"] for item in response.json()["items"]] == ["live"]
+
+    response = await client.get("/api/v1/workers", params={"include_stale": "true"})
+    assert [item["name"] for item in response.json()["items"]] == ["stale", "live"]
 
 
 async def test_delete_worker(client: httpx.AsyncClient) -> None:
     """Delete a worker and observe HTTP 204."""
     created = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-1", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()
-    response = await client.delete(f"/v1/workers/{created['worker']['id']}")
+    response = await client.delete(f"/api/v1/workers/{created['worker']['id']}")
     assert response.status_code == 204
-    response = await client.get(f"/v1/workers/{created['worker']['id']}")
+    response = await client.get(f"/api/v1/workers/{created['worker']['id']}")
     assert response.status_code == 404
 
 
 async def test_delete_worker_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for an unknown worker id."""
-    response = await client.delete(f"/v1/workers/{uuid.uuid4()}")
+    response = await client.delete(f"/api/v1/workers/{uuid.uuid4()}")
     assert response.status_code == 404
 
 
@@ -402,10 +551,10 @@ async def test_worker_live_derivation(
         last_seen_at=datetime.now(UTC) - timedelta(minutes=5),
     )
 
-    response = await client.get(f"/v1/workers/{live.id}")
+    response = await client.get(f"/api/v1/workers/{live.id}")
     assert response.json()["live"] is True
 
-    response = await client.get(f"/v1/workers/{stale.id}")
+    response = await client.get(f"/api/v1/workers/{stale.id}")
     assert response.json()["live"] is False
 
 
@@ -426,7 +575,7 @@ async def test_heartbeat_worker(
     token = mint_worker_token(auth_service, worker.id, account)
 
     response = await client.post(
-        f"/v1/workers/{worker.id}/heartbeat",
+        f"/api/v1/workers/{worker.id}/heartbeat",
         json={"task_ids": [str(task.id)]},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -445,7 +594,7 @@ async def test_heartbeat_worker_returns_reported_ids_the_worker_no_longer_owns(
     missing_id = uuid.uuid4()
     token = mint_worker_token(auth_service, worker.id, account)
     response = await client.post(
-        f"/v1/workers/{worker.id}/heartbeat",
+        f"/api/v1/workers/{worker.id}/heartbeat",
         json={"task_ids": [str(missing_id)]},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -460,7 +609,7 @@ async def test_heartbeat_worker_not_found(
     missing_id = uuid.uuid4()
     token = mint_worker_token(auth_service, missing_id, account)
     response = await client.post(
-        f"/v1/workers/{missing_id}/heartbeat",
+        f"/api/v1/workers/{missing_id}/heartbeat",
         json={"task_ids": []},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -478,7 +627,7 @@ async def test_heartbeat_worker_with_a_different_workers_token_is_forbidden(
     other = await create_worker(repository, account.id, name="other")
     token = mint_worker_token(auth_service, other.id, account)
     response = await client.post(
-        f"/v1/workers/{worker.id}/heartbeat",
+        f"/api/v1/workers/{worker.id}/heartbeat",
         json={"task_ids": []},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -491,6 +640,6 @@ async def test_heartbeat_worker_rejects_an_account_credential(
     """Observe HTTP 403 when the caller holds only an account credential."""
     worker = await create_worker(repository, account.id)
     response = await client.post(
-        f"/v1/workers/{worker.id}/heartbeat", json={"task_ids": []}
+        f"/api/v1/workers/{worker.id}/heartbeat", json={"task_ids": []}
     )
     assert response.status_code == 403

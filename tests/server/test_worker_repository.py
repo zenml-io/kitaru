@@ -21,17 +21,16 @@ from typing import Any, NamedTuple
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from conftest import (
-    FakeTaskRepository,
-    FakeWorkerRepository,
-    pg_session,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session, pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind
-from kitaru.api_models.v1.task import TaskStatus
-from kitaru.api_models.v1.worker import LabelSelector, WorkerRuntime, WorkerScope
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
+from kitaru.api_models.v1.worker import (
+    LabelSelector,
+    WorkerClaim,
+    WorkerRuntime,
+    WorkerScope,
+)
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -55,8 +54,15 @@ from kitaru.server.domain.job import Job
 from kitaru.server.domain.task import AgentTask
 from kitaru.server.domain.worker import Worker, WorkerNotFound
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeTaskRepository,
+    FakeWorkerRepository,
+)
 
 Setup = tuple[WorkerRepository, uuid.UUID]
+
+_CUTOFF = datetime.now(UTC) - timedelta(minutes=1)
 
 
 @pytest.fixture(params=["fake", "postgres"])
@@ -159,7 +165,7 @@ def _worker(
     return Worker(
         owner_id=owner_id,
         name=name,
-        scope=scope if scope is not None else WorkerScope(),
+        scope=scope if scope is not None else UNSCOPED_WORKER_SCOPE,
         runtime=runtime if runtime is not None else WorkerRuntime(platform="bare"),
         concurrency=concurrency,
         metadata=metadata if metadata is not None else {},
@@ -195,73 +201,32 @@ async def test_register_sets_timestamps(setup: Setup) -> None:
     assert worker.updated is not None
 
 
-async def test_register_upsert_keeps_id_and_created(setup: Setup) -> None:
-    """Re-registering under the same name keeps the id and created time."""
+async def test_register_same_name_creates_a_second_worker(setup: Setup) -> None:
+    """Registering under an existing name creates a separate worker."""
     repository, owner_id = setup
     first = await repository.register(
-        _worker(owner_id, scope=WorkerScope(kinds=["agent"]))
+        _worker(owner_id, scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]))
     )
     second = await repository.register(
-        _worker(owner_id, scope=WorkerScope(kinds=["importer"]))
+        _worker(
+            owner_id, scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)])
+        )
     )
-    assert second.id == first.id
-    assert second.created == first.created
-    assert second.scope == WorkerScope(kinds=["importer"])
+    assert second.id != first.id
+    assert (await repository.get(first.id)).scope == first.scope
+    assert (await repository.get(second.id)).scope == second.scope
 
 
-async def test_register_upsert_renews_updated_and_last_seen_at(setup: Setup) -> None:
-    """Re-registering renews the updated timestamp and last_seen_at."""
-    repository, owner_id = setup
-    first = await repository.register(_worker(owner_id))
-    second = await repository.register(
-        _worker(owner_id, last_seen_at=datetime.now(UTC) + timedelta(seconds=1))
-    )
-    assert second.updated is not None
-    assert first.updated is not None
-    assert second.updated > first.updated
-    assert second.last_seen_at > first.last_seen_at
-
-
-async def test_register_upsert_refreshes_scope_runtime_and_metadata(
+async def test_register_same_name_persists_independent_concurrency(
     setup: Setup,
 ) -> None:
-    """Re-registering replaces the scope, runtime, and metadata."""
+    """Same-name workers keep their own capacity after registration."""
     repository, owner_id = setup
-    await repository.register(
-        _worker(
-            owner_id,
-            scope=WorkerScope(kinds=["agent"]),
-            runtime=WorkerRuntime(platform="bare"),
-            metadata={"region": "eu"},
-        )
-    )
-    second = await repository.register(
-        _worker(
-            owner_id,
-            scope=WorkerScope(kinds=["importer"]),
-            runtime=WorkerRuntime(platform="docker", hostname="worker-a"),
-            metadata={"region": "us"},
-        )
-    )
-    assert second.scope == WorkerScope(kinds=["importer"])
-    assert second.runtime == WorkerRuntime(platform="docker", hostname="worker-a")
-    assert second.metadata == {"region": "us"}
-
-
-async def test_register_upsert_refreshes_concurrency(setup: Setup) -> None:
-    """Re-registering replaces the reported concurrency."""
-    repository, owner_id = setup
-    await repository.register(_worker(owner_id, concurrency=2))
+    first = await repository.register(_worker(owner_id, concurrency=2))
     second = await repository.register(_worker(owner_id, concurrency=4))
-    assert second.concurrency == 4
-
-
-async def test_register_upsert_distinct_names_coexist(setup: Setup) -> None:
-    """Registering under a different name creates a separate worker."""
-    repository, owner_id = setup
-    first = await repository.register(_worker(owner_id, name="worker-1"))
-    second = await repository.register(_worker(owner_id, name="worker-2"))
-    assert first.id != second.id
+    assert second.id != first.id
+    assert (await repository.get(first.id)).concurrency == 2
+    assert (await repository.get(second.id)).concurrency == 4
 
 
 async def test_get(setup: Setup) -> None:
@@ -287,14 +252,15 @@ async def test_query(setup: Setup) -> None:
     await repository.register(_worker(owner_id, name="worker-2"))
     third = await repository.register(_worker(owner_id, name="worker-3"))
 
-    workers, next_cursor = await repository.query(WorkerFilter())
+    workers, next_cursor = await repository.query(WorkerFilter(), _CUTOFF)
     assert next_cursor is None
     assert [worker.name for worker in workers] == ["worker-3", "worker-2", "worker-1"]
 
     workers, next_cursor = await repository.query(
         WorkerFilter(
             expression=FilterCondition(field="name", op=FilterOp.EQ, value="worker-1")
-        )
+        ),
+        _CUTOFF,
     )
     assert next_cursor is None
     assert workers[0] == first
@@ -302,27 +268,50 @@ async def test_query(setup: Setup) -> None:
     workers, next_cursor = await repository.query(
         WorkerFilter(
             expression=FilterCondition(field="name", op=FilterOp.EQ, value="missing")
-        )
+        ),
+        _CUTOFF,
     )
     assert next_cursor is None
     assert workers == []
     assert third.name == "worker-3"
 
 
-async def test_query_seen_after(setup: Setup) -> None:
-    """Filter workers by last_seen_at, an internal filter field."""
+async def test_query_hides_stale_unless_included(setup: Setup) -> None:
+    """Leave workers past the cutoff out unless no cutoff is given."""
     repository, owner_id = setup
     now = datetime.now(UTC)
-    await repository.register(
+    stale = await repository.register(
         _worker(owner_id, name="stale", last_seen_at=now - timedelta(hours=1))
     )
     fresh = await repository.register(_worker(owner_id, name="fresh", last_seen_at=now))
+    cutoff = now - timedelta(minutes=1)
 
-    workers, next_cursor = await repository.query(
-        WorkerFilter(seen_after=now - timedelta(minutes=1))
-    )
+    workers, next_cursor = await repository.query(WorkerFilter(), cutoff)
     assert next_cursor is None
     assert [worker.id for worker in workers] == [fresh.id]
+
+    workers, _ = await repository.query(WorkerFilter(), None)
+    assert {worker.id for worker in workers} == {stale.id, fresh.id}
+
+
+async def test_list_live_returns_workers_seen_after_the_cutoff(setup: Setup) -> None:
+    """List only workers whose last heartbeat is at or after the cutoff."""
+    repository, owner_id = setup
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(minutes=1)
+    await repository.register(
+        _worker(owner_id, name="stale", last_seen_at=now - timedelta(minutes=2))
+    )
+    live = await repository.register(_worker(owner_id, name="live", last_seen_at=now))
+
+    live_workers = await repository.list_live(cutoff)
+    assert [worker.id for worker in live_workers] == [live.id]
+
+    second_live = await repository.register(
+        _worker(owner_id, name="live-2", last_seen_at=now)
+    )
+    live_workers = await repository.list_live(cutoff)
+    assert [worker.id for worker in live_workers] == [live.id, second_live.id]
 
 
 async def test_query_walks_pages(setup: Setup) -> None:
@@ -338,7 +327,7 @@ async def test_query_walks_pages(setup: Setup) -> None:
     cursor = None
     while True:
         workers, next_cursor = await repository.query(
-            WorkerFilter(cursor=cursor, size=2)
+            WorkerFilter(cursor=cursor, size=2), _CUTOFF
         )
         collected.extend(workers)
         if next_cursor is None:
@@ -353,7 +342,7 @@ async def test_query_invalid_cursor(setup: Setup) -> None:
     """Raise for a cursor string that fails to decode."""
     repository, _ = setup
     with pytest.raises(ValidationError):
-        await repository.query(WorkerFilter(cursor="not-a-valid-cursor"))
+        await repository.query(WorkerFilter(cursor="not-a-valid-cursor"), _CUTOFF)
 
 
 async def test_delete(setup: Setup) -> None:
@@ -434,7 +423,7 @@ async def test_delete_stale_respects_the_limit(prune_setup: PruneSetup) -> None:
     deleted = await prune_setup.workers.delete_stale(now, 1)
 
     assert deleted == 1
-    remaining, _ = await prune_setup.workers.query(WorkerFilter())
+    remaining, _ = await prune_setup.workers.query(WorkerFilter(), live_cutoff=None)
     assert len(remaining) == 2
 
 
@@ -469,11 +458,14 @@ async def test_delete_stale_nulls_the_worker_id_on_a_terminal_task() -> None:
 
 
 async def test_scope_round_trip_selectors_and_job_pin(setup: Setup) -> None:
-    """Round-trip a scope carrying selectors, kinds, and a job pin through JSONB."""
+    """Round-trip a scope carrying claims, selectors, and a job pin through JSONB."""
     repository, owner_id = setup
     job_id = uuid.uuid4()
     scope = WorkerScope(
-        kinds=["agent", "evaluator"],
+        claims=[
+            WorkerClaim(kind=TaskKind.AGENT, agent_version_id=uuid.uuid4()),
+            WorkerClaim(kind=TaskKind.EVALUATOR),
+        ],
         selectors=[
             LabelSelector(key="agent_version", values=["v1", "v2"]),
             LabelSelector(key="team", values=["core"], required=True),

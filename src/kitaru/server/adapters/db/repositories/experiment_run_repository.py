@@ -21,17 +21,26 @@ from sqlalchemy import func, select
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.adapters.db.filtering import (
     FilterBinding,
+    build_scope_condition_binding,
     build_tag_condition_binding,
     compile_filter_expression,
 )
+from kitaru.server.adapters.db.orm.agent_version import AgentVersionORM
+from kitaru.server.adapters.db.orm.cohort_version import CohortVersionORM
 from kitaru.server.adapters.db.orm.experiment_run import (
+    EXPERIMENT_RUN_AGENT_VERSION_ID_FOREIGN_KEY,
+    EXPERIMENT_RUN_COHORT_VERSION_ID_FOREIGN_KEY,
+    EXPERIMENT_RUN_EXPERIMENT_ID_FOREIGN_KEY,
     EXPERIMENT_RUN_NUMBER_UNIQUE_CONSTRAINT,
     ExperimentRunORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.experiment_run import ExperimentRunFilter
+from kitaru.server.domain.agent_version import AgentVersionNotFound
 from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.cohort_version import CohortVersionIdNotFound
+from kitaru.server.domain.experiment import ExperimentNotFound
 from kitaru.server.domain.experiment_run import (
     DuplicateExperimentRunNumber,
     ExperimentRun,
@@ -39,9 +48,22 @@ from kitaru.server.domain.experiment_run import (
 )
 
 EXPERIMENT_RUN_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": ExperimentRunORM.id,
     "experiment_id": ExperimentRunORM.experiment_id,
     "cohort_version_id": ExperimentRunORM.cohort_version_id,
+    # A run pins one cohort version, so a cohort-wide history spans every
+    # version of that cohort.
+    "cohort_id": build_scope_condition_binding(
+        local_column=ExperimentRunORM.cohort_version_id,
+        related_key=CohortVersionORM.id,
+        scope_column=CohortVersionORM.cohort_id,
+    ),
     "agent_version_id": ExperimentRunORM.agent_version_id,
+    "agent_id": build_scope_condition_binding(
+        local_column=ExperimentRunORM.agent_version_id,
+        related_key=AgentVersionORM.id,
+        scope_column=AgentVersionORM.agent_id,
+    ),
     "status": ExperimentRunORM.status,
     "tag": build_tag_condition_binding(
         TagResourceType.EXPERIMENT_RUN, ExperimentRunORM.id
@@ -74,6 +96,11 @@ class SQLExperimentRunRepository(BaseSQLRepository[ExperimentRunORM]):
         Raises:
             DuplicateExperimentRunNumber: The experiment already has a run
                 with this number.
+            ExperimentNotFound: No experiment has the run's experiment id.
+            CohortVersionIdNotFound: No cohort version has the run's cohort
+                version id.
+            AgentVersionNotFound: No agent version has the run's agent
+                version id.
 
         Returns:
             Stored experiment run with timestamps set.
@@ -84,7 +111,16 @@ class SQLExperimentRunRepository(BaseSQLRepository[ExperimentRunORM]):
             {
                 EXPERIMENT_RUN_NUMBER_UNIQUE_CONSTRAINT: lambda: (
                     DuplicateExperimentRunNumber(run.experiment_id, run.number)
-                )
+                ),
+                EXPERIMENT_RUN_EXPERIMENT_ID_FOREIGN_KEY: lambda: ExperimentNotFound(
+                    run.experiment_id
+                ),
+                EXPERIMENT_RUN_COHORT_VERSION_ID_FOREIGN_KEY: lambda: (
+                    CohortVersionIdNotFound(run.cohort_version_id)
+                ),
+                EXPERIMENT_RUN_AGENT_VERSION_ID_FOREIGN_KEY: lambda: (
+                    AgentVersionNotFound(run.agent_version_id)
+                ),
             },
         )
         return row.to_domain()
@@ -127,7 +163,10 @@ class SQLExperimentRunRepository(BaseSQLRepository[ExperimentRunORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, run_filter, id_column=ExperimentRunORM.id
+            self._session,
+            statement,
+            run_filter,
+            IdOrder(ExperimentRunORM.id, run_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -189,3 +228,20 @@ class SQLExperimentRunRepository(BaseSQLRepository[ExperimentRunORM]):
             .exists()
         )
         return bool(await self._session.scalar(statement))
+
+    async def list_by_experiment(self, experiment_id: uuid.UUID) -> list[ExperimentRun]:
+        """Load every run of an experiment.
+
+        Args:
+            experiment_id: Id of the experiment.
+
+        Returns:
+            Runs of the experiment, in creation order.
+        """
+        statement = (
+            select(ExperimentRunORM)
+            .where(ExperimentRunORM.experiment_id == experiment_id)
+            .order_by(ExperimentRunORM.id.asc())
+        )
+        rows = (await self._session.scalars(statement)).all()
+        return [row.to_domain() for row in rows]

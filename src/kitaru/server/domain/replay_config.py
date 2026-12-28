@@ -15,9 +15,9 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.replay_config import (
     HistoryScope,
@@ -25,6 +25,7 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicyOnMiss,
 )
 from kitaru.base import FrozenModel
+from kitaru.server.domain.agent_version import RuntimeCapabilities
 from kitaru.server.domain.base import (
     ConflictError,
     DomainModel,
@@ -32,7 +33,7 @@ from kitaru.server.domain.base import (
     ValidationError,
 )
 from kitaru.server.domain.ids import uuid7
-from kitaru.server.domain.names import NamespacedName
+from kitaru.server.domain.plugin import EvaluatorConfig
 
 
 class ReplayConfigNotFound(NotFoundError):
@@ -68,15 +69,6 @@ class ReplayOverride(FrozenModel):
     model_params: dict[str, Any] | None = None
 
 
-class EvaluatorConfig(FrozenModel):
-    """Evaluator config."""
-
-    evaluator: NamespacedName
-    version: int
-    params: dict[str, Any] = Field(default_factory=dict)
-    evaluator_version_id: uuid.UUID
-
-
 class StaticCase(FrozenModel):
     """Static tool call case."""
 
@@ -97,6 +89,29 @@ class HistoryConfig(FrozenModel):
     type: Literal["history"] = "history"
     scope: HistoryScope
     on_miss: ToolPolicyOnMiss
+    ignore_args: tuple[str, ...] = ()
+
+    @field_validator("ignore_args", mode="after")
+    @classmethod
+    def _normalize_ignore_args(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Reject empty names and remove duplicates while preserving order."""
+        if any(not arg for arg in value):
+            raise ValueError("ignore_args entries must be non-empty")
+        return tuple(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def _validate_ignore_args_scope(self) -> Self:
+        """Require the baseline history scope when ignore_args is set.
+
+        Raises:
+            ValueError: ignore_args is set on a non-baseline scope.
+
+        Returns:
+            The validated config.
+        """
+        if self.ignore_args and self.scope is not HistoryScope.BASELINE:
+            raise ValueError("ignore_args requires the baseline history scope")
+        return self
 
 
 class StaticConfig(FrozenModel):
@@ -167,29 +182,21 @@ class ReplayConfig(DomainModel):
                     "A standalone replay cannot use cohort-version-scoped history"
                 )
 
+    def check_capabilities(self, capabilities: RuntimeCapabilities) -> None:
+        """Reject settings the agent version's runtime capabilities cannot apply.
 
-def effective_inputs(inputs: Any, override: ReplayOverride | None) -> Any:
-    """Apply a replay override's prompt fields to recorded inputs.
+        Args:
+            capabilities: Runtime capabilities of the agent version.
 
-    An override with no prompt leaves inputs unchanged, matching or system
-    prompt overrides applying only alongside a prompt override. Model and
-    model parameter overrides do not touch inputs, they apply at the adapter
-    level.
-
-    Args:
-        inputs: Recorded session inputs.
-        override: Replay override, if any.
-
-    Returns:
-        Inputs with the override's prompt applied, dict inputs keeping their
-        other keys.
-    """
-    if override is None or override.prompt is None:
-        return inputs
-    if isinstance(inputs, dict):
-        result = dict(inputs)
-        result["prompt"] = override.prompt
-        if override.system_prompt is not None:
-            result["system_prompt"] = override.system_prompt
-        return result
-    return override.prompt
+        Raises:
+            ValidationError: The config carries an override or a
+                non-passthrough tool config the capabilities do not declare.
+        """
+        if not capabilities.overrides and self.override is not None:
+            raise ValidationError("The agent version does not support replay overrides")
+        if not capabilities.tool_policies:
+            configs = [self.tool_policy.default, *self.tool_policy.tools.values()]
+            if any(not isinstance(config, PassthroughConfig) for config in configs):
+                raise ValidationError(
+                    "The agent version does not support replay tool policies"
+                )

@@ -18,16 +18,22 @@ from collections.abc import Mapping, Sequence
 
 from sqlalchemy import func, select
 
-from kitaru.api_models.v1.investigation import InvestigationSessionStatus
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
-from kitaru.server.adapters.db.orm.investigation import InvestigationORM
-from kitaru.server.adapters.db.orm.investigation_session import InvestigationSessionORM
-from kitaru.server.adapters.db.pagination import paginate, paginate_by_index
+from kitaru.server.adapters.db.orm.investigation import (
+    INVESTIGATION_AGENT_ID_FOREIGN_KEY,
+    InvestigationORM,
+)
+from kitaru.server.adapters.db.orm.investigation_session import (
+    INVESTIGATION_SESSION_SESSION_ID_FOREIGN_KEY,
+    InvestigationSessionORM,
+)
+from kitaru.server.adapters.db.pagination import IdOrder, IndexOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.investigation import (
     InvestigationFilter,
     InvestigationSessionFilter,
 )
+from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.investigation import (
     Investigation,
@@ -35,14 +41,17 @@ from kitaru.server.domain.investigation import (
     InvestigationSession,
     InvestigationSessionNotFound,
 )
+from kitaru.server.domain.session import SessionNotFound
 
 INVESTIGATION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": InvestigationORM.id,
     "agent_id": InvestigationORM.agent_id,
+    "name": InvestigationORM.name,
     "status": InvestigationORM.status,
 }
 
 INVESTIGATION_SESSION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
-    "status": InvestigationSessionORM.status,
+    "verdict": InvestigationSessionORM.verdict,
 }
 
 SessionCounts = tuple[int, int]
@@ -67,39 +76,30 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
     async def _load_session_counts(
         self, investigation_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, SessionCounts]:
-        """Bulk-count linked and completed or skipped sessions per investigation.
+        """Bulk-count linked sessions and non-null verdicts per investigation.
 
         Args:
             investigation_ids: Ids of the investigations.
 
         Returns:
-            Total and completed or skipped session counts keyed by
-            investigation id, missing ids omitted.
+            Session and verdict counts keyed by investigation id, missing
+            ids omitted.
         """
         if not investigation_ids:
             return {}
         statement = (
             select(
                 InvestigationSessionORM.investigation_id,
-                InvestigationSessionORM.status,
                 func.count(InvestigationSessionORM.id),
+                func.count(InvestigationSessionORM.verdict),
             )
             .where(InvestigationSessionORM.investigation_id.in_(investigation_ids))
-            .group_by(
-                InvestigationSessionORM.investigation_id, InvestigationSessionORM.status
-            )
+            .group_by(InvestigationSessionORM.investigation_id)
         )
         rows = (await self._session.execute(statement)).all()
-        tallies: dict[uuid.UUID, dict[str, int]] = {}
-        for investigation_id, status, count in rows:
-            tallies.setdefault(investigation_id, {})[status] = count
         return {
-            investigation_id: (
-                sum(tally.values()),
-                sum(tally.values())
-                - tally.get(InvestigationSessionStatus.PENDING.value, 0),
-            )
-            for investigation_id, tally in tallies.items()
+            investigation_id: (total, completed)
+            for investigation_id, total, completed in rows
         }
 
     async def _to_domain(self, row: InvestigationORM) -> Investigation:
@@ -147,6 +147,10 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
             investigation: Investigation to store.
             sessions: Ordered investigation_session rows to link.
 
+        Raises:
+            AgentNotFound: No agent has the investigation's agent id.
+            SessionNotFound: No session has one of the linked session ids.
+
         Returns:
             Stored investigation with timestamps set.
         """
@@ -155,12 +159,17 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
         self._session.add_all(
             [InvestigationSessionORM.from_domain(session) for session in sessions]
         )
-        await self._flush()
-        completed = sum(
-            1
-            for session in sessions
-            if session.status is not InvestigationSessionStatus.PENDING
+        # The service validates the sessions before this insert, so a session
+        # foreign key violation means one was deleted concurrently.
+        await self._flush(
+            {
+                INVESTIGATION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(
+                    investigation.agent_id
+                ),
+                INVESTIGATION_SESSION_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(),
+            }
         )
+        completed = sum(1 for session in sessions if session.verdict is not None)
         return row.to_domain(len(sessions), completed)
 
     async def get(
@@ -204,7 +213,7 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
             self._session,
             statement,
             investigation_filter,
-            id_column=InvestigationORM.id,
+            IdOrder(InvestigationORM.id, investigation_filter.sort),
         )
         counts = await self._load_session_counts([row.id for row in rows])
         return [row.to_domain(*counts.get(row.id, (0, 0))) for row in rows], next_cursor
@@ -313,11 +322,11 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
                     session_filter.expression, INVESTIGATION_SESSION_FILTER_BINDINGS
                 )
             )
-        rows, next_cursor = await paginate_by_index(
+        rows, next_cursor = await paginate(
             self._session,
             statement,
             session_filter,
-            index_column=InvestigationSessionORM.position,
+            IndexOrder(InvestigationSessionORM.position),
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -337,6 +346,6 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
             Stored investigation session with the updated timestamp renewed.
         """
         row = await self._get_session_row(session.id)
-        row.status = session.status.value
+        row.verdict = session.verdict.value if session.verdict is not None else None
         await self._flush()
         return row.to_domain()

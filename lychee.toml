@@ -3,6 +3,10 @@
 # Maximum number of retries before a link is declared dead
 max_retries = 3
 
+# Seconds to wait between retries. The 1 second default lets every retry
+# land inside one brief upstream outage, such as a GitHub 503.
+retry_wait_time = 10
+
 # Maximum number of concurrent link checks
 max_concurrency = 14
 
@@ -13,6 +17,18 @@ timeout = 30
 
 # User agent for HTTP requests
 user_agent = "lychee/kitaru-ci (https://github.com/zenml-io/kitaru)"
+
+# Treat 429 Too Many Requests as a pass. It means the host throttled the
+# shared CI runner address, which says nothing about the link, and it outlasts
+# the retries above. A page that is really gone still fails with 404.
+accept = ["100..=103", "200..=299", "429"]
+
+# Check repository file links through GitHub's raw endpoint because blob pages
+# can return 503 to automated requests even when the file is available.
+# Restrict this to known refs in this repository; missing files still fail.
+remap = [
+    '^https://github\.com/zenml-io/kitaru/blob/(main|develop)/(.*)$ https://raw.githubusercontent.com/zenml-io/kitaru/$1/$2',
+]
 
 #############################  Exclusions  ##########################
 
@@ -29,10 +45,23 @@ exclude = [
     "^https://www\\.linkedin\\.com",
     "^https://x\\.com",
     "^https://twitter\\.com",
-    # Slack invite redirect returns 403 to bots/link-checkers
+    # Slack invite redirects return 403 to bots/link-checkers
     "^https://(www\\.)?zenml\\.io/slack",
+    "^https://(www\\.)?kitaru\\.ai/slack",
     # katacontainers.io refuses automated link-checker connections
     "^https://katacontainers\\.io",
+    # TEMPORARY (v2 docs restructure): docs.zenml.io/kitaru is live, but the
+    # restructured deep paths (concepts/, guides/, getting-started/, deploy/)
+    # only exist once this branch merges and GitBook syncs, so the checker sees
+    # 404s for links that are correct in the published site.
+    # Remove this line after the v2 docs go live.
+    "^https://docs\\.zenml\\.io/kitaru/",
+    # TEMPORARY (examples unification): docs link the unified
+    # examples/python/ and examples/typescript/ paths, which exist on
+    # develop only once the unification PR merges, so the checker sees
+    # 404s for links that are correct after merge.
+    # Remove this line after the examples unification lands on develop.
+    "^https://github\\.com/zenml-io/kitaru/tree/develop/examples/",
 ]
 
 # Paths to exclude from scanning.
@@ -40,6 +69,8 @@ exclude = [
 # internal agent scratch docs; stale links there should not block CI.
 exclude_path = [
     ".venv",
+    "node_modules",
+    "docs/out",
     "CHANGELOG.md",
     "design",
     "docs/investigations",

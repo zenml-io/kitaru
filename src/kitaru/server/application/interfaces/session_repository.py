@@ -14,11 +14,11 @@
 """Session repository interface."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.session import SessionFilter
-from kitaru.server.domain.session import Session, SessionRollups
+from kitaru.server.domain.session import Session, SessionRollups, SessionUsage
 
 
 class SessionRepository(Protocol):
@@ -50,17 +50,24 @@ class SessionRepository(Protocol):
         Raises:
             DuplicateSessionExternalId: The imported_from and external id pair is
                 already registered.
+            AgentNotFound: No agent has the session's agent id.
+            AgentVersionNotFound: No agent version has the session's agent
+                version id.
 
         Returns:
-            Stored session with timestamps set.
+            Stored session with timestamps set, without payloads.
         """
         ...
 
-    async def get(self, session_id: uuid.UUID, exclusive: bool = False) -> Session:
+    async def get(
+        self, session_id: uuid.UUID, include_payloads: bool, exclusive: bool = False
+    ) -> Session:
         """Load a session by id.
 
         Args:
             session_id: Id of the session.
+            include_payloads: Whether to read the inputs and outputs
+                columns.
             exclusive: Whether to lock the row for the duration of the
                 transaction.
 
@@ -72,8 +79,24 @@ class SessionRepository(Protocol):
         """
         ...
 
+    async def get_by_task_id(
+        self, task_id: uuid.UUID, include_payloads: bool, exclusive: bool = False
+    ) -> Session | None:
+        """Load the session a task produced, if any.
+
+        Args:
+            task_id: Id of the producing task.
+            include_payloads: Whether to read the inputs and outputs
+                columns.
+            exclusive: Lock the row for update.
+
+        Returns:
+            Stored session, or ``None`` when no session links the task.
+        """
+        ...
+
     async def query(
-        self, session_filter: SessionFilter
+        self, session_filter: SessionFilter, include_payloads: bool
     ) -> tuple[list[Session], str | None]:
         """Query sessions matching a filter.
 
@@ -82,6 +105,8 @@ class SessionRepository(Protocol):
 
         Args:
             session_filter: Filter and pagination parameters.
+            include_payloads: Whether to read the inputs and outputs
+                columns.
 
         Returns:
             Page of matching sessions and the next cursor.
@@ -89,20 +114,60 @@ class SessionRepository(Protocol):
         ...
 
     async def get_many(
-        self, session_ids: Sequence[uuid.UUID]
+        self, session_ids: Sequence[uuid.UUID], include_payloads: bool
     ) -> dict[uuid.UUID, Session]:
         """Bulk-load sessions by id, keyed by id, missing ids omitted.
 
         Args:
             session_ids: Ids of the sessions to load.
+            include_payloads: Whether to read the inputs and outputs
+                columns.
 
         Returns:
             Stored sessions keyed by id.
         """
         ...
 
+    async def create_group(
+        self, job_id: uuid.UUID, session_ids: Sequence[uuid.UUID]
+    ) -> uuid.UUID:
+        """Store a fixed group of sessions for the tasks of a job to read.
+
+        The group is deleted with its job, and a session deleted later
+        leaves the group.
+
+        Args:
+            job_id: Id of the job the group belongs to.
+            session_ids: Ids of the member sessions.
+
+        Raises:
+            SessionNotFound: No session has one of the member session ids.
+
+        Returns:
+            Id of the stored group.
+        """
+        ...
+
+    async def is_in_group(
+        self, session_id: uuid.UUID, group_ids: Collection[uuid.UUID]
+    ) -> bool:
+        """Whether a session belongs to any of the given session groups.
+
+        Args:
+            session_id: Id of the session.
+            group_ids: Ids of the session groups.
+
+        Returns:
+            Whether the session is a member of at least one group.
+        """
+        ...
+
     async def update(self, session: Session) -> Session:
         """Persist changes to an existing session.
+
+        The inputs are not written by ordinary updates; the guarded
+        ``finalize_replay_inputs`` operation is the sole exception. Outputs
+        are written only when changed.
 
         Args:
             session: Session with modified fields.
@@ -113,7 +178,19 @@ class SessionRepository(Protocol):
                 already registered.
 
         Returns:
-            Stored session with the updated timestamp renewed.
+            Stored session with the updated timestamp renewed, without
+            payloads.
+        """
+        ...
+
+    async def finalize_replay_inputs(self, session: Session) -> Session:
+        """Persist guarded replay inputs and terminal session fields together.
+
+        Args:
+            session: Finalized pending Mastra session.
+
+        Returns:
+            Stored session without payloads.
         """
         ...
 
@@ -127,24 +204,23 @@ class SessionRepository(Protocol):
 
         Raises:
             SessionNotFound: No session has this id.
-            SessionInUse: The session belongs to a cohort version and
-                cannot be deleted.
-            SessionInUseByTask: The session is a task's input or result
-                session and cannot be deleted.
+            SessionInUse: The session is referenced by a cohort version,
+                investigation, or replay and cannot be deleted.
         """
         ...
 
     async def apply_rollups(
-        self, session_id: uuid.UUID, deltas: SessionRollups
+        self, session_id: uuid.UUID, deltas: SessionRollups, usage: SessionUsage
     ) -> None:
-        """Apply rollup deltas to a session's cost, tokens, and call counts.
+        """Set measured session totals and apply call-count deltas.
 
-        The update is one atomic statement, adding each delta to the stored
-        value, so a retried identical batch nets a zero delta.
+        The update is one atomic statement. Usage contains absolute totals;
+        call-count deltas make identical retries idempotent.
 
         Args:
             session_id: Id of the session.
             deltas: Rollup deltas to add.
+            usage: Measured totals, with incomplete fields left unknown.
 
         Raises:
             SessionNotFound: No session has this id.

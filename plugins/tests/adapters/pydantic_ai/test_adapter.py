@@ -19,6 +19,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -32,6 +33,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     NativeToolCallPart,
     NativeToolReturnPart,
+    RequestUsage,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -44,8 +46,10 @@ from pydantic_ai.models.test import TestModel
 
 import kitaru_pydantic_ai.capability as capability_module
 from kitaru.api_models.v1.replay import (
+    BaselineEvaluationMode,
     ReplayResponse,
     ReplayStatus,
+    ToolLookupMatch,
     ToolLookupResponse,
 )
 from kitaru.api_models.v1.replay_config import (
@@ -64,8 +68,10 @@ from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.json_pointer import resolve_json_pointer
 from kitaru_pydantic_ai import (
     KitaruAgent,
+    PydanticAIUsageSummary,
     ToolPolicyError,
     ToolPolicyMissError,
 )
@@ -122,15 +128,16 @@ class _FakeReplays:
 
     async def tool_lookup(self, replay_id: uuid.UUID, request: Any) -> Any:
         self.lookups.append((replay_id, request))
+        if self._client.lookup_responses:
+            return self._client.lookup_responses.pop(0)
         return self._client.lookup_response
 
 
 class _FakeClient:
     instances: ClassVar[list["_FakeClient"]] = []
     next_fixture: ClassVar["_ReplayFixture | None"] = None
-    next_lookup_response: ClassVar[ToolLookupResponse] = ToolLookupResponse(
-        found=False, result=None
-    )
+    next_lookup_response: ClassVar[ToolLookupResponse] = ToolLookupResponse(match=None)
+    next_lookup_responses: ClassVar[list[ToolLookupResponse] | None] = None
     next_ingest_error: ClassVar[BaseException | None] = None
     next_ingest_error_after: ClassVar[int | None] = None
     next_update_error: ClassVar[BaseException | None] = None
@@ -143,6 +150,7 @@ class _FakeClient:
         self.replay = fixture.replay if fixture else None
         self.inputs = fixture.inputs if fixture else None
         self.lookup_response = type(self).next_lookup_response
+        self.lookup_responses = list(type(self).next_lookup_responses or [])
         self.ingest_error = type(self).next_ingest_error
         self.ingest_error_after = type(self).next_ingest_error_after
         self.update_error = type(self).next_update_error
@@ -172,7 +180,8 @@ def _fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
     _FakeClient.instances.clear()
     _FakeClient.next_fixture = None
-    _FakeClient.next_lookup_response = ToolLookupResponse(found=False, result=None)
+    _FakeClient.next_lookup_response = ToolLookupResponse(match=None)
+    _FakeClient.next_lookup_responses = None
     _FakeClient.next_ingest_error = None
     _FakeClient.next_ingest_error_after = None
     _FakeClient.next_update_error = None
@@ -209,6 +218,7 @@ def _replay_spec(
             tool_policy=ToolPolicy(default=policy, tools=tools or {}),
             evaluators=[],
             evaluate_baselines=False,
+            baseline_evaluation_mode=BaselineEvaluationMode.NONE,
             status=ReplayStatus.PENDING,
             error=None,
             created=now,
@@ -336,22 +346,177 @@ def test_run_sync_preserves_result_and_records_lifecycle() -> None:
         "client:close",
     ]
     nodes = _nodes(client)
-    assert [(node.node_type, node.status, node.index) for node in nodes] == [
-        (NodeType.SPAN, NodeStatus.IN_PROGRESS, 0),
-        (NodeType.LLM_CALL, NodeStatus.COMPLETED, 1),
-        (NodeType.SPAN, NodeStatus.COMPLETED, 0),
+    assert [(node.node_type, node.status) for node in nodes] == [
+        (NodeType.SPAN, NodeStatus.IN_PROGRESS),
+        (NodeType.SPAN, NodeStatus.COMPLETED),
+        (NodeType.LLM_CALL, NodeStatus.COMPLETED),
     ]
-    assert nodes[0].index == nodes[-1].index
-    llm = next(node for node in nodes if node.node_type is NodeType.LLM_CALL)
+    assert nodes[0].external_id == capability_module.ROOT_EXTERNAL_ID
+    assert nodes[0].external_id == nodes[1].external_id
+    llm = nodes[2]
     assert llm.model_provider == "test"
     assert llm.cost is None
     assert llm.input_text_selector == "/0/parts/0/content"
     assert llm.output_text_selector == "/parts/0/content"
-    assert nodes[-1].input_text_selector == ""
-    assert nodes[-1].output_text_selector == ""
+    assert nodes[1].input_text_selector == ""
+    assert nodes[1].output_text_selector == ""
 
     original.run_sync("not recorded")
     assert len(_FakeClient.instances) == 1
+
+
+def test_calculates_cost_from_the_bundled_pricing_catalog() -> None:
+    response = ModelResponse(
+        parts=[TextPart("resolved")],
+        usage=RequestUsage(
+            input_tokens=650,
+            output_tokens=1241,
+            cache_read_tokens=0,
+            details={"reasoning_tokens": 1000},
+        ),
+        model_name="gpt-5-nano-2025-08-07",
+        provider_name="openai",
+    )
+
+    cost, attributes = capability_module._calculate_cost(
+        response,
+        "gpt-5-nano-2025-08-07",
+        response.timestamp,
+        None,
+        True,
+    )
+
+    assert cost == Decimal("0.0005289")
+    assert attributes == {"cost": {"status": "estimated", "source": "genai-prices"}}
+
+
+async def test_replay_records_cost_from_bundled_pricing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def model(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[TextPart("resolved")],
+            usage=RequestUsage(input_tokens=650, output_tokens=1241),
+            provider_name="openai",
+        )
+
+    model_name = "gpt-5-nano-2025-08-07"
+    _set_replay(monkeypatch, _replay_spec(PassthroughConfig()))
+    agent = KitaruAgent(
+        Agent(FunctionModel(model, model_name=model_name)),
+        agent_id=uuid.uuid4(),
+    )
+
+    await agent.run("ignored prompt")
+
+    llm = next(
+        node
+        for node in _nodes(_FakeClient.instances[0])
+        if node.node_type is NodeType.LLM_CALL
+    )
+    assert llm.model == model_name
+    assert llm.cost == Decimal("0.0005289")
+    assert llm.attributes["cost"] == {
+        "status": "estimated",
+        "source": "genai-prices",
+    }
+
+
+async def test_replay_records_cost_from_user_calculator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[PydanticAIUsageSummary] = []
+
+    def model(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[TextPart("resolved")],
+            usage=RequestUsage(
+                input_tokens=20,
+                output_tokens=5,
+                cache_read_tokens=3,
+                details={"reasoning_tokens": 2},
+            ),
+            model_name="customer-model",
+            provider_name="customer-provider",
+        )
+
+    def calculate_cost(usage: PydanticAIUsageSummary) -> Decimal:
+        observed.append(usage)
+        return Decimal("0.0042")
+
+    _set_replay(monkeypatch, _replay_spec(PassthroughConfig()))
+    agent = KitaruAgent(
+        Agent(FunctionModel(model, model_name="customer-model")),
+        agent_id=uuid.uuid4(),
+        cost_calculator=calculate_cost,
+    )
+
+    await agent.run("ignored prompt")
+
+    llm = next(
+        node
+        for node in _nodes(_FakeClient.instances[0])
+        if node.node_type is NodeType.LLM_CALL
+    )
+    assert llm.cost == Decimal("0.0042")
+    assert llm.attributes["cost"] == {
+        "status": "estimated",
+        "source": "user",
+    }
+    assert observed == [
+        PydanticAIUsageSummary(
+            model="customer-model",
+            provider="customer-provider",
+            input_tokens=20,
+            output_tokens=5,
+            cached_input_tokens=3,
+            reasoning_tokens=2,
+        )
+    ]
+
+
+async def test_cost_calculation_failure_does_not_fail_model_request() -> None:
+    def fail(_: PydanticAIUsageSummary) -> Decimal:
+        raise LookupError("pricing unavailable")
+
+    agent = KitaruAgent(
+        Agent(TestModel(call_tools=[])),
+        agent_id=uuid.uuid4(),
+        cost_calculator=fail,
+    )
+
+    result = await agent.run("prompt")
+
+    assert result.output == "success (no tool calls)"
+    llm = next(
+        node
+        for node in _nodes(_FakeClient.instances[0])
+        if node.node_type is NodeType.LLM_CALL
+    )
+    assert llm.cost is None
+    assert llm.attributes["cost"] == {
+        "status": "unavailable",
+        "source": "user",
+        "error_type": "LookupError",
+    }
+
+
+async def test_automatic_cost_estimation_can_be_disabled() -> None:
+    agent = KitaruAgent(
+        Agent(TestModel(call_tools=[])),
+        agent_id=uuid.uuid4(),
+        estimate_costs=False,
+    )
+
+    await agent.run("prompt")
+
+    llm = next(
+        node
+        for node in _nodes(_FakeClient.instances[0])
+        if node.node_type is NodeType.LLM_CALL
+    )
+    assert llm.cost is None
+    assert llm.attributes["cost"] == {"status": "disabled"}
 
 
 async def test_setup_error_fails_created_session() -> None:
@@ -492,6 +657,118 @@ async def test_replay_resolves_input_and_replaces_request_configuration(
     assert llm.system_prompt_selector == "/0/parts/0/content"
 
 
+@pytest.mark.parametrize("use_task_inputs_as_prompt", [True, False])
+@pytest.mark.parametrize("input_source", ["environment", "spec"])
+async def test_task_prompt_source(
+    monkeypatch: pytest.MonkeyPatch,
+    use_task_inputs_as_prompt: bool,
+    input_source: str,
+) -> None:
+    observed: list[ModelMessage] = []
+    task_inputs = {"case_id": "[mms_issue]bad_network_preference|17"}
+    caller_prompt = "My phone cannot send picture messages."
+
+    def model(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+        observed.extend(messages)
+        return ModelResponse(parts=[TextPart("What have you tried?")])
+
+    spec = _replay_spec(PassthroughConfig(), inputs=task_inputs)
+    _FakeClient.next_fixture = spec
+    monkeypatch.setenv("KITARU_TASK_ID", str(spec.task_id))
+    if input_source == "environment":
+        monkeypatch.setenv("KITARU_TASK_INPUTS", json.dumps(task_inputs))
+    agent = KitaruAgent(
+        Agent(FunctionModel(model)),
+        use_task_inputs_as_prompt=use_task_inputs_as_prompt,
+    )
+
+    result = await agent.run(caller_prompt)
+
+    prompts = [
+        part.content
+        for message in observed
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+    ]
+    assert prompts == [
+        json.dumps(task_inputs) if use_task_inputs_as_prompt else caller_prompt
+    ]
+    assert result.output == "What have you tried?"
+    client = _FakeClient.instances[0]
+    assert client.sessions.created[0].inputs == task_inputs
+    assert _nodes(client)[0].inputs == task_inputs
+    assert client.sessions.updated[0][1].outputs == result.output
+
+
+@pytest.mark.parametrize("prompt_override", [None, "replacement prompt"])
+async def test_prompt_opt_out_preserves_caller_history_and_replay_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    prompt_override: str | None,
+) -> None:
+    observed: list[ModelMessage] = []
+    observed_settings: list[Any] = []
+
+    def original(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+        raise AssertionError("The replay model override must replace the original")
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        observed.extend(messages)
+        observed_settings.append(info.model_settings)
+        return ModelResponse(parts=[TextPart("replayed")])
+
+    replacement = FunctionModel(model, model_name="replacement")
+    monkeypatch.setattr(capability_module, "infer_model", lambda _: replacement)
+    task_inputs = {
+        "schema_version": 1,
+        "turns": [
+            {"inputs": "hidden benchmark history", "outputs": "hidden answer"},
+            {"inputs": "hidden case id", "outputs": "recorded output"},
+        ],
+    }
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            PassthroughConfig(),
+            inputs=task_inputs,
+            override=ReplayOverride(
+                model="provider:replacement",
+                model_params={"temperature": 0.2},
+                prompt=prompt_override,
+            ),
+        ),
+    )
+    agent = KitaruAgent(Agent(FunctionModel(original)), use_task_inputs_as_prompt=False)
+
+    result = await agent.run(
+        "simulator prompt",
+        message_history=[
+            ModelRequest(parts=[UserPromptPart("caller history")]),
+            ModelResponse(parts=[TextPart("previous answer")]),
+        ],
+    )
+
+    prompts = [
+        part.content
+        for message in observed
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+    ]
+    answers = [
+        part.content
+        for message in observed
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, TextPart)
+    ]
+    assert prompts == ["caller history", prompt_override or "simulator prompt"]
+    assert answers == ["previous answer"]
+    assert observed_settings == [{"temperature": 0.2}]
+    assert result.output == "replayed"
+    assert _FakeClient.instances[0].sessions.created[0].inputs == task_inputs
+
+
 async def test_records_visible_model_reasoning() -> None:
     def model(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
         return ModelResponse(
@@ -507,8 +784,39 @@ async def test_records_visible_model_reasoning() -> None:
 
     client = _FakeClient.instances[0]
     llm = next(node for node in _nodes(client) if node.node_type is NodeType.LLM_CALL)
-    assert llm.reasoning == "check the evidence"
+    assert llm.reasoning_selectors == ["/parts/0/content"]
+    found, value = resolve_json_pointer(llm.outputs, llm.reasoning_selectors[0])
+    assert found
+    assert value == "check the evidence"
     assert llm.output_text_selector == "/parts/1/content"
+
+
+async def test_records_every_reasoning_part_in_document_order() -> None:
+    def model(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ThinkingPart("first thought"),
+                TextPart("interim"),
+                ThinkingPart("second thought"),
+                TextPart("answer"),
+            ]
+        )
+
+    agent = KitaruAgent(
+        Agent(FunctionModel(model)),
+        agent_id=uuid.uuid4(),
+    )
+
+    await agent.run("question")
+
+    client = _FakeClient.instances[0]
+    llm = next(node for node in _nodes(client) if node.node_type is NodeType.LLM_CALL)
+    assert llm.reasoning_selectors == ["/parts/0/content", "/parts/2/content"]
+    resolved = [
+        resolve_json_pointer(llm.outputs, selector)[1]
+        for selector in llm.reasoning_selectors
+    ]
+    assert resolved == ["first thought", "second thought"]
 
 
 async def test_replay_json_input_is_encoded_and_recorded_original(
@@ -717,7 +1025,9 @@ async def test_many_concurrent_runs_keep_sessions_and_nodes_isolated() -> None:
     }
     for client in _FakeClient.instances:
         nodes = _nodes(client)
-        assert [node.index for node in nodes] == [0, 1, 0]
+        assert len(nodes) == 3
+        assert nodes[0].external_id == capability_module.ROOT_EXTERNAL_ID
+        assert nodes[2].external_id == capability_module.ROOT_EXTERNAL_ID
         assert client.sessions.updated[0][1].status is SessionStatus.COMPLETED
         assert client.closed
 
@@ -789,13 +1099,17 @@ async def test_parallel_tool_calls_respect_batching_and_parentage() -> None:
     assert {call["value"] for call in real_calls} == set(range(tool_count))
     client = _FakeClient.instances[0]
     nodes = _nodes(client)
-    children = [node for node in nodes if node.index != 0]
+    children = [
+        node for node in nodes if node.external_id != capability_module.ROOT_EXTERNAL_ID
+    ]
     tool_nodes = [node for node in children if node.node_type is NodeType.TOOL_CALL]
     llm_nodes = [node for node in children if node.node_type is NodeType.LLM_CALL]
     assert len(tool_nodes) == tool_count
     assert len(llm_nodes) == 2
-    assert {node.index for node in children} == set(range(1, tool_count + 3))
-    assert {node.parent_index for node in tool_nodes} == {llm_nodes[0].index}
+    assert len({node.external_id for node in children}) == tool_count + 2
+    assert {node.parent_external_id for node in tool_nodes} == {
+        llm_nodes[0].external_id
+    }
     assert all(len(batch.nodes) <= 7 for _, batch in client.sessions.node_batches[1:])
     assert client.sessions.updated[0][1].status is SessionStatus.COMPLETED
     assert client.closed
@@ -920,7 +1234,11 @@ async def test_tool_policies(
     _set_replay(monkeypatch, spec)
     if isinstance(policy, HistoryConfig):
         _FakeClient.next_lookup_response = ToolLookupResponse(
-            found=True, result=expected_result
+            match=ToolLookupMatch(
+                result=expected_result,
+                status=NodeStatus.COMPLETED,
+                error=None,
+            )
         )
     agent = KitaruAgent(
         _tool_agent(real_calls, returned_results),
@@ -940,6 +1258,388 @@ async def test_tool_policies(
         lookup = client.replays.lookups[0][1]
         arguments = {"city": "Paris", "units": "metric"}
         assert lookup.cache_key == compute_tool_cache_key("lookup", arguments)
+
+
+def _repeating_tool_agent(
+    real_calls: list[dict[str, Any]], returned_results: list[Any], call_count: int
+) -> Agent[None, str]:
+    def model(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+        returns = [
+            part
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        del returned_results[:]
+        returned_results.extend(part.content for part in returns)
+        if len(returns) >= call_count:
+            return ModelResponse(parts=[TextPart("finished")])
+        return ModelResponse(
+            parts=[ToolCallPart("lookup", {"city": "Paris", "units": "metric"})]
+        )
+
+    agent = Agent(FunctionModel(model, model_name="tools"))
+
+    @agent.tool_plain
+    def lookup(city: str, units: str) -> dict[str, Any]:
+        arguments = {"city": city, "units": units}
+        real_calls.append(arguments)
+        return {"source": "real", **arguments}
+
+    return agent
+
+
+async def test_history_policy_consumes_baseline_occurrences_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated identical calls look up successive baseline occurrences."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL)
+        ),
+    )
+    _FakeClient.next_lookup_responses = [
+        ToolLookupResponse(
+            match=ToolLookupMatch(
+                result={"ticket": ticket},
+                status=NodeStatus.COMPLETED,
+                error=None,
+            )
+        )
+        for ticket in ["a", "b", "c"]
+    ]
+    agent = KitaruAgent(
+        _repeating_tool_agent(real_calls, returned_results, 3),
+        agent_id=uuid.uuid4(),
+    )
+
+    result = await agent.run("tickets")
+
+    assert result.output == "finished"
+    assert returned_results == [{"ticket": "a"}, {"ticket": "b"}, {"ticket": "c"}]
+    assert real_calls == []
+    client = _FakeClient.instances[0]
+    assert [request.occurrence for _, request in client.replays.lookups] == [0, 1, 2]
+
+
+async def test_parallel_identical_history_calls_claim_successive_occurrences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identical tool calls from one model response claim distinct occurrences."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL)
+        ),
+    )
+
+    async def tool_lookup(
+        self: _FakeReplays, replay_id: uuid.UUID, request: Any
+    ) -> ToolLookupResponse:
+        self.lookups.append((replay_id, request))
+        # Yield so the parallel calls interleave inside the lookup round trip.
+        await asyncio.sleep(0)
+        return ToolLookupResponse(
+            match=ToolLookupMatch(
+                result={"ticket": ["a", "b", "c"][request.occurrence]},
+                status=NodeStatus.COMPLETED,
+                error=None,
+            )
+        )
+
+    monkeypatch.setattr(_FakeReplays, "tool_lookup", tool_lookup)
+
+    def model(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
+        returns = [
+            part
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        if returns:
+            returned_results.extend(part.content for part in returns)
+            return ModelResponse(parts=[TextPart("finished")])
+        return ModelResponse(
+            parts=[
+                ToolCallPart("lookup", {"city": "Paris", "units": "metric"})
+                for _ in range(3)
+            ]
+        )
+
+    wrapped = Agent(FunctionModel(model, model_name="tools"))
+
+    @wrapped.tool_plain
+    def lookup(city: str, units: str) -> dict[str, Any]:
+        arguments = {"city": city, "units": units}
+        real_calls.append(arguments)
+        return {"source": "real", **arguments}
+
+    agent = KitaruAgent(wrapped, agent_id=uuid.uuid4())
+
+    result = await agent.run("tickets")
+
+    assert result.output == "finished"
+    assert sorted(returned_results, key=lambda item: item["ticket"]) == [
+        {"ticket": "a"},
+        {"ticket": "b"},
+        {"ticket": "c"},
+    ]
+    assert real_calls == []
+    client = _FakeClient.instances[0]
+    assert sorted(request.occurrence for _, request in client.replays.lookups) == [
+        0,
+        1,
+        2,
+    ]
+
+
+async def test_history_policy_miss_does_not_advance_occurrence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missed lookup leaves the next identical call on the same occurrence."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(
+                scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.PASSTHROUGH
+            )
+        ),
+    )
+    _FakeClient.next_lookup_responses = [
+        ToolLookupResponse(match=None),
+        ToolLookupResponse(
+            match=ToolLookupMatch(
+                result={"ticket": "a"},
+                status=NodeStatus.COMPLETED,
+                error=None,
+            )
+        ),
+    ]
+    agent = KitaruAgent(
+        _repeating_tool_agent(real_calls, returned_results, 2),
+        agent_id=uuid.uuid4(),
+    )
+
+    result = await agent.run("tickets")
+
+    assert result.output == "finished"
+    assert len(real_calls) == 1
+    client = _FakeClient.instances[0]
+    assert [request.occurrence for _, request in client.replays.lookups] == [0, 0]
+
+
+@pytest.mark.parametrize("scope", [HistoryScope.AGENT, HistoryScope.COHORT_VERSION])
+async def test_history_policy_non_baseline_scope_sends_no_occurrence(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: HistoryScope,
+) -> None:
+    """Agent- and cohort-scoped history lookups carry no occurrence."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(HistoryConfig(scope=scope, on_miss=ToolPolicyOnMiss.FAIL)),
+    )
+    _FakeClient.next_lookup_response = ToolLookupResponse(
+        match=ToolLookupMatch(
+            result={"source": "history"},
+            status=NodeStatus.COMPLETED,
+            error=None,
+        )
+    )
+    agent = KitaruAgent(
+        _tool_agent(real_calls, returned_results),
+        agent_id=uuid.uuid4(),
+    )
+
+    result = await agent.run("weather")
+
+    assert result.output == "finished"
+    client = _FakeClient.instances[0]
+    assert len(client.replays.lookups) == 1
+    assert client.replays.lookups[0][1].occurrence is None
+
+
+@pytest.mark.parametrize("recorded_result", [{"source": "history"}, None])
+@pytest.mark.parametrize("use_task_inputs_as_prompt", [True, False])
+async def test_history_policy_replays_completed_match_without_live_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_result: Any,
+    use_task_inputs_as_prompt: bool,
+) -> None:
+    """A completed match, including null, is a mocked successful tool call."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(
+                scope=HistoryScope.BASELINE,
+                on_miss=ToolPolicyOnMiss.PASSTHROUGH,
+            )
+        ),
+    )
+    _FakeClient.next_lookup_response = ToolLookupResponse(
+        match=ToolLookupMatch(
+            result=recorded_result,
+            status=NodeStatus.COMPLETED,
+            error=None,
+        )
+    )
+    agent = KitaruAgent(
+        _tool_agent(real_calls, returned_results),
+        agent_id=uuid.uuid4(),
+        use_task_inputs_as_prompt=use_task_inputs_as_prompt,
+    )
+
+    result = await agent.run("weather")
+
+    assert result.output == "finished"
+    assert returned_results == [recorded_result]
+    assert real_calls == []
+    client = _FakeClient.instances[0]
+    tool = next(node for node in _nodes(client) if node.node_type is NodeType.TOOL_CALL)
+    assert tool.status is NodeStatus.COMPLETED
+    assert tool.outputs == recorded_result
+    assert tool.error is None
+    assert tool.attributes == {"mocked": True, "policy": "history"}
+    assert client.replays.lookups[0][1].occurrence == 0
+
+
+@pytest.mark.parametrize(
+    ("recorded_error", "expected_error"),
+    [
+        ("recorded tool failure", "recorded tool failure"),
+        (None, "Recorded tool call 'lookup' failed"),
+    ],
+)
+async def test_history_policy_raises_and_records_failed_match(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_error: str | None,
+    expected_error: str,
+) -> None:
+    """A failed match raises at the tool boundary and records that failure."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    run_states: list[Any] = []
+    run_state_type = capability_module._RunState
+
+    def capture_run_state(**kwargs: Any) -> Any:
+        state = run_state_type(**kwargs)
+        run_states.append(state)
+        return state
+
+    monkeypatch.setattr(capability_module, "_RunState", capture_run_state)
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(
+                scope=HistoryScope.BASELINE,
+                on_miss=ToolPolicyOnMiss.PASSTHROUGH,
+            )
+        ),
+    )
+    _FakeClient.next_lookup_response = ToolLookupResponse(
+        match=ToolLookupMatch(
+            result=None,
+            status=NodeStatus.FAILED,
+            error=recorded_error,
+        )
+    )
+    agent = KitaruAgent(
+        _tool_agent(real_calls, returned_results),
+        agent_id=uuid.uuid4(),
+    )
+
+    with pytest.raises(ToolPolicyError, match=expected_error):
+        await agent.run("weather")
+
+    assert real_calls == []
+    assert returned_results == []
+    client = _FakeClient.instances[0]
+    tool = next(node for node in _nodes(client) if node.node_type is NodeType.TOOL_CALL)
+    assert tool.status is NodeStatus.FAILED
+    assert tool.outputs is None
+    assert tool.error == expected_error
+    assert tool.attributes == {"mocked": True, "policy": "history"}
+    assert client.replays.lookups[0][1].occurrence == 0
+    cache_key = client.replays.lookups[0][1].cache_key
+    assert run_states[0].history_occurrences[cache_key] == 1
+
+
+async def test_history_policy_legacy_lookup_response_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An old server response cannot be mistaken for a genuine history miss."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(
+                scope=HistoryScope.BASELINE,
+                on_miss=ToolPolicyOnMiss.PASSTHROUGH,
+            )
+        ),
+    )
+    _FakeClient.next_lookup_response = ToolLookupResponse()
+    agent = KitaruAgent(
+        _tool_agent(real_calls, returned_results),
+        agent_id=uuid.uuid4(),
+    )
+
+    with pytest.raises(ToolPolicyError, match="does not include 'match'"):
+        await agent.run("weather")
+
+    assert real_calls == []
+    assert returned_results == []
+
+
+async def test_history_policy_fails_closed_for_unexpected_match_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A nonterminal recorded match cannot execute the live tool."""
+    real_calls: list[dict[str, Any]] = []
+    returned_results: list[Any] = []
+    _set_replay(
+        monkeypatch,
+        _replay_spec(
+            HistoryConfig(
+                scope=HistoryScope.BASELINE,
+                on_miss=ToolPolicyOnMiss.PASSTHROUGH,
+            )
+        ),
+    )
+    _FakeClient.next_lookup_response = ToolLookupResponse(
+        match=ToolLookupMatch(
+            result=None,
+            status=NodeStatus.IN_PROGRESS,
+            error=None,
+        )
+    )
+    agent = KitaruAgent(
+        _tool_agent(real_calls, returned_results),
+        agent_id=uuid.uuid4(),
+    )
+
+    with pytest.raises(ToolPolicyError, match="unexpected status 'in_progress'"):
+        await agent.run("weather")
+
+    assert real_calls == []
+    client = _FakeClient.instances[0]
+    tool = next(node for node in _nodes(client) if node.node_type is NodeType.TOOL_CALL)
+    assert tool.status is NodeStatus.FAILED
+    assert tool.attributes == {"mocked": True, "policy": "history"}
+    assert client.replays.lookups[0][1].occurrence == 0
 
 
 async def test_history_policy_without_cache_key_uses_miss_behavior(
@@ -1156,7 +1856,11 @@ async def test_history_policy_normalizes_validated_tool_arguments(
     )
     _set_replay(monkeypatch, spec)
     _FakeClient.next_lookup_response = ToolLookupResponse(
-        found=True, result={"source": "history"}
+        match=ToolLookupMatch(
+            result={"source": "history"},
+            status=NodeStatus.COMPLETED,
+            error=None,
+        )
     )
     agent = KitaruAgent(
         original,

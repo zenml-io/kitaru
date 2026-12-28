@@ -20,13 +20,17 @@ from collections.abc import AsyncGenerator
 import httpx
 import pytest
 
-from conftest import FakeTaskRepository, FakeWorkerPoolRepository, FakeWorkerRepository
 from kitaru.server.adapters.rest.dependencies import authorize, get_worker_pool_service
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.worker_pool_service import WorkerPoolService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+)
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 LIVENESS_TIMEOUT_SECONDS = 60
@@ -80,24 +84,24 @@ async def client(
 async def test_create_worker_pool(client: httpx.AsyncClient) -> None:
     """Create a worker pool and observe HTTP 201."""
     response = await client.post(
-        "/v1/worker-pools",
-        json={"name": "pool-1", "scope": {"kinds": ["agent"]}},
+        "/api/v1/worker-pools",
+        json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
     )
     assert response.status_code == 201
     body = response.json()
     assert body["name"] == "pool-1"
     assert body["owner_id"] == str(ACCOUNT.id)
-    assert body["scope"]["kinds"] == ["agent"]
+    assert [claim["kind"] for claim in body["scope"]["claims"]] == ["agent"]
     assert body["created"] is not None
     assert uuid.UUID(body["id"])
 
 
 async def test_create_worker_pool_duplicate_name(client: httpx.AsyncClient) -> None:
     """Observe HTTP 409 for a duplicate worker pool name."""
-    body = {"name": "pool-1", "scope": {}}
-    response = await client.post("/v1/worker-pools", json=body)
+    body = {"name": "pool-1"}
+    response = await client.post("/api/v1/worker-pools", json=body)
     assert response.status_code == 201
-    response = await client.post("/v1/worker-pools", json=body)
+    response = await client.post("/api/v1/worker-pools", json=body)
     assert response.status_code == 409
     assert response.json() == {
         "detail": "Worker pool name 'pool-1' is already registered"
@@ -107,8 +111,11 @@ async def test_create_worker_pool_duplicate_name(client: httpx.AsyncClient) -> N
 async def test_create_worker_pool_scope_pins_job(client: httpx.AsyncClient) -> None:
     """Observe HTTP 422 when the scope names a job."""
     response = await client.post(
-        "/v1/worker-pools",
-        json={"name": "pool-1", "scope": {"job_id": str(uuid.uuid4())}},
+        "/api/v1/worker-pools",
+        json={
+            "name": "pool-1",
+            "scope": {"claims": [{"kind": "agent"}], "job_id": str(uuid.uuid4())},
+        },
     )
     assert response.status_code == 422
 
@@ -116,25 +123,25 @@ async def test_create_worker_pool_scope_pins_job(client: httpx.AsyncClient) -> N
 async def test_get_worker_pool(client: httpx.AsyncClient) -> None:
     """Get a worker pool by id."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
-    response = await client.get(f"/v1/worker-pools/{created['id']}")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 200
     assert response.json() == created
 
 
 async def test_get_worker_pool_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing worker pool."""
-    response = await client.get(f"/v1/worker-pools/{uuid.uuid4()}")
+    response = await client.get(f"/api/v1/worker-pools/{uuid.uuid4()}")
     assert response.status_code == 404
 
 
 async def test_get_worker_pool_stats_by_id(client: httpx.AsyncClient) -> None:
     """Get a worker pool's stats by id with the full response shape."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
-    response = await client.get(f"/v1/worker-pools/{created['id']}/stats")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}/stats")
     assert response.status_code == 200
     assert response.json() == {
         "pending_tasks": 0,
@@ -148,27 +155,27 @@ async def test_get_worker_pool_stats_by_id(client: httpx.AsyncClient) -> None:
 async def test_get_worker_pool_stats_by_name(client: httpx.AsyncClient) -> None:
     """Get a worker pool's stats by name."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
-    response = await client.get(f"/v1/worker-pools/{created['name']}/stats")
+    response = await client.get(f"/api/v1/worker-pools/{created['name']}/stats")
     assert response.status_code == 200
     assert response.json()["live_workers"] == 0
 
 
 async def test_get_worker_pool_stats_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing worker pool, by id and by name."""
-    response = await client.get(f"/v1/worker-pools/{uuid.uuid4()}/stats")
+    response = await client.get(f"/api/v1/worker-pools/{uuid.uuid4()}/stats")
     assert response.status_code == 404
-    response = await client.get("/v1/worker-pools/missing/stats")
+    response = await client.get("/api/v1/worker-pools/missing/stats")
     assert response.status_code == 404
 
 
 async def test_list_worker_pools(client: httpx.AsyncClient) -> None:
     """List worker pools newest-first with a name filter."""
     for name in ["alpha", "beta"]:
-        await client.post("/v1/worker-pools", json={"name": name, "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": name})
 
-    response = await client.get("/v1/worker-pools")
+    response = await client.get("/api/v1/worker-pools")
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
@@ -176,7 +183,7 @@ async def test_list_worker_pools(client: httpx.AsyncClient) -> None:
 
     filter_expression = {"field": "name", "op": "eq", "value": "alpha"}
     response = await client.get(
-        "/v1/worker-pools", params={"filter": json.dumps(filter_expression)}
+        "/api/v1/worker-pools", params={"filter": json.dumps(filter_expression)}
     )
     assert response.status_code == 200
     assert response.json()["items"][0]["name"] == "alpha"
@@ -186,18 +193,18 @@ async def test_update_worker_pool(client: httpx.AsyncClient) -> None:
     """Update a worker pool's name and scope."""
     created = (
         await client.post(
-            "/v1/worker-pools",
-            json={"name": "pool-1", "scope": {"kinds": ["agent"]}},
+            "/api/v1/worker-pools",
+            json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
         )
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}",
-        json={"name": "renamed", "scope": {"kinds": ["importer"]}},
+        f"/api/v1/worker-pools/{created['id']}",
+        json={"name": "renamed", "scope": {"claims": [{"kind": "importer"}]}},
     )
     assert response.status_code == 200
     body = response.json()
     assert body["name"] == "renamed"
-    assert body["scope"]["kinds"] == ["importer"]
+    assert [claim["kind"] for claim in body["scope"]["claims"]] == ["importer"]
     assert body["updated"] > created["updated"]
 
 
@@ -205,12 +212,12 @@ async def test_update_worker_pool_partial(client: httpx.AsyncClient) -> None:
     """Leave omitted fields unchanged on a partial update."""
     created = (
         await client.post(
-            "/v1/worker-pools",
-            json={"name": "pool-1", "scope": {"kinds": ["agent"]}},
+            "/api/v1/worker-pools",
+            json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
         )
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}", json={"name": "renamed"}
+        f"/api/v1/worker-pools/{created['id']}", json={"name": "renamed"}
     )
     assert response.status_code == 200
     body = response.json()
@@ -223,10 +230,10 @@ async def test_update_worker_pool_cannot_clear_name(
 ) -> None:
     """Observe HTTP 422 when clearing the worker pool name."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}", json={"name": None}
+        f"/api/v1/worker-pools/{created['id']}", json={"name": None}
     )
     assert response.status_code == 422
 
@@ -236,10 +243,10 @@ async def test_update_worker_pool_cannot_clear_scope(
 ) -> None:
     """Observe HTTP 422 when clearing the worker pool scope."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}", json={"scope": None}
+        f"/api/v1/worker-pools/{created['id']}", json={"scope": None}
     )
     assert response.status_code == 422
 
@@ -247,11 +254,11 @@ async def test_update_worker_pool_cannot_clear_scope(
 async def test_update_worker_pool_scope_pins_job(client: httpx.AsyncClient) -> None:
     """Observe HTTP 422 when the new scope names a job."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
     response = await client.patch(
-        f"/v1/worker-pools/{created['id']}",
-        json={"scope": {"job_id": str(uuid.uuid4())}},
+        f"/api/v1/worker-pools/{created['id']}",
+        json={"scope": {"claims": [{"kind": "agent"}], "job_id": str(uuid.uuid4())}},
     )
     assert response.status_code == 422
 
@@ -259,7 +266,7 @@ async def test_update_worker_pool_scope_pins_job(client: httpx.AsyncClient) -> N
 async def test_update_worker_pool_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing worker pool."""
     response = await client.patch(
-        f"/v1/worker-pools/{uuid.uuid4()}", json={"name": "renamed"}
+        f"/api/v1/worker-pools/{uuid.uuid4()}", json={"name": "renamed"}
     )
     assert response.status_code == 404
 
@@ -267,15 +274,15 @@ async def test_update_worker_pool_not_found(client: httpx.AsyncClient) -> None:
 async def test_delete_worker_pool(client: httpx.AsyncClient) -> None:
     """Delete a worker pool."""
     created = (
-        await client.post("/v1/worker-pools", json={"name": "pool-1", "scope": {}})
+        await client.post("/api/v1/worker-pools", json={"name": "pool-1"})
     ).json()
-    response = await client.delete(f"/v1/worker-pools/{created['id']}")
+    response = await client.delete(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 204
-    response = await client.get(f"/v1/worker-pools/{created['id']}")
+    response = await client.get(f"/api/v1/worker-pools/{created['id']}")
     assert response.status_code == 404
 
 
 async def test_delete_worker_pool_not_found(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 for a missing worker pool."""
-    response = await client.delete(f"/v1/worker-pools/{uuid.uuid4()}")
+    response = await client.delete(f"/api/v1/worker-pools/{uuid.uuid4()}")
     assert response.status_code == 404

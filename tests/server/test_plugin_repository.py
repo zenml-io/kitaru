@@ -18,7 +18,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import FakePluginRepository, pg_session, postgres_available
+from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -42,6 +42,7 @@ from kitaru.server.domain.plugin import (
     PluginVersionNotFound,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import FakePluginRepository
 
 Setup = tuple[PluginRepository, uuid.UUID]
 
@@ -299,6 +300,20 @@ async def test_query_versions(setup: Setup) -> None:
     )
     assert next_cursor is None
     assert sorted(version.version for version in versions) == [1, 2]
+
+
+async def test_query_versions_scoped_to_plugin(setup: Setup) -> None:
+    """Query only the versions of the requested plugin."""
+    repository, owner_id = setup
+    plugin = await repository.create(_plugin(owner_id))
+    other_plugin = await repository.create(_plugin(owner_id, name="other"))
+    await repository.create_version(plugin.id, SOURCE_V1, display_version=None)
+    await repository.create_version(other_plugin.id, SOURCE_V1, display_version=None)
+    versions, next_cursor = await repository.query_versions(
+        PluginVersionFilter(plugin_id=plugin.id)
+    )
+    assert next_cursor is None
+    assert [version.plugin_id for version in versions] == [plugin.id]
 
 
 async def test_update_version(setup: Setup) -> None:

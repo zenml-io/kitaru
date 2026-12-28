@@ -23,7 +23,7 @@ from kitaru.server.adapters.db.orm.account import (
     ACCOUNT_NAME_UNIQUE_CONSTRAINT,
     AccountORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.account import AccountFilter
 from kitaru.server.domain.account import (
@@ -34,8 +34,10 @@ from kitaru.server.domain.account import (
 from kitaru.server.domain.base import NotFoundError
 
 ACCOUNT_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": AccountORM.id,
     "name": AccountORM.name,
     "active": AccountORM.active,
+    "is_service_account": AccountORM.is_service_account,
 }
 
 
@@ -78,11 +80,15 @@ class SQLAccountRepository(BaseSQLRepository[AccountORM]):
         )
         return row.to_domain()
 
-    async def get(self, account_id: uuid.UUID) -> Account:
+    async def get(
+        self, account_id: uuid.UUID, is_service_account: bool | None = None
+    ) -> Account:
         """Load an account by id.
 
         Args:
             account_id: Id of the account.
+            is_service_account: Whether to look up a service account, ``None``
+                allows both kinds.
 
         Raises:
             AccountNotFound: No account has this id.
@@ -91,6 +97,11 @@ class SQLAccountRepository(BaseSQLRepository[AccountORM]):
             Stored account.
         """
         row = await self._get_row(account_id)
+        if (
+            is_service_account is not None
+            and row.is_service_account != is_service_account
+        ):
+            raise AccountNotFound(account_id)
         return row.to_domain()
 
     async def get_by_name(self, name: str, is_service_account: bool = False) -> Account:
@@ -161,7 +172,7 @@ class SQLAccountRepository(BaseSQLRepository[AccountORM]):
             self._session,
             statement,
             account_filter,
-            id_column=AccountORM.id,
+            IdOrder(AccountORM.id, account_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 

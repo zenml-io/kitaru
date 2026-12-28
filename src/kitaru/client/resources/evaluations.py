@@ -41,11 +41,15 @@ class EvaluationsResource:
         """
         self._client = client
 
-    async def create(self, request: EvaluationBatchCreateRequest) -> JobResponse:
+    async def create(
+        self, request: EvaluationBatchCreateRequest, idempotency_key: str | None = None
+    ) -> JobResponse:
         """Score every input session with every evaluator.
 
         Args:
             request: Evaluation batch create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 422 when the pair count
@@ -56,8 +60,9 @@ class EvaluationsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/evaluations",
+            "/api/v1/evaluations",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return JobResponse.model_validate(response.json())
 
@@ -74,7 +79,9 @@ class EvaluationsResource:
         Returns:
             Stored evaluation.
         """
-        response = await self._client.request("GET", f"/v1/evaluations/{evaluation_id}")
+        response = await self._client.request(
+            "GET", f"/api/v1/evaluations/{evaluation_id}"
+        )
         return EvaluationResponse.model_validate(response.json())
 
     async def list(
@@ -95,7 +102,7 @@ class EvaluationsResource:
         params = params or EvaluationListParams()
         response = await self._client.request(
             "GET",
-            "/v1/evaluations",
+            "/api/v1/evaluations",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[EvaluationResponse].model_validate(response.json())

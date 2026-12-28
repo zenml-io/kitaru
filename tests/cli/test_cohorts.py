@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Cohort and immutable cohort-version CLI behavior."""
 
+import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -35,7 +36,7 @@ from kitaru.api_models.v1.cohort_version import (
 from kitaru.api_models.v1.filter import FilterCondition
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.cli import app as app_module
-from kitaru.cli import cohorts
+from kitaru.cli import cohorts, invocation_context, registration_receipts
 from kitaru.cli.output import CLIError
 
 
@@ -70,6 +71,7 @@ class StubCohortClient:
                 "agent_id": str(self.agent.id),
                 "metadata": {"team": "eval"},
                 "latest_version": 2,
+                "updated": "before version creation",
             },
         )
         self.version_one = StubModel(
@@ -93,11 +95,15 @@ class StubCohortClient:
         self.agent_lookups = 0
         self.cohort_lookups = 0
         self.created_cohorts: list[CohortCreateRequest] = []
+        self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[CohortListParams] = []
         self.update_calls: list[tuple[uuid.UUID, CohortUpdateRequest]] = []
         self.deleted_cohorts: list[uuid.UUID] = []
         self.created_versions: list[tuple[uuid.UUID, CohortVersionCreateRequest]] = []
+        self.version_idempotency_keys: list[str | None] = []
         self.version_error: Exception | None = None
+        self.post_version_refresh_error: Exception | None = None
+        self.post_version_refresh_delay: float = 0.0
         self.version_list_calls: list[tuple[uuid.UUID, ListParams]] = []
         self.version_get_calls: list[uuid.UUID] = []
         self.version_update_calls: list[
@@ -142,13 +148,29 @@ class StubCohortClient:
         def __init__(self, owner: "StubCohortClient") -> None:
             self.owner = owner
 
-        async def create(self, request: CohortCreateRequest) -> StubModel:
+        async def create(
+            self, request: CohortCreateRequest, idempotency_key: str | None = None
+        ) -> StubModel:
             self.owner.created_cohorts.append(request)
-            return self.owner.cohort
+            self.owner.create_idempotency_keys.append(idempotency_key)
+            return StubModel(
+                self.owner.cohort.id,
+                {
+                    **self.owner.cohort.values,
+                    "latest_version": 0,
+                    "updated": "before version creation",
+                },
+            )
 
         async def get(self, cohort_id: uuid.UUID) -> StubModel:
             self.owner.cohort_lookups += 1
             assert cohort_id == self.owner.cohort.id
+            # Only fault the post-write refresh, not earlier resolution reads.
+            if self.owner.created_versions:
+                if self.owner.post_version_refresh_delay > 0:
+                    await asyncio.sleep(self.owner.post_version_refresh_delay)
+                if self.owner.post_version_refresh_error is not None:
+                    raise self.owner.post_version_refresh_error
             return self.owner.cohort
 
         async def iter(self):
@@ -169,11 +191,19 @@ class StubCohortClient:
             self.owner.deleted_cohorts.append(cohort_id)
 
         async def create_version(
-            self, cohort_id: uuid.UUID, request: CohortVersionCreateRequest
+            self,
+            cohort_id: uuid.UUID,
+            request: CohortVersionCreateRequest,
+            idempotency_key: str | None = None,
         ) -> StubModel:
             self.owner.created_versions.append((cohort_id, request))
+            self.owner.version_idempotency_keys.append(idempotency_key)
             if self.owner.version_error is not None:
                 raise self.owner.version_error
+            self.owner.cohort.values["latest_version"] = max(
+                self.owner.cohort.latest_version, self.owner.version_two.version
+            )
+            self.owner.cohort.values["updated"] = "after version creation"
             return self.owner.version_two
 
         async def list_versions(self, cohort_id: uuid.UUID, params: ListParams) -> Any:
@@ -297,8 +327,86 @@ async def test_cohort_create_snapshots_a_tag_selection() -> None:
         session.id for session in client.selected_sessions
     ]
     assert request.display_version == "discovery-v1"
+    assert result.item["cohort"]["latest_version"] == 2
+    assert result.item["cohort"]["updated"] == "after version creation"
     assert result.item["reference"] == "regression@2"
     assert result.item["session_count"] == 2
+    assert result.warnings == []
+
+
+async def test_cohort_create_preserves_higher_refreshed_latest_version() -> None:
+    """A refresh observing a concurrent version preserves the higher server counter."""
+    client = StubCohortClient()
+    client.cohort.values["latest_version"] = 5
+
+    result = await cohorts.create_cohort(
+        client,
+        "nightly",
+        agent="assistant",
+        description="Nightly cases",
+        metadata=None,
+        tag="baseline",
+        display_version="discovery-v1",
+    )
+
+    assert result.exit_code == 0
+    assert result.item["cohort"]["latest_version"] == 5
+    assert result.item["cohort"]["updated"] == "after version creation"
+    assert result.item["version"]["version"] == 2
+    assert result.item["reference"] == "regression@2"
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("failure_mode", ["error", "timeout"])
+async def test_cohort_create_falls_back_when_refresh_fails_or_times_out(
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """A failed or stalled post-write refresh still succeeds with a warning."""
+    client = StubCohortClient()
+    if failure_mode == "error":
+        client.post_version_refresh_error = RuntimeError("read unavailable")
+    else:
+        monkeypatch.setattr(registration_receipts, "_REFRESH_TIMEOUT_SECONDS", 0.01)
+        client.post_version_refresh_delay = 1.0
+
+    result = await cohorts.create_cohort(
+        client,
+        "nightly",
+        agent="assistant",
+        description="Nightly cases",
+        metadata=None,
+        tag="baseline",
+        display_version="discovery-v1",
+    )
+
+    assert result.exit_code == 0
+    assert result.item["cohort"]["latest_version"] == 2
+    assert result.item["cohort"]["updated"] == "before version creation"
+    assert result.item["version"]["version"] == 2
+    assert len(client.created_cohorts) == 1
+    assert len(client.created_versions) == 1
+    assert len(result.warnings) == 1
+    assert "Cohort creation succeeded" in result.warnings[0]
+    assert "Do not retry cohort creation" in result.warnings[0]
+
+
+async def test_cohort_create_forwards_idempotency_key_to_parent_create_only() -> None:
+    """A retried invocation dedupes the cohort but not its first version."""
+    client = StubCohortClient()
+
+    await cohorts.create_cohort(
+        client,
+        "nightly",
+        agent="assistant",
+        description="Nightly cases",
+        metadata=None,
+        tag="baseline",
+        display_version="discovery-v1",
+        idempotency_key="retry-nightly",
+    )
+
+    assert client.create_idempotency_keys == ["retry-nightly"]
+    assert client.version_idempotency_keys == [None]
 
 
 async def test_cohort_create_reports_surviving_parent_on_version_failure() -> None:
@@ -431,6 +539,7 @@ async def test_version_create_preserves_order_and_empty_delta() -> None:
     first = uuid.uuid4()
     second = uuid.uuid4()
     removed = uuid.uuid4()
+    baseline_id = uuid.uuid4()
 
     result = await cohorts.create_cohort_version(
         client,
@@ -438,8 +547,10 @@ async def test_version_create_preserves_order_and_empty_delta() -> None:
         add_session_ids=[first, second],
         remove_session_ids=[removed],
         display_version="candidate",
+        baseline_id=baseline_id,
     )
     _, request = client.created_versions[-1]
+    assert request.baseline_id == baseline_id
     assert request.add_session_ids == [first, second]
     assert request.remove_session_ids == [removed]
     assert request.display_version == "candidate"
@@ -451,9 +562,37 @@ async def test_version_create_preserves_order_and_empty_delta() -> None:
         add_session_ids=None,
         remove_session_ids=None,
         display_version=None,
+        baseline_id=None,
+        allow_unchanged=True,
     )
     assert "membership is unchanged" in empty.warnings[0]
     _, request = client.created_versions[-1]
+    assert request.add_session_ids == []
+    assert request.remove_session_ids == []
+    assert request.baseline_id is None
+
+
+async def test_version_create_empty_delta_copies_explicit_baseline() -> None:
+    """An empty delta against an explicit baseline reports copied membership."""
+    client = StubCohortClient()
+    baseline_id = uuid.uuid4()
+
+    result = await cohorts.create_cohort_version(
+        client,
+        "regression",
+        add_session_ids=None,
+        remove_session_ids=None,
+        display_version=None,
+        baseline_id=baseline_id,
+        allow_unchanged=True,
+    )
+
+    assert result.warnings == [
+        "No sessions were added or removed; the new version copies "
+        f"the membership of baseline {baseline_id}."
+    ]
+    _, request = client.created_versions[-1]
+    assert request.baseline_id == baseline_id
     assert request.add_session_ids == []
     assert request.remove_session_ids == []
 
@@ -470,6 +609,7 @@ async def test_version_create_rejects_overlap_before_lookup() -> None:
             add_session_ids=[session_id],
             remove_session_ids=[session_id],
             display_version=None,
+            baseline_id=None,
         )
 
     assert error.value.kind == "invalid_arguments"
@@ -491,6 +631,7 @@ async def test_version_create_rejects_duplicates_before_lookup(option: str) -> N
             add_session_ids=[session_id, session_id] if option == "add" else None,
             remove_session_ids=[session_id, session_id] if option == "remove" else None,
             display_version=None,
+            baseline_id=None,
         )
 
     assert client.cohort_lookups == 0
@@ -580,7 +721,7 @@ def argv_client(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 
@@ -660,6 +801,7 @@ def test_public_cohort_version_argv_covers_all_commands(
     client = argv_client
     added_session_id = uuid.uuid4()
     removed_session_id = uuid.uuid4()
+    baseline_id = uuid.uuid4()
 
     assert (
         app_module.main(
@@ -672,6 +814,8 @@ def test_public_cohort_version_argv_covers_all_commands(
                 str(added_session_id),
                 "--remove-session",
                 str(removed_session_id),
+                "--baseline",
+                str(baseline_id),
             ]
         )
         == 0
@@ -681,6 +825,7 @@ def test_public_cohort_version_argv_covers_all_commands(
     _, request = client.created_versions[-1]
     assert request.add_session_ids == [added_session_id]
     assert request.remove_session_ids == [removed_session_id]
+    assert request.baseline_id == baseline_id
 
     assert (
         app_module.main(["cohort", "version", "list", "regression", "--size", "1"]) == 0
@@ -747,3 +892,91 @@ def test_public_argv_errors_are_structured_and_do_not_mutate(
     error = json.loads(capsys.readouterr().err)
     assert error["command"] == "cohort.version.create"
     assert error["error"]["kind"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("label", [None, "discovery-v1"])
+@pytest.mark.parametrize("baseline", [None, uuid.UUID(int=1)])
+async def test_version_create_empty_delta_rejected_before_lookup(
+    label: str | None, baseline: uuid.UUID | None
+) -> None:
+    """A label or baseline alone cannot accidentally create an unchanged version."""
+    client = StubCohortClient()
+    with pytest.raises(CLIError, match="--allow-unchanged"):
+        await cohorts.create_cohort_version(
+            client,
+            "regression",
+            add_session_ids=None,
+            remove_session_ids=[],
+            display_version=label,
+            baseline_id=baseline,
+        )
+    assert client.cohort_lookups == 0
+    assert client.created_versions == []
+
+
+async def test_latest_uses_highest_surviving_version() -> None:
+    """The assigned-number counter can point past every surviving version."""
+    client = StubCohortClient()
+    client.cohort.values["latest_version"] = 9
+    _, version = await cohorts.get_cohort_version(client, "regression@latest")
+    assert version.id == client.version_two.id
+
+
+@pytest.mark.parametrize("baseline", [None, uuid.UUID(int=1)])
+def test_public_empty_delta_requires_opt_in_with_display_version(
+    argv_client: StubCohortClient,
+    capsys: pytest.CaptureFixture[str],
+    baseline: uuid.UUID | None,
+) -> None:
+    """The public command requires opt-in even when a version label is supplied."""
+    args = [
+        "cohort",
+        "version",
+        "create",
+        "regression",
+        "--display-version",
+        "discovery-v1",
+    ]
+    if baseline is not None:
+        args.extend(["--baseline", str(baseline)])
+    assert app_module.main(args) != 0
+    error = json.loads(capsys.readouterr().err)
+    assert error["error"]["kind"] == "invalid_arguments"
+    assert "--allow-unchanged" in error["error"]["message"]
+    assert argv_client.cohort_lookups == 0
+    assert argv_client.created_versions == []
+    assert app_module.main([*args, "--allow-unchanged"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["warnings"]
+    _, request = argv_client.created_versions[-1]
+    assert request.baseline_id == baseline
+    assert request.display_version == "discovery-v1"
+    assert request.add_session_ids == []
+    assert request.remove_session_ids == []
+
+
+def test_cohort_version_create_help_and_schema_explain_opt_in(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Offline help and machine schema describe the intentional empty copy flag."""
+    assert app_module.main(["cohort", "version", "create", "--help"]) == 0
+    assert "--allow-unchanged" in capsys.readouterr().out
+    assert app_module.main(["schema", "cohort", "version", "create"]) == 0
+    schema = json.loads(capsys.readouterr().out)
+    assert "--allow-unchanged" in json.dumps(schema)
+
+
+async def test_latest_without_surviving_versions_is_not_found() -> None:
+    """A positive high-water mark does not promise a live version."""
+    client = StubCohortClient()
+    client.cohort.values["latest_version"] = 9
+
+    async def no_versions(cohort_id: uuid.UUID):
+        assert cohort_id == client.cohort.id
+        for version in []:
+            yield version
+
+    client.cohorts.iter_versions = no_versions
+    with pytest.raises(CLIError, match="has no versions") as error:
+        await cohorts.get_cohort_version(client, "regression@latest")
+    assert error.value.kind == "not_found"

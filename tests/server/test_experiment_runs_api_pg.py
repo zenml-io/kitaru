@@ -14,12 +14,18 @@
 """End-to-end experiment run tests against PostgreSQL."""
 
 import json
+import uuid
 from collections.abc import AsyncGenerator
+from typing import NoReturn
 
 import httpx
 import pytest
 
 from conftest import db_settings, lifespan_client
+from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.services.experiment_run_service import (
+    ExperimentRunService,
+)
 
 
 @pytest.fixture
@@ -35,24 +41,26 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
     Returns:
         Ids for the experiment, cohort version, and agent version.
     """
-    agent = (await client.post("/v1/agents", json={"name": "assistant"})).json()
+    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
     version = (
         await client.post(
-            f"/v1/agents/{agent['id']}/versions",
+            f"/api/v1/agents/{agent['id']}/versions",
             json={"run_spec": {"command": "run.sh", "timeout_seconds": 60}},
         )
     ).json()
     blob = (
         await client.post(
-            "/v1/blobs",
+            "/api/v1/blobs",
             files={"file": ("score.py", b"def score(): pass", "text/plain")},
         )
     ).json()
     evaluator = (
-        await client.post("/v1/evaluators", json={"name": "accuracy", "metadata": {}})
+        await client.post(
+            "/api/v1/evaluators", json={"name": "accuracy", "metadata": {}}
+        )
     ).json()
     await client.post(
-        f"/v1/evaluators/{evaluator['id']}/versions",
+        f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
             "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
         },
@@ -61,7 +69,7 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
     for _ in range(2):
         session = (
             await client.post(
-                "/v1/sessions",
+                "/api/v1/sessions",
                 json={
                     "agent_id": agent["id"],
                     "agent_version_id": version["id"],
@@ -74,18 +82,18 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
         session_ids.append(session["id"])
     cohort = (
         await client.post(
-            "/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
+            "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
         )
     ).json()
     cohort_version = (
         await client.post(
-            f"/v1/cohorts/{cohort['id']}/versions",
+            f"/api/v1/cohorts/{cohort['id']}/versions",
             json={"add_session_ids": session_ids},
         )
     ).json()
     experiment = (
         await client.post(
-            "/v1/experiments",
+            "/api/v1/experiments",
             json={
                 "name": "exp1",
                 "agent_id": agent["id"],
@@ -106,10 +114,11 @@ async def test_start_run_fans_out_one_replay_per_session(
     """A run creates one replay per cohort session, reflected in progress."""
     setup = await _setup_run(client)
     response = await client.post(
-        f"/v1/experiments/{setup['experiment_id']}/runs",
+        f"/api/v1/experiments/{setup['experiment_id']}/runs",
         json={
             "cohort_version_id": setup["cohort_version_id"],
             "agent_version_id": setup["agent_version_id"],
+            "baseline_evaluation_mode": "none",
         },
     )
     assert response.status_code == 201
@@ -120,7 +129,7 @@ async def test_start_run_fans_out_one_replay_per_session(
 
     replays = (
         await client.get(
-            "/v1/replays",
+            "/api/v1/replays",
             params={
                 "filter": json.dumps(
                     {"field": "experiment_run_id", "op": "eq", "value": run["id"]}
@@ -130,9 +139,47 @@ async def test_start_run_fans_out_one_replay_per_session(
     ).json()["items"]
     assert len(replays) == 2
 
-    jobs = (await client.get(f"/v1/experiment-runs/{run['id']}/jobs")).json()["items"]
+    jobs = (await client.get(f"/api/v1/experiment-runs/{run['id']}/jobs")).json()[
+        "items"
+    ]
     assert len(jobs) == 2
     assert all(job["status"] == "pending" for job in jobs)
+
+
+async def test_list_run_jobs_scoped_to_the_run(
+    client: httpx.AsyncClient,
+) -> None:
+    """Listing a run's jobs excludes the jobs of other runs."""
+    setup = await _setup_run(client)
+    job_ids = []
+    for _ in range(2):
+        run = (
+            await client.post(
+                f"/api/v1/experiments/{setup['experiment_id']}/runs",
+                json={
+                    "cohort_version_id": setup["cohort_version_id"],
+                    "agent_version_id": setup["agent_version_id"],
+                    "baseline_evaluation_mode": "none",
+                },
+            )
+        ).json()
+        replays = (
+            await client.get(
+                "/api/v1/replays",
+                params={
+                    "filter": json.dumps(
+                        {"field": "experiment_run_id", "op": "eq", "value": run["id"]}
+                    )
+                },
+            )
+        ).json()["items"]
+        jobs = (await client.get(f"/api/v1/experiment-runs/{run['id']}/jobs")).json()[
+            "items"
+        ]
+        assert len(jobs) == 2
+        assert {job["id"] for job in jobs} == {replay["job_id"] for replay in replays}
+        job_ids.append({job["id"] for job in jobs})
+    assert job_ids[0].isdisjoint(job_ids[1])
 
 
 async def test_cancel_run_drains_pending_replicas_immediately(
@@ -142,42 +189,93 @@ async def test_cancel_run_drains_pending_replicas_immediately(
     setup = await _setup_run(client)
     run = (
         await client.post(
-            f"/v1/experiments/{setup['experiment_id']}/runs",
+            f"/api/v1/experiments/{setup['experiment_id']}/runs",
             json={
                 "cohort_version_id": setup["cohort_version_id"],
                 "agent_version_id": setup["agent_version_id"],
+                "baseline_evaluation_mode": "none",
             },
         )
     ).json()
 
-    response = await client.post(f"/v1/experiment-runs/{run['id']}/cancel")
+    response = await client.post(f"/api/v1/experiment-runs/{run['id']}/cancel")
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "canceled"
     assert body["progress"]["canceled"] == 2
 
-    reloaded = (await client.get(f"/v1/experiment-runs/{run['id']}")).json()
+    reloaded = (await client.get(f"/api/v1/experiment-runs/{run['id']}")).json()
     assert reloaded["status"] == "canceled"
 
 
-async def test_delete_run_cascades_its_jobs_and_replays(
+async def test_cancel_run_rolls_back_failed_job_cancellation_and_can_retry(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed second cancellation phase preserves the request and can be retried."""
+    setup = await _setup_run(client)
+    response = await client.post(
+        f"/api/v1/experiments/{setup['experiment_id']}/runs",
+        json={
+            "cohort_version_id": setup["cohort_version_id"],
+            "agent_version_id": setup["agent_version_id"],
+            "baseline_evaluation_mode": "none",
+        },
+    )
+    assert response.status_code == 201
+    run_id = response.json()["id"]
+    original = ExperimentRunService.cancel_run_jobs
+    failure = RuntimeError("injected failure after canceling experiment run jobs")
+
+    async def fail_after_canceling_jobs(
+        self: ExperimentRunService, experiment_run_id: uuid.UUID, actor: AuthContext
+    ) -> NoReturn:
+        await original(self, experiment_run_id, actor)
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            ExperimentRunService, "cancel_run_jobs", fail_after_canceling_jobs
+        )
+        with pytest.raises(RuntimeError) as caught:
+            await client.post(f"/api/v1/experiment-runs/{run_id}/cancel")
+        assert caught.value is failure
+
+    reloaded = (await client.get(f"/api/v1/experiment-runs/{run_id}")).json()
+    assert reloaded["status"] == "canceling"
+    assert reloaded["progress"]["pending"] == 2
+    assert reloaded["progress"]["canceled"] == 0
+    jobs = (await client.get(f"/api/v1/experiment-runs/{run_id}/jobs")).json()["items"]
+    assert len(jobs) == 2
+    assert all(job["status"] == "pending" for job in jobs)
+    assert all(job["cancel_requested_at"] is None for job in jobs)
+
+    retried = await client.post(f"/api/v1/experiment-runs/{run_id}/cancel")
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "canceled"
+    assert retried.json()["progress"]["canceled"] == 2
+
+
+async def test_delete_run_cascades_its_replays_and_cancels_its_jobs(
     client: httpx.AsyncClient,
 ) -> None:
-    """Deleting a run removes its jobs, tasks, and replay rows."""
+    """Deleting a run removes its replay rows and cancels the jobs that ran them."""
     setup = await _setup_run(client)
     run = (
         await client.post(
-            f"/v1/experiments/{setup['experiment_id']}/runs",
+            f"/api/v1/experiments/{setup['experiment_id']}/runs",
             json={
                 "cohort_version_id": setup["cohort_version_id"],
                 "agent_version_id": setup["agent_version_id"],
+                "baseline_evaluation_mode": "none",
             },
         )
     ).json()
-    jobs = (await client.get(f"/v1/experiment-runs/{run['id']}/jobs")).json()["items"]
+    jobs = (await client.get(f"/api/v1/experiment-runs/{run['id']}/jobs")).json()[
+        "items"
+    ]
     replays = (
         await client.get(
-            "/v1/replays",
+            "/api/v1/replays",
             params={
                 "filter": json.dumps(
                     {"field": "experiment_run_id", "op": "eq", "value": run["id"]}
@@ -186,14 +284,16 @@ async def test_delete_run_cascades_its_jobs_and_replays(
         )
     ).json()["items"]
 
-    response = await client.delete(f"/v1/experiment-runs/{run['id']}")
+    response = await client.delete(f"/api/v1/experiment-runs/{run['id']}")
     assert response.status_code == 204
 
-    assert (await client.get(f"/v1/experiment-runs/{run['id']}")).status_code == 404
+    assert (await client.get(f"/api/v1/experiment-runs/{run['id']}")).status_code == 404
     for job in jobs:
-        assert (await client.get(f"/v1/jobs/{job['id']}")).status_code == 404
+        kept = await client.get(f"/api/v1/jobs/{job['id']}")
+        assert kept.status_code == 200
+        assert kept.json()["cancel_requested_at"] is not None
     for replay in replays:
-        assert (await client.get(f"/v1/replays/{replay['id']}")).status_code == 404
+        assert (await client.get(f"/api/v1/replays/{replay['id']}")).status_code == 404
 
 
 async def test_experiment_config_update_conflicts_once_it_has_runs(
@@ -202,14 +302,15 @@ async def test_experiment_config_update_conflicts_once_it_has_runs(
     """Updating an experiment's replay config conflicts once it has a run."""
     setup = await _setup_run(client)
     await client.post(
-        f"/v1/experiments/{setup['experiment_id']}/runs",
+        f"/api/v1/experiments/{setup['experiment_id']}/runs",
         json={
             "cohort_version_id": setup["cohort_version_id"],
             "agent_version_id": setup["agent_version_id"],
+            "baseline_evaluation_mode": "none",
         },
     )
     response = await client.patch(
-        f"/v1/experiments/{setup['experiment_id']}",
+        f"/api/v1/experiments/{setup['experiment_id']}",
         json={"evaluators": [{"evaluator": "accuracy"}]},
     )
     assert response.status_code == 409
@@ -221,14 +322,15 @@ async def test_agent_version_update_allowed_once_tasks_reference_it(
     """Updating an agent version's run spec stays legal once a task references it."""
     setup = await _setup_run(client)
     await client.post(
-        f"/v1/experiments/{setup['experiment_id']}/runs",
+        f"/api/v1/experiments/{setup['experiment_id']}/runs",
         json={
             "cohort_version_id": setup["cohort_version_id"],
             "agent_version_id": setup["agent_version_id"],
+            "baseline_evaluation_mode": "none",
         },
     )
     response = await client.patch(
-        f"/v1/agent-versions/{setup['agent_version_id']}",
+        f"/api/v1/agent-versions/{setup['agent_version_id']}",
         json={"run_spec": {"command": "new.sh"}},
     )
     assert response.status_code == 200

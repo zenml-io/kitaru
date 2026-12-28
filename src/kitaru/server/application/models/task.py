@@ -38,6 +38,7 @@ class TaskFilter(ListFilter):
     """Task list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "job_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "kind": FilterField(value_type=TaskKind, ops=EQUALITY_OPS),
         "status": FilterField(value_type=TaskStatus, ops=EQUALITY_OPS),
@@ -45,6 +46,7 @@ class TaskFilter(ListFilter):
     }
 
     job_id: uuid.UUID | None = None
+    job_ids: list[uuid.UUID] | None = None
     stale_before: AwareDatetime | None = None
 
 
@@ -52,6 +54,7 @@ class JobTasksFilter(TaskFilter):
     """Job tasks list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": TaskFilter.filterable_fields["id"],
         "kind": TaskFilter.filterable_fields["kind"],
         "status": TaskFilter.filterable_fields["status"],
     }
@@ -72,6 +75,8 @@ class TaskPolicy(FrozenModel):
     retry_limit: int = 3
     sweep_batch_limit: int = 100
     evaluator_timeout_seconds: int = 300
-    importer_timeout_seconds: int = 600
+    importer_timeout_seconds: int = 1200
+    analyzer_timeout_seconds: int = 900
     max_result_bytes: int = 1024 * 1024
     evaluation_pair_limit: int = 100
+    analysis_session_limit: int = 1000

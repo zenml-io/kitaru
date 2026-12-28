@@ -14,6 +14,7 @@
 """Worker pool ORM table."""
 
 import uuid
+from typing import Any
 
 from sqlalchemy import ForeignKeyConstraint, Index, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
@@ -52,7 +53,7 @@ class WorkerPoolORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     owner_id: Mapped[uuid.UUID]
     name: Mapped[str] = mapped_column(String(MAX_NAME_LENGTH))
-    scope: Mapped[dict] = mapped_column(JSONB)
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
     @classmethod
     def from_domain(cls, worker_pool: WorkerPool) -> "WorkerPoolORM":

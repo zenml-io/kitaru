@@ -21,7 +21,7 @@ importers are both plugin resources.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from kitaru.api_models.v1.base import ListParams, Page
 from kitaru.api_models.v1.evaluator import (
@@ -33,16 +33,20 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import authorize, get_evaluator_service
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.adapters.rest.routers import plugins
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.plugin_service import PluginService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
+@idempotent
 async def create_evaluator(
     body: EvaluatorCreateRequest,
     service: Annotated[PluginService, Depends(get_evaluator_service)],
@@ -88,7 +92,7 @@ async def list_evaluators(
     )
 
 
-@router.get("/{evaluator_id}")
+@router.get("/{evaluator_id}", responses=error_responses(404))
 async def get_evaluator(
     evaluator_id: uuid.UUID,
     service: Annotated[PluginService, Depends(get_evaluator_service)],
@@ -112,7 +116,7 @@ async def get_evaluator(
     )
 
 
-@router.patch("/{evaluator_id}")
+@router.patch("/{evaluator_id}", responses=error_responses(403, 404))
 async def update_evaluator(
     evaluator_id: uuid.UUID,
     body: EvaluatorUpdateRequest,
@@ -121,8 +125,8 @@ async def update_evaluator(
 ) -> EvaluatorResponse:
     """Update an evaluator.
 
-    Clients observe HTTP 200 on success, 404 when no evaluator has this id,
-    and 422 on invalid input.
+    Clients observe HTTP 200 on success, 403 when the evaluator is
+    server-managed, 404 when no evaluator has this id, and 422 on invalid input.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -138,7 +142,11 @@ async def update_evaluator(
     )
 
 
-@router.delete("/{evaluator_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{evaluator_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(403, 404),
+)
 async def delete_evaluator(
     evaluator_id: uuid.UUID,
     service: Annotated[PluginService, Depends(get_evaluator_service)],
@@ -146,8 +154,8 @@ async def delete_evaluator(
 ) -> None:
     """Delete an evaluator, cascading its versions.
 
-    Clients observe HTTP 204 on success and 404 when no evaluator has this
-    id.
+    Clients observe HTTP 204 on success, 403 when the evaluator is
+    server-managed, and 404 when no evaluator has this id.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -157,7 +165,12 @@ async def delete_evaluator(
     await plugins.delete_plugin(service, evaluator_id, actor=actor)
 
 
-@router.post("/{evaluator_id}/versions", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{evaluator_id}/versions",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 403, 404, 409),
+)
+@idempotent
 async def create_evaluator_version(
     evaluator_id: uuid.UUID,
     body: EvaluatorVersionCreateRequest,
@@ -166,8 +179,9 @@ async def create_evaluator_version(
 ) -> EvaluatorVersionResponse:
     """Create an evaluator version.
 
-    Clients observe HTTP 201 on success, 404 when no evaluator has this id
-    or a script source names an unknown blob, and 422 on invalid input.
+    Clients observe HTTP 201 on success, 403 when the evaluator is
+    server-managed, 404 when no evaluator has this id or a script source names
+    an unknown blob, and 422 on invalid input.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -214,10 +228,10 @@ async def list_evaluator_versions(
     )
 
 
-@router.get("/{evaluator_id}/versions/{version}")
+@router.get("/{evaluator_id}/versions/{version}", responses=error_responses(404))
 async def get_evaluator_version(
     evaluator_id: uuid.UUID,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> EvaluatorVersionResponse:
@@ -240,18 +254,19 @@ async def get_evaluator_version(
     )
 
 
-@router.patch("/{evaluator_id}/versions/{version}")
+@router.patch("/{evaluator_id}/versions/{version}", responses=error_responses(403, 404))
 async def update_evaluator_version(
     evaluator_id: uuid.UUID,
-    version: int,
+    version: Annotated[int, Path(ge=1, le=plugins.INT32_MAX)],
     body: EvaluatorVersionUpdateRequest,
     service: Annotated[PluginService, Depends(get_evaluator_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> EvaluatorVersionResponse:
     """Update an evaluator version's display version.
 
-    Clients observe HTTP 200 on success and 404 when no version with this
-    number exists for this evaluator.
+    Clients observe HTTP 200 on success, 403 when the evaluator is
+    server-managed, and 404 when no version with this number exists for this
+    evaluator.
 
     Args:
         evaluator_id: Id of the evaluator.
@@ -267,7 +282,7 @@ async def update_evaluator_version(
         service,
         evaluator_id,
         version,
-        body.display_version,
+        body,
         EvaluatorVersionResponse,
         actor=actor,
     )

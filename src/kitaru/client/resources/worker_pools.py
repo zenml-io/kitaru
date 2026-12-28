@@ -57,7 +57,7 @@ class WorkerPoolsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/worker-pools",
+            "/api/v1/worker-pools",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return WorkerPoolResponse.model_validate(response.json())
@@ -75,7 +75,7 @@ class WorkerPoolsResource:
         Returns:
             Stored worker pool.
         """
-        response = await self._client.request("GET", f"/v1/worker-pools/{pool_id}")
+        response = await self._client.request("GET", f"/api/v1/worker-pools/{pool_id}")
         return WorkerPoolResponse.model_validate(response.json())
 
     async def stats(self, pool: uuid.UUID | str) -> WorkerPoolStatsResponse:
@@ -91,7 +91,9 @@ class WorkerPoolsResource:
         Returns:
             Computed worker pool stats.
         """
-        response = await self._client.request("GET", f"/v1/worker-pools/{pool}/stats")
+        response = await self._client.request(
+            "GET", f"/api/v1/worker-pools/{pool}/stats"
+        )
         return WorkerPoolStatsResponse.model_validate(response.json())
 
     async def list(
@@ -112,7 +114,7 @@ class WorkerPoolsResource:
         params = params or WorkerPoolListParams()
         response = await self._client.request(
             "GET",
-            "/v1/worker-pools",
+            "/api/v1/worker-pools",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[WorkerPoolResponse].model_validate(response.json())
@@ -154,7 +156,7 @@ class WorkerPoolsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/worker-pools/{pool_id}",
+            f"/api/v1/worker-pools/{pool_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return WorkerPoolResponse.model_validate(response.json())
@@ -169,4 +171,4 @@ class WorkerPoolsResource:
             APIError: The request failed, including 404 for a missing
                 worker pool.
         """
-        await self._client.request("DELETE", f"/v1/worker-pools/{pool_id}")
+        await self._client.request("DELETE", f"/api/v1/worker-pools/{pool_id}")

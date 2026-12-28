@@ -39,6 +39,7 @@ class CohortVersionRepository(Protocol):
 
         Raises:
             CohortNotFound: No cohort has the version's cohort id.
+            SessionNotFound: No session has one of the member session ids.
 
         Returns:
             Stored cohort version with its assigned version number and
@@ -91,6 +92,17 @@ class CohortVersionRepository(Protocol):
 
         Returns:
             Stored cohort version.
+        """
+        ...
+
+    async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
+        """Find the highest-numbered surviving version of a cohort.
+
+        Args:
+            cohort_id: Id of the cohort.
+
+        Returns:
+            Highest-numbered stored version, or None when none remain.
         """
         ...
 

@@ -30,7 +30,6 @@ from kitaru.api_models.v1.agent_version import (
     AgentVersionResponse,
 )
 from kitaru.api_models.v1.base import Page
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_agent_service,
@@ -43,20 +42,26 @@ from kitaru.server.adapters.rest.mapping.agent_versions import (
     run_spec_to_domain,
 )
 from kitaru.server.adapters.rest.mapping.agents import (
+    agent_create_to_command,
     agent_list_params_to_filter,
     agent_to_response,
     agent_update_to_command,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.agent_service import AgentService
 from kitaru.server.application.services.agent_version_service import (
     AgentVersionService,
 )
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 409)
+)
+@idempotent
 async def create_agent(
     body: AgentCreateRequest,
     service: Annotated[AgentService, Depends(get_agent_service)],
@@ -75,9 +80,7 @@ async def create_agent(
     Returns:
         Created agent.
     """
-    agent = await service.create_agent(
-        name=body.name, description=body.description, actor=actor
-    )
+    agent = await service.create_agent(agent_create_to_command(body), actor)
     return agent_to_response(agent)
 
 
@@ -108,7 +111,7 @@ async def list_agents(
     )
 
 
-@router.get("/{agent_id}")
+@router.get("/{agent_id}", responses=error_responses(404))
 async def get_agent(
     agent_id: uuid.UUID,
     service: Annotated[AgentService, Depends(get_agent_service)],
@@ -130,7 +133,7 @@ async def get_agent(
     return agent_to_response(agent)
 
 
-@router.patch("/{agent_id}")
+@router.patch("/{agent_id}", responses=error_responses(404, 409))
 async def update_agent(
     agent_id: uuid.UUID,
     body: AgentUpdateRequest,
@@ -156,16 +159,22 @@ async def update_agent(
     return agent_to_response(agent)
 
 
-@router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{agent_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404),
+)
 async def delete_agent(
     agent_id: uuid.UUID,
     service: Annotated[AgentService, Depends(get_agent_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> None:
-    """Delete an agent.
+    """Delete an agent, hiding the agent and retaining its subtree.
 
-    Clients observe HTTP 204 on success, 404 when no agent has this id, and
-    409 when the agent has versions.
+    The agent's stored sessions, versions, cohorts, experiments, and
+    investigations are retained and stay readable through their own routes.
+    Creating new ones for the agent returns HTTP 404. Clients observe HTTP
+    204 on success and 404 when no agent has this id.
 
     Args:
         agent_id: Id of the agent.
@@ -175,7 +184,12 @@ async def delete_agent(
     await service.delete_agent(agent_id, actor=actor)
 
 
-@router.post("/{agent_id}/versions", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{agent_id}/versions",
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(400, 404, 409),
+)
+@idempotent
 async def create_agent_version(
     agent_id: uuid.UUID,
     body: AgentVersionCreateRequest,

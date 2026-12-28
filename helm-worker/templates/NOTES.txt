@@ -22,4 +22,4 @@ Running a fixed {{ .Values.replicaCount }} worker replica(s). Set keda.enabled t
 
 You can check the pool's stats directly with:
 
-  curl -H "Authorization: Bearer <api-key>" {{ .Values.kitaru.serverURL }}/v1/worker-pools/{{ .Values.pool.name }}/stats
+  curl -H "Authorization: Bearer <api-key>" {{ .Values.kitaru.serverURL }}/api/v1/worker-pools/{{ .Values.pool.name }}/stats

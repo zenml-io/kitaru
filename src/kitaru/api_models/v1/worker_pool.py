@@ -19,7 +19,8 @@ from pydantic import Field
 
 from kitaru.api_models.v1.base import OwnedResponseModel, RequestModel, ResponseModel
 from kitaru.api_models.v1.filter import FilterableListParams
-from kitaru.api_models.v1.worker import WorkerScope
+from kitaru.api_models.v1.task import TaskKind
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 
 
 class WorkerPoolCreateRequest(RequestModel):
@@ -27,7 +28,10 @@ class WorkerPoolCreateRequest(RequestModel):
 
     name: str = Field(description="Worker pool name.")
     scope: WorkerScope = Field(
-        default_factory=WorkerScope, description="Tasks this pool's workers claim."
+        default_factory=lambda: WorkerScope(
+            claims=[WorkerClaim(kind=kind) for kind in TaskKind]
+        ),
+        description="Tasks this pool's workers claim.",
     )
 
 

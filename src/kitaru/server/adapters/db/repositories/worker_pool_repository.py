@@ -24,7 +24,7 @@ from kitaru.server.adapters.db.orm.worker_pool import (
     WORKER_POOL_NAME_UNIQUE_CONSTRAINT,
     WorkerPoolORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.worker_pool import WorkerPoolFilter
 from kitaru.server.domain.base import NotFoundError
@@ -131,7 +131,10 @@ class SQLWorkerPoolRepository(BaseSQLRepository[WorkerPoolORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, worker_pool_filter, id_column=WorkerPoolORM.id
+            self._session,
+            statement,
+            worker_pool_filter,
+            IdOrder(WorkerPoolORM.id, worker_pool_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 

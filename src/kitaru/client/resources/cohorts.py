@@ -29,6 +29,10 @@ from kitaru.api_models.v1.cohort_version import (
     CohortVersionListParams,
     CohortVersionResponse,
 )
+from kitaru.client.references import (
+    resolve_named_resource,
+    resolve_versioned_reference,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -46,11 +50,15 @@ class CohortsResource:
         """
         self._client = client
 
-    async def create(self, request: CohortCreateRequest) -> CohortResponse:
+    async def create(
+        self, request: CohortCreateRequest, idempotency_key: str | None = None
+    ) -> CohortResponse:
         """Create a cohort.
 
         Args:
             request: Cohort create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 when the agent does
@@ -62,8 +70,9 @@ class CohortsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/cohorts",
+            "/api/v1/cohorts",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return CohortResponse.model_validate(response.json())
 
@@ -80,8 +89,30 @@ class CohortsResource:
         Returns:
             Stored cohort.
         """
-        response = await self._client.request("GET", f"/v1/cohorts/{cohort_id}")
+        response = await self._client.request("GET", f"/api/v1/cohorts/{cohort_id}")
         return CohortResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> CohortResponse:
+        """Resolve a cohort by id or exact name.
+
+        Args:
+            reference: Cohort UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No cohort matches the UUID or exact name.
+            AmbiguousReferenceError: More than one cohort has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Cohort",
+            params_type=CohortListParams,
+        )
 
     async def list(
         self,
@@ -101,7 +132,7 @@ class CohortsResource:
         params = params or CohortListParams()
         response = await self._client.request(
             "GET",
-            "/v1/cohorts",
+            "/api/v1/cohorts",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[CohortResponse].model_validate(response.json())
@@ -142,7 +173,7 @@ class CohortsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/cohorts/{cohort_id}",
+            f"/api/v1/cohorts/{cohort_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return CohortResponse.model_validate(response.json())
@@ -155,18 +186,24 @@ class CohortsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                cohort.
+                cohort and 409 when an experiment run references one of
+                its versions.
         """
-        await self._client.request("DELETE", f"/v1/cohorts/{cohort_id}")
+        await self._client.request("DELETE", f"/api/v1/cohorts/{cohort_id}")
 
     async def create_version(
-        self, cohort_id: uuid.UUID, request: CohortVersionCreateRequest
+        self,
+        cohort_id: uuid.UUID,
+        request: CohortVersionCreateRequest,
+        idempotency_key: str | None = None,
     ) -> CohortVersionResponse:
         """Create a new version of a cohort.
 
         Args:
             cohort_id: Id of the cohort.
             request: Cohort version create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -178,8 +215,9 @@ class CohortsResource:
         """
         response = await self._client.request(
             "POST",
-            f"/v1/cohorts/{cohort_id}/versions",
+            f"/api/v1/cohorts/{cohort_id}/versions",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return CohortVersionResponse.model_validate(response.json())
 
@@ -201,7 +239,7 @@ class CohortsResource:
         params = params or CohortVersionListParams()
         response = await self._client.request(
             "GET",
-            f"/v1/cohorts/{cohort_id}/versions",
+            f"/api/v1/cohorts/{cohort_id}/versions",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[CohortVersionResponse].model_validate(response.json())
@@ -226,3 +264,31 @@ class CohortsResource:
             lambda page_params: self.list_versions(cohort_id, page_params),
         ):
             yield item
+
+    async def resolve_version(
+        self, reference: uuid.UUID | str
+    ) -> CohortVersionResponse:
+        """Resolve a cohort version by version UUID or ``PARENT@VERSION``.
+
+        Args:
+            reference: Cohort version UUID, ``PARENT@N``, or ``PARENT@latest``,
+                where ``PARENT`` is a cohort UUID or exact name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The cohort or version was not found.
+            AmbiguousReferenceError: Multiple cohorts or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored cohort version.
+        """
+        return await resolve_versioned_reference(
+            reference,
+            label="Cohort",
+            get_version=self._client.cohort_versions.get,
+            resolve_parent=self.resolve,
+            iter_versions=lambda cohort_id: self.iter_versions(
+                cohort_id, CohortVersionListParams(size=1000)
+            ),
+        )

@@ -19,29 +19,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from conftest import (
-    FakeAccountRepository,
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeApiKeyRepository,
-    FakeBlobRepository,
-    FakeJobRepository,
-    FakePasswordHasher,
-    FakePluginRepository,
-    FakeReplayRepository,
-    FakeSecretRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    FakeWorkerPoolRepository,
-    FakeWorkerRepository,
-    asgi_api_client,
-    create_agent_task,
-    create_job,
-    local_settings,
-    mint_worker_token,
-)
+from conftest import asgi_api_client, local_settings, stub_auth_session
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
+from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import (
+    WorkerClaim,
     WorkerCreateRequest,
     WorkerHeartbeatRequest,
     WorkerListParams,
@@ -54,6 +36,7 @@ from kitaru.client.exceptions import NotFoundError
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     get_auth_service,
+    get_auth_session,
     get_task_service,
     get_worker_service,
 )
@@ -66,6 +49,28 @@ from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeAccountRepository,
+    FakeAgentRepository,
+    FakeAgentVersionRepository,
+    FakeApiKeyRepository,
+    FakeBlobRepository,
+    FakeConnectionRepository,
+    FakeImportRepository,
+    FakeJobRepository,
+    FakePasswordHasher,
+    FakePluginRepository,
+    FakeReplayRepository,
+    FakeSecretRepository,
+    FakeSessionRepository,
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+    create_agent_task,
+    create_job,
+    mint_worker_token,
+)
 
 RUNTIME = WorkerRuntime(platform="bare")
 RETENTION_SECONDS = 86400
@@ -139,8 +144,7 @@ async def api_client(
     service = WorkerService(
         repository=worker_repository,
         worker_pool_repository=worker_pool_repository,
-        retention_seconds=RETENTION_SECONDS,
-        sweep_batch_limit=SWEEP_BATCH_LIMIT,
+        liveness_timeout_seconds=local_settings().WORKER_LIVENESS_TIMEOUT_SECONDS,
     )
     agents = FakeAgentRepository()
     transitions = TaskTransitions(
@@ -149,20 +153,25 @@ async def api_client(
         dispatcher=EventDispatcher(),
     )
     task_policy = TaskPolicy()
+    sessions = FakeSessionRepository()
     spec_builder = TaskSpecBuilder(
         agent_version_repository=FakeAgentVersionRepository(agents),
         plugin_repository=FakePluginRepository(),
         blob_repository=FakeBlobRepository(),
         secret_repository=FakeSecretRepository(),
         replay_repository=FakeReplayRepository(),
+        import_repository=FakeImportRepository(),
+        connection_repository=FakeConnectionRepository(),
+        session_repository=sessions,
         policy=task_policy,
     )
     task_service = TaskService(
         repository=task_repository,
         worker_repository=worker_repository,
         worker_pool_repository=worker_pool_repository,
-        session_repository=FakeSessionRepository(),
+        session_repository=sessions,
         job_repository=job_repository,
+        replay_repository=FakeReplayRepository(),
         spec_builder=spec_builder,
         transitions=transitions,
         policy=task_policy,
@@ -170,6 +179,7 @@ async def api_client(
     app.dependency_overrides[get_worker_service] = lambda: service
     app.dependency_overrides[get_task_service] = lambda: task_service
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     client = asgi_api_client(app, api_key=account_token)
     async with client:
         yield client
@@ -179,7 +189,7 @@ async def test_create(api_client: KitaruAPIClient, account: Account) -> None:
     """Register a worker through the SDK."""
     registered = await api_client.workers.create(
         WorkerCreateRequest(
-            name="worker-1", scope=WorkerScope(), runtime=RUNTIME, metadata={}
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
         )
     )
     assert isinstance(registered, WorkerRegistrationResponse)
@@ -188,12 +198,12 @@ async def test_create(api_client: KitaruAPIClient, account: Account) -> None:
     assert registered.token.get_secret_value()
 
 
-async def test_create_upsert(api_client: KitaruAPIClient) -> None:
-    """Re-registering under the same name keeps the id through the SDK."""
+async def test_create_same_name(api_client: KitaruAPIClient) -> None:
+    """Registering under an existing name creates a second worker through the SDK."""
     first = await api_client.workers.create(
         WorkerCreateRequest(
             name="worker-1",
-            scope=WorkerScope(kinds=["agent"]),
+            scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]),
             runtime=RUNTIME,
             metadata={},
         )
@@ -201,20 +211,40 @@ async def test_create_upsert(api_client: KitaruAPIClient) -> None:
     second = await api_client.workers.create(
         WorkerCreateRequest(
             name="worker-1",
-            scope=WorkerScope(kinds=["importer"]),
+            scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
             runtime=RUNTIME,
             metadata={},
         )
     )
-    assert second.worker.id == first.worker.id
-    assert second.worker.scope == WorkerScope(kinds=["importer"])
+    assert second.worker.id != first.worker.id
+    assert (await api_client.workers.get(first.worker.id)).scope == WorkerScope(
+        claims=[WorkerClaim(kind=TaskKind.AGENT)]
+    )
+
+
+async def test_renew_token(api_client: KitaruAPIClient) -> None:
+    """Renew a worker token through the SDK."""
+    registered = await api_client.workers.create(
+        WorkerCreateRequest(
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
+        )
+    )
+    renewed = await api_client.workers.renew_token(registered.worker.id)
+    assert renewed.token.get_secret_value()
+    assert renewed.token_expires_at
+
+
+async def test_renew_token_not_found(api_client: KitaruAPIClient) -> None:
+    """Observe NotFoundError when renewing an unknown worker."""
+    with pytest.raises(NotFoundError):
+        await api_client.workers.renew_token(uuid.uuid4())
 
 
 async def test_get(api_client: KitaruAPIClient) -> None:
     """Get a worker by id through the SDK."""
     created = await api_client.workers.create(
         WorkerCreateRequest(
-            name="worker-1", scope=WorkerScope(), runtime=RUNTIME, metadata={}
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
         )
     )
     loaded = await api_client.workers.get(created.worker.id)
@@ -232,7 +262,7 @@ async def test_list(api_client: KitaruAPIClient) -> None:
     for name in ["worker-1", "worker-2", "worker-3"]:
         await api_client.workers.create(
             WorkerCreateRequest(
-                name=name, scope=WorkerScope(), runtime=RUNTIME, metadata={}
+                name=name, scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
             )
         )
 
@@ -253,7 +283,7 @@ async def test_iter(api_client: KitaruAPIClient) -> None:
     for name in ["worker-1", "worker-2", "worker-3"]:
         await api_client.workers.create(
             WorkerCreateRequest(
-                name=name, scope=WorkerScope(), runtime=RUNTIME, metadata={}
+                name=name, scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
             )
         )
 
@@ -268,7 +298,7 @@ async def test_delete(api_client: KitaruAPIClient) -> None:
     """Delete a worker through the SDK."""
     created = await api_client.workers.create(
         WorkerCreateRequest(
-            name="worker-1", scope=WorkerScope(), runtime=RUNTIME, metadata={}
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
         )
     )
     await api_client.workers.delete(created.worker.id)
@@ -286,7 +316,7 @@ async def test_heartbeat(
     """Report held tasks through the SDK, receiving cancel_task_ids."""
     created = await api_client.workers.create(
         WorkerCreateRequest(
-            name="worker-1", scope=WorkerScope(), runtime=RUNTIME, metadata={}
+            name="worker-1", scope=UNSCOPED_WORKER_SCOPE, runtime=RUNTIME, metadata={}
         )
     )
     worker = created.worker

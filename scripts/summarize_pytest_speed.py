@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Summarize Kitaru pytest speed probe JSONL output."""
 
-from __future__ import annotations
-
 import json
 import math
 import statistics
@@ -224,6 +222,7 @@ def _print_worker_tail(events: Iterable[dict[str, Any]]) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """Print a speed summary for the probe events in the given report directory."""
     if len(argv) != 2:
         print("Usage: summarize_pytest_speed.py REPORT_DIR", file=sys.stderr)
         return 2

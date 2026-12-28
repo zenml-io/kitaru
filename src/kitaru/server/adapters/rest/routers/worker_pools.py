@@ -26,7 +26,6 @@ from kitaru.api_models.v1.worker_pool import (
     WorkerPoolStatsResponse,
     WorkerPoolUpdateRequest,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import authorize, get_worker_pool_service
 from kitaru.server.adapters.rest.mapping.worker_pools import (
     worker_pool_list_params_to_filter,
@@ -34,10 +33,11 @@ from kitaru.server.adapters.rest.mapping.worker_pools import (
     worker_pool_to_response,
     worker_pool_update_to_command,
 )
+from kitaru.server.adapters.rest.route import KitaruAPIRoute
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.worker_pool_service import WorkerPoolService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

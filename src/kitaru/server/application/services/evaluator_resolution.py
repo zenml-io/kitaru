@@ -15,21 +15,53 @@
 
 import uuid
 
+from kitaru.server.application.interfaces.connection_repository import (
+    ConnectionRepository,
+)
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.models.replay_config import EvaluatorConfigInput
+from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.application.services.plugin_resolution import (
-    resolve_plugin,
-    resolve_plugin_version,
+    check_unique_plugin_versions,
+    resolve_plugin_config,
 )
 from kitaru.server.domain.base import ValidationError
-from kitaru.server.domain.plugin import PluginKind
-from kitaru.server.domain.replay_config import EvaluatorConfig
+from kitaru.server.domain.names import RESERVED_NAMESPACE
+from kitaru.server.domain.plugin import EvaluatorConfig, PluginKind
+
+OUTPUT_CONTRACT_EVALUATOR = f"{RESERVED_NAMESPACE}/output-contract"
+
+
+def _validate_builtin_evaluator_params(config: EvaluatorConfigInput) -> None:
+    """Validate parameters required by built-in evaluators."""
+    if config.evaluator != OUTPUT_CONTRACT_EVALUATOR:
+        return
+    params = config.params
+    required_paths = params.get("required_paths")
+    type_requirements = params.get("type_requirements")
+    if (required_paths is not None and not required_paths) or (
+        type_requirements is not None and not type_requirements
+    ):
+        raise ValidationError(
+            f"Evaluator '{OUTPUT_CONTRACT_EVALUATOR}' requires non-empty rule "
+            "collections"
+        )
+    if (
+        "expected" not in params
+        and required_paths is None
+        and type_requirements is None
+    ):
+        raise ValidationError(
+            f"Evaluator '{OUTPUT_CONTRACT_EVALUATOR}' requires at least one rule: "
+            "expected, required_paths, or type_requirements"
+        )
 
 
 async def resolve_evaluator_config(
     config: EvaluatorConfigInput,
     plugin_repository: PluginRepository,
+    connection_repository: ConnectionRepository,
+    agent_id: uuid.UUID | None,
     actor: AuthContext | None = None,
 ) -> EvaluatorConfig:
     """Resolve an evaluator config to a concrete plugin version.
@@ -39,34 +71,51 @@ async def resolve_evaluator_config(
     Args:
         config: Evaluator config awaiting resolution.
         plugin_repository: Plugin repository, queried for the evaluator kind.
+        connection_repository: Connection repository.
+        agent_id: Caller's agent context, must match a scoped evaluator's
+            agent id.
         actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: No evaluator plugin has this name.
         PluginVersionNotFound: The resolved version has no matching plugin
             version.
+        ConnectionNotFound: No connection has the named id.
+        ValidationError: The evaluator is scoped to a different agent.
 
     Returns:
         Resolved evaluator config carrying the concrete version and its id.
     """
     _ = actor
-    plugin = await resolve_plugin(
-        config.evaluator, PluginKind.EVALUATOR, plugin_repository
+    resolved = await resolve_plugin_config(
+        config.evaluator,
+        config.version,
+        PluginKind.EVALUATOR,
+        config.connection_id,
+        plugin_repository,
+        connection_repository,
     )
-    plugin_version = await resolve_plugin_version(
-        plugin, config.version, plugin_repository
-    )
+    if resolved.plugin.agent_id is not None and resolved.plugin.agent_id != agent_id:
+        raise ValidationError(
+            f"Evaluator '{config.evaluator}' is scoped to a different agent"
+        )
+    _validate_builtin_evaluator_params(config)
     return EvaluatorConfig(
         evaluator=config.evaluator,
-        version=plugin_version.version,
+        version=resolved.plugin_version.version,
         params=config.params,
-        evaluator_version_id=plugin_version.id,
+        evaluator_version_id=resolved.plugin_version.id,
+        provider=resolved.plugin.provider,
+        connection_id=resolved.connection_id,
+        requires_credentials=resolved.requires_credentials,
     )
 
 
 async def validate_evaluators(
     configs: list[EvaluatorConfigInput],
     plugin_repository: PluginRepository,
+    connection_repository: ConnectionRepository,
+    agent_id: uuid.UUID | None,
     actor: AuthContext | None = None,
 ) -> list[EvaluatorConfig]:
     """Resolve every evaluator config, rejecting a repeated resolved version.
@@ -74,25 +123,26 @@ async def validate_evaluators(
     Args:
         configs: Evaluator configs awaiting resolution.
         plugin_repository: Plugin repository, queried for the evaluator kind.
+        connection_repository: Connection repository.
+        agent_id: Caller's agent context, must match a scoped evaluator's
+            agent id.
         actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: A config names an unknown evaluator.
         PluginVersionNotFound: A config names an unknown version.
-        ValidationError: Two configs resolve to the same evaluator version.
+        ConnectionNotFound: A config names an unknown connection.
+        ValidationError: A config's evaluator is scoped to a different
+            agent, or two configs resolve to the same evaluator version.
 
     Returns:
         Resolved evaluator configs.
     """
     resolved = [
-        await resolve_evaluator_config(config, plugin_repository, actor)
+        await resolve_evaluator_config(
+            config, plugin_repository, connection_repository, agent_id, actor
+        )
         for config in configs
     ]
-    seen_ids: set[uuid.UUID] = set()
-    for evaluator_config in resolved:
-        if evaluator_config.evaluator_version_id in seen_ids:
-            raise ValidationError(
-                "An evaluator version appears more than once in the evaluator list"
-            )
-        seen_ids.add(evaluator_config.evaluator_version_id)
+    check_unique_plugin_versions(resolved, "evaluator")
     return resolved

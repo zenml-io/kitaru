@@ -18,7 +18,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import FakeAccountRepository, pg_session, postgres_available
+from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -34,6 +34,7 @@ from kitaru.server.domain.account import (
 )
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import FakeAccountRepository
 
 
 @pytest.fixture(params=["fake", "postgres"])
@@ -155,6 +156,32 @@ async def test_query(repository: AccountRepository) -> None:
     )
     assert next_cursor is None
     assert accounts == []
+
+
+async def test_query_filter_is_service_account(repository: AccountRepository) -> None:
+    """Filter accounts by whether they are service accounts."""
+    alice = await repository.create(Account(name="alice"))
+    svc = await repository.create(Account(name="svc", is_service_account=True))
+
+    accounts, next_cursor = await repository.query(
+        AccountFilter(
+            expression=FilterCondition(
+                field="is_service_account", op=FilterOp.EQ, value=True
+            )
+        )
+    )
+    assert next_cursor is None
+    assert accounts == [svc]
+
+    accounts, next_cursor = await repository.query(
+        AccountFilter(
+            expression=FilterCondition(
+                field="is_service_account", op=FilterOp.EQ, value=False
+            )
+        )
+    )
+    assert next_cursor is None
+    assert accounts == [alice]
 
 
 async def test_query_sort_created_asc(repository: AccountRepository) -> None:

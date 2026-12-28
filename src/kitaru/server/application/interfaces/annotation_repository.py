@@ -26,12 +26,13 @@ class AnnotationRepository(Protocol):
     async def create(self, annotation: Annotation) -> Annotation:
         """Persist a new annotation.
 
-        An investigation answer upserts on (investigation_session_id,
-        question_key), so answering the same question twice replaces the
-        value instead of conflicting.
-
         Args:
             annotation: Annotation to store.
+
+        Raises:
+            SessionNotFound: No session has the annotation's session id.
+            InvestigationSessionNotFound: No investigation session has the
+                annotation's investigation session id.
 
         Returns:
             Stored annotation with timestamps set.

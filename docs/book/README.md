@@ -1,127 +1,82 @@
 ---
-description: The runtime for production AI agents. Run, replay, improve.
+description: Insights, checks, and tested fixes from your AI agent's traces, in Python and TypeScript. Find the patterns across every session and test your next change against what your agent already did in production.
 icon: hand-wave
 ---
 
 # Welcome to Kitaru
 
-Kitaru is the runtime for production AI agents: **run, replay, improve**. It
-records every model call and tool call as a durable checkpoint, then lets you
-re-execute a real run faithfully with one thing changed — a different model, a
-different prompt — and diff the result against the original. Because the baseline
-reproduces, the difference you see is your change, not replay noise.
+Your tracing tool shows you one session at a time, and your evals score each session against the failures you thought of in advance. Kitaru reads across all of them. It records or imports each run as a **session**, and [analyzers](concepts/analyzers.md) surface the patterns across every session as **insights**. You turn what you find into [evaluators](concepts/evaluators.md) that check every session, then **replay** your real code against a fix, with the recording answering for the world the original run saw. Change the prompt, swap the model, or point replay at the fix in your working tree, and see what improved and what broke before it ships.
 
-The harness you already picked (PydanticAI, OpenAI Agents SDK, LangGraph, Claude
-Agent SDK, raw Python) keeps owning how the agent thinks. Kitaru owns the run
-record and the replay loop. A Kitaru flow is a dynamic ZenML pipeline, so agents
-run on the same [stacks](stacks/README.md), server, and dashboard as your ZenML
-pipelines.
+{% hint style="success" %}
+**Who it's for:** Teams with an agent in front of real users, where today you read traces one at a time and re-run a few samples by eye. Kitaru replaces that with [analyzers](concepts/analyzers.md), [evaluators](concepts/evaluators.md), [cohorts](concepts/cohorts.md), and [experiments](concepts/experiments.md) over your actual traffic. If you're prototyping and haven't shipped, it will feel like more machinery than you need.
+{% endhint %}
 
-## Run, replay, improve
+**Frameworks:** adapters ship for [PydanticAI](adapters/pydantic-ai.md), [LangGraph](adapters/langgraph.md), and the [OpenAI Agents SDK](adapters/openai-agents.md) in Python, and for [Mastra](adapters/mastra.md) and the [Vercel AI SDK](adapters/vercel-ai.md) in TypeScript. Other frameworks still work: [import your traces](getting-started/import-your-traces.md) with the built-in Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, MLflow, or JSONL importers; [write a custom importer](guides/custom-importer.md), usually about a page of Python; or [build a small adapter](adapters/custom.md), where the recording API is two client calls.
 
-* **Run (durable).** Every `@checkpoint` is a durable unit of work; its output is
-  persisted automatically, and every model and tool call is recorded. If a flow
-  fails partway, replaying it reuses recorded results instead of re-running
-  expensive work.
-* **Replay (the differentiator).** Re-execute a recorded run from any checkpoint.
-  A plain rerun with no change reproduces the original — that is your baseline.
-  Replay again with one input overridden and diff the two. This re-executes the
-  real run from a checkpoint; it is not re-scoring saved outputs like an eval.
-* **Improve.** Apply the same change across a cohort of recent runs, measure
-  cost, latency, and quality, and keep the winner.
+{% hint style="info" %}
+Kitaru has both a Python and a TypeScript SDK, and both talk to the same server. The CLI ships with the Python package.
+{% endhint %}
 
-Kitaru is self-host-first: a single-service server on your own Kubernetes,
-artifacts in your own S3/GCS/Azure Blob. No mandatory SaaS control plane in the
-path of your agent's data. See
-[Harness, Runtime, Platform](concepts/harness-runtime-platform.md) for where
-Kitaru fits.
+**Kitaru is built to be driven by agents.** The MCP server gives Claude Code, Codex, Cursor, and other coding assistants bounded Kitaru operations. The agent skills teach the procedures, and the CLI speaks JSON when a shell command is the right tool. You bring the judgment; your assistant handles the investigation work. [Set up your coding agent](agent-native/setup.md) takes a few minutes.
 
-## The replay loop
+Kitaru is open source (Apache 2.0) and self-hosted, from the team behind [ZenML](https://zenml.io): ZenML is for ML pipelines, Kitaru is for agents.
 
-```python
-import kitaru
-from kitaru import checkpoint, flow
+## The loop
 
-@checkpoint
-def research(topic: str) -> str:
-    return kitaru.llm(f"Summarize {topic} in two sentences.")
+- **Bring your traces.** Wrap your agent or import your traces (both shown below). Either way, runs land as [sessions](concepts/agents-and-sessions.md).
+- **Get insights.** [Analyzers](concepts/analyzers.md) read every session at once and write insights about the whole set: failed tool calls, repeated calls, how outcomes split. Each insight points to the sessions behind it, so you know where to look first. The deterministic [post-import insights](guides/post-import-insights.md) analyzer needs no model or API key.
+- **Turn findings into checks.** This is where your judgment enters. In an [investigation](concepts/investigations.md), your coding assistant authors the review, walks you through the evidence, asks the questions Kitaru needs answered, and pins your answers to the exact trace as annotations. Those judgments calibrate the [evaluators](concepts/evaluators.md) that check every session; [cohorts](concepts/cohorts.md) freeze the population so the same sessions get checked every time.
+- **Replay a fix.** [Re-execute a session](concepts/replay.md) against your real code. Tool calls are answered from the recording, so nothing touches real systems. An unchanged replay gives you the faithful baseline. Then fork it with a different model, a new prompt, or your working tree's code. [Experiments](concepts/experiments.md) replay a cohort against a change and show what improved and what regressed. The cohort that caught a failure becomes the regression gate that keeps it caught.
 
-@checkpoint
-def draft_report(summary: str) -> str:
-    return kitaru.llm(f"Write a short report based on: {summary}")
+In daily work, that loop becomes five steps: **observe** a recorded behavior, **judge** what should have happened, **define** the behavior to test, **replay** the changed agent, and **compare** the evidence. Sessions and their insights give you the raw material; observe, judge, and define turn human judgment into durable criteria; replay and compare close the loop. The [Quickstart](getting-started/quickstart.md) walks all five. To try it in a controlled environment, ask your assistant for the `kitaru-guided-tour` skill, which runs the loop on the [`PydanticAI returns agent example`](https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver), or follow the [complete returns agent tutorial](tutorials/returns-agent/README.md) manually.
 
-@flow
-def research_agent(topic: str) -> str:
-    summary = research(topic)
-    return draft_report(summary)
+## Do I have to run it in production?
 
-if __name__ == "__main__":
-    # Run, then replay from a checkpoint with one input changed.
-    run = research_agent.run(topic="Why do agents need durable execution?").wait()
+No. There are two ways to get sessions, and they end in the same place:
 
-    baseline = research_agent.replay(run.exec_id, at="draft_report")
-    variant = research_agent.replay(
-        run.exec_id,
-        at="draft_report",
-        flow_overrides={"model": "anthropic/claude-opus-4"},
-    )
-    # baseline reproduces the original; diff variant against it to isolate your change.
+- **Import the history you already have.** If your agent logs to Langfuse or anything else you can export from, import it. Nothing in your production path changes: your trace store stays your system of record, and Kitaru gets a runnable copy.
+- **Record with an adapter.** Wrap the agent once, no rewrite, and every run becomes a session wherever the agent runs: production, staging, or your laptop.
+
+{% tabs %}
+{% tab title="Import traces" %}
+```bash
+kitaru session import langfuse-export.jsonl \
+  --importer kitaru/langfuse@latest \
+  --agent support-agent@latest --wait
 ```
+{% endtab %}
 
-`run(...)` returns a handle; `.wait()` blocks for the result and exposes `.exec_id`. `replay(exec_id, at="<checkpoint>", flow_overrides={...})` re-executes from that checkpoint, overriding flow inputs such as the model or prompt profile. The [CLI](https://sdkdocs.kitaru.ai) exposes the execution workflow, while the read-only-by-default [MCP server](agent-native/mcp-server.md) provides a compact v2 registry/activity interface and explicitly gated asynchronous triggers.
+{% tab title="Record with an adapter" %}
+```python
+from pydantic_ai import Agent
+from kitaru_pydantic_ai import KitaruAgent
 
-See the [Quickstart](getting-started/quickstart.md) to install and run this
-yourself.
+agent = Agent(
+    "openai:gpt-5.4", name="support-agent", system_prompt="You resolve support tickets."
+)
 
-## Where ZenML fits
 
-Kitaru is built by the team behind [ZenML](https://docs.zenml.io), the
-open-source framework for production ML and LLM pipelines, and runs on the same
-foundations. Each project works on its own — you can use Kitaru without ever
-touching ZenML. If you use both, they compose rather than coexist: a Kitaru flow
-is a dynamic ZenML pipeline under the hood, so your agents and pipelines run on
-the same [stacks](stacks/README.md), persist artifacts to the same stores, and
-show up in the same server and dashboard. If your work is ML pipelines rather
-than agents, start with the [ZenML docs](https://docs.zenml.io) — and if you
-want the narrative tutorial for agents, the
-[Agents guide](https://docs.zenml.io/user-guides/agents-guide) sits alongside
-ZenML's Starter, Production, and LLMOps guides in the shared
-[Learn](https://docs.zenml.io/user-guides) section.
+@agent.tool_plain
+def refund_payment(order_id: str) -> str:
+    return payments.refund(order_id)  # your real API
 
-## Runtime primitives
 
-These are the primitives Kitaru adds on top of your existing Python agent code.
-You keep your harness and your control flow; Kitaru records the run and makes it
-replayable.
+support = KitaruAgent(agent, agent_id=AGENT_ID)
+support.run_sync("Refund order #4821, the card reader double-charged me.")
+```
+{% endtab %}
+{% endtabs %}
 
-* **Replay and override:** Re-execute any run from any checkpoint — to recover
-  from a failure, or with [overrides](guides/replay-and-overrides.md) (a
-  different model or parameter) to isolate the effect of a change before you ship
-  it. Use invocation overrides when you need to change one recorded checkpoint,
-  tool, or model call instead of every call with the same checkpoint name.
-* **Durable execution:** Wrap steps in [`@checkpoint`](concepts/checkpoints.md)
-  and your agent picks up where it left off without re-running expensive work
-* **Wait and resume:** Add [`kitaru.wait()`](guides/wait-and-resume.md) and let
-  agents pause for a human, another system, or later input; after the polling
-  timeout, compute is released and the run resumes when input lands
-* **Artifact lineage:** Every checkpoint output is written to your object store
-  as a typed, versioned artifact — step through runs, diff outputs across runs,
-  and trace a bad final output back to the exact step that produced it
-* **Execution management:** [`KitaruClient`](guides/execution-management.md) lets
-  you inspect, replay, retry, resume, and cancel executions from code or CLI
-* **Tracked LLM calls:** Use [`kitaru.llm()`](guides/llm-calls.md) and every call
-  gets automatic secret resolution, prompt/response capture, and token/latency
-  logging
-* **Persistent data:** [`kitaru.save()` / `kitaru.load()`](guides/artifacts.md)
-  let agents store and retrieve files, objects, and results across executions
-* **Structured observability:** [`kitaru.log()`](concepts/logging.md) attaches
-  key-value metadata to any checkpoint or flow for debugging and the UI
-* **Runtime configuration:** [`kitaru.configure()`](guides/configuration.md) sets
-  your model, log store, and stack defaults in one call
-* **Framework and infrastructure portability:** Keep your Python control flow,
-  use your preferred framework, and run locally or on remote stacks — Kubernetes,
-  Vertex AI, SageMaker, AzureML
+Replays, imports, and evaluations run offline on [workers](concepts/workers.md) in your environment. None of that touches your production traffic. An adapter does run inside your agent's process to record; if you do not want Kitaru near production, the import path never gets close to it.
+
+## Built to sit in your stack
+
+- **Self-hosted.** One FastAPI + Postgres server on your infrastructure. Your traces and credentials don't leave your systems.
+- **Beside your observability, not instead of it.** Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, and MLflow remain where you watch production. Kitaru is where you find the patterns across it and re-run it.
+- **Choose how you drive it:** the `kitaru` CLI, Python SDK, TypeScript SDK, and your [coding agent](agent-native/setup.md). Kitaru observes your production agents; your coding assistant is how you talk to Kitaru.
+
+**Questions, bugs, feedback?** Join the [Slack community](https://kitaru.ai/slack), report bugs at [kitaru.ai/help](https://kitaru.ai/help) (it goes straight to GitHub issues), or email [support@kitaru.ai](mailto:support@kitaru.ai). All three reach a human.
 
 ## Next steps
 
-<table data-view="cards"><thead><tr><th></th><th></th><th data-hidden data-card-target data-type="content-ref"></th></tr></thead><tbody><tr><td><strong>Installation</strong></td><td>Install Kitaru with uv or pip.</td><td><a href="getting-started/installation.md">getting-started/installation.md</a></td></tr><tr><td><strong>Quickstart</strong></td><td>Run a tiny flow end to end.</td><td><a href="getting-started/quickstart.md">getting-started/quickstart.md</a></td></tr><tr><td><strong>Examples</strong></td><td>Browse runnable workflows grouped by goal.</td><td><a href="getting-started/examples.md">getting-started/examples.md</a></td></tr><tr><td><strong>Harness, Runtime, Platform</strong></td><td>Where Kitaru fits in an agent stack, and where it doesn't.</td><td><a href="concepts/harness-runtime-platform.md">concepts/harness-runtime-platform.md</a></td></tr><tr><td><strong>How It Works</strong></td><td>Server, runner, execution targets, and what lives where in local dev vs production.</td><td><a href="concepts/how-it-works.md">concepts/how-it-works.md</a></td></tr><tr><td><strong>Core Concepts</strong></td><td>Flows, checkpoints, and the execution model.</td><td><a href="concepts/README.md">concepts/README.md</a></td></tr><tr><td><strong>Execution Management</strong></td><td>Inspect runs, replay, retry, resume, and fetch logs.</td><td><a href="guides/execution-management.md">guides/execution-management.md</a></td></tr><tr><td><strong>Wait, Input, and Resume</strong></td><td>Pause flows for external input and continue the same execution.</td><td><a href="guides/wait-and-resume.md">guides/wait-and-resume.md</a></td></tr><tr><td><strong>Tracked LLM Calls</strong></td><td>Use kitaru.llm() with aliases, secrets, and captured artifacts.</td><td><a href="guides/llm-calls.md">guides/llm-calls.md</a></td></tr><tr><td><strong>Secrets + Model Registration</strong></td><td>Store provider credentials, register a model alias, and use kitaru.llm().</td><td><a href="guides/secrets-and-model-registration.md">guides/secrets-and-model-registration.md</a></td></tr><tr><td><strong>Configuration</strong></td><td>Set runtime defaults and understand override precedence.</td><td><a href="guides/configuration.md">guides/configuration.md</a></td></tr><tr><td><strong>Stacks</strong></td><td>Create, inspect, switch, and clean up local and remote stacks across Kubernetes, AWS, GCP, and Azure.</td><td><a href="stacks/README.md">stacks/README.md</a></td></tr><tr><td><strong>MCP Server</strong></td><td>Query and manage executions via MCP tools.</td><td><a href="agent-native/mcp-server.md">agent-native/mcp-server.md</a></td></tr><tr><td><strong>Agent Skills</strong></td><td>Install quickstart, scoping, authoring, and adapter migration skills.</td><td><a href="agent-native/claude-code-skill.md">agent-native/claude-code-skill.md</a></td></tr><tr><td><strong>CLI Reference</strong></td><td>Browse the generated command reference.</td><td><a href="https://sdkdocs.kitaru.ai">cli/README.md</a></td></tr><tr><td><strong>Blog</strong></td><td>Read essays on durable execution, long-running agents, and Kitaru's design.</td><td><a href="https://kitaru.ai/blog/">https://kitaru.ai/blog/</a></td></tr></tbody></table>
+<table data-view="cards"><thead><tr><th></th><th></th><th data-hidden data-card-target data-type="content-ref"></th></tr></thead><tbody><tr><td><strong>Installation</strong></td><td>SDK, CLI, a local server, and a login.</td><td><a href="getting-started/installation.md">getting-started/installation.md</a></td></tr><tr><td><strong>Quickstart</strong></td><td>Understand the five-step method before running commands.</td><td><a href="getting-started/quickstart.md">getting-started/quickstart.md</a></td></tr><tr><td><strong>PydanticAI returns agent</strong></td><td>Prepare a ready agent and checked-in Langfuse traces.</td><td><a href="https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver">https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver</a></td></tr><tr><td><strong>Complete tutorial</strong></td><td>Investigate and replay the example's synthetic returns agent.</td><td><a href="tutorials/returns-agent/README.md">tutorials/returns-agent/README.md</a></td></tr><tr><td><strong>Import your traces</strong></td><td>Start from the history you already have.</td><td><a href="getting-started/import-your-traces.md">getting-started/import-your-traces.md</a></td></tr><tr><td><strong>Core Concepts</strong></td><td>Sessions, replay, evaluators, cohorts, experiments.</td><td><a href="concepts/README.md">concepts/README.md</a></td></tr><tr><td><strong>Build a regression suite</strong></td><td>Production traffic as your test suite.</td><td><a href="guides/regression-suite.md">guides/regression-suite.md</a></td></tr><tr><td><strong>Deploy Kitaru</strong></td><td>Self-host for your team.</td><td><a href="deploy/README.md">deploy/README.md</a></td></tr></tbody></table>

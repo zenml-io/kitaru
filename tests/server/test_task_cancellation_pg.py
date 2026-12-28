@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.task import TaskStatus
-from kitaru.api_models.v1.worker import WorkerRuntime, WorkerScope
+from kitaru.api_models.v1.worker import WorkerRuntime
 from kitaru.server.adapters.db.encryption import AesGcmCipher
 from kitaru.server.adapters.db.errors import is_lock_not_available
 from kitaru.server.adapters.db.repositories.account_repository import (
@@ -37,6 +37,12 @@ from kitaru.server.adapters.db.repositories.agent_version_repository import (
     SQLAgentVersionRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.connection_repository import (
+    SQLConnectionRepository,
+)
+from kitaru.server.adapters.db.repositories.import_repository import (
+    SQLImportRepository,
+)
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
@@ -74,6 +80,7 @@ from kitaru.server.domain.agent_version import AgentVersion, RunSpec
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.task import AgentTask, Task
 from kitaru.server.domain.worker import Worker
+from kitaru_test_support import UNSCOPED_WORKER_SCOPE
 
 TASK_LOW_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 TASK_HIGH_ID = uuid.UUID("ffffffff-ffff-ffff-ffff-fffffffffff2")
@@ -86,6 +93,7 @@ def _build_task_service(
 ) -> TaskService:
     """Build a task service on the SQL repositories of one session."""
     policy = TaskPolicy()
+    sessions = SQLSessionRepository(session, engine)
     spec_builder = TaskSpecBuilder(
         agent_version_repository=SQLAgentVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
@@ -94,6 +102,9 @@ def _build_task_service(
             session, AesGcmCipher("test-encryption-key")
         ),
         replay_repository=SQLReplayRepository(session),
+        import_repository=SQLImportRepository(session),
+        connection_repository=SQLConnectionRepository(session),
+        session_repository=sessions,
         policy=policy,
     )
     transitions = TaskTransitions(
@@ -105,8 +116,9 @@ def _build_task_service(
         repository=SQLTaskRepository(session),
         worker_repository=SQLWorkerRepository(session),
         worker_pool_repository=SQLWorkerPoolRepository(session),
-        session_repository=SQLSessionRepository(session, engine),
+        session_repository=sessions,
         job_repository=SQLJobRepository(session),
+        replay_repository=SQLReplayRepository(session),
         spec_builder=spec_builder,
         transitions=transitions,
         policy=policy,
@@ -172,7 +184,7 @@ async def test_hard_failure_report_survives_concurrent_job_cancel() -> None:
             Worker(
                 owner_id=owner.id,
                 name="worker",
-                scope=WorkerScope(),
+                scope=UNSCOPED_WORKER_SCOPE,
                 runtime=WorkerRuntime(platform="bare"),
                 last_seen_at=now,
             )
@@ -299,7 +311,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
             Worker(
                 owner_id=owner.id,
                 name="worker",
-                scope=WorkerScope(),
+                scope=UNSCOPED_WORKER_SCOPE,
                 runtime=WorkerRuntime(platform="bare"),
                 last_seen_at=now,
             )
@@ -505,7 +517,7 @@ async def test_job_cancel_survives_concurrent_job_delete(
             Worker(
                 owner_id=owner.id,
                 name="worker",
-                scope=WorkerScope(),
+                scope=UNSCOPED_WORKER_SCOPE,
                 runtime=WorkerRuntime(platform="bare"),
                 last_seen_at=now,
             )

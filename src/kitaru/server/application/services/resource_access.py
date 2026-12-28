@@ -15,19 +15,35 @@
 
 import uuid
 
+from kitaru.api_models.v1.filter import FilterOp
+from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.models.auth import (
     AuthContext,
     GrantKind,
     TaskPrincipal,
 )
+from kitaru.server.application.models.session import SessionFilter
 from kitaru.server.domain.blob import BlobAccessDenied
-from kitaru.server.domain.session import SessionAccessDenied
+from kitaru.server.domain.session import (
+    Session,
+    SessionAccessDenied,
+    mastra_replay_stored_files,
+)
 from kitaru.server.domain.task import (
+    AgentTaskDetails,
+    AnalysisTaskDetails,
+    BlobImportSourceSpec,
     EvaluationTaskDetails,
     ImportTaskDetails,
     ScriptPluginSpec,
     TaskSpec,
+)
+from kitaru.server.filtering import (
+    AndExpression,
+    FilterCondition,
+    FilterExpression,
+    OrExpression,
 )
 
 
@@ -66,47 +82,78 @@ def build_task_grants(spec: TaskSpec) -> dict[GrantKind, frozenset[uuid.UUID]]:
     """
     sessions: set[uuid.UUID] = set()
     blobs: set[uuid.UUID] = set()
+    imports: set[uuid.UUID] = set()
+    session_groups: set[uuid.UUID] = set()
     details = spec.details
     if isinstance(details, EvaluationTaskDetails):
         sessions.add(details.input_session_id)
-    if isinstance(details, (EvaluationTaskDetails, ImportTaskDetails)) and isinstance(
-        details.plugin, ScriptPluginSpec
-    ):
+    if isinstance(details, AnalysisTaskDetails):
+        if details.session_group_id is not None:
+            session_groups.add(details.session_group_id)
+        elif details.import_id is not None:
+            imports.add(details.import_id)
+    if isinstance(
+        details, (EvaluationTaskDetails, ImportTaskDetails, AnalysisTaskDetails)
+    ) and isinstance(details.plugin, ScriptPluginSpec):
         blobs.add(details.plugin.blob_id)
-    if isinstance(details, ImportTaskDetails):
-        blobs.add(details.payload.blob_id)
+    if isinstance(details, ImportTaskDetails) and isinstance(
+        details.source, BlobImportSourceSpec
+    ):
+        blobs.add(details.source.blob_id)
+    # Grant recorded-file blobs only to replay tasks, whose inputs the server
+    # copied from a recorded baseline session. An ordinary session run takes
+    # its inputs verbatim from the caller and never reads recorded files, so
+    # blob ids named there must not turn into download rights for its token.
+    if isinstance(details, AgentTaskDetails) and details.replay_id is not None:
+        blobs.update(
+            file.blob_id for file in mastra_replay_stored_files(details.inputs)
+        )
     grants: dict[GrantKind, frozenset[uuid.UUID]] = {}
     if sessions:
         grants[GrantKind.SESSION] = frozenset(sessions)
     if blobs:
         grants[GrantKind.BLOB] = frozenset(blobs)
+    if imports:
+        grants[GrantKind.IMPORT] = frozenset(imports)
+    if session_groups:
+        grants[GrantKind.SESSION_GROUP] = frozenset(session_groups)
     return grants
 
 
-def check_task_session_read(
-    session_id: uuid.UUID, session_task_id: uuid.UUID | None, actor: AuthContext
+async def check_task_session_read(
+    session: Session, actor: AuthContext, sessions: SessionRepository
 ) -> None:
-    """Require a task principal to own the session or hold a grant for it.
+    """Require a task principal to own the session or hold a grant covering it.
 
-    An account principal always passes.
+    A grant covers the session directly by id, through the import that
+    created it, or through a session group it belongs to. An account
+    principal always passes.
 
     Args:
-        session_id: Id of the session being read.
-        session_task_id: Id of the task the session is linked to, if any.
+        session: Session being read.
         actor: Caller context.
+        sessions: Session repository.
 
     Raises:
         SessionAccessDenied: A task principal neither owns the session nor
-            holds a grant for it.
+            holds a grant covering it.
     """
     if not isinstance(actor.principal, TaskPrincipal):
         return
     principal = actor.principal
-    if session_task_id == principal.task_id or principal.has_grant(
-        GrantKind.SESSION, session_id
+    if session.task_id == principal.task_id or principal.has_grant(
+        GrantKind.SESSION, session.id
     ):
         return
-    raise SessionAccessDenied(session_id)
+    if session.import_id is not None and principal.has_grant(
+        GrantKind.IMPORT, session.import_id
+    ):
+        return
+    # A session row does not name its groups, so membership takes a query.
+    group_ids = principal.grants.get(GrantKind.SESSION_GROUP)
+    if group_ids and await sessions.is_in_group(session.id, group_ids):
+        return
+    raise SessionAccessDenied(session.id)
 
 
 def check_task_session_write(
@@ -146,3 +193,43 @@ def check_task_blob_read(blob_id: uuid.UUID, actor: AuthContext) -> None:
         return
     if not actor.principal.has_grant(GrantKind.BLOB, blob_id):
         raise BlobAccessDenied(blob_id)
+
+
+def scope_task_session_filter(
+    session_filter: SessionFilter, actor: AuthContext
+) -> SessionFilter:
+    """Restrict a session listing to the sessions a task principal may read.
+
+    A task principal lists the sessions it produced, those created by the
+    imports it is granted, and those in the session groups it is granted. An
+    account principal's filter passes through unchanged.
+
+    Args:
+        session_filter: Filter the caller sent.
+        actor: Caller context.
+
+    Returns:
+        Filter restricted to the task's own and granted sessions.
+    """
+    if not isinstance(actor.principal, TaskPrincipal):
+        return session_filter
+    principal = actor.principal
+    scopes: list[FilterExpression] = [
+        FilterCondition(field="task_id", op=FilterOp.EQ, value=principal.task_id)
+    ]
+    for field, kind in (
+        ("import_id", GrantKind.IMPORT),
+        ("session_group_id", GrantKind.SESSION_GROUP),
+    ):
+        granted_ids = principal.grants.get(kind)
+        if granted_ids:
+            scopes.append(
+                FilterCondition(field=field, op=FilterOp.IN, value=sorted(granted_ids))
+            )
+    scope = scopes[0] if len(scopes) == 1 else OrExpression(operands=tuple(scopes))
+    expression = (
+        scope
+        if session_filter.expression is None
+        else AndExpression(operands=(scope, session_filter.expression))
+    )
+    return session_filter.model_copy(update={"expression": expression})

@@ -14,12 +14,14 @@
 """SQL server settings repository."""
 
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kitaru.server.adapters.db.orm.server_settings import ServerSettingsORM
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 
 
 class SQLServerSettingsRepository:
@@ -54,3 +56,74 @@ class SQLServerSettingsRepository:
         return (
             await self._session.execute(select(ServerSettingsORM.server_id))
         ).scalar_one()
+
+    async def get_last_user_activity(self) -> datetime | None:
+        """Load the time of the last recorded user activity.
+
+        Returns:
+            Stored timestamp, or ``None`` when none was recorded yet.
+        """
+        return (
+            await self._session.execute(select(ServerSettingsORM.last_user_activity))
+        ).scalar_one_or_none()
+
+    async def record_user_activity(self, at: datetime) -> None:
+        """Store a user activity time unless a later one is already stored.
+
+        The guard lives in the statement, so replicas writing out of order
+        can never move the stored time backward.
+
+        Args:
+            at: Time of the activity.
+        """
+        await self._session.execute(
+            update(ServerSettingsORM)
+            .where(
+                or_(
+                    ServerSettingsORM.last_user_activity.is_(None),
+                    ServerSettingsORM.last_user_activity < at,
+                )
+            )
+            .values(last_user_activity=at)
+        )
+
+    async def get_workspace_identity(self) -> WorkspaceIdentity | None:
+        """Load the stored control plane workspace of this server.
+
+        Returns:
+            Stored workspace identity, or ``None`` when none was stored yet.
+        """
+        row = (
+            await self._session.execute(
+                select(
+                    ServerSettingsORM.organization_id,
+                    ServerSettingsORM.organization_name,
+                    ServerSettingsORM.workspace_name,
+                ).where(
+                    ServerSettingsORM.organization_id.is_not(None),
+                    ServerSettingsORM.organization_name.is_not(None),
+                    ServerSettingsORM.workspace_name.is_not(None),
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return WorkspaceIdentity(
+            organization_id=row.organization_id,
+            organization_name=row.organization_name,
+            workspace_name=row.workspace_name,
+        )
+
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+        """Store the control plane workspace of this server.
+
+        Args:
+            identity: Workspace identity to store.
+        """
+        await self._session.execute(
+            update(ServerSettingsORM).values(
+                organization_id=identity.organization_id,
+                organization_name=identity.organization_name,
+                workspace_name=identity.workspace_name,
+            )
+        )

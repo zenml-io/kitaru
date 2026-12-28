@@ -21,6 +21,7 @@ from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.task import (
     TaskClaimRequest,
     TaskClaimResponse,
+    TaskDiagnosticsResponse,
     TaskListParams,
     TaskResponse,
     TaskSpecResponse,
@@ -43,6 +44,35 @@ class TasksResource:
         """
         self._client = client
 
+    async def diagnostics(
+        self,
+        *,
+        job_id: uuid.UUID | None = None,
+        experiment_run_id: uuid.UUID | None = None,
+    ) -> TaskDiagnosticsResponse:
+        """Read pending-task worker coverage.
+
+        Args:
+            job_id: Restrict to one job.
+            experiment_run_id: Restrict to one experiment run.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing job
+                or 422 for conflicting scope filters.
+
+        Returns:
+            Current heartbeat-based coverage snapshot.
+        """
+        params = {}
+        if job_id is not None:
+            params["job_id"] = str(job_id)
+        if experiment_run_id is not None:
+            params["experiment_run_id"] = str(experiment_run_id)
+        response = await self._client.request(
+            "GET", "/api/v1/tasks/diagnostics", params=params
+        )
+        return TaskDiagnosticsResponse.model_validate(response.json())
+
     async def claim(self, request: TaskClaimRequest) -> TaskClaimResponse:
         """Claim pending tasks matching the worker's stored scope.
 
@@ -57,7 +87,7 @@ class TasksResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/tasks/claim",
+            "/api/v1/tasks/claim",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return TaskClaimResponse.model_validate(response.json())
@@ -74,7 +104,7 @@ class TasksResource:
         Returns:
             Stored task.
         """
-        response = await self._client.request("GET", f"/v1/tasks/{task_id}")
+        response = await self._client.request("GET", f"/api/v1/tasks/{task_id}")
         return TaskResponse.model_validate(response.json())
 
     async def get_spec(self, task_id: uuid.UUID) -> TaskSpecResponse:
@@ -89,7 +119,7 @@ class TasksResource:
         Returns:
             Execution spec.
         """
-        response = await self._client.request("GET", f"/v1/tasks/{task_id}/spec")
+        response = await self._client.request("GET", f"/api/v1/tasks/{task_id}/spec")
         return TaskSpecResponse.model_validate(response.json())
 
     async def list(self, params: TaskListParams | None = None) -> Page[TaskResponse]:
@@ -107,7 +137,7 @@ class TasksResource:
         params = params or TaskListParams()
         response = await self._client.request(
             "GET",
-            "/v1/tasks",
+            "/api/v1/tasks",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[TaskResponse].model_validate(response.json())
@@ -147,7 +177,7 @@ class TasksResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/tasks/{task_id}",
+            f"/api/v1/tasks/{task_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return TaskResponse.model_validate(response.json())

@@ -27,7 +27,7 @@ This chart offers a multitude of configuration options. For detailed information
 
 ### Autoscaling with KEDA
 
-Set `keda.enabled` to `true` to have [KEDA](https://keda.sh) scale the worker deployment from the pool's stats endpoint instead of running a fixed `replicaCount`. This installs a `ScaledObject` targeting the worker `Deployment` and a `TriggerAuthentication` that forwards the Kitaru API key as a bearer token, using a `metrics-api` trigger against `{serverURL}/v1/worker-pools/{pool.name}/stats`. `keda.tasksPerReplica` should match `worker.concurrency` so KEDA targets roughly one replica per concurrency slot of pending work, and `keda.minReplicaCount` can be set to `0` to scale the pool to nothing when its queue is empty. KEDA itself is a separate cluster-wide install and is not managed by this chart.
+Set `keda.enabled` to `true` to have [KEDA](https://keda.sh) scale the worker deployment from the pool's stats endpoint instead of running a fixed `replicaCount`. This installs a `ScaledObject` targeting the worker `Deployment` and a `TriggerAuthentication` that forwards the Kitaru API key as a bearer token, using a `metrics-api` trigger against `{serverURL}/api/v1/worker-pools/{pool.name}/stats`. `keda.tasksPerReplica` should match `worker.concurrency` so KEDA targets roughly one replica per concurrency slot of pending work, and `keda.minReplicaCount` can be set to `0` to scale the pool to nothing when its queue is empty. KEDA itself is a separate cluster-wide install and is not managed by this chart.
 
 ### Scale-in and drain
 

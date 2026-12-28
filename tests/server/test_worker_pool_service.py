@@ -18,17 +18,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from conftest import (
-    FakeTaskRepository,
-    FakeWorkerPoolRepository,
-    FakeWorkerRepository,
-    create_agent_task,
-    create_import_task,
-    create_worker,
-)
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import LabelSelector, WorkerScope
+from kitaru.api_models.v1.worker import LabelSelector, WorkerClaim, WorkerScope
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.worker_pool import (
     WorkerPoolFilter,
@@ -44,6 +36,15 @@ from kitaru.server.domain.worker_pool import (
     WorkerPoolStats,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeTaskRepository,
+    FakeWorkerPoolRepository,
+    FakeWorkerRepository,
+    create_agent_task,
+    create_import_task,
+    create_worker,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 LIVENESS_TIMEOUT_SECONDS = 60
@@ -85,24 +86,28 @@ def service(
 async def test_create_worker_pool(service: WorkerPoolService) -> None:
     """Create a new worker pool."""
     worker_pool = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(kinds=["agent"]), actor=ACTOR
+        name="pool-1",
+        scope=WorkerScope(claims=[WorkerClaim(kind="agent")]),
+        actor=ACTOR,
     )
     assert worker_pool.name == "pool-1"
     assert worker_pool.owner_id == ACTOR.account.id
-    assert worker_pool.scope == WorkerScope(kinds=["agent"])
+    assert worker_pool.scope == WorkerScope(claims=[WorkerClaim(kind="agent")])
     assert worker_pool.created is not None
     assert worker_pool.updated is not None
 
 
 async def test_create_worker_pool_duplicate_name(service: WorkerPoolService) -> None:
     """Reject a second worker pool with the same name."""
-    await service.create_worker_pool(name="pool-1", scope=WorkerScope(), actor=ACTOR)
+    await service.create_worker_pool(
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
+    )
     with pytest.raises(
         DuplicateWorkerPoolName,
         match="Worker pool name 'pool-1' is already registered",
     ):
         await service.create_worker_pool(
-            name="pool-1", scope=WorkerScope(), actor=ACTOR
+            name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
         )
 
 
@@ -110,14 +115,16 @@ async def test_create_worker_pool_scope_pins_job(service: WorkerPoolService) -> 
     """Reject a scope that names a job."""
     with pytest.raises(WorkerPoolScopePinsJob):
         await service.create_worker_pool(
-            name="pool-1", scope=WorkerScope(job_id=uuid.uuid4()), actor=ACTOR
+            name="pool-1",
+            scope=UNSCOPED_WORKER_SCOPE.model_copy(update={"job_id": uuid.uuid4()}),
+            actor=ACTOR,
         )
 
 
 async def test_get_worker_pool(service: WorkerPoolService) -> None:
     """Load a stored worker pool by id."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     loaded = await service.get_worker_pool(created.id, actor=ACTOR)
     assert loaded == created
@@ -135,7 +142,7 @@ async def test_get_worker_pool_not_found(service: WorkerPoolService) -> None:
 async def test_get_worker_pool_stats_empty_pool(service: WorkerPoolService) -> None:
     """Report zero counts and no oldest pending task for an empty pool."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     worker_pool, stats = await service.get_worker_pool_stats(created.id, actor=ACTOR)
     assert worker_pool == created
@@ -155,7 +162,7 @@ async def test_get_worker_pool_stats_pending_matches_scope(
     created = await service.create_worker_pool(
         name="pool-1",
         scope=WorkerScope(
-            kinds=[TaskKind.AGENT],
+            claims=[WorkerClaim(kind=TaskKind.AGENT)],
             selectors=[LabelSelector(key="env", values=["prod"], required=True)],
         ),
         actor=ACTOR,
@@ -173,7 +180,7 @@ async def test_get_worker_pool_stats_in_flight_excludes_terminal(
 ) -> None:
     """Count claimed and running tasks, excluding terminal statuses."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     worker_id = uuid.uuid4()
     now = datetime.now(UTC)
@@ -190,7 +197,6 @@ async def test_get_worker_pool_stats_in_flight_excludes_terminal(
     completed = await create_agent_task(task_repository, uuid.uuid4())
     completed.claim(worker_id, now)
     completed.start(now)
-    completed.link_result_session(uuid.uuid4())
     completed.complete(None, now)
     await task_repository.update(completed)
 
@@ -204,7 +210,7 @@ async def test_get_worker_pool_stats_oldest_pending_seconds(
 ) -> None:
     """Derive the oldest pending task's age in seconds."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     await create_agent_task(task_repository, uuid.uuid4())
 
@@ -218,10 +224,10 @@ async def test_get_worker_pool_stats_live_workers_honors_cutoff(
 ) -> None:
     """Count live workers joined to the pool and sum their concurrency."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     other_pool = await service.create_worker_pool(
-        name="pool-2", scope=WorkerScope(), actor=ACTOR
+        name="pool-2", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     now = datetime.now(UTC)
     await create_worker(
@@ -259,7 +265,7 @@ async def test_get_worker_pool_stats_resolves_by_name(
 ) -> None:
     """Resolve by name when the reference does not parse as a UUID."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     worker_pool, _ = await service.get_worker_pool_stats("pool-1", actor=ACTOR)
     assert worker_pool == created
@@ -268,7 +274,7 @@ async def test_get_worker_pool_stats_resolves_by_name(
 async def test_get_worker_pool_stats_resolves_by_id(service: WorkerPoolService) -> None:
     """Resolve by id when the reference parses as a UUID."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     worker_pool, _ = await service.get_worker_pool_stats(created.id, actor=ACTOR)
     assert worker_pool == created
@@ -285,7 +291,9 @@ async def test_get_worker_pool_stats_not_found(service: WorkerPoolService) -> No
 async def test_list_worker_pools(service: WorkerPoolService) -> None:
     """List worker pools newest-first with a name filter."""
     for name in ["pool-1", "pool-2", "pool-3"]:
-        await service.create_worker_pool(name=name, scope=WorkerScope(), actor=ACTOR)
+        await service.create_worker_pool(
+            name=name, scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
+        )
 
     worker_pools, next_cursor = await service.list_worker_pools(
         WorkerPoolFilter(), actor=ACTOR
@@ -310,15 +318,19 @@ async def test_list_worker_pools(service: WorkerPoolService) -> None:
 async def test_update_worker_pool_name_and_scope(service: WorkerPoolService) -> None:
     """Update a worker pool's name and scope."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(kinds=["agent"]), actor=ACTOR
+        name="pool-1",
+        scope=WorkerScope(claims=[WorkerClaim(kind="agent")]),
+        actor=ACTOR,
     )
     updated = await service.update_worker_pool(
         created.id,
-        WorkerPoolUpdate(name="renamed", scope=WorkerScope(kinds=["importer"])),
+        WorkerPoolUpdate(
+            name="renamed", scope=WorkerScope(claims=[WorkerClaim(kind="importer")])
+        ),
         actor=ACTOR,
     )
     assert updated.name == "renamed"
-    assert updated.scope == WorkerScope(kinds=["importer"])
+    assert updated.scope == WorkerScope(claims=[WorkerClaim(kind="importer")])
     assert updated.created == created.created
     assert updated.updated is not None
     assert created.updated is not None
@@ -330,7 +342,7 @@ async def test_update_worker_pool_cannot_clear_name(
 ) -> None:
     """Reject an update that clears the worker pool name."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     with pytest.raises(ValidationError, match="Worker pool name cannot be cleared"):
         await service.update_worker_pool(
@@ -343,7 +355,7 @@ async def test_update_worker_pool_cannot_clear_scope(
 ) -> None:
     """Reject an update that clears the worker pool scope."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     with pytest.raises(ValidationError, match="Worker pool scope cannot be cleared"):
         await service.update_worker_pool(
@@ -354,12 +366,14 @@ async def test_update_worker_pool_cannot_clear_scope(
 async def test_update_worker_pool_scope_pins_job(service: WorkerPoolService) -> None:
     """Reject an update whose new scope names a job."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     with pytest.raises(WorkerPoolScopePinsJob):
         await service.update_worker_pool(
             created.id,
-            WorkerPoolUpdate(scope=WorkerScope(job_id=uuid.uuid4())),
+            WorkerPoolUpdate(
+                scope=UNSCOPED_WORKER_SCOPE.model_copy(update={"job_id": uuid.uuid4()})
+            ),
             actor=ACTOR,
         )
 
@@ -375,7 +389,7 @@ async def test_update_worker_pool_not_found(service: WorkerPoolService) -> None:
 async def test_delete_worker_pool(service: WorkerPoolService) -> None:
     """Delete a stored worker pool."""
     created = await service.create_worker_pool(
-        name="pool-1", scope=WorkerScope(), actor=ACTOR
+        name="pool-1", scope=UNSCOPED_WORKER_SCOPE, actor=ACTOR
     )
     await service.delete_worker_pool(created.id, actor=ACTOR)
     with pytest.raises(WorkerPoolNotFound):

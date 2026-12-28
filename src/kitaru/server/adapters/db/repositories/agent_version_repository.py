@@ -26,19 +26,27 @@ from kitaru.server.adapters.db.filtering import (
 )
 from kitaru.server.adapters.db.orm.agent import AgentORM
 from kitaru.server.adapters.db.orm.agent_version import AgentVersionORM
-from kitaru.server.adapters.db.orm.agent_version_secret import AgentVersionSecretORM
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.orm.agent_version_secret import (
+    AGENT_VERSION_SECRET_SECRET_ID_FOREIGN_KEY,
+    AgentVersionSecretORM,
+)
+from kitaru.server.adapters.db.orm.experiment_run import (
+    EXPERIMENT_RUN_AGENT_VERSION_ID_FOREIGN_KEY,
+)
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.agent_version import AgentVersionFilter
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.agent_version import (
     AgentVersion,
+    AgentVersionInUse,
     AgentVersionNotFound,
     RunSpec,
 )
-from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.base import NotFoundError, ValidationError
 
 AGENT_VERSION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": AgentVersionORM.id,
     "tag": build_tag_condition_binding(
         TagResourceType.AGENT_VERSION, AgentVersionORM.id
     ),
@@ -75,12 +83,12 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         """
         statement = (
             update(AgentORM)
-            .where(AgentORM.id == agent_id)
+            .where(AgentORM.id == agent_id, AgentORM.deleted_at.is_(None))
             .values(latest_version=AgentORM.latest_version + 1)
             .returning(AgentORM.latest_version)
         )
         result = await self._session.execute(statement)
-        row = result.first()
+        row = result.one_or_none()
         if row is None:
             raise AgentNotFound(agent_id)
         return row[0]
@@ -93,6 +101,9 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         Args:
             agent_version_id: Id of the owning agent version.
             run_spec: Run spec carrying the secret ids, or ``None``.
+
+        Raises:
+            ValidationError: A secret id does not resolve to a stored secret.
         """
         if run_spec is not None:
             for index, secret_id in enumerate(run_spec.secret_ids):
@@ -103,7 +114,13 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
                         index=index,
                     )
                 )
-        await self._flush()
+        await self._flush(
+            {
+                AGENT_VERSION_SECRET_SECRET_ID_FOREIGN_KEY: lambda: ValidationError(
+                    "Run spec references a secret that does not exist"
+                )
+            }
+        )
 
     async def _sync_secret_links(
         self, agent_version_id: uuid.UUID, run_spec: RunSpec | None
@@ -113,6 +130,9 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         Args:
             agent_version_id: Id of the owning agent version.
             run_spec: Run spec carrying the desired secret ids, or ``None``.
+
+        Raises:
+            ValidationError: A secret id does not resolve to a stored secret.
         """
         await self._session.execute(
             delete(AgentVersionSecretORM).where(
@@ -178,6 +198,7 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
 
         Raises:
             AgentNotFound: No agent has the given agent id.
+            ValidationError: The run spec references an unknown secret id.
 
         Returns:
             Stored agent version with its assigned version number and
@@ -207,6 +228,30 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         secret_ids = await self._load_secret_ids(agent_version_id)
         return row.to_domain(secret_ids)
 
+    async def get_runnable(self, agent_version_id: uuid.UUID) -> AgentVersion:
+        """Load an agent version whose agent is not deleted.
+
+        Args:
+            agent_version_id: Id of the agent version.
+
+        Raises:
+            AgentVersionNotFound: No agent version has this id.
+            AgentNotFound: The version's agent is deleted.
+
+        Returns:
+            Stored agent version.
+        """
+        row = await self._get_row(agent_version_id)
+        live = await self._session.scalar(
+            select(AgentORM.id).where(
+                AgentORM.id == row.agent_id, AgentORM.deleted_at.is_(None)
+            )
+        )
+        if live is None:
+            raise AgentNotFound(row.agent_id)
+        secret_ids = await self._load_secret_ids(agent_version_id)
+        return row.to_domain(secret_ids)
+
     async def get_agent_id(self, agent_version_id: uuid.UUID) -> uuid.UUID:
         """Load the id of the agent a version belongs to.
 
@@ -223,7 +268,7 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
             AgentVersionORM.id == agent_version_id
         )
         result = await self._session.execute(statement)
-        row = result.first()
+        row = result.one_or_none()
         if row is None:
             raise AgentVersionNotFound(agent_version_id)
         return row[0]
@@ -251,7 +296,10 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, agent_version_filter, id_column=AgentVersionORM.id
+            self._session,
+            statement,
+            agent_version_filter,
+            IdOrder(AgentVersionORM.id, agent_version_filter.sort),
         )
         secret_ids_by_version = await self._load_secret_ids_bulk(
             [row.id for row in rows]
@@ -271,6 +319,7 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
 
         Raises:
             AgentVersionNotFound: No agent version has this id.
+            ValidationError: The run spec references an unknown secret id.
 
         Returns:
             Stored agent version with the updated timestamp renewed.
@@ -285,6 +334,16 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         row.run_command = run_spec.command if run_spec is not None else None
         row.run_working_dir = run_spec.working_dir if run_spec is not None else None
         row.run_env = run_spec.env if run_spec is not None else None
+        row.run_hooks = (
+            [hook.model_dump(mode="json") for hook in run_spec.hooks]
+            if run_spec is not None
+            else None
+        )
+        row.run_runtime_capabilities = (
+            run_spec.runtime_capabilities.model_dump(mode="json")
+            if run_spec is not None
+            else None
+        )
         row.run_timeout_seconds = (
             run_spec.timeout_seconds if run_spec is not None else None
         )
@@ -302,5 +361,13 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
 
         Raises:
             AgentVersionNotFound: No agent version has this id.
+            AgentVersionInUse: The version is referenced by an experiment run.
         """
-        await self._delete_row(agent_version_id)
+        await self._delete_row(
+            agent_version_id,
+            {
+                EXPERIMENT_RUN_AGENT_VERSION_ID_FOREIGN_KEY: lambda: AgentVersionInUse(
+                    agent_version_id
+                )
+            },
+        )

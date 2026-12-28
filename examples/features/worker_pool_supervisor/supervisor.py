@@ -20,7 +20,7 @@ import math
 import os
 import signal
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass
 
 import httpx
@@ -151,7 +151,7 @@ def _shutdown_wait_seconds(config: SupervisorConfig) -> float:
 
 
 @contextlib.contextmanager
-def _handle_shutdown_signals(stop: asyncio.Event) -> Iterator[None]:
+def _handle_shutdown_signals(stop: asyncio.Event) -> Generator[None]:
     """Install SIGINT/SIGTERM handlers that request a graceful shutdown."""
     loop = asyncio.get_running_loop()
     signals = (signal.SIGINT, signal.SIGTERM)

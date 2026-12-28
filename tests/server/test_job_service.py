@@ -14,24 +14,10 @@
 """Tests for job use cases."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from conftest import (
-    JobAndTaskServices,
-    build_job_and_task_services,
-    build_task_actor,
-    build_worker_actor,
-    create_agent,
-    create_agent_task,
-    create_agent_version,
-    create_blob,
-    create_evaluation_task,
-    create_job,
-    create_plugin,
-    create_session,
-    create_worker,
-)
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.session import SessionStatus
@@ -42,28 +28,45 @@ from kitaru.server.application.models.auth import (
 )
 from kitaru.server.application.models.job import (
     EvaluationBatchCreate,
-    ImportCreate,
     JobFilter,
     SessionRunCreate,
 )
-from kitaru.server.application.models.replay_config import EvaluatorConfigInput
+from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.application.models.task import TaskFilter, TaskPolicy, TaskUpdate
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import (
-    AgentVersionAgentMismatch,
     AgentVersionWithoutRunSpec,
     RunSpec,
 )
 from kitaru.server.domain.base import ValidationError
-from kitaru.server.domain.job import JobAlreadySettled, JobNotFound
+from kitaru.server.domain.job import (
+    JobAlreadySettled,
+    JobNotFound,
+    JobNotSettled,
+    pending_timeout_error,
+)
 from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
+from kitaru.server.domain.session import SessionNotEvaluatable
 from kitaru.server.domain.task import (
     AgentTask,
     DuplicateEvaluationTask,
     EvaluationTask,
-    ImportTask,
 )
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    JobAndTaskServices,
+    build_job_and_task_services,
+    build_task_actor,
+    build_worker_actor,
+    create_agent,
+    create_agent_task,
+    create_agent_version,
+    create_evaluation_task,
+    create_job,
+    create_plugin,
+    create_session,
+    create_worker,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -85,9 +88,15 @@ async def _runnable_agent_version(services: JobAndTaskServices) -> uuid.UUID:
     return version.id
 
 
-async def _evaluator_version(services: JobAndTaskServices, name: str) -> uuid.UUID:
+async def _evaluator_version(
+    services: JobAndTaskServices, name: str, agent_id: uuid.UUID | None = None
+) -> uuid.UUID:
     plugin = await create_plugin(
-        services.plugins, ACTOR.account.id, PluginKind.EVALUATOR, name=name
+        services.plugins,
+        ACTOR.account.id,
+        PluginKind.EVALUATOR,
+        name=name,
+        agent_id=agent_id,
     )
     version = await services.plugins.create_version(
         plugin.id,
@@ -114,7 +123,10 @@ async def test_create_session_run_creates_a_pending_job_with_one_agent_task(
     task = tasks[0]
     assert isinstance(task, AgentTask)
     assert task.agent_version_id == version_id
-    assert task.labels == {"agent_version": str(version_id)}
+    assert task.labels == {
+        "kitaru/agent_version": str(version_id),
+        "agent_version": str(version_id),
+    }
     assert task.env == {"KITARU_SESSION_NAME": "run-1"}
 
 
@@ -157,133 +169,6 @@ async def test_create_session_run_rejects_a_version_without_a_run_spec(
         )
 
 
-async def test_create_import_resolves_latest_version_by_default(
-    services: JobAndTaskServices,
-) -> None:
-    """An omitted import version resolves to the importer's latest."""
-    plugin = await create_plugin(
-        services.plugins, ACTOR.account.id, PluginKind.IMPORTER, name="csv"
-    )
-    v1 = await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    v2 = await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    payload = await create_blob(services.blobs, ACTOR.account.id, content=b"csv-data")
-    agent = await create_agent(services.agents, ACTOR.account.id)
-
-    job = await services.job_service.create_import(
-        ImportCreate(
-            importer="csv", agent_id=agent.id, payload_blob_id=payload.id, params={}
-        ),
-        actor=ACTOR,
-    )
-    tasks, _ = await services.task_service.list_tasks(
-        TaskFilter(job_id=job.id), actor=ACTOR
-    )
-    task = tasks[0]
-    assert isinstance(task, ImportTask)
-    assert task.plugin_version_id == v2.id
-    assert task.plugin_version_id != v1.id
-
-
-async def test_create_import_stamps_the_job_kind_import(
-    services: JobAndTaskServices,
-) -> None:
-    """An import's job carries the import kind."""
-    plugin = await create_plugin(
-        services.plugins, ACTOR.account.id, PluginKind.IMPORTER, name="csv"
-    )
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    payload = await create_blob(services.blobs, ACTOR.account.id, content=b"csv-data")
-    agent = await create_agent(services.agents, ACTOR.account.id)
-
-    job = await services.job_service.create_import(
-        ImportCreate(
-            importer="csv", agent_id=agent.id, payload_blob_id=payload.id, params={}
-        ),
-        actor=ACTOR,
-    )
-    assert job.kind is JobKind.IMPORT
-
-
-async def test_create_import_stamps_the_agent_version_on_its_task(
-    services: JobAndTaskServices,
-) -> None:
-    """An import naming an agent version carries it onto the importer task."""
-    plugin = await create_plugin(
-        services.plugins, ACTOR.account.id, PluginKind.IMPORTER, name="csv"
-    )
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    payload = await create_blob(services.blobs, ACTOR.account.id, content=b"csv-data")
-    agent = await create_agent(services.agents, ACTOR.account.id)
-    version = await create_agent_version(
-        services.agent_versions, agent_id=agent.id, owner_id=ACTOR.account.id
-    )
-
-    job = await services.job_service.create_import(
-        ImportCreate(
-            importer="csv",
-            agent_id=agent.id,
-            agent_version_id=version.id,
-            payload_blob_id=payload.id,
-            params={},
-        ),
-        actor=ACTOR,
-    )
-    tasks, _ = await services.task_service.list_tasks(
-        TaskFilter(job_id=job.id), actor=ACTOR
-    )
-    task = tasks[0]
-    assert isinstance(task, ImportTask)
-    assert task.agent_version_id == version.id
-
-
-async def test_create_import_rejects_a_version_of_another_agent(
-    services: JobAndTaskServices,
-) -> None:
-    """An import pairing an agent with another agent's version is rejected."""
-    plugin = await create_plugin(
-        services.plugins, ACTOR.account.id, PluginKind.IMPORTER, name="csv"
-    )
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    payload = await create_blob(services.blobs, ACTOR.account.id, content=b"csv-data")
-    agent = await create_agent(services.agents, ACTOR.account.id)
-    other = await create_agent(services.agents, ACTOR.account.id, name="other")
-    version = await create_agent_version(
-        services.agent_versions, agent_id=other.id, owner_id=ACTOR.account.id
-    )
-
-    with pytest.raises(AgentVersionAgentMismatch):
-        await services.job_service.create_import(
-            ImportCreate(
-                importer="csv",
-                agent_id=agent.id,
-                agent_version_id=version.id,
-                payload_blob_id=payload.id,
-                params={},
-            ),
-            actor=ACTOR,
-        )
-
-
 async def test_create_evaluations_rejects_over_the_pair_cap() -> None:
     """A batch whose pair count exceeds the cap is rejected."""
     services = build_job_and_task_services(policy=TaskPolicy(evaluation_pair_limit=1))
@@ -319,17 +204,106 @@ async def test_create_evaluations_rejects_an_unknown_session(
         )
 
 
+async def test_create_evaluations_rejects_an_in_progress_session(
+    services: JobAndTaskServices,
+) -> None:
+    """An in-progress input session fails the whole batch."""
+    await _evaluator_version(services, "scorer")
+    session = await create_session(
+        services.sessions, ACTOR.account.id, agent_id=uuid.uuid4()
+    )
+    with pytest.raises(SessionNotEvaluatable):
+        await services.job_service.create_evaluations(
+            EvaluationBatchCreate(
+                input_session_ids=[session.id],
+                evaluators=[EvaluatorConfigInput(evaluator="scorer")],
+            ),
+            actor=ACTOR,
+        )
+
+
+async def test_create_evaluations_scoped_evaluator_all_sessions_match(
+    services: JobAndTaskServices,
+) -> None:
+    """Accept a scoped evaluator when every input session belongs to its agent."""
+    agent_id = uuid.uuid4()
+    await _evaluator_version(services, "scorer", agent_id=agent_id)
+    session_a = await create_session(
+        services.sessions, ACTOR.account.id, agent_id, status=SessionStatus.COMPLETED
+    )
+    session_b = await create_session(
+        services.sessions, ACTOR.account.id, agent_id, status=SessionStatus.COMPLETED
+    )
+    job = await services.job_service.create_evaluations(
+        EvaluationBatchCreate(
+            input_session_ids=[session_a.id, session_b.id],
+            evaluators=[EvaluatorConfigInput(evaluator="scorer")],
+        ),
+        actor=ACTOR,
+    )
+    assert job.kind is JobKind.EVALUATION
+
+
+async def test_create_evaluations_scoped_evaluator_session_from_other_agent(
+    services: JobAndTaskServices,
+) -> None:
+    """Reject a scoped evaluator whose only session belongs to another agent."""
+    await _evaluator_version(services, "scorer", agent_id=uuid.uuid4())
+    session = await create_session(
+        services.sessions,
+        ACTOR.account.id,
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    with pytest.raises(ValidationError, match="scoped to a different agent"):
+        await services.job_service.create_evaluations(
+            EvaluationBatchCreate(
+                input_session_ids=[session.id],
+                evaluators=[EvaluatorConfigInput(evaluator="scorer")],
+            ),
+            actor=ACTOR,
+        )
+
+
+async def test_create_evaluations_rejects_sessions_spanning_agents(
+    services: JobAndTaskServices,
+) -> None:
+    """Reject input sessions that do not all belong to one agent."""
+    await _evaluator_version(services, "scorer")
+    session_a = await create_session(
+        services.sessions,
+        ACTOR.account.id,
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    session_b = await create_session(
+        services.sessions,
+        ACTOR.account.id,
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
+    )
+    with pytest.raises(ValidationError, match="single agent"):
+        await services.job_service.create_evaluations(
+            EvaluationBatchCreate(
+                input_session_ids=[session_a.id, session_b.id],
+                evaluators=[EvaluatorConfigInput(evaluator="scorer")],
+            ),
+            actor=ACTOR,
+        )
+
+
 async def test_create_evaluations_makes_one_continue_task_per_pair(
     services: JobAndTaskServices,
 ) -> None:
     """One continue evaluator task is created per (session, evaluator) pair."""
     await _evaluator_version(services, "accuracy")
     await _evaluator_version(services, "tone")
+    agent_id = uuid.uuid4()
     session_a = await create_session(
-        services.sessions, ACTOR.account.id, agent_id=uuid.uuid4()
+        services.sessions, ACTOR.account.id, agent_id, status=SessionStatus.COMPLETED
     )
     session_b = await create_session(
-        services.sessions, ACTOR.account.id, agent_id=uuid.uuid4()
+        services.sessions, ACTOR.account.id, agent_id, status=SessionStatus.COMPLETED
     )
 
     job = await services.job_service.create_evaluations(
@@ -357,7 +331,10 @@ async def test_create_evaluations_stamps_the_job_kind_evaluation(
     """An evaluation batch's job carries the evaluation kind."""
     await _evaluator_version(services, "accuracy")
     session = await create_session(
-        services.sessions, ACTOR.account.id, agent_id=uuid.uuid4()
+        services.sessions,
+        ACTOR.account.id,
+        agent_id=uuid.uuid4(),
+        status=SessionStatus.COMPLETED,
     )
     job = await services.job_service.create_evaluations(
         EvaluationBatchCreate(
@@ -420,14 +397,117 @@ async def test_cancel_job_rejects_an_already_settled_job(
         await services.job_service.cancel_job(job.id, actor=ACTOR)
 
 
+async def test_list_expired_pending_job_ids(services: JobAndTaskServices) -> None:
+    """Read the ids of pending jobs created before the cutoff."""
+    job_id = (await create_job(services.jobs, ACTOR.account.id)).id
+
+    assert await services.job_service.list_expired_pending_job_ids(
+        datetime.now(UTC) + timedelta(seconds=1)
+    ) == [job_id]
+    assert (
+        await services.job_service.list_expired_pending_job_ids(
+            datetime.now(UTC) - timedelta(hours=1)
+        )
+        == []
+    )
+
+
+async def test_expire_pending_job_cancels_tasks_and_settles_canceled(
+    services: JobAndTaskServices,
+) -> None:
+    """An unclaimed job created before the cutoff cancels its tasks and settles."""
+    job_id = (await create_job(services.jobs, ACTOR.account.id)).id
+    task = await create_agent_task(
+        services.tasks, job_id, agent_version_id=await _runnable_agent_version(services)
+    )
+
+    await services.job_service.expire_pending_job(
+        job_id,
+        datetime.now(UTC) + timedelta(seconds=1),
+        pending_timeout_error(1),
+        datetime.now(UTC),
+    )
+
+    job = await services.jobs.get(job_id)
+    assert job.status is JobStatus.CANCELED
+    assert job.error == pending_timeout_error(1)
+    assert job.cancel_requested_at is not None
+    assert (await services.tasks.get(task.id)).status is TaskStatus.CANCELED
+
+
+async def test_expire_pending_job_settles_an_empty_job(
+    services: JobAndTaskServices,
+) -> None:
+    """A job with no tasks still settles canceled."""
+    job_id = (await create_job(services.jobs, ACTOR.account.id)).id
+
+    await services.job_service.expire_pending_job(
+        job_id,
+        datetime.now(UTC) + timedelta(seconds=1),
+        pending_timeout_error(1),
+        datetime.now(UTC),
+    )
+
+    assert (await services.jobs.get(job_id)).status is JobStatus.CANCELED
+
+
+async def test_expire_pending_job_leaves_a_claimed_job_alone(
+    services: JobAndTaskServices,
+) -> None:
+    """A job a worker already claimed is left running."""
+    job_id = (await create_job(services.jobs, ACTOR.account.id)).id
+    await create_agent_task(
+        services.tasks, job_id, agent_version_id=await _runnable_agent_version(services)
+    )
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+
+    await services.job_service.expire_pending_job(
+        job_id,
+        datetime.now(UTC) + timedelta(seconds=1),
+        pending_timeout_error(1),
+        datetime.now(UTC),
+    )
+
+    assert (await services.jobs.get(job_id)).status is JobStatus.RUNNING
+
+
+async def test_expire_pending_job_leaves_a_young_job_pending(
+    services: JobAndTaskServices,
+) -> None:
+    """A job created after the cutoff is left pending."""
+    job_id = (await create_job(services.jobs, ACTOR.account.id)).id
+
+    await services.job_service.expire_pending_job(
+        job_id,
+        datetime.now(UTC) - timedelta(hours=1),
+        pending_timeout_error(3600),
+        datetime.now(UTC),
+    )
+
+    assert (await services.jobs.get(job_id)).status is JobStatus.PENDING
+
+
 async def test_delete_job_cascades_its_tasks(services: JobAndTaskServices) -> None:
-    """Deleting a job removes its tasks in the fake, mirroring the cascade."""
-    job = await create_job(services.jobs, ACTOR.account.id)
+    """Deleting a settled job removes its tasks in the fake, mirroring the cascade."""
+    job = await create_job(services.jobs, ACTOR.account.id, status=JobStatus.COMPLETED)
     task = await create_agent_task(services.tasks, job.id)
     await services.job_service.delete_job(job.id, actor=ACTOR)
     with pytest.raises(JobNotFound):
         await services.jobs.get(job.id)
     assert await services.tasks.get_many([task.id]) == {}
+
+
+async def test_delete_job_rejects_an_unsettled_job(
+    services: JobAndTaskServices,
+) -> None:
+    """Deleting a job that has not settled conflicts and leaves it stored."""
+    job = await create_job(services.jobs, ACTOR.account.id)
+    with pytest.raises(JobNotSettled):
+        await services.job_service.delete_job(job.id, actor=ACTOR)
+    assert (await services.jobs.get(job.id)).id == job.id
 
 
 async def test_settlement_precedence_failed_over_canceled_over_completed(
@@ -526,10 +606,6 @@ async def test_ignore_failure_neither_cancels_nor_counts(
     )
     session.status = SessionStatus.COMPLETED
     await services.sessions.update(session)
-    stored_sibling = await services.tasks.get(sibling.id)
-    assert isinstance(stored_sibling, AgentTask)
-    stored_sibling.result_session_id = session.id
-    await services.tasks.update(stored_sibling)
     await services.task_service.update_task(
         sibling.id,
         TaskUpdate(status=TaskStatus.COMPLETED),
@@ -563,10 +639,6 @@ async def test_appended_task_blocks_settlement(services: JobAndTaskServices) -> 
         services.sessions, ACTOR.account.id, agent_id=uuid.uuid4(), task_id=task.id
     )
     session.status = SessionStatus.COMPLETED
-    stored_task = await services.tasks.get(task.id)
-    assert isinstance(stored_task, AgentTask)
-    stored_task.result_session_id = session.id
-    await services.tasks.update(stored_task)
     await services.task_service.update_task(
         task.id,
         TaskUpdate(status=TaskStatus.RUNNING),

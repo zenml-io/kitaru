@@ -23,13 +23,13 @@ from typing import Any
 import pytest
 
 from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import LabelSelector, WorkerScope
+from kitaru.api_models.v1.worker import LabelSelector, WorkerClaim, WorkerScope
 from kitaru.api_models.v1.worker_pool import (
     WorkerPoolCreateRequest,
     WorkerPoolUpdateRequest,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import workers
+from kitaru.cli import invocation_context, workers
 from kitaru.cli.output import CLIError
 
 
@@ -129,7 +129,7 @@ async def test_worker_pool_create_list_and_get_map_to_existing_sdk() -> None:
     assert isinstance(request, WorkerPoolCreateRequest)
     assert request.name == "pool-1"
     assert request.scope == WorkerScope(
-        kinds=[TaskKind.AGENT],
+        claims=[WorkerClaim(kind=TaskKind.AGENT)],
         selectors=[LabelSelector(key="team", values=["core"])],
     )
     assert created.item["id"] == str(pool.id)
@@ -149,7 +149,7 @@ async def test_worker_pool_create_rejects_invalid_selector_before_sdk_call() -> 
 
     with pytest.raises(CLIError, match="Invalid --selector"):
         await workers.create_worker_pool(
-            client, name="pool-1", kinds=None, selectors=["missing-values="]
+            client, name="pool-1", kinds=None, selectors=["missing-separator"]
         )
 
     assert client.worker_pools.created == []
@@ -218,7 +218,7 @@ async def test_worker_pool_update_is_sparse() -> None:
     )
     _, request = client.worker_pools.update_calls[-1]
     assert request.model_dump(mode="json", exclude_unset=True) == {
-        "scope": {"kinds": ["importer"], "selectors": None}
+        "scope": {"claims": [{"kind": "importer"}], "selectors": None}
     }
 
 
@@ -259,7 +259,7 @@ def argv_client(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 
@@ -291,7 +291,7 @@ def test_public_worker_pool_argv_covers_all_commands(
     assert payload["item"]["id"] == str(pool.id)
     [request] = client.worker_pools.created
     assert request.name == "pool-1"
-    assert request.scope.kinds == [TaskKind.AGENT]
+    assert request.scope.claims == [WorkerClaim(kind=TaskKind.AGENT)]
 
     assert app_module.main(["worker", "pool", "list", "--size", "2"]) == 0
     payload = json.loads(capsys.readouterr().out)

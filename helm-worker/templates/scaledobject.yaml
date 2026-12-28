@@ -17,7 +17,7 @@ spec:
   triggers:
     - type: metrics-api
       metadata:
-        url: "{{ .Values.kitaru.serverURL }}/v1/worker-pools/{{ .Values.pool.name }}/stats"
+        url: "{{ .Values.kitaru.serverURL }}/api/v1/worker-pools/{{ .Values.pool.name }}/stats"
         valueLocation: "pending_tasks"
         targetValue: {{ .Values.keda.tasksPerReplica | quote }}
         activationTargetValue: {{ .Values.keda.activationThreshold | quote }}

@@ -10,7 +10,7 @@ A worker pool is a named claim scope, made of task kinds and label selectors, th
 ## Prerequisites
 
 - A running Kitaru server ([Docker](docker.md) or [Helm](helm.md)).
-- A service-account API key ([Authentication](../guides/authentication.md)).
+- A service-account API key ([Authentication](authentication.md)).
 - For Kubernetes autoscaling: a cluster with [KEDA](https://keda.sh) installed.
 
 ## Create a pool
@@ -31,11 +31,11 @@ kitaru worker pool create --name build-pool \
 
 A pool's scope cannot pin a job. The server rejects a job-pinned scope with a 422. Job-pinned workers are for ephemeral per-job work and stay outside the pool model.
 
-`kitaru worker pool list`, `kitaru worker pool get <name-or-id>`, `kitaru worker pool update <name-or-id>`, and `kitaru worker pool delete <name-or-id> --force` manage existing pools. The same operations are available over the REST API as `POST /v1/worker-pools` and its sibling routes.
+`kitaru worker pool list`, `kitaru worker pool get <name-or-id>`, `kitaru worker pool update <name-or-id>`, and `kitaru worker pool delete <name-or-id> --force` manage existing pools. The same operations are available over the REST API as `POST /api/v1/worker-pools` and its sibling routes.
 
 ## Join workers to a pool
 
-Workers join a pool with `KITARU_WORKER_POOL` or `--pool`, instead of declaring their own `--kinds`/`--selector`/`--job-id` scope. A worker sets one or the other, never both.
+Workers join a pool with `KITARU_WORKER_POOL` or `--pool`, instead of declaring their own `--claim`/`--selector`/`--job-id` scope. A worker sets one or the other, never both.
 
 ```bash
 export KITARU_API_URL=https://kitaru.example.com
@@ -53,15 +53,15 @@ Or pass the pool on the command line instead:
 kitaru worker start --pool build-pool
 ```
 
-Set `KITARU_WORKER_CONCURRENCY` (or `--concurrency`) to the number of tasks one worker process holds at once. Inspect registered workers with `kitaru worker list` and `kitaru worker get <name-or-id>`.
+Set `KITARU_WORKER_CONCURRENCY` (or `--concurrency`) to the number of tasks one worker process holds at once. Inspect registered workers with `kitaru worker list` and `kitaru worker get <id>`.
 
 ## Pool stats endpoint
 
-`GET /v1/worker-pools/{pool}/stats` returns one pool's pending workload, where `{pool}` is the pool's id or its exact name. Authenticate with a service-account API key as the bearer token:
+`GET /api/v1/worker-pools/{pool}/stats` returns one pool's pending workload, where `{pool}` is the pool's id or its exact name. Authenticate with a service-account API key as the bearer token:
 
 ```bash
 curl -H "Authorization: Bearer ${KITARU_API_KEY}" \
-  https://kitaru.example.com/v1/worker-pools/build-pool/stats
+  https://kitaru.example.com/api/v1/worker-pools/build-pool/stats
 ```
 
 ```json
@@ -179,7 +179,7 @@ spec:
   triggers:
     - type: metrics-api
       metadata:
-        url: "https://kitaru.example.com/v1/worker-pools/build-pool/stats"
+        url: "https://kitaru.example.com/api/v1/worker-pools/build-pool/stats"
         valueLocation: "pending_tasks"
         targetValue: "4"
         activationTargetValue: "0"
@@ -225,7 +225,7 @@ MAX_REPLICAS=10
 
 while true; do
   pending=$(curl -fsS -H "Authorization: Bearer ${KITARU_API_KEY}" \
-    "${KITARU_API_URL}/v1/worker-pools/${POOL}/stats" | jq '.pending_tasks')
+    "${KITARU_API_URL}/api/v1/worker-pools/${POOL}/stats" | jq '.pending_tasks')
   replicas=$(( (pending + CONCURRENCY - 1) / CONCURRENCY ))
   (( replicas < MIN_REPLICAS )) && replicas=$MIN_REPLICAS
   (( replicas > MAX_REPLICAS )) && replicas=$MAX_REPLICAS
@@ -238,5 +238,5 @@ done
 
 - [Docker](docker.md)
 - [Helm](helm.md)
-- [Authentication](../guides/authentication.md)
-- [Configuration](../guides/configuration.md)
+- [Authentication](authentication.md)
+- [Configuration](configuration.md)

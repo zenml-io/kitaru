@@ -18,16 +18,16 @@ import uuid
 import pytest
 
 from kitaru.api_models.v1.replay_config import HistoryScope, ToolPolicyOnMiss
+from kitaru.server.domain.agent_version import RuntimeCapabilities
 from kitaru.server.domain.base import ValidationError
+from kitaru.server.domain.plugin import EvaluatorConfig
 from kitaru.server.domain.replay_config import (
-    EvaluatorConfig,
     HistoryConfig,
     PassthroughConfig,
     ReplayConfig,
     ReplayOverride,
     ToolPolicy,
     default_tool_policy,
-    effective_inputs,
 )
 
 
@@ -38,40 +38,12 @@ def test_default_tool_policy_passes_every_tool_through() -> None:
     assert policy.tools == {}
 
 
-def test_effective_inputs_no_override() -> None:
-    """Leave inputs unchanged with no override."""
-    assert effective_inputs({"prompt": "hi"}, None) == {"prompt": "hi"}
-
-
-def test_effective_inputs_no_prompt_override() -> None:
-    """Leave inputs unchanged when the override carries no prompt."""
-    override = ReplayOverride(system_prompt="be terse")
-    assert effective_inputs({"prompt": "hi"}, override) == {"prompt": "hi"}
-
-
-def test_effective_inputs_dict_replaces_prompt_key() -> None:
-    """Replace a dict's prompt key, keeping the other keys."""
-    override = ReplayOverride(prompt="new prompt")
-    result = effective_inputs({"prompt": "hi", "temperature": 0.5}, override)
-    assert result == {"prompt": "new prompt", "temperature": 0.5}
-
-
-def test_effective_inputs_dict_replaces_prompt_and_system_prompt() -> None:
-    """Replace both the prompt and system prompt keys of a dict."""
-    override = ReplayOverride(prompt="new prompt", system_prompt="new system")
-    result = effective_inputs({"prompt": "hi", "system_prompt": "old"}, override)
-    assert result == {"prompt": "new prompt", "system_prompt": "new system"}
-
-
-def test_effective_inputs_plain_value_replaced_by_prompt() -> None:
-    """Replace a non-dict input wholesale with the override prompt."""
-    override = ReplayOverride(prompt="new prompt")
-    assert effective_inputs("hi", override) == "new prompt"
-
-
-def _config(tool_policy: ToolPolicy) -> ReplayConfig:
+def _config(
+    tool_policy: ToolPolicy, override: ReplayOverride | None = None
+) -> ReplayConfig:
     return ReplayConfig(
         owner_id=uuid.uuid4(),
+        override=override,
         tool_policy=tool_policy,
         evaluators=[
             EvaluatorConfig(
@@ -136,3 +108,60 @@ def test_check_standalone_rejects_cohort_version_history_on_named_tool() -> None
     config = _config(policy)
     with pytest.raises(ValidationError, match="cohort-version-scoped history"):
         config.check_standalone()
+
+
+def test_check_capabilities_allows_override_and_tool_policy() -> None:
+    """Accept an override and a non-passthrough policy under full capabilities."""
+    policy = ToolPolicy(
+        default=HistoryConfig(
+            scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL
+        )
+    )
+    config = _config(policy, override=ReplayOverride(model="gpt-5"))
+    config.check_capabilities(RuntimeCapabilities())
+
+
+def test_check_capabilities_rejects_an_override() -> None:
+    """Reject an override when the capabilities exclude overrides."""
+    config = _config(default_tool_policy(), override=ReplayOverride(model="gpt-5"))
+    with pytest.raises(ValidationError, match="does not support replay overrides"):
+        config.check_capabilities(RuntimeCapabilities(overrides=False))
+
+
+def test_check_capabilities_allows_a_null_override() -> None:
+    """Accept a config without an override when the capabilities exclude overrides."""
+    config = _config(default_tool_policy())
+    config.check_capabilities(RuntimeCapabilities(overrides=False))
+
+
+def test_check_capabilities_rejects_a_non_passthrough_default() -> None:
+    """Reject a non-passthrough default config when policies are excluded."""
+    policy = ToolPolicy(
+        default=HistoryConfig(
+            scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL
+        )
+    )
+    config = _config(policy)
+    with pytest.raises(ValidationError, match="does not support replay tool policies"):
+        config.check_capabilities(RuntimeCapabilities(tool_policies=False))
+
+
+def test_check_capabilities_rejects_a_non_passthrough_named_tool() -> None:
+    """Reject a non-passthrough per-tool config when policies are excluded."""
+    policy = ToolPolicy(
+        default=PassthroughConfig(),
+        tools={
+            "search": HistoryConfig(
+                scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL
+            )
+        },
+    )
+    config = _config(policy)
+    with pytest.raises(ValidationError, match="does not support replay tool policies"):
+        config.check_capabilities(RuntimeCapabilities(tool_policies=False))
+
+
+def test_check_capabilities_allows_all_passthrough() -> None:
+    """Accept an all-passthrough policy when the capabilities exclude policies."""
+    config = _config(default_tool_policy())
+    config.check_capabilities(RuntimeCapabilities(tool_policies=False))

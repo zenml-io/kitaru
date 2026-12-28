@@ -19,13 +19,13 @@ from typing import Any
 
 import pytest
 
-import kitaru_braintrust_importer.importer as braintrust_module
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession, ImportFailure
 from kitaru_braintrust_importer.importer import (
     BraintrustProjectLogImporter,
     InvalidImport,
+    importer,
     parse,
 )
 
@@ -57,14 +57,6 @@ def sessions(
 def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
     """Flatten imported nodes depth-first for assertions."""
     return [node for root in nodes for node in (root, *flatten(root.children))]
-
-
-def test_rejects_oversized_upload(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject content before decoding when it exceeds the importer limit."""
-    monkeypatch.setattr(braintrust_module, "MAX_UPLOAD_BYTES", 3)
-
-    with pytest.raises(InvalidImport, match="50 MiB upload limit"):
-        BraintrustProjectLogImporter().parse(b"1234", params())
 
 
 def event(
@@ -177,6 +169,24 @@ def test_unified_parse_returns_prefixed_external_id() -> None:
     assert parsed[0].external_id == "project-1:conversation-1"
 
 
+def test_importer_instance_parse_matches_module_parse() -> None:
+    """Yield the same sessions from the module-level instance as from parse."""
+    root = event(
+        event_id="event-root",
+        span_id="root",
+        root_span_id="root",
+        name="assistant",
+        span_type="task",
+        parents=[],
+        input_={"role": "user", "content": "Hello"},
+        output={"role": "assistant", "content": "Hi"},
+        start=1_785_000_000.0,
+    )
+    content = json.dumps({"events": [root]}).encode()
+
+    assert list(importer.parse(content, {})) == list(parse(content, {}))
+
+
 def test_unified_parse_isolates_invalid_token_metrics() -> None:
     """Report malformed token metrics without aborting valid sessions."""
     invalid = event(
@@ -286,8 +296,24 @@ def test_groups_traces_by_json_pointer() -> None:
     assert session.metadata["braintrust.join_on"] == "/metadata/case~1id"
 
 
+def test_missing_dotted_join_path_reports_trace_and_path() -> None:
+    """Report the trace and explicit path instead of falling back to its trace ID."""
+    [failure] = list(
+        parse(
+            json.dumps([boundary_event("missing-case", metadata={})]).encode(),
+            {**params(), "join_on": "metadata.case_id"},
+        )
+    )
+
+    assert isinstance(failure, ImportFailure)
+    assert failure.external_id == "missing-case"
+    assert failure.error == (
+        "Trace 'missing-case' has no value at join_on path 'metadata.case_id'"
+    )
+
+
 def test_accepts_flat_ui_export_as_partial() -> None:
-    """Accept Braintrust UI JSON with filename-based project identity."""
+    """Accept Braintrust UI JSON with explicit project identity."""
     rows = [
         {
             "created": "2026-07-24T10:00:00Z",
@@ -322,7 +348,7 @@ def test_accepts_flat_ui_export_as_partial() -> None:
         },
     ]
 
-    session = sessions(json.dumps(rows).encode())[0]
+    session = sessions(json.dumps(rows).encode(), params(source_instance="litellm"))[0]
 
     assert session.external_id == "litellm:conversation-1"
     warnings = session.metadata["normalization_warnings"]
@@ -524,3 +550,293 @@ def test_warns_about_incomplete_llm_span() -> None:
     warnings = session.metadata["normalization_warnings"]
     assert isinstance(warnings, list)
     assert "lack recorded input or output" in warnings[0]
+
+
+def boundary_event(trace: str = "bad", **fields: Any) -> dict[str, Any]:
+    """Build an independent trace for failure-boundary regressions."""
+    return {
+        "span_id": trace,
+        "root_span_id": trace,
+        "project_id": "project",
+        "span_attributes": {"type": "llm"},
+        "input": "hello",
+        "output": "world",
+        **fields,
+    }
+
+
+def assert_bad_trace_isolated(row: dict[str, Any]) -> None:
+    """Assert malformed input leaves both neighboring sessions available."""
+    result = list(
+        parse(
+            json.dumps(
+                [boundary_event("good1"), row, boundary_event("good2")]
+            ).encode(),
+            {},
+        )
+    )
+    assert {
+        item.external_id for item in result if isinstance(item, ImportedSession)
+    } == {"project:good1", "project:good2"}
+    assert len([item for item in result if isinstance(item, ImportFailure)]) == 1
+    for item in result:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity", "-0.1"])
+def test_invalid_cost_is_isolated(value: str) -> None:
+    assert_bad_trace_isolated(boundary_event(metrics={"estimated_cost": value}))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "prompt_tokens",
+        "completion_tokens",
+        "prompt_cached_tokens",
+        "prompt_cache_creation_tokens",
+        "prompt_cache_creation_1h_tokens",
+    ],
+)
+@pytest.mark.parametrize("value", [-1, -0.25, float("inf")])
+def test_invalid_tokens_are_isolated(field: str, value: Any) -> None:
+    assert_bad_trace_isolated(boundary_event(metrics={field: value}))
+
+
+@pytest.mark.parametrize(
+    ("metrics", "expected"),
+    [
+        ({"prompt_cache_creation_tokens": 300}, 300),
+        (
+            {
+                "prompt_cache_creation_5m_tokens": 200,
+                "prompt_cache_creation_1h_tokens": 100,
+            },
+            300,
+        ),
+        ({"prompt_cache_creation_1h_tokens": 0}, 0),
+        ({"prompt_cached_tokens": 800}, None),
+    ],
+)
+def test_maps_cache_write_metrics(
+    metrics: dict[str, int], expected: int | None
+) -> None:
+    """Read the aggregate creation metric, or sum Anthropic's TTL split."""
+    record = event(
+        event_id="event-llm",
+        span_id="llm",
+        root_span_id="llm",
+        name="model",
+        span_type="llm",
+        parents=[],
+        input_={"messages": ["hello"]},
+        output={"text": "hi"},
+        start=1_785_000_000.0,
+    )
+    record["metrics"].update({"prompt_tokens": 2300, **metrics})
+
+    [node] = flatten(sessions(json.dumps({"events": [record]}).encode())[0].nodes)
+
+    assert node.tokens is not None
+    assert node.tokens.input_tokens == 2300
+    assert node.tokens.cache_write_input_tokens == expected
+
+
+@pytest.mark.parametrize("value", [False, 0, 1, "", "parent", {}])
+def test_non_list_parents_are_isolated(value: Any) -> None:
+    assert_bad_trace_isolated(boundary_event(span_parents=value))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "model",
+        "provider",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.provider.name",
+    ],
+)
+@pytest.mark.parametrize("value", [False, 0, [], {}])
+def test_wrong_type_model_metadata_is_isolated(field: str, value: Any) -> None:
+    assert_bad_trace_isolated(boundary_event(metadata={field: value}))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"output": "\ud800"},
+        {"span_id": "\ud800", "root_span_id": "\ud800"},
+        {"metadata": {"model": "\udfff"}},
+    ],
+)
+def test_surrogates_are_isolated(fields: dict[str, Any]) -> None:
+    assert_bad_trace_isolated(boundary_event(**fields))
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65, 1200])
+def test_tree_depth_boundary(depth: int) -> None:
+    rows = [
+        boundary_event(span_id=f"node{i}", span_parents=[f"node{i - 1}"] if i else [])
+        for i in range(depth)
+    ]
+    result = list(parse(json.dumps([*rows, boundary_event("good")]).encode(), {}))
+    imported = [item for item in result if isinstance(item, ImportedSession)]
+    assert len(imported) == (2 if depth <= 64 else 1)
+    assert len(result) == 2
+    for item in result:
+        item.model_dump_json()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_project_rejects_trace(reverse: bool) -> None:
+    rows = [
+        boundary_event(span_id="a", project_id="first"),
+        boundary_event(span_id="b", project_id="second"),
+    ]
+    if reverse:
+        rows.reverse()
+    result = list(
+        parse(
+            json.dumps([*rows, boundary_event("good")]).encode(),
+            {"source_instance": "fallback"},
+        )
+    )
+    assert [
+        item.external_id for item in result if isinstance(item, ImportedSession)
+    ] == ["fallback:good"]
+    assert len([item for item in result if isinstance(item, ImportFailure)]) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_source_instance_overrides_project_on_any_row(reverse: bool) -> None:
+    rows = [boundary_event(span_id="a", project_id=None), boundary_event(span_id="b")]
+    if reverse:
+        rows.reverse()
+    result = list(parse(json.dumps(rows).encode(), {"source_instance": "fallback"}))
+    assert len(result) == 1
+    assert isinstance(result[0], ImportedSession)
+    assert result[0].external_id == "fallback:bad"
+
+
+@pytest.mark.parametrize(
+    ("project_id", "params", "expected"),
+    [
+        (None, {"project_id": "selected"}, "selected"),
+        (None, {"source_instance": "", "project_id": "selected"}, "selected"),
+        (
+            None,
+            {"source_instance": "explicit", "project_id": "selected"},
+            "explicit",
+        ),
+        (
+            "embedded",
+            {"source_instance": "explicit", "project_id": "selected"},
+            "explicit",
+        ),
+    ],
+)
+def test_project_id_alias_preserves_identity_precedence(
+    project_id: str | None, params: dict[str, Any], expected: str
+) -> None:
+    """Explicit source identity wins over alias and embedded project identity."""
+    [session] = list(
+        parse(json.dumps([boundary_event(project_id=project_id)]).encode(), params)
+    )
+
+    assert isinstance(session, ImportedSession)
+    assert session.external_id == f"{expected}:bad"
+
+
+def test_missing_project_identity_explains_import_params() -> None:
+    """Include a copyable remedy when no project identity can be selected."""
+    [failure] = list(parse(json.dumps([boundary_event(project_id=None)]).encode(), {}))
+
+    assert isinstance(failure, ImportFailure)
+    assert '--params \'{"source_instance":"my-project"}\'' in failure.error
+    assert "project_id" in failure.error
+
+
+def test_deep_tool_payload_is_isolated() -> None:
+    output: Any = "answer"
+    for _ in range(66):
+        output = [output]
+    assert_bad_trace_isolated(boundary_event(output=output))
+
+
+@pytest.mark.parametrize("value", [None, 0, 2])
+def test_valid_numeric_values_are_preserved(value: int | None) -> None:
+    result = sessions(
+        json.dumps(
+            [boundary_event(metrics={"estimated_cost": value, "prompt_tokens": value})]
+        ).encode()
+    )
+    assert len(result) == 1
+    node = result[0].nodes[0]
+    assert node.cost == (Decimal(value) if value is not None else None)
+    assert (node.tokens.input_tokens if node.tokens else None) == value
+
+
+def test_valid_unicode_survives() -> None:
+    result = sessions(
+        json.dumps(
+            [boundary_event(output="你好 🌍", metadata={"model": "模型 🌍"})]
+        ).encode()
+    )
+    assert result[0].nodes[0].outputs == "你好 🌍"
+    assert result[0].nodes[0].model == "模型 🌍"
+    result[0].model_dump_json()
+
+
+def test_embedded_json_decoder_recursion_is_isolated() -> None:
+    nested = "[" * 10000 + "0" + "]" * 10000
+    assert_bad_trace_isolated(
+        boundary_event(input=None, metadata={"input.value": nested})
+    )
+
+
+def test_deep_outer_json_raises_import_error() -> None:
+    with pytest.raises(InvalidImport):
+        list(parse(("[" * 10000 + "0" + "]" * 10000).encode(), {}))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_rootless_trace_chooses_stable_join_identity(reverse: bool) -> None:
+    rows = [
+        boundary_event(span_id="a", metadata={"session_id": "first"}),
+        boundary_event(span_id="b", metadata={"session_id": "second"}),
+    ]
+    expected = sessions(json.dumps(rows).encode())[0].external_id
+    if reverse:
+        rows.reverse()
+    assert sessions(json.dumps(rows).encode())[0].external_id == expected
+
+
+@pytest.mark.parametrize(
+    "override", [{"source_instance": "explicit"}, {"project_id": "alias"}]
+)
+def test_override_does_not_hide_grouped_project_conflicts(
+    override: dict[str, Any],
+) -> None:
+    """Two traces cannot merge across projects through an identity override."""
+    rows = [
+        boundary_event("first", project_id="first", metadata={"session_id": "shared"}),
+        boundary_event(
+            "second", project_id="second", metadata={"session_id": "shared"}
+        ),
+    ]
+    [failure] = list(parse(json.dumps(rows).encode(), override))
+    assert isinstance(failure, ImportFailure)
+    assert "Session 'shared' contains conflicting project identities" in failure.error
+
+
+def test_filename_does_not_supply_project_identity() -> None:
+    """Renaming an export cannot change the project's deduplication identity."""
+    [failure] = list(
+        parse(
+            json.dumps([boundary_event(project_id=None)]).encode(),
+            {"filename": "export.jsonl"},
+        )
+    )
+    assert isinstance(failure, ImportFailure)
+    assert "source_instance" in failure.error

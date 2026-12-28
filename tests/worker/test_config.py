@@ -16,10 +16,22 @@
 import uuid
 
 import pytest
+from pydantic import ValidationError
 
 from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import LabelSelector, WorkerScope
-from kitaru.worker.config import WorkerConfig
+from kitaru.api_models.v1.worker import LabelSelector, WorkerClaim, WorkerScope
+from kitaru.server.domain.task import (
+    AgentTask,
+    AnalysisTask,
+    EvaluationTask,
+    ImportTask,
+)
+from kitaru.server.domain.worker import scope_covers
+from kitaru.worker.config import (
+    DEFAULT_CONCURRENCY,
+    DEFAULT_WORKER_CLAIMS,
+    WorkerConfig,
+)
 from kitaru.worker.worker import default_worker_name
 
 
@@ -27,12 +39,58 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fields fall back to their defaults when no environment is set."""
     monkeypatch.delenv("KITARU_WORKER_CONCURRENCY", raising=False)
     config = WorkerConfig()
+    assert config.id is None
     assert config.name is None
-    assert config.scope == WorkerScope()
-    assert config.concurrency == 1
+    assert config.scope == WorkerScope(claims=list(DEFAULT_WORKER_CLAIMS))
+    assert {claim.kind for claim in config.scope.claims} == {
+        TaskKind.EVALUATOR,
+        TaskKind.IMPORTER,
+        TaskKind.ANALYZER,
+    }
+    assert config.concurrency == DEFAULT_CONCURRENCY
     assert config.claim_batch_size is None
     assert config.timeout is None
     assert config.metadata == {}
+
+
+def test_default_scope_excludes_agent_tasks_and_covers_plugin_tasks() -> None:
+    """Default worker claims cover portable plugins without claiming agent replays."""
+    scope = WorkerConfig().scope
+    job_id = uuid.uuid4()
+    agent_task = AgentTask(job_id=job_id, agent_version_id=uuid.uuid4())
+    evaluation_task = EvaluationTask(
+        job_id=job_id,
+        plugin_version_id=uuid.uuid4(),
+        input_session_id=uuid.uuid4(),
+    )
+    import_task = ImportTask(job_id=job_id, import_id=uuid.uuid4())
+    analysis_task = AnalysisTask(
+        job_id=job_id,
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        import_id=uuid.uuid4(),
+    )
+
+    assert scope_covers(scope, agent_task) is False
+    assert scope_covers(scope, evaluation_task) is True
+    assert scope_covers(scope, import_task) is True
+    assert scope_covers(scope, analysis_task) is True
+
+
+def test_id_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KITARU_WORKER_ID takes a bare uuid value."""
+    worker_id = uuid.uuid4()
+    monkeypatch.setenv("KITARU_WORKER_ID", str(worker_id))
+    config = WorkerConfig()
+    assert config.id == worker_id
+
+
+def test_id_rejects_a_scope_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KITARU_WORKER_SCOPE__* alongside KITARU_WORKER_ID fails validation."""
+    monkeypatch.setenv("KITARU_WORKER_ID", str(uuid.uuid4()))
+    monkeypatch.setenv("KITARU_WORKER_SCOPE__CLAIMS", '[{"kind": "agent"}]')
+    with pytest.raises(ValidationError, match="KITARU_WORKER_SCOPE"):
+        WorkerConfig()
 
 
 def test_concurrency_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -51,15 +109,16 @@ def test_explicit_config_values_override_environment(
     assert config.concurrency == 2
 
 
-def test_scope_kinds_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """KITARU_WORKER_SCOPE__KINDS takes a JSON list of task kinds."""
-    monkeypatch.setenv("KITARU_WORKER_SCOPE__KINDS", '["importer"]')
+def test_scope_claims_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KITARU_WORKER_SCOPE__CLAIMS takes a JSON list of claim objects."""
+    monkeypatch.setenv("KITARU_WORKER_SCOPE__CLAIMS", '[{"kind": "importer"}]')
     config = WorkerConfig()
-    assert config.scope.kinds == [TaskKind.IMPORTER]
+    assert config.scope.claims == [WorkerClaim(kind=TaskKind.IMPORTER)]
 
 
 def test_scope_selectors_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """KITARU_WORKER_SCOPE__SELECTORS takes a JSON list of selector objects."""
+    monkeypatch.setenv("KITARU_WORKER_SCOPE__CLAIMS", '[{"kind": "agent"}]')
     monkeypatch.setenv(
         "KITARU_WORKER_SCOPE__SELECTORS",
         '[{"key": "agent_version", "values": ["v1"], "required": false}]',
@@ -73,6 +132,7 @@ def test_scope_selectors_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_scope_job_id_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """KITARU_WORKER_SCOPE__JOB_ID takes a bare uuid value."""
     job_id = uuid.uuid4()
+    monkeypatch.setenv("KITARU_WORKER_SCOPE__CLAIMS", '[{"kind": "agent"}]')
     monkeypatch.setenv("KITARU_WORKER_SCOPE__JOB_ID", str(job_id))
     config = WorkerConfig()
     assert config.scope.job_id == job_id
@@ -89,7 +149,7 @@ def test_config_is_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     """The config cannot be mutated after construction."""
     config = WorkerConfig()
     with pytest.raises(Exception):  # noqa: B017 - pydantic raises ValidationError
-        config.concurrency = 5
+        config.concurrency = 5  # ty: ignore[invalid-assignment]
 
 
 @pytest.mark.parametrize(

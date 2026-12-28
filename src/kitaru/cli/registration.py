@@ -6,80 +6,95 @@
 """Shared asset registration, upload, and exact-resolution helpers."""
 
 import ast
+import inspect
 import json
 import re
 import shlex
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from kitaru.api_models.v1.agent import AgentCreateRequest, AgentListParams
-from kitaru.api_models.v1.agent_version import (
-    AgentCapabilities,
-    AgentVersionCreateRequest,
-    RunSpec,
+from kitaru.api_models.v1.agent import AgentCreateRequest
+from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest
+from kitaru.api_models.v1.analyzer import (
+    AnalyzerCreateRequest,
+    AnalyzerUpdateRequest,
+    AnalyzerVersionCreateRequest,
 )
-from kitaru.api_models.v1.annotation import AnnotationListParams
-from kitaru.api_models.v1.base import ListParams, Page
-from kitaru.api_models.v1.cohort import CohortListParams
-from kitaru.api_models.v1.evaluation import EvaluationListParams
+from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
-    EvaluatorListParams,
+    EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
 )
-from kitaru.api_models.v1.experiment import ExperimentListParams
-from kitaru.api_models.v1.experiment_run import ExperimentRunListParams
 from kitaru.api_models.v1.importer import (
     ImporterCreateRequest,
-    ImporterListParams,
+    ImporterUpdateRequest,
     ImporterVersionCreateRequest,
 )
-from kitaru.api_models.v1.investigation import InvestigationListParams
-from kitaru.api_models.v1.plugin import PackagePluginSource, ScriptPluginSource
-from kitaru.api_models.v1.replay_config import EvaluatorConfig
-from kitaru.api_models.v1.session import SessionListParams
+from kitaru.api_models.v1.plugin import (
+    AnalyzerConfig,
+    EvaluatorConfig,
+    PackagePluginSource,
+    ScriptPluginSource,
+)
+from kitaru.api_models.v1.replay_config import (
+    ReplayOverride,
+    ToolPolicy,
+)
 from kitaru.cli.config import build_api_client, resolve_credential
+from kitaru.cli.filters import (
+    build_list_params as build_list_params,
+)
+from kitaru.cli.filters import (
+    list_params as list_params,
+)
+from kitaru.cli.filters import (
+    list_validation_error as list_validation_error,
+)
+from kitaru.cli.filters import (
+    parse_filter_option as parse_filter_option,
+)
+from kitaru.cli.filters import (
+    version_list_params as version_list_params,
+)
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.references import (
     ParentKind,
     ReferenceResolutionError,
     resolve_parent_resource,
 )
+from kitaru.cli.registration_receipts import build_registration_result
+from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
+from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
+from kitaru.client.exceptions import (
+    AmbiguousReferenceError,
+    InvalidReferenceError,
+    ReferenceNotFoundError,
+)
+from kitaru.client.references import (
+    parse_version_reference as parse_sdk_version_reference,
+)
+from kitaru.client.references import (
+    resolve_plugin_version as resolve_sdk_plugin_version,
+)
+from kitaru.client.references import (
+    resolve_version_by_number,
+)
 
 _MAX_REQUIREMENT_LENGTH = 255
+_RESERVED_PLUGIN_NAMESPACE_PREFIX = "kitaru/"
 _MODULE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 _ATTRIBUTE_RE = re.compile(r"^[A-Za-z_]\w*$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ListParamsT = TypeVar("ListParamsT", bound=ListParams)
-
-
-class _SpecModel(BaseModel):
-    """Strict base for CLI-only spec documents."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class AgentParentSpec(_SpecModel):
-    """Parent fields accepted in an agent registration spec."""
-
-    description: str | None = None
-
-
-class AgentRegistrationSpec(_SpecModel):
-    """Agent parent and initial-version spec document."""
-
-    parent: AgentParentSpec = Field(default_factory=AgentParentSpec)
-    version: AgentVersionCreateRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +104,7 @@ class ScriptSource:
     path: Path
     content: bytes
     entrypoint: str
+    description: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +123,7 @@ async def open_client(
     server_url: str,
     credential_store: CredentialStore,
     timeout: float,
-) -> AsyncIterator[KitaruAPIClient]:
+) -> AsyncGenerator[KitaruAPIClient]:
     """Open one SDK client using the established credential precedence."""
     credential = resolve_credential(server_url, credential_store)
     client = build_api_client(server_url, credential, credential_store, timeout)
@@ -129,7 +145,13 @@ def page_result(page: Page[Any], *, size: int) -> CommandResult:
     )
 
 
-async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
+async def resolve_asset(
+    resource: Any,
+    reference: str,
+    label: str,
+    *,
+    agent_id: uuid.UUID | None = None,
+) -> Any:
     """Resolve one parent through the shared bounded reference helper."""
     try:
         kind = ParentKind(label.lower())
@@ -138,7 +160,9 @@ async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
             "internal_error", f"Unsupported asset kind {label!r}."
         ) from error
     try:
-        return await resolve_parent_resource(resource, kind, reference)
+        return await resolve_parent_resource(
+            resource, kind, reference, agent_id=agent_id
+        )
     except ReferenceResolutionError as error:
         raise CLIError(
             error.code,
@@ -147,50 +171,37 @@ async def resolve_asset(resource: Any, reference: str, label: str) -> Any:
         ) from error
 
 
-def parse_version_reference(reference: str, label: str) -> tuple[str, int | str]:
+def parse_version_reference(
+    reference: str, label: str
+) -> tuple[str, int | Literal["latest"]]:
     """Parse ``PARENT@VERSION`` with optional ``latest`` reads."""
-    parent, separator, version = reference.rpartition("@")
-    if not separator or not parent or not version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version reference must be PARENT@VERSION.",
-        )
-    if version == "latest":
-        return parent, version
     try:
-        number = int(version)
-    except ValueError as error:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a positive integer or 'latest'.",
-        ) from error
-    if number < 1 or str(number) != version:
-        raise CLIError(
-            "invalid_arguments",
-            f"{label} version must be a canonical positive integer or 'latest'.",
-        )
-    return parent, number
+        return parse_sdk_version_reference(reference, label)
+    except InvalidReferenceError as error:
+        raise CLIError("invalid_arguments", str(error)) from error
 
 
 async def get_agent_version(client: Any, reference: str) -> tuple[Any, Any]:
     """Resolve an agent and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, "Agent")
     agent = await resolve_asset(client.agents, parent_reference, "Agent")
-    version = agent.latest_version if requested == "latest" else requested
-    matches = [
-        item
-        async for item in client.agents.iter_versions(agent.id)
-        if item.version == version
-    ]
-    if not matches:
-        raise CLIError("not_found", f"Agent {agent.name!r} has no version {version}.")
-    if len(matches) > 1:
+    target = agent.latest_version if requested == "latest" else requested
+    try:
+        version = await resolve_version_by_number(
+            agent,
+            target,
+            client.agents.iter_versions,
+            label="Agent",
+        )
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
+    except AmbiguousReferenceError as error:
         raise CLIError(
             "conflict",
-            f"Agent {agent.name!r} has multiple records for version {version}.",
-            details={"ids": [str(item.id) for item in matches]},
-        )
-    return agent, matches[0]
+            str(error),
+            details={"ids": [str(item_id) for item_id in error.ids]},
+        ) from error
+    return agent, version
 
 
 async def get_plugin_version(
@@ -199,116 +210,16 @@ async def get_plugin_version(
     """Resolve an importer/evaluator and one exact server-assigned version."""
     parent_reference, requested = parse_version_reference(reference, label)
     parent = await resolve_asset(resource, parent_reference, label)
-    version = parent.latest_version if requested == "latest" else requested
-    item = await resource.get_version(parent.id, version)
-    return parent, item
-
-
-def load_agent_register_spec(
-    name: str, path: Path
-) -> tuple[AgentCreateRequest, AgentVersionCreateRequest]:
-    """Load a strict parent-plus-version YAML or JSON document."""
-    data = _load_document(path)
-    spec = AgentRegistrationSpec.model_validate(data)
-    _validate_agent_version(spec.version)
-    return (
-        AgentCreateRequest(name=name, description=spec.parent.description),
-        spec.version,
-    )
-
-
-def load_agent_version_spec(path: Path) -> AgentVersionCreateRequest:
-    """Load a strict agent version YAML or JSON document."""
-    request = AgentVersionCreateRequest.model_validate(_load_document(path))
-    _validate_agent_version(request)
-    return request
-
-
-def build_agent_requests(
-    name: str,
-    *,
-    command: str | None,
-    entrypoint: str | None,
-    description: str | None,
-    version_description: str | None,
-    display_version: str | None,
-    working_dir: str | None,
-    env: list[str] | None,
-    secret_ids: list[uuid.UUID] | None,
-    timeout_seconds: int | None,
-    tools: list[str] | None,
-    mcp_servers: list[str] | None,
-    skills: list[str] | None,
-) -> tuple[AgentCreateRequest, AgentVersionCreateRequest]:
-    """Build direct agent parent and version requests."""
-    normalized_command = normalize_agent_source(command=command, entrypoint=entrypoint)
-    run_options: dict[str, Any] = {
-        "command": normalized_command,
-        "working_dir": working_dir,
-        "env": parse_env(env or []),
-        "secret_ids": secret_ids or [],
-    }
-    if timeout_seconds is not None:
-        run_options["timeout_seconds"] = timeout_seconds
-    capabilities = AgentCapabilities(
-        tools=tools or [], mcp_servers=mcp_servers or [], skills=skills or []
-    )
-    return (
-        AgentCreateRequest(name=name, description=description),
-        AgentVersionCreateRequest(
-            display_version=display_version,
-            description=version_description,
-            run_spec=RunSpec(**run_options),
-            capabilities=capabilities,
-        ),
-    )
-
-
-def build_agent_version_request(
-    *,
-    command: str | None,
-    entrypoint: str | None,
-    description: str | None,
-    display_version: str | None,
-    working_dir: str | None,
-    env: list[str] | None,
-    secret_ids: list[uuid.UUID] | None,
-    timeout_seconds: int | None,
-    tools: list[str] | None,
-    mcp_servers: list[str] | None,
-    skills: list[str] | None,
-) -> AgentVersionCreateRequest:
-    """Build one direct agent version request."""
-    _, request = build_agent_requests(
-        "unused",
-        command=command,
-        entrypoint=entrypoint,
-        description=None,
-        version_description=description,
-        display_version=display_version,
-        working_dir=working_dir,
-        env=env,
-        secret_ids=secret_ids,
-        timeout_seconds=timeout_seconds,
-        tools=tools,
-        mcp_servers=mcp_servers,
-        skills=skills,
-    )
-    return request
-
-
-def normalize_agent_source(*, command: str | None, entrypoint: str | None) -> str:
-    """Validate one agent source and return the stored shell command."""
-    if entrypoint is not None:
-        raise CLIError(
-            "invalid_arguments",
-            "Agent --entrypoint is not supported; use --command.",
+    try:
+        item = await resolve_sdk_plugin_version(
+            parent,
+            requested,
+            resource.get_version,
+            label=label,
         )
-    if command is None:
-        raise CLIError("invalid_arguments", "Agent registration requires --command.")
-    if not command.strip():
-        raise CLIError("invalid_arguments", "--command cannot be blank.")
-    return command
+    except ReferenceNotFoundError as error:
+        raise CLIError("not_found", error.detail) from error
+    return parent, item
 
 
 def parse_env(values: list[str]) -> dict[str, str]:
@@ -370,7 +281,12 @@ def validate_script_source(path: Path, entrypoint: str) -> ScriptSource:
             "invalid_arguments",
             f"Script {str(path)!r} has no top-level attribute {entrypoint!r}.",
         )
-    return ScriptSource(path=path, content=content, entrypoint=entrypoint)
+    return ScriptSource(
+        path=path,
+        content=content,
+        entrypoint=entrypoint,
+        description=_extract_script_description(tree),
+    )
 
 
 def validate_package_source(requirement: str, entrypoint: str) -> PackageSource:
@@ -434,10 +350,28 @@ def parse_json_object(value: str | None, *, option: str) -> dict[str, Any]:
     return parsed
 
 
+def read_json_object(path: Path | None, *, option: str) -> dict[str, Any] | None:
+    """Read a JSON object from a local file."""
+    if path is None:
+        return None
+    return load_spec_document(path, label=option)
+
+
+def parse_replay_override(value: str, *, option: str) -> ReplayOverride:
+    """Parse an inline replay override using the existing API model."""
+    return ReplayOverride.model_validate(parse_json_object(value, option=option))
+
+
+def parse_tool_policy(value: str, *, option: str) -> ToolPolicy:
+    """Parse an inline tool policy using the existing API model."""
+    return ToolPolicy.model_validate(parse_json_object(value, option=option))
+
+
 async def resolve_evaluator_configs(
     client: Any,
     evaluator_tokens: Sequence[str],
     parameter_entries: Sequence[str],
+    connection_entries: Sequence[str] = (),
 ) -> tuple[list[EvaluatorConfig], list[dict[str, Any]], list[uuid.UUID]]:
     """Resolve exact evaluator configurations and bounded identities."""
     if not evaluator_tokens:
@@ -467,6 +401,29 @@ async def resolve_evaluator_configs(
             )
         params_by_token[token] = parse_json_object(value, option="--evaluator-params")
 
+    connections_by_token: dict[str, Any] = {}
+    for entry in connection_entries:
+        token, separator, reference = entry.partition("=")
+        if not separator or not token or not reference:
+            raise CLIError(
+                "invalid_arguments",
+                "--evaluator-connection must be EVALUATOR@VERSION=CONNECTION.",
+            )
+        if token not in selected:
+            raise CLIError(
+                "invalid_arguments",
+                f"--evaluator-connection token {token!r} is not a selected evaluator.",
+            )
+        if token in connections_by_token:
+            raise CLIError(
+                "invalid_arguments",
+                f"Connection for evaluator token {token!r} was provided more than "
+                "once.",
+            )
+        connections_by_token[token] = await resolve_asset(
+            client.connections, reference, "Connection"
+        )
+
     configs: list[EvaluatorConfig] = []
     identities: list[dict[str, Any]] = []
     version_ids: list[uuid.UUID] = []
@@ -482,21 +439,120 @@ async def resolve_evaluator_configs(
             )
         seen_versions.add(version.id)
         version_ids.append(version.id)
+        connection = connections_by_token.get(token)
         configs.append(
             EvaluatorConfig(
                 evaluator=parent.name,
                 version=version.version,
                 params=params_by_token.get(token, {}),
+                connection_id=None if connection is None else connection.id,
             )
         )
-        identities.append(
-            {
-                "id": str(parent.id),
-                "name": parent.name,
-                "version_id": str(version.id),
-                "version": version.version,
+        identity = {
+            "id": str(parent.id),
+            "name": parent.name,
+            "version_id": str(version.id),
+            "version": version.version,
+        }
+        if connection is not None:
+            identity["connection"] = {
+                "id": str(connection.id),
+                "name": connection.name,
             }
+        identities.append(identity)
+    return configs, identities, version_ids
+
+
+async def resolve_analyzer_configs(
+    client: Any,
+    analyzer_tokens: Sequence[str],
+    parameter_entries: Sequence[str],
+    connection_entries: Sequence[str] = (),
+) -> tuple[list[AnalyzerConfig], list[dict[str, Any]], list[uuid.UUID]]:
+    """Resolve exact analyzer configurations and bounded identities."""
+    if not analyzer_tokens:
+        raise CLIError("invalid_arguments", "Provide at least one --analyzer.")
+    if len(set(analyzer_tokens)) != len(analyzer_tokens):
+        raise CLIError("invalid_arguments", "Each --analyzer token must be unique.")
+
+    selected = set(analyzer_tokens)
+    params_by_token: dict[str, dict[str, Any]] = {}
+    for entry in parameter_entries:
+        token, separator, value = entry.partition("=")
+        if not separator or not token:
+            raise CLIError(
+                "invalid_arguments",
+                "--analyzer-params must be ANALYZER@VERSION=JSON_OBJECT.",
+            )
+        if token not in selected:
+            raise CLIError(
+                "invalid_arguments",
+                f"--analyzer-params token {token!r} is not a selected analyzer.",
+            )
+        if token in params_by_token:
+            raise CLIError(
+                "invalid_arguments",
+                f"Parameters for analyzer token {token!r} were provided more than "
+                "once.",
+            )
+        params_by_token[token] = parse_json_object(value, option="--analyzer-params")
+
+    connections_by_token: dict[str, Any] = {}
+    for entry in connection_entries:
+        token, separator, reference = entry.partition("=")
+        if not separator or not token or not reference:
+            raise CLIError(
+                "invalid_arguments",
+                "--analyzer-connection must be ANALYZER@VERSION=CONNECTION.",
+            )
+        if token not in selected:
+            raise CLIError(
+                "invalid_arguments",
+                f"--analyzer-connection token {token!r} is not a selected analyzer.",
+            )
+        if token in connections_by_token:
+            raise CLIError(
+                "invalid_arguments",
+                f"Connection for analyzer token {token!r} was provided more than once.",
+            )
+        connections_by_token[token] = await resolve_asset(
+            client.connections, reference, "Connection"
         )
+
+    configs: list[AnalyzerConfig] = []
+    identities: list[dict[str, Any]] = []
+    version_ids: list[uuid.UUID] = []
+    seen_versions: set[uuid.UUID] = set()
+    for token in analyzer_tokens:
+        parent, version = await get_plugin_version(client.analyzers, token, "Analyzer")
+        if version.id in seen_versions:
+            raise CLIError(
+                "invalid_arguments",
+                "Different analyzer tokens resolved to the same analyzer version.",
+            )
+        seen_versions.add(version.id)
+        version_ids.append(version.id)
+        connection = connections_by_token.get(token)
+        configs.append(
+            AnalyzerConfig(
+                analyzer=parent.name,
+                version=version.version,
+                params=params_by_token.get(token, {}),
+                connection_id=None if connection is None else connection.id,
+            )
+        )
+        identity = {
+            "id": str(parent.id),
+            "name": parent.name,
+            "version_id": str(version.id),
+            "version": version.version,
+        }
+        if connection is not None:
+            identity["connection"] = {
+                "id": str(connection.id),
+                "name": connection.name,
+            }
+        identities.append(identity)
     return configs, identities, version_ids
 
 
@@ -538,37 +594,40 @@ async def register_agent(
                 f"{shlex.quote(str(parent.id))} ...`."
             ),
         ) from error
-    return _registration_result("agent", parent, version)
+    return await build_registration_result("agent", client.agents, parent, version)
 
 
 async def register_agent_version(
-    client: Any, reference: str, request: AgentVersionCreateRequest
+    client: Any,
+    reference: str,
+    request: AgentVersionCreateRequest,
+    idempotency_key: str | None = None,
 ) -> CommandResult:
     """Resolve an agent and create its next server-assigned version."""
     parent = await resolve_asset(client.agents, reference, "Agent")
-    version = await client.agents.create_version(parent.id, request)
-    return _registration_result("agent", parent, version)
+    version = await client.agents.create_version(
+        parent.id, request, idempotency_key=idempotency_key
+    )
+    return await build_registration_result("agent", client.agents, parent, version)
 
 
 async def register_plugin(
     client: Any,
     *,
     kind: str,
-    parent_request: ImporterCreateRequest | EvaluatorCreateRequest,
+    parent_request: ImporterCreateRequest
+    | EvaluatorCreateRequest
+    | AnalyzerCreateRequest,
     source: PluginSourceInput,
     display_version: str | None,
 ) -> CommandResult:
-    """Create an importer/evaluator parent, upload if needed, then create a version."""
-    resource = _plugin_resource(client, kind)
+    """Create a plugin parent, upload if needed, then create a version."""
+    resource = get_plugin_resource(client, kind)
     parent = await resource.create(parent_request)
     blob = None
     try:
         plugin_source, blob = await upload_plugin_source(client, source)
-        request_type = (
-            ImporterVersionCreateRequest
-            if kind == "importer"
-            else EvaluatorVersionCreateRequest
-        )
+        request_type = _plugin_version_request_type(kind)
         version = await resource.create_version(
             parent.id,
             request_type(source=plugin_source, display_version=display_version),
@@ -584,7 +643,7 @@ async def register_plugin(
                 f"{shlex.quote(str(parent.id))} ...`."
             ),
         ) from error
-    return _registration_result(kind, parent, version, blob=blob)
+    return await build_registration_result(kind, resource, parent, version, blob=blob)
 
 
 async def register_plugin_version(
@@ -594,20 +653,20 @@ async def register_plugin_version(
     reference: str,
     source: PluginSourceInput,
     display_version: str | None,
+    description: str | None = None,
+    idempotency_key: str | None = None,
 ) -> CommandResult:
     """Resolve a plugin parent, upload if needed, and create a version."""
-    resource = _plugin_resource(client, kind)
+    resource = get_plugin_resource(client, kind)
     parent = await resolve_asset(resource, reference, kind.title())
+    reject_builtin_plugin(parent, kind)
     plugin_source, blob = await upload_plugin_source(client, source)
-    request_type = (
-        ImporterVersionCreateRequest
-        if kind == "importer"
-        else EvaluatorVersionCreateRequest
-    )
+    request_type = _plugin_version_request_type(kind)
     try:
         version = await resource.create_version(
             parent.id,
             request_type(source=plugin_source, display_version=display_version),
+            idempotency_key=idempotency_key,
         )
     except Exception as error:
         if blob is None:
@@ -618,8 +677,38 @@ async def register_plugin_version(
             error,
             blob=blob,
             hint="The blob is stored and may be reused; no version was created.",
+            parent_created=False,
         ) from error
-    return _registration_result(kind, parent, version, blob=blob)
+    if description is not None:
+        update_request = get_plugin_update_request_type(kind)(description=description)
+        try:
+            parent = await resource.update(parent.id, update_request)
+        except Exception as error:
+            details: dict[str, Any] = {
+                "asset_type": kind,
+                "parent": {"id": str(parent.id)},
+                "version": {
+                    "completed": True,
+                    "id": str(version.id),
+                    "version": version.version,
+                },
+                "parent_update": {"completed": False},
+                "cause": str(error),
+            }
+            if blob is not None:
+                details["blob"] = {"completed": True, "id": str(blob.id)}
+            raise CLIError(
+                "partial_failure",
+                f"Created {kind} version {version.version} but failed to update "
+                "the parent description.",
+                details=details,
+                hint=(
+                    f"Version {version.version} exists. Retry the description update "
+                    f"with `kitaru {kind} update {shlex.quote(str(parent.id))} "
+                    "--description ...`."
+                ),
+            ) from error
+    return await build_registration_result(kind, resource, parent, version, blob=blob)
 
 
 def plugin_parent_request(
@@ -629,145 +718,107 @@ def plugin_parent_request(
     description: str | None,
     provider: str | None,
     metadata: str | None,
-) -> ImporterCreateRequest | EvaluatorCreateRequest:
+    agent_id: uuid.UUID | None,
+    connection_schema: Path | None = None,
+) -> ImporterCreateRequest | EvaluatorCreateRequest | AnalyzerCreateRequest:
     """Build one kind-specific plugin parent request."""
-    parsed_metadata = parse_json_object(metadata, option="--metadata")
-    if kind == "importer":
-        return ImporterCreateRequest(
-            name=name,
-            description=description,
-            provider=provider,
-            metadata=parsed_metadata,
-        )
-    if provider is not None:
-        raise CLIError("invalid_arguments", "--provider is only valid for importers.")
-    return EvaluatorCreateRequest(
-        name=name, description=description, metadata=parsed_metadata
-    )
-
-
-def list_params(
-    kind: Literal[
-        "agent",
-        "annotation",
-        "cohort",
-        "evaluation",
-        "evaluator",
-        "experiment",
-        "experiment_run",
-        "importer",
-        "investigation",
-        "session",
-    ],
-    *,
-    size: int,
-    cursor: str | None,
-    sort: str,
-    filter: str | None,
-) -> ListParams:
-    """Build a kind-specific list request."""
-    request_type = {
-        "agent": AgentListParams,
-        "annotation": AnnotationListParams,
-        "cohort": CohortListParams,
-        "evaluation": EvaluationListParams,
-        "evaluator": EvaluatorListParams,
-        "experiment": ExperimentListParams,
-        "experiment_run": ExperimentRunListParams,
-        "importer": ImporterListParams,
-        "investigation": InvestigationListParams,
-        "session": SessionListParams,
-    }[kind]
-    return build_list_params(
-        request_type,
-        size=size,
-        cursor=cursor,
-        sort=sort,
-        filter=filter,
-    )
-
-
-def version_list_params(*, size: int, cursor: str | None, sort: str) -> ListParams:
-    """Build shared version-list parameters."""
-    _validate_created_sort(sort)
-    try:
-        return ListParams(size=size, cursor=cursor, sort=sort)
-    except ValidationError as error:
-        raise _list_validation_error(error) from None
-
-
-def build_list_params(
-    request_type: type[ListParamsT],
-    *,
-    size: int,
-    cursor: str | None,
-    sort: str,
-    filter: str | None,
-) -> ListParamsT:
-    """Build filterable list params against the shared server sort contract."""
-    _validate_created_sort(sort)
-    try:
-        return request_type.model_validate(
-            {
-                "size": size,
-                "cursor": cursor,
-                "sort": sort,
-                "filter": filter,
-            }
-        )
-    except ValidationError as error:
-        raise _list_validation_error(error) from None
-
-
-def _validate_created_sort(sort: str) -> None:
-    """Validate the shared server sort allowlist used by collection reads."""
-    if sort not in {"created:asc", "created:desc"}:
+    if agent_id is not None and kind != "evaluator":
         raise CLIError(
-            "invalid_arguments",
-            "--sort must be created:asc or created:desc.",
-            hint="Use --filter to narrow results without changing their order.",
+            "invalid_arguments", "--agent/--agent-id is only valid for evaluators."
         )
+    kwargs: dict[str, Any] = {
+        "name": name,
+        "description": description,
+        "provider": provider,
+        "metadata": parse_json_object(metadata, option="--metadata"),
+        "connection_schema": read_json_object(
+            connection_schema, option="--connection-schema"
+        ),
+    }
+    if kind == "importer":
+        return ImporterCreateRequest(**kwargs)
+    if kind == "analyzer":
+        return AnalyzerCreateRequest(**kwargs)
+    return EvaluatorCreateRequest(**kwargs, agent_id=agent_id)
 
 
-def _list_validation_error(error: ValidationError) -> CLIError:
-    """Convert list-model validation into a concise option-named error."""
-    issue = error.errors(include_url=False)[0]
-    field = str(issue["loc"][0]) if issue["loc"] else "parameters"
-    if field == "filter":
-        message = "--filter must be a valid JSON filter expression."
-    elif field == "size":
-        message = "--size must be between 1 and 1000."
-    elif field == "sort":
-        message = "--sort must be created:asc or created:desc."
-    else:
-        message = f"Invalid --{field.replace('_', '-')}: {issue['msg']}."
-    return CLIError("invalid_arguments", message)
-
-
-def _load_document(path: Path) -> dict[str, Any]:
+def load_spec_document(path: Path, label: str = "Spec") -> dict[str, Any]:
     """Read one YAML or JSON mapping."""
     if not path.exists() or not path.is_file():
         raise CLIError(
-            "invalid_arguments", f"Spec {str(path)!r} is not a regular file."
+            "invalid_arguments", f"{label} {str(path)!r} is not a regular file."
         )
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError) as error:
         raise CLIError(
-            "invalid_arguments", f"Could not read spec {str(path)!r}: {error}"
+            "invalid_arguments", f"Could not read {label} {str(path)!r}: {error}"
         ) from error
     if not isinstance(data, dict):
-        raise CLIError("invalid_arguments", "Spec must contain one mapping document.")
+        raise CLIError(
+            "invalid_arguments", f"{label} must contain one mapping document."
+        )
     return data
 
 
-def _validate_agent_version(request: AgentVersionCreateRequest) -> None:
-    """Require a nonblank run command for CLI-registered versions."""
-    if request.run_spec is None or not request.run_spec.command.strip():
+def _extract_script_description(tree: ast.Module) -> str | None:
+    """Extract a static DESCRIPTION string or module docstring from an AST."""
+    description_attr: str | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "DESCRIPTION"
+                for target in node.targets
+            ):
+                description_attr = _extract_string_constant(node.value)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "DESCRIPTION"
+            and node.value is not None
+        ):
+            description_attr = _extract_string_constant(node.value)
+    if description_attr is not None:
+        return description_attr
+    docstring = ast.get_docstring(tree, clean=True)
+    if docstring is None:
+        return None
+    cleaned = docstring.strip()
+    return cleaned or None
+
+
+def _extract_string_constant(node: ast.expr) -> str | None:
+    """Return a cleaned nonblank string when an AST node is a string literal."""
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return None
+    cleaned = inspect.cleandoc(node.value).strip()
+    return cleaned or None
+
+
+def reject_builtin_plugin(parent: Any, kind: str) -> None:
+    """Raise a forbidden CLI error when targeting a built-in kitaru/ plugin."""
+    if isinstance(parent.name, str) and parent.name.startswith(
+        _RESERVED_PLUGIN_NAMESPACE_PREFIX
+    ):
         raise CLIError(
-            "invalid_arguments",
-            "Agent specs must include a nonblank version.run_spec.command.",
+            "forbidden",
+            f"{parent.name} is a built-in {kind} and is read-only. "
+            f"Register your own {kind} under a new name with "
+            f"`kitaru {kind} register`.",
         )
+
+
+def get_plugin_update_request_type(
+    kind: str,
+) -> type[ImporterUpdateRequest | EvaluatorUpdateRequest | AnalyzerUpdateRequest]:
+    """Return the update request type for one plugin kind."""
+    if kind == "importer":
+        return ImporterUpdateRequest
+    if kind == "evaluator":
+        return EvaluatorUpdateRequest
+    if kind == "analyzer":
+        return AnalyzerUpdateRequest
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
 def _top_level_names(tree: ast.Module) -> set[str]:
@@ -784,36 +835,32 @@ def _top_level_names(tree: ast.Module) -> set[str]:
     return names
 
 
-def _plugin_resource(client: Any, kind: str) -> Any:
+def get_plugin_resource(client: Any, kind: str) -> Any:
     """Return the SDK resource for one plugin kind."""
     if kind == "importer":
         return client.importers
     if kind == "evaluator":
         return client.evaluators
+    if kind == "analyzer":
+        return client.analyzers
     raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
-def _registration_result(
-    kind: str, parent: Any, version: Any, *, blob: Any | None = None
-) -> CommandResult:
-    """Build a structured multi-phase registration receipt."""
-    phases: dict[str, Any] = {
-        "parent": {"completed": True, "id": str(parent.id)},
-        "version": {
-            "completed": True,
-            "id": str(version.id),
-            "version": version.version,
-        },
-    }
-    if blob is not None:
-        phases["blob"] = {"completed": True, "id": str(blob.id)}
-    return CommandResult(
-        item={
-            kind: parent.model_dump(mode="json"),
-            "version": version.model_dump(mode="json"),
-            "phases": phases,
-        }
-    )
+def _plugin_version_request_type(
+    kind: str,
+) -> type[
+    ImporterVersionCreateRequest
+    | EvaluatorVersionCreateRequest
+    | AnalyzerVersionCreateRequest
+]:
+    """Return the version create request type for one plugin kind."""
+    if kind == "importer":
+        return ImporterVersionCreateRequest
+    if kind == "evaluator":
+        return EvaluatorVersionCreateRequest
+    if kind == "analyzer":
+        return AnalyzerVersionCreateRequest
+    raise ValueError(f"Unsupported plugin kind {kind!r}")
 
 
 def _partial_failure(
@@ -823,19 +870,22 @@ def _partial_failure(
     *,
     blob: Any | None = None,
     hint: str,
+    parent_created: bool = True,
 ) -> CLIError:
     """Describe completed registration phases without deleting remote state."""
     details: dict[str, Any] = {
         "asset_type": kind,
-        "parent": {"completed": True, "id": str(parent.id)},
+        "parent": {"completed": True, "id": str(parent.id)}
+        if parent_created
+        else {"id": str(parent.id)},
         "version": {"completed": False},
         "cause": str(error),
     }
     if blob is not None:
         details["blob"] = {"completed": True, "id": str(blob.id)}
-    return CLIError(
-        "partial_failure",
-        f"Created the {kind} parent but did not complete registration.",
-        details=details,
-        hint=hint,
+    message = (
+        f"Created the {kind} parent but did not complete registration."
+        if parent_created
+        else f"Uploaded the {kind} script blob but could not create the version."
     )
+    return CLIError("partial_failure", message, details=details, hint=hint)

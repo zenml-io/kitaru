@@ -21,17 +21,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from conftest import (
-    FakeAccountRepository,
-    FakeApiKeyRepository,
-    FakeDeviceRepository,
-    FakePasswordHasher,
-    local_settings,
-)
+from conftest import local_settings, stub_auth_session
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.rest.dependencies import (
     get_api_key_service,
     get_auth_service,
+    get_auth_session,
     get_device_service,
 )
 from kitaru.server.api.app import create_app
@@ -40,6 +35,12 @@ from kitaru.server.application.models.device import DevicePolicy
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.device_service import DeviceService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeApiKeyRepository,
+    FakeDeviceRepository,
+    FakePasswordHasher,
+)
 
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
@@ -90,6 +91,7 @@ def build_app(
         device_service=device_service,
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     api_key_service = ApiKeyService(repository=api_key_repository)
     app.dependency_overrides[get_api_key_service] = lambda: api_key_service
     return app
@@ -153,20 +155,20 @@ async def _authorize_and_activate(
         Device authorization body, the account's bearer token, and the
         device's bearer token.
     """
-    authorization = (await client.post("/v1/device_authorization", data={})).json()
+    authorization = (await client.post("/api/v1/device_authorization", data={})).json()
     account_token = (
         await client.post(
-            "/v1/login", data={"username": account.name, "password": "secret"}
+            "/api/v1/login", data={"username": account.name, "password": "secret"}
         )
     ).json()["access_token"]
     await client.post(
-        f"/v1/devices/{authorization['device_id']}/verify",
+        f"/api/v1/devices/{authorization['device_id']}/verify",
         json={"user_code": authorization["user_code"], "trusted": False},
         headers={"Authorization": f"Bearer {account_token}"},
     )
     device_token = (
         await client.post(
-            "/v1/login",
+            "/api/v1/login",
             data={
                 "grant_type": DEVICE_CODE_GRANT_TYPE,
                 "device_id": authorization["device_id"],
@@ -179,7 +181,9 @@ async def _authorize_and_activate(
 
 async def test_device_authorization_returns_codes(client: httpx.AsyncClient) -> None:
     """Start a device authorization and receive its codes."""
-    response = await client.post("/v1/device_authorization", data={"hostname": "ci"})
+    response = await client.post(
+        "/api/v1/device_authorization", data={"hostname": "ci"}
+    )
     assert response.status_code == 200
     body = response.json()
     assert uuid.UUID(body["device_id"])
@@ -191,12 +195,32 @@ async def test_device_authorization_returns_codes(client: httpx.AsyncClient) -> 
     assert body["interval"] > 0
 
 
+async def test_device_authorization_rejects_nul_byte(
+    client: httpx.AsyncClient,
+) -> None:
+    """Observe HTTP 422 for a NUL byte in a device fingerprint field."""
+    response = await client.post(
+        "/api/v1/device_authorization", data={"python_version": "3.14\x00"}
+    )
+    assert response.status_code == 422
+
+
+async def test_device_authorization_accepts_non_ascii(
+    client: httpx.AsyncClient,
+) -> None:
+    """Observe HTTP 200 for a non-ASCII device fingerprint field."""
+    response = await client.post(
+        "/api/v1/device_authorization", data={"python_version": "3.14☃"}
+    )
+    assert response.status_code == 200
+
+
 async def test_poll_before_verification_is_pending(client: httpx.AsyncClient) -> None:
     """Observe HTTP 400 with authorization_pending before an account confirms."""
-    authorization = (await client.post("/v1/device_authorization", data={})).json()
+    authorization = (await client.post("/api/v1/device_authorization", data={})).json()
 
     response = await client.post(
-        "/v1/login",
+        "/api/v1/login",
         data={
             "grant_type": DEVICE_CODE_GRANT_TYPE,
             "device_id": authorization["device_id"],
@@ -217,7 +241,7 @@ async def test_full_device_flow(
     authorization, _, device_token = await _authorize_and_activate(client, account)
 
     response = await client.get(
-        f"/v1/devices/{authorization['device_id']}",
+        f"/api/v1/devices/{authorization['device_id']}",
         headers={"Authorization": f"Bearer {device_token}"},
     )
     assert response.status_code == 200
@@ -235,19 +259,19 @@ async def test_locking_device_revokes_token(
     device_headers = {"Authorization": f"Bearer {device_token}"}
 
     response = await client.get(
-        f"/v1/devices/{authorization['device_id']}", headers=device_headers
+        f"/api/v1/devices/{authorization['device_id']}", headers=device_headers
     )
     assert response.status_code == 200
 
     response = await client.patch(
-        f"/v1/devices/{authorization['device_id']}",
+        f"/api/v1/devices/{authorization['device_id']}",
         json={"locked": True},
         headers={"Authorization": f"Bearer {account_token}"},
     )
     assert response.status_code == 200
 
     response = await client.get(
-        f"/v1/devices/{authorization['device_id']}", headers=device_headers
+        f"/api/v1/devices/{authorization['device_id']}", headers=device_headers
     )
     assert response.status_code == 401
 
@@ -263,13 +287,13 @@ async def test_deleting_device_revokes_token(
     device_headers = {"Authorization": f"Bearer {device_token}"}
 
     response = await client.delete(
-        f"/v1/devices/{authorization['device_id']}",
+        f"/api/v1/devices/{authorization['device_id']}",
         headers={"Authorization": f"Bearer {account_token}"},
     )
     assert response.status_code == 204
 
     response = await client.get(
-        f"/v1/devices/{authorization['device_id']}", headers=device_headers
+        f"/api/v1/devices/{authorization['device_id']}", headers=device_headers
     )
     assert response.status_code == 401
 
@@ -289,9 +313,50 @@ async def test_device_grant_rejected_under_none_scheme(
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
-            "/v1/login", data={"grant_type": DEVICE_CODE_GRANT_TYPE}
+            "/api/v1/login", data={"grant_type": DEVICE_CODE_GRANT_TYPE}
         )
     assert response.status_code == 400
     assert response.json() == {
-        "detail": f"Unsupported grant type: {DEVICE_CODE_GRANT_TYPE}"
+        "error": "unsupported_grant_type",
+        "detail": f"Unsupported grant type: {DEVICE_CODE_GRANT_TYPE}",
+    }
+
+
+async def test_device_grant_missing_fields(client: httpx.AsyncClient) -> None:
+    """Observe HTTP 400 when the device grant omits the device code."""
+    authorization = (await client.post("/api/v1/device_authorization", data={})).json()
+
+    response = await client.post(
+        "/api/v1/login",
+        data={
+            "grant_type": DEVICE_CODE_GRANT_TYPE,
+            "device_id": authorization["device_id"],
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "invalid_request",
+        "detail": "Invalid request: device_id and device_code are required.",
+    }
+
+
+async def test_device_authorization_under_none_scheme(
+    account_repository: FakeAccountRepository,
+    api_key_repository: FakeApiKeyRepository,
+    device_repository: FakeDeviceRepository,
+) -> None:
+    """Observe HTTP 400 for a device authorization under the none auth scheme."""
+    settings = APISettings(
+        DB_HOST="localhost",
+        SECRET_ENCRYPTION_KEY="test-encryption-key",
+        JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+    )
+    app = build_app(settings, account_repository, api_key_repository, device_repository)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/device_authorization", data={})
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "unsupported_grant_type",
+        "detail": "This server does not authenticate requests.",
     }
