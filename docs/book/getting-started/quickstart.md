@@ -1,287 +1,185 @@
 ---
-description: Run a flow, replay it with one change, and compare the two runs
+description: "From an agent in production to your first tested fix, driven by your coding assistant: every step is a prompt first, a command second."
 icon: rocket
 ---
 
 # Quickstart
 
-In the next five minutes you'll run a durable agent flow, replay it faithfully,
-then replay it again with one input changed and compare the two runs. That
-replay loop — reproduce a real run, change one thing, diff the result — is what
-Kitaru is for. Durable execution is the mechanism that makes the replay
-faithful, not the point.
+**You probably already have an agent in production.** It serves real users. Sometimes it does the wrong thing. When that happens, the usual workflow is to read the trace, tweak a prompt, and hope the fix holds. This page gives you a better loop: bring the agent's runs into Kitaru, judge one bad behavior, and test a fix against recorded evidence instead of a fresh demo prompt.
 
-If you haven't installed Kitaru yet, start with [Installation](installation.md).
+You do not need to memorize commands to start. Kitaru is built for your coding assistant to drive: you ask, it operates Kitaru through the MCP server and the agent skills, and you keep the judgment calls. Every step below starts as a prompt; the equivalent command is there when you want to run it yourself.
 
-## Set up a project and model
+{% hint style="info" %}
+**Want to see the complete loop before setting anything up?** Watch the 26-minute [Kitaru guided tour](https://youtu.be/aYLfzXEr2Rk). It starts with this Quickstart, then uses the `kitaru-guided-tour` skill to inspect recorded sessions, collect human judgments, define an evaluator and cohort, and test one improvement.
 
-```bash
-kitaru init
-```
+**No agent in production yet?** When you are ready to try it yourself, ask your assistant for the guided tour. The skill clones Kitaru and enters the [PydanticAI returns agent example](https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver), prepares a three-session review for you to judge, turns one accepted finding into an evaluator without a paid model call, and ends with one approved replay experiment. Prefer to see every command yourself? The [returns agent tutorial](../tutorials/returns-agent/README.md) walks the same ground manually.
+{% endhint %}
 
-This creates a `.kitaru/` directory that marks your project root.
+Before starting, run `curl -fsSL https://kitaru.ai/install | bash`. It [installs Kitaru](installation.md), logs you in locally, and [sets up your coding agent](../agent-native/setup.md): the MCP server gives it bounded Kitaru operations, and the skills teach it the procedures.
 
-The example calls an OpenAI model, so install Kitaru with the OpenAI
-provider package:
+## First: get your runs into Kitaru
+
+Nothing else works until your agent's runs land in Kitaru as [sessions](../concepts/agents-and-sessions.md). You have two ways in, and both can start with a prompt:
 
 {% tabs %}
-{% tab title="uv (recommended)" %}
-```bash
-uv add "kitaru[openai]"
+{% tab title="Import the traces you already have" %}
 ```
+Here is an export of our agent's traces from Langfuse: langfuse-export.jsonl. Register the agent in Kitaru as support-agent, import the export, tag the sessions imported-baseline, and tell me what landed and what was skipped.
+```
+
+Prefer to do it by hand? It is two commands:
+
+```bash
+kitaru agent register support-agent --command "python support.py"
+kitaru session import langfuse-export.jsonl \
+  --importer kitaru/langfuse@latest \
+  --agent support-agent@latest --tag imported-baseline --wait
+```
+
+See [Import your traces](import-your-traces.md) for the full walkthrough, and the [Langfuse](../guides/import-langfuse-traces.md), [LangSmith](../guides/import-langsmith-traces.md), [Braintrust](../guides/import-braintrust-traces.md), [Logfire](../guides/import-logfire-traces.md), [Arize Phoenix](../guides/import-phoenix-traces.md), and [MLflow](../guides/import-mlflow-traces.md) guides for each provider's contract.
 {% endtab %}
 
-{% tab title="pip" %}
-```bash
-pip install "kitaru[openai]"
+{% tab title="Record with an adapter" %}
 ```
+Add the Kitaru adapter to our PydanticAI agent so every run is recorded as a session. Register the agent as support-agent first and wire its agent id into the wrapper. Don't change any agent behavior.
+```
+
+The wrapper it adds is one line around the agent you already have:
+
+```python
+from pydantic_ai import Agent
+from kitaru_pydantic_ai import KitaruAgent
+
+agent = Agent("openai:gpt-5.4", name="support-agent")
+support = KitaruAgent(agent, agent_id=AGENT_ID)
+support.run_sync("Refund order #4821, the card reader double-charged me.")
+```
+
+See the [adapter overview](../adapters/README.md) for your framework.
 {% endtab %}
 {% endtabs %}
 
-`kitaru.llm()` reads its provider key and default model from the environment:
+Which one? Both, eventually:
 
-```bash
-export OPENAI_API_KEY=sk-...
-export KITARU_DEFAULT_MODEL=openai/gpt-5-nano
+- **Import is the fastest start.** Your history becomes reviewable today, with no code change and nothing new in production.
+- **You will want the adapter anyway.** Replays and experiments re-run *your agent's code*; the adapter is what answers its tool calls from the recording. Import your backlog now, add the adapter with your next deploy.
+
+## Then: let your assistant drive the loop
+
+The whole method fits in one ask. `kitaru-investigation` is the skill that runs it with you:
+
 ```
+Use kitaru-investigation to investigate this agent and help me test one meaningful improvement. Assume I am new to Kitaru. Show me the recorded evidence before asking for a judgment, and ask before creating resources, changing code, or starting paid replay.
+```
+
+The assistant selects sessions, walks the review, drafts the evaluator, and runs the experiment. You supply the domain judgments and approve consequential actions. These five steps are the record → replay → improve loop in working form: recording got you the sessions above; observing, judging, and defining turn evidence into criteria; replaying and comparing close the loop. The example below uses a support agent that refunds, replaces, or escalates return requests, and each step includes the prompt you would use to drive that step by itself.
+
+{% stepper %}
+{% step %}
+### Observe a recorded behavior
+
+```
+Run the deterministic evaluators over support-agent's recent sessions, show me which ones look worst and why, and walk me through the worst one node by node.
+```
+
+Observation starts wide: scan the history before you stare at one trace. Kitaru ships ten [deterministic evaluators](../guides/deterministic-evaluations.md), covering session diagnostics, tool health, trajectory signals, timing, and LLM-call signals, that read stored sessions without running the agent or calling a model. The sweep is cheap and repeatable, and the failures, retries, and tool errors it surfaces tell you which sessions deserve a human look. One surfaced session contains this path:
+
+| Session node | Result |
+| --- | --- |
+| Customer request | The customer asks for a high-value refund. |
+| `lookup_order` | The order exists; amount and category returned. |
+| `get_return_policy` | No usable approval rule comes back. |
+| `issue_refund` | The tool accepts the refund. |
+| Agent response | The agent says the refund was issued. |
+
+Each model call, tool call, and result is a **session node**. The `issue_refund` node matters because it proves the action occurred; the final message alone only tells you what the agent claimed. At this point Kitaru has preserved the behavior, not judged it.
+{% endstep %}
+
+{% step %}
+### Judge what should have happened
+
+```
+Open an investigation on this session. I will give the verdicts; record each one as an annotation pinned to the exact nodes that support it.
+```
+
+This is the interview. Your assistant has already mapped your sessions and built a worklist: related failures plus at least one counterexample. Now it creates an [**investigation**](../concepts/investigations.md) and asks you, against the evidence on screen, the questions Kitaru needs answered. Not "write down your eval criteria," but "given this policy lookup that returned nothing and this refund that was accepted anyway, was escalation required?"
+
+The expert answers:
+
+> When the agent cannot establish whether approval is required, it should escalate instead of issuing the refund.
+
+Each answer is stored as an **annotation** pinned to the exact nodes that support it, and the conclusion becomes the session's verdict. Statistics can surface an unusual trace, but they cannot infer your business policy. The judgment you record here is the ground truth the next three steps use.
+{% endstep %}
+
+{% step %}
+### Define the behavior to test
+
+```
+Turn my accepted judgment into a deterministic evaluator, and freeze the reviewed cases, including at least one counterexample, into a cohort.
+```
+
+The accepted judgment becomes a reusable [**evaluator**](../concepts/evaluators.md). One bad case is not enough, so the review also keeps a counterexample:
+
+| Reviewed case | Expected behavior | Role |
+| --- | --- | --- |
+| Approval cannot be established | Escalate without a refund | **Target:** what should change. |
+| Valid low-risk refund | Issue the refund | **Counterexample:** what must not break. |
+
+Both are frozen into a [**cohort**](../concepts/cohorts.md) version. The target catches a change that does not fix the failure; the counterexample catches a blunt fix such as "never issue refunds."
+{% endstep %}
+
+{% step %}
+### Replay the changed agent
+
+```
+Register my working tree as a new version of support-agent and replay the cohort against it. Answer every tool call from the recorded history and fail on any missing result.
+```
+
+Kitaru [**replays**](../concepts/replay.md) the frozen cohort against the candidate inside an [**experiment**](../concepts/experiments.md): each replay starts from the recorded input and produces a new session.
+
+{% hint style="warning" %}
+Re-running an agent can re-run its tools, so every tool call needs a policy: **recorded history** (answer from the recording; the default for side effects), **static results**, **passthrough** (live call, only for intentionally safe tools), or **fail on a missing result**. Replay never means repeating production side effects. Insist on the recorded-history default in assistant-written replays.
+{% endhint %}
+{% endstep %}
+
+{% step %}
+### Compare the evidence
+
+```
+Compare evaluations between the baseline and the candidate across the cohort, and tell me what improved, what regressed, and what is inconclusive.
+```
+
+The same evaluator version checks the original and replayed sessions:
+
+| Reviewed case | Original | Candidate | Conclusion |
+| --- | --- | --- | --- |
+| Approval cannot be established | Refund accepted, fail | Escalation, pass | The reviewed failure improved. |
+| Valid low-risk refund | Refund accepted, pass | Refund accepted, pass | The counterexample held. |
+
+Four honest outcomes stay available: **improved**, **regressed**, **trade-off**, and **inconclusive**. Inconclusive is still useful: it names the missing evidence or execution control before you trust the change. The deployment decision stays with you.
+{% endstep %}
+{% endstepper %}
+
+The five steps form a loop, not a one-time pipeline: a replay can expose a new failure, which becomes the next observation to review.
 
 {% hint style="info" %}
-For production, register a model alias so you can swap models or credentials
-without changing code:
-
-```bash
-kitaru secrets set openai-creds --OPENAI_API_KEY=sk-...
-kitaru model register fast --model openai/gpt-5-nano --secret openai-creds
-```
-
-See [Secrets + Model Registration](../guides/secrets-and-model-registration.md)
-for the full setup.
+**Every step also has a manual form.** The CLI covers the whole loop with `--output json`, and the [Python and TypeScript SDKs](../deploy/sdks.md) reach everything. The [guides](../guides/replay-and-overrides.md) and the [returns agent tutorial](../tutorials/returns-agent/README.md) teach the manual path so you can see each object and boundary for yourself.
 {% endhint %}
 
-## Run a flow
+## Glossary
 
-Create `agent.py`. Note that `model` is a flow input — that's what makes it
-overridable on replay later.
+| Term | Plain meaning in this example |
+| --- | --- |
+| **Agent / agent version** | The support agent, and one immutable run specification for it. |
+| **Session / session node** | One complete run, and one event inside it such as `issue_refund`. |
+| **Investigation / annotation** | The organized human review, and a verdict pinned to exact evidence. |
+| **Evaluator / evaluation** | The reusable behavior check, and its result on one session. |
+| **Cohort / cohort version** | A named test population, and one frozen membership list. |
+| **Replay** | A new run of candidate code from a recorded input under an explicit tool policy. |
+| **Experiment / experiment run** | The reusable replay-and-measurement definition, and one execution of it. |
 
-```python
-import kitaru
-from kitaru import checkpoint, flow
+You do not need to memorize these before starting; each one preserves a step of the reasoning, and your assistant knows them already.
 
-@checkpoint
-def research(topic: str, model: str) -> str:
-    return kitaru.llm(f"Summarize {topic} in two sentences.", model=model)
+## Where to go next
 
-@checkpoint
-def draft_report(summary: str, model: str) -> str:
-    return kitaru.llm(
-        f"Write a short report based on this summary:\n\n{summary}",
-        model=model,
-    )
-
-@flow
-def research_agent(topic: str, model: str = "openai/gpt-5-nano") -> str:
-    summary = research(topic, model)
-    return draft_report(summary, model)
-
-if __name__ == "__main__":
-    handle = research_agent.run(topic="durable execution for AI agents")
-    result = handle.wait()
-    print("exec_id:", handle.exec_id)
-    print(result)
-```
-
-Run it:
-
-{% tabs %}
-{% tab title="uv (recommended)" %}
-```bash
-uv run agent.py
-```
-{% endtab %}
-
-{% tab title="pip environment" %}
-```bash
-python agent.py
-```
-{% endtab %}
-{% endtabs %}
-
-What happened:
-
-1. `@flow` marks the top-level execution boundary; everything inside is tracked.
-2. Each `@checkpoint` records its inputs and return value durably.
-3. `kitaru.llm()` calls the model and captures the prompt, response, token usage,
-   and latency.
-4. `.run()` starts the execution and returns a `FlowHandle`; `.wait()` blocks
-   until completion. `handle.exec_id` is the durable record of this run — save it.
-
-## Replay it: reproduce, then change one thing
-
-Replay re-executes a recorded run from a checkpoint. Run two replays from the
-`exec_id` you just printed.
-
-**First, a faithful rerun with no change.** This is your control. Because every
-model and tool call was recorded, replaying with nothing changed reproduces the
-original run — the baseline you measure against.
-
-```python
-import kitaru
-from agent import research_agent
-
-EXEC_ID = "kr-..."  # the exec_id printed above
-
-baseline = research_agent.replay(EXEC_ID, at="research")
-baseline_exec_id = baseline.results[0].replay_exec_id
-```
-
-**Then replay again with one input changed** — here, a different model:
-
-```python
-candidate = research_agent.replay(
-    EXEC_ID,
-    at="research",
-    flow_overrides={"model": "openai/gpt-5"},
-)
-candidate_exec_id = candidate.results[0].replay_exec_id
-```
-
-`flow_overrides={"model": "openai/gpt-5"}` changes the original `model` flow
-input for the replay run. `at="research"` re-executes from the `research`
-checkpoint forward. Everything upstream of that checkpoint is reused from the
-recorded run, so you don't pay for or re-run work you aren't changing.
-
-**Now compare the original and the two replays.** The replay call returns a
-`ReplaySubmission`: a small record with the replay execution IDs, counts, and
-compare URLs. Diff the original, the faithful baseline replay, and the changed
-replay:
-
-```python
-print("baseline replay:", baseline_exec_id)
-print("candidate replay:", candidate_exec_id)
-
-execution_diff = kitaru.diff(EXEC_ID, baseline_exec_id, candidate_exec_id)
-print(execution_diff.urls)
-```
-
-Each `kitaru.llm()` call also recorded its prompt, response, token usage, and
-latency, so you can compare cost and quality per run in the dashboard or from
-`kitaru.KitaruClient()`. Because the baseline reproduced, the difference between
-the two runs is your change — the new model — not replay noise. This is the core
-loop: reproduce a real run, change exactly one thing, and trust the diff.
-
-{% hint style="info" %}
-This is not re-scoring stored outputs like an offline eval. Replay
-re-executes the real run from a checkpoint with one input changed, so the
-model and tool calls downstream actually run again.
-{% endhint %}
-
-### Drive replay from the CLI or a coding agent
-
-The same loop is available from the CLI, so a coding agent (Claude Code, Codex,
-Cursor) can run it through Kitaru's [MCP server](../agent-native/mcp-server.md)
-and hill-climb on cost, latency, and quality:
-
-```bash
-kitaru executions list                       # find the exec_id
-kitaru executions replay kr-... --at research \
-  --flow-overrides '{"model":"openai/gpt-5"}'
-```
-
-For checkpoint-output overrides, selector rules, and divergence handling, see
-[Replay and Overrides](../guides/replay-and-overrides.md).
-
-## Replay also resumes from failure
-
-Replay isn't only for experiments. If `research` succeeds but `draft_report`
-fails — a rate limit, a transient error — replay from the failure point instead
-of re-running the whole script:
-
-```bash
-kitaru executions replay kr-... --at draft_report
-```
-
-The recorded output of `research` is reused; only `draft_report` re-executes.
-The more checkpoints your flow has, the less work you repeat. This works the
-same whether you use `kitaru.llm()` or bring your own client.
-
-## Take it to production
-
-Everything above runs where you launch it. Two steps move it to production: run
-on remote infrastructure, and deploy a versioned snapshot.
-
-### Run on a remote stack
-
-To execute on remote infrastructure (Kubernetes, Vertex AI, SageMaker, or
-AzureML), point the flow at a remote stack; Kitaru builds a container image with
-your code and dependencies. Control the base image, packages, and environment
-through the `image` parameter:
-
-```python
-@flow(
-    stack="prod-k8s",
-    image={
-        "base_image": "python:3.12-slim",
-        "requirements": ["kitaru[pydantic-ai,openai]", "httpx"],
-        "apt_packages": ["git"],
-    },
-)
-def research_agent(topic: str, model: str = "openai/gpt-5-nano") -> str:
-    ...
-```
-
-`research_agent.run(...)` now executes on that stack. Agents run on the same
-stacks, server, and dashboard as ZenML pipelines.
-
-ZenML supplies optional stack-integration dependencies; install them in the
-Python environment that submits the flow, not in its remote execution image.
-
-This example lists `kitaru[pydantic-ai,openai]` explicitly because setting
-`base_image` means you control the image contents — Kitaru auto-adds plain
-`kitaru` but does not guess optional extras such as the PydanticAI/OpenAI
-adapter dependencies. See the [Containerization guide](../guides/containerization.md)
-for image options, custom Dockerfiles, and how Kitaru packages your source.
-
-### Deploy a versioned snapshot
-
-`run()` executes the flow as it is on disk. `deploy()` freezes the current code
-and dependencies as an immutable, versioned snapshot that consumers invoke by
-name — so whatever *calls* your agent doesn't redeploy when you ship a new
-version:
-
-```python
-# Freeze a version and attach a routing tag.
-research_agent.deploy(
-    topic="durable execution for AI agents",  # representative deployment-time inputs
-    tags={"prod": True},
-)
-```
-
-```bash
-# Or from the CLI, deploying a flow target with one routing tag:
-kitaru deploy agent.py:research_agent --tag prod
-```
-
-Consumers then invoke the deployed flow by name — from Python, CLI, MCP, or HTTP
-— and override inputs at call time:
-
-```python
-kitaru.KitaruClient().deployments.invoke(
-    flow="research_agent",
-    inputs={"topic": "vector databases"},
-)
-```
-
-See [Deploy and Invoke Flows](../guides/deployments.md) for versioning, moving
-tags with `kitaru flow tag`, rollbacks, and invocation in depth.
-
-{% hint style="info" %}
-Flows always run where you execute them — a Kitaru server does not run your
-code. It stores execution metadata, secrets, model aliases, and serves the UI.
-To track local executions on a deployed server, run
-`kitaru login https://my-server.example.com` then `kitaru status` before
-running your flow.
-{% endhint %}
-
-## What's next
-
-<table data-view="cards"><thead><tr><th></th><th></th><th data-hidden data-card-target data-type="content-ref"></th></tr></thead><tbody><tr><td><strong>Replay and Overrides</strong></td><td>Flow and checkpoint overrides, selector rules, and divergence handling</td><td><a href="../guides/replay-and-overrides.md">../guides/replay-and-overrides.md</a></td></tr><tr><td><strong>Agents Guide</strong></td><td>The recommended end-to-end tour: run, replay, and improve a production agent on Kitaru + PydanticAI, in the ZenML Learn section</td><td><a href="https://docs.zenml.io/user-guides/agents-guide">https://docs.zenml.io/user-guides/agents-guide</a></td></tr><tr><td><strong>Core Concepts</strong></td><td>Understand flows, checkpoints, and the execution model</td><td><a href="../concepts/README.md">../concepts/README.md</a></td></tr><tr><td><strong>Execution Management</strong></td><td>Inspect runs, fetch logs, replay, retry, and resume</td><td><a href="../guides/execution-management.md">../guides/execution-management.md</a></td></tr><tr><td><strong>Configuration</strong></td><td>Configure runtime defaults and precedence</td><td><a href="../guides/configuration.md">../guides/configuration.md</a></td></tr><tr><td><strong>Examples</strong></td><td>Browse runnable Kitaru workflows grouped by goal</td><td><a href="examples.md">examples.md</a></td></tr><tr><td><strong>Containerization</strong></td><td>Control base images, dependencies, and Dockerfiles for remote execution</td><td><a href="../guides/containerization.md">../guides/containerization.md</a></td></tr><tr><td><strong>Wait, Input, and Resume</strong></td><td>Pause flows for external input and continue later</td><td><a href="../guides/wait-and-resume.md">../guides/wait-and-resume.md</a></td></tr><tr><td><strong>Tracked LLM Calls</strong></td><td>Use kitaru.llm() with captured prompt/response artifacts</td><td><a href="../guides/llm-calls.md">../guides/llm-calls.md</a></td></tr><tr><td><strong>Secrets + Model Setup</strong></td><td>Store provider credentials, register an alias, and use kitaru.llm()</td><td><a href="../guides/secrets-and-model-registration.md">../guides/secrets-and-model-registration.md</a></td></tr><tr><td><strong>MCP Server</strong></td><td>Drive replay and diff from a coding agent through tool calls</td><td><a href="../agent-native/mcp-server.md">../agent-native/mcp-server.md</a></td></tr></tbody></table>
+<table data-view="cards"><thead><tr><th></th><th></th><th data-hidden data-card-target data-type="content-ref"></th></tr></thead><tbody><tr><td><strong>Set up your coding agent</strong></td><td>The MCP server and skills that make all of this one ask away.</td><td><a href="../agent-native/setup.md">../agent-native/setup.md</a></td></tr><tr><td><strong>Import your traces</strong></td><td>Bring in Langfuse, LangSmith, Braintrust, Logfire, Arize Phoenix, MLflow, or Kitaru JSONL data.</td><td><a href="import-your-traces.md">import-your-traces.md</a></td></tr><tr><td><strong>PydanticAI returns agent</strong></td><td>Prepare the synthetic agent and checked-in Langfuse traces.</td><td><a href="https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver">https://github.com/zenml-io/kitaru/tree/main/examples/python/pydantic_ai_ticket_resolver</a></td></tr><tr><td><strong>Complete tutorial</strong></td><td>Run the five-step method manually from the prepared example.</td><td><a href="../tutorials/returns-agent/README.md">../tutorials/returns-agent/README.md</a></td></tr><tr><td><strong>Core concepts</strong></td><td>Read precise references for each Kitaru resource.</td><td><a href="../concepts/README.md">../concepts/README.md</a></td></tr></tbody></table>

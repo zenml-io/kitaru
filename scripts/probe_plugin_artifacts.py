@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Validate installed default-plugin entrypoints and registration."""
+"""Validate installed bundled-plugin artifacts and default registration."""
 
 import argparse
 import asyncio
 import importlib
+import importlib.metadata
 import uuid
 from typing import cast
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from kitaru.server.api import bootstrap
 from kitaru.server.api.bootstrap import (
@@ -80,6 +84,21 @@ class _MemoryPluginRepository:
 
 
 async def _probe(expected_requirements: set[str], import_modules: set[str]) -> None:
+    expected_packages: set[tuple[str, str]] = set()
+    for requirement in expected_requirements:
+        parsed = Requirement(requirement)
+        specifiers = list(parsed.specifier)
+        if len(specifiers) != 1 or specifiers[0].operator != "==":
+            raise RuntimeError(f"Bundled requirement is not exact: {requirement!r}")
+        expected_version = specifiers[0].version
+        expected_packages.add((canonicalize_name(parsed.name), str(parsed.specifier)))
+        installed_version = importlib.metadata.version(parsed.name)
+        if installed_version != expected_version:
+            raise RuntimeError(
+                f"Bundled requirement {requirement!r} installed as "
+                f"{installed_version!r}"
+            )
+
     for module_name in import_modules:
         module = importlib.import_module(module_name)
         if not getattr(module, "__all__", None):
@@ -88,10 +107,18 @@ async def _probe(expected_requirements: set[str], import_modules: set[str]) -> N
     definitions = tuple(
         definition
         for definition in DEFAULT_PLUGIN_DEFINITIONS
-        if definition.requirement in expected_requirements
+        if (
+            canonicalize_name(Requirement(definition.requirement).name),
+            str(Requirement(definition.requirement).specifier),
+        )
+        in expected_packages
     )
-    actual_requirements = {definition.requirement for definition in definitions}
-    if actual_requirements != expected_requirements:
+    actual_requirements = {
+        (canonicalize_name(parsed.name), str(parsed.specifier))
+        for definition in definitions
+        for parsed in [Requirement(definition.requirement)]
+    }
+    if actual_requirements != expected_packages:
         raise RuntimeError(
             "Default requirements differ from installed artifacts: "
             f"expected={sorted(expected_requirements)!r}, "
@@ -143,7 +170,7 @@ def main() -> int:
         "--requirement",
         action="append",
         default=[],
-        help="Exact installed plugin requirement expected in the default catalog.",
+        help="Exact installed plugin requirement expected in the bundle.",
     )
     parser.add_argument(
         "--module",

@@ -28,7 +28,7 @@ from kitaru.api_models.v1.annotation import (
     InvestigationAnswerCreateRequest,
     ManualAnnotationCreateRequest,
 )
-from kitaru.cli import annotations
+from kitaru.cli import annotations, invocation_context
 from kitaru.cli import app as app_module
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
@@ -55,7 +55,6 @@ class StubAnnotationClient:
             {
                 "session_id": str(uuid.uuid4()),
                 "investigation_session_id": None,
-                "question_key": None,
                 "selector": None,
                 "value": {"label": "failure"},
             },
@@ -63,6 +62,7 @@ class StubAnnotationClient:
         self.create_calls: list[
             ManualAnnotationCreateRequest | InvestigationAnswerCreateRequest
         ] = []
+        self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[AnnotationListParams] = []
         self.get_calls: list[uuid.UUID] = []
         self.update_calls: list[tuple[uuid.UUID, AnnotationUpdateRequest]] = []
@@ -76,8 +76,10 @@ class StubAnnotationClient:
         async def create(
             self,
             request: ManualAnnotationCreateRequest | InvestigationAnswerCreateRequest,
+            idempotency_key: str | None = None,
         ) -> StubModel:
             self.owner.create_calls.append(request)
+            self.owner.create_idempotency_keys.append(idempotency_key)
             return self.owner.annotation
 
         async def list(self, params: AnnotationListParams) -> Any:
@@ -113,9 +115,7 @@ async def test_create_supports_manual_annotations_and_investigation_answers() ->
         session_id=session_id,
         investigation_session_id=None,
         question_key=None,
-        selector=json.dumps(
-            {"node_id": str(node_id), "part": "output", "path": "/message"}
-        ),
+        selector=json.dumps({"node_id": str(node_id), "path": "/message"}),
     )
     request = client.create_calls[-1]
     assert isinstance(request, ManualAnnotationCreateRequest)
@@ -123,7 +123,6 @@ async def test_create_supports_manual_annotations_and_investigation_answers() ->
         "session_id": str(session_id),
         "selector": {
             "node_id": str(node_id),
-            "part": "output",
             "path": "/message",
         },
         "value": {"label": "failure", "confidence": 0.8},
@@ -136,14 +135,14 @@ async def test_create_supports_manual_annotations_and_investigation_answers() ->
         value='"yes"',
         session_id=None,
         investigation_session_id=investigation_session_id,
-        question_key="cause",
+        question_key="root-cause",
         selector=None,
     )
     request = client.create_calls[-1]
     assert isinstance(request, InvestigationAnswerCreateRequest)
     assert request.model_dump(mode="json", exclude_unset=True) == {
         "investigation_session_id": str(investigation_session_id),
-        "question_key": "cause",
+        "question_key": "root-cause",
         "value": "yes",
     }
 
@@ -152,9 +151,24 @@ async def test_create_supports_manual_annotations_and_investigation_answers() ->
     ("session_id", "investigation_session_id", "question_key", "message"),
     [
         (None, None, None, "exactly one annotation target"),
-        (uuid.UUID(int=1), uuid.UUID(int=2), "cause", "exactly one annotation target"),
-        (None, uuid.UUID(int=2), None, "--question-key is required"),
-        (uuid.UUID(int=1), None, "cause", "only valid with --investigation-session"),
+        (
+            uuid.UUID(int=1),
+            uuid.UUID(int=2),
+            "root-cause",
+            "exactly one annotation target",
+        ),
+        (
+            None,
+            uuid.UUID(int=2),
+            None,
+            "--investigation-session requires --question-key",
+        ),
+        (
+            uuid.UUID(int=1),
+            None,
+            "root-cause",
+            "--question-key requires --investigation-session",
+        ),
     ],
 )
 async def test_create_rejects_ambiguous_or_incomplete_targets(
@@ -244,7 +258,7 @@ def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubAnnotationClient:
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 
@@ -293,4 +307,5 @@ def test_public_argv_and_schema_cover_annotation_crud(
     }
     assert create_parameters["--session"]["required"] is False
     assert create_parameters["--investigation-session"]["required"] is False
+    assert create_parameters["--question-key"]["required"] is False
     assert specs["annotation.delete"]["side_effects"]["deletes_remote_state"]

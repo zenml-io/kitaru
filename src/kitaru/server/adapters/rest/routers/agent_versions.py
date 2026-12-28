@@ -22,7 +22,6 @@ from kitaru.api_models.v1.agent_version import (
     AgentVersionResponse,
     AgentVersionUpdateRequest,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_agent_version_service,
@@ -31,15 +30,17 @@ from kitaru.server.adapters.rest.mapping.agent_versions import (
     agent_version_to_response,
     agent_version_update_to_command,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.agent_version_service import (
     AgentVersionService,
 )
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.get("/{agent_version_id}")
+@router.get("/{agent_version_id}", responses=error_responses(404))
 async def get_agent_version(
     agent_version_id: uuid.UUID,
     service: Annotated[AgentVersionService, Depends(get_agent_version_service)],
@@ -62,7 +63,7 @@ async def get_agent_version(
     return agent_version_to_response(agent_version)
 
 
-@router.patch("/{agent_version_id}")
+@router.patch("/{agent_version_id}", responses=error_responses(404))
 async def update_agent_version(
     agent_version_id: uuid.UUID,
     body: AgentVersionUpdateRequest,
@@ -88,7 +89,11 @@ async def update_agent_version(
     return agent_version_to_response(agent_version)
 
 
-@router.delete("/{agent_version_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{agent_version_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+)
 async def delete_agent_version(
     agent_version_id: uuid.UUID,
     service: Annotated[AgentVersionService, Depends(get_agent_version_service)],
@@ -96,8 +101,8 @@ async def delete_agent_version(
 ) -> None:
     """Delete an agent version.
 
-    Clients observe HTTP 204 on success and 404 when no agent version has
-    this id.
+    Clients observe HTTP 204 on success, 404 when no agent version has
+    this id, and 409 when an experiment run references it.
 
     Args:
         agent_version_id: Id of the agent version.

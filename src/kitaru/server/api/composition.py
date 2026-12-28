@@ -15,7 +15,7 @@
 
 from functools import partial
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from kitaru.server.adapters.db.repositories.evaluation_repository import (
     SQLEvaluationRepository,
@@ -26,9 +26,18 @@ from kitaru.server.adapters.db.repositories.experiment_repository import (
 from kitaru.server.adapters.db.repositories.experiment_run_repository import (
     SQLExperimentRunRepository,
 )
+from kitaru.server.adapters.db.repositories.import_repository import (
+    SQLImportRepository,
+)
+from kitaru.server.adapters.db.repositories.insight_repository import (
+    SQLInsightRepository,
+)
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.replay_repository import (
     SQLReplayRepository,
+)
+from kitaru.server.adapters.db.repositories.session_repository import (
+    SQLSessionRepository,
 )
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.application.events import (
@@ -46,11 +55,17 @@ from kitaru.server.application.interfaces.experiment_repository import (
 from kitaru.server.application.interfaces.experiment_run_repository import (
     ExperimentRunRepository,
 )
+from kitaru.server.application.interfaces.import_repository import ImportRepository
+from kitaru.server.application.interfaces.insight_repository import InsightRepository
 from kitaru.server.application.interfaces.job_repository import JobRepository
 from kitaru.server.application.interfaces.replay_repository import ReplayRepository
+from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.services import (
+    agent_session_termination,
     evaluation_recording,
+    import_pipeline,
+    insight_recording,
     replay_pipeline,
     run_finalization,
 )
@@ -65,6 +80,9 @@ def register_subscribers(
     experiment_repository: ExperimentRepository,
     experiment_run_repository: ExperimentRunRepository,
     evaluation_repository: EvaluationRepository,
+    session_repository: SessionRepository,
+    import_repository: ImportRepository,
+    insight_repository: InsightRepository,
     analytics: ServerAnalytics | None = None,
 ) -> None:
     """Register every task-transition subscriber on a dispatcher.
@@ -81,13 +99,33 @@ def register_subscribers(
         experiment_repository: Experiment repository, for replay configs.
         experiment_run_repository: Experiment run repository.
         evaluation_repository: Evaluation repository.
+        session_repository: Session repository.
+        import_repository: Import repository.
+        insight_repository: Insight repository.
         analytics: Analytics tracker, None skips tracking.
     """
     dispatcher.register(
         TaskTerminal,
         partial(
+            agent_session_termination.fail_unfinished_agent_session,
+            session_repository=session_repository,
+        ),
+    )
+    dispatcher.register(
+        TaskTerminal,
+        partial(
             evaluation_recording.record_task_evaluations,
             evaluation_repository=evaluation_repository,
+            job_repository=job_repository,
+            replay_repository=replay_repository,
+            session_repository=session_repository,
+        ),
+    )
+    dispatcher.register(
+        TaskTerminal,
+        partial(
+            insight_recording.record_task_insights,
+            insight_repository=insight_repository,
             job_repository=job_repository,
         ),
     )
@@ -97,6 +135,15 @@ def register_subscribers(
             replay_pipeline.append_result_evaluations,
             replay_repository=replay_repository,
             experiment_repository=experiment_repository,
+            task_repository=task_repository,
+        ),
+    )
+    dispatcher.register(
+        TaskTerminal,
+        partial(
+            import_pipeline.record_import_outcome,
+            import_repository=import_repository,
+            session_repository=session_repository,
             task_repository=task_repository,
         ),
     )
@@ -120,7 +167,9 @@ def register_subscribers(
 
 
 def build_event_dispatcher(
-    session: AsyncSession, analytics: ServerAnalytics | None = None
+    session: AsyncSession,
+    engine: AsyncEngine,
+    analytics: ServerAnalytics | None = None,
 ) -> EventDispatcher:
     """Build the event dispatcher every subscriber of one request shares.
 
@@ -130,6 +179,7 @@ def build_event_dispatcher(
 
     Args:
         session: Request-scoped database session.
+        engine: Application database engine.
         analytics: Analytics tracker, None skips tracking.
 
     Returns:
@@ -144,6 +194,9 @@ def build_event_dispatcher(
         experiment_repository=SQLExperimentRepository(session),
         experiment_run_repository=SQLExperimentRunRepository(session),
         evaluation_repository=SQLEvaluationRepository(session),
+        session_repository=SQLSessionRepository(session, engine),
+        import_repository=SQLImportRepository(session),
+        insight_repository=SQLInsightRepository(session),
         analytics=analytics,
     )
     return dispatcher

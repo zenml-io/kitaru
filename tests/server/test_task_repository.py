@@ -22,18 +22,18 @@ from typing import Any, NamedTuple
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from worker_coverage_cases import COVERAGE_CASES, CoverageCase, CoverageIds
 
-from conftest import (
-    FakeJobRepository,
-    FakeTaskRepository,
-    create_job,
-    pg_session_with_engine,
-    postgres_available,
-)
+from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind
-from kitaru.api_models.v1.task import TaskKind, TaskOnFailure, TaskStatus
-from kitaru.api_models.v1.worker import LabelSelector, WorkerRuntime, WorkerScope
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
+from kitaru.api_models.v1.worker import (
+    LabelSelector,
+    WorkerClaim,
+    WorkerRuntime,
+    WorkerScope,
+)
 from kitaru.server.adapters.db.orm.task import TaskORM
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -56,16 +56,17 @@ from kitaru.server.adapters.db.repositories.worker_repository import (
 )
 from kitaru.server.application.interfaces.job_repository import JobRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
-from kitaru.server.application.models.task import TaskFilter, TaskSettlementStats
+from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.agent_version import AgentVersion
-from kitaru.server.domain.blob import Blob
+from kitaru.server.domain.blob import Blob, BlobStorageBackend
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import Plugin, PluginKind, ScriptPluginSource
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.task import (
     AgentTask,
+    AnalysisTask,
     DuplicateEvaluationTask,
     EvaluationTask,
     ImportTask,
@@ -74,6 +75,12 @@ from kitaru.server.domain.task import (
 )
 from kitaru.server.domain.worker import Worker
 from kitaru.server.filtering import FilterCondition
+from kitaru_test_support import (
+    UNSCOPED_WORKER_SCOPE,
+    FakeJobRepository,
+    FakeTaskRepository,
+    create_job,
+)
 
 
 class Setup(NamedTuple):
@@ -85,10 +92,11 @@ class Setup(NamedTuple):
     job_id: uuid.UUID
     agent_id: uuid.UUID
     agent_version_id: uuid.UUID
+    agent_version_id_2: uuid.UUID
     plugin_version_id: uuid.UUID
-    payload_blob_id: uuid.UUID
     session_id: uuid.UUID
     worker_id: uuid.UUID
+    worker_id_2: uuid.UUID
 
 
 async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
@@ -104,13 +112,16 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
     agent_version = await SQLAgentVersionRepository(session).create(
         AgentVersion(owner_id=owner.id, agent_id=agent.id)
     )
+    agent_version_2 = await SQLAgentVersionRepository(session).create(
+        AgentVersion(owner_id=owner.id, agent_id=agent.id)
+    )
     code_blob, _ = await SQLBlobRepository(session).create(
         Blob(
             owner_id=owner.id,
             sha256="1" * 64,
             size=4,
             media_type="text/x-python",
-            data=b"code",
+            stored_in=BlobStorageBackend.DATABASE,
         )
     )
     plugin = await SQLPluginRepository(session).create(
@@ -120,15 +131,6 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         plugin.id,
         ScriptPluginSource(blob_id=code_blob.id, entrypoint="score"),
         display_version=None,
-    )
-    payload, _ = await SQLBlobRepository(session).create(
-        Blob(
-            owner_id=owner.id,
-            sha256="0" * 64,
-            size=4,
-            media_type="text/csv",
-            data=b"data",
-        )
     )
     stored_session = await SQLSessionRepository(session, engine).create(
         Session(owner_id=owner.id, agent_id=agent.id, number=1, origin="recorded")
@@ -140,7 +142,16 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         Worker(
             owner_id=owner.id,
             name="worker-1",
-            scope=WorkerScope(),
+            scope=UNSCOPED_WORKER_SCOPE,
+            runtime=WorkerRuntime(platform="bare"),
+            last_seen_at=datetime.now(UTC),
+        )
+    )
+    worker_2 = await SQLWorkerRepository(session).register(
+        Worker(
+            owner_id=owner.id,
+            name="worker-2",
+            scope=UNSCOPED_WORKER_SCOPE,
             runtime=WorkerRuntime(platform="bare"),
             last_seen_at=datetime.now(UTC),
         )
@@ -152,10 +163,11 @@ async def _seed_postgres(session: AsyncSession, engine: AsyncEngine) -> Setup:
         job_id=job.id,
         agent_id=agent.id,
         agent_version_id=agent_version.id,
+        agent_version_id_2=agent_version_2.id,
         plugin_version_id=plugin_version.id,
-        payload_blob_id=payload.id,
         session_id=stored_session.id,
         worker_id=worker.id,
+        worker_id_2=worker_2.id,
     )
 
 
@@ -175,10 +187,11 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
             job_id=job.id,
             agent_id=uuid.uuid4(),
             agent_version_id=uuid.uuid4(),
+            agent_version_id_2=uuid.uuid4(),
             plugin_version_id=uuid.uuid4(),
-            payload_blob_id=uuid.uuid4(),
             session_id=uuid.uuid4(),
             worker_id=uuid.uuid4(),
+            worker_id_2=uuid.uuid4(),
         )
         return
     if not await postgres_available():
@@ -221,6 +234,24 @@ async def test_create_many_empty(setup: Setup) -> None:
     assert await setup.tasks.create_many([]) == []
 
 
+async def test_create_many_rejects_a_repeated_evaluator_pair(setup: Setup) -> None:
+    """The (job_id, input_session_id, plugin_version_id) key backstops a batch."""
+    tasks: list[Task] = [
+        EvaluationTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            input_session_id=setup.session_id,
+        )
+        for _ in range(2)
+    ]
+    with pytest.raises(
+        DuplicateEvaluationTask,
+        match=f"session {setup.session_id} and evaluator version "
+        f"{setup.plugin_version_id}",
+    ):
+        await setup.tasks.create_many(tasks)
+
+
 async def test_get_not_found(setup: Setup) -> None:
     """Raise for an unknown task id."""
     missing_id = uuid.uuid4()
@@ -253,44 +284,69 @@ async def test_evaluator_pair_uniqueness(setup: Setup) -> None:
         await setup.tasks.create(duplicate)
 
 
-async def test_get_scored_evaluator_version_ids_many(setup: Setup) -> None:
-    """Group completed evaluator tasks by session id, other ids omitted."""
-    completed = EvaluationTask(
+async def test_evaluation_task_round_trips_its_connection_id(setup: Setup) -> None:
+    """An evaluation task round-trips its connection id."""
+    task = EvaluationTask(
         job_id=setup.job_id,
         plugin_version_id=setup.plugin_version_id,
         input_session_id=setup.session_id,
+        connection_id=uuid.uuid4(),
     )
-    completed.claim(setup.worker_id, datetime.now(UTC))
-    completed.start(datetime.now(UTC))
-    completed.complete([{"name": "exact_match", "score": 1.0}], datetime.now(UTC))
-    await setup.tasks.create(completed)
+    created = await setup.tasks.create(task)
+    assert isinstance(created, EvaluationTask)
+    assert created.connection_id == task.connection_id
 
-    other_session_id = uuid.uuid4()
-    scored = await setup.tasks.get_scored_evaluator_version_ids_many(
-        [setup.session_id, other_session_id]
-    )
-    assert scored == {setup.session_id: {setup.plugin_version_id}}
-
-
-async def test_get_scored_evaluator_version_ids_many_empty(setup: Setup) -> None:
-    """An empty id list needs no lookup and returns no matches."""
-    assert await setup.tasks.get_scored_evaluator_version_ids_many([]) == {}
+    loaded = await setup.tasks.get(created.id)
+    assert loaded == created
 
 
 async def test_import_task_round_trips_its_fields(setup: Setup) -> None:
-    """An importer task round-trips its plugin, payload, and agent references."""
-    task = ImportTask(
-        job_id=setup.job_id,
-        plugin_version_id=setup.plugin_version_id,
-        payload_blob_id=setup.payload_blob_id,
-        agent_id=setup.agent_id,
-        params={"delimiter": ","},
-    )
+    """An importer task round-trips its import reference."""
+    import_id = uuid.uuid4()
+    task = ImportTask(job_id=setup.job_id, import_id=import_id)
     created = await setup.tasks.create(task)
     assert isinstance(created, ImportTask)
+    assert created.import_id == import_id
+
+
+async def test_analysis_task_round_trips_its_fields(setup: Setup) -> None:
+    """An analysis task round-trips its agent id, import id, and params."""
+    import_id = uuid.uuid4()
+    task = AnalysisTask(
+        job_id=setup.job_id,
+        plugin_version_id=setup.plugin_version_id,
+        agent_id=setup.agent_id,
+        import_id=import_id,
+        connection_id=uuid.uuid4(),
+        params={"threshold": 0.5},
+    )
+    created = await setup.tasks.create(task)
+    assert isinstance(created, AnalysisTask)
     assert created.plugin_version_id == setup.plugin_version_id
-    assert created.payload_blob_id == setup.payload_blob_id
-    assert created.params == {"delimiter": ","}
+    assert created.agent_id == setup.agent_id
+    assert created.import_id == import_id
+    assert created.connection_id == task.connection_id
+    assert created.params == {"threshold": 0.5}
+
+    loaded = await setup.tasks.get(created.id)
+    assert loaded == created
+
+
+async def test_analysis_task_round_trips_its_session_group(setup: Setup) -> None:
+    """A session-group analysis task round-trips its group without an import."""
+    session_group_id = uuid.uuid4()
+    created = await setup.tasks.create(
+        AnalysisTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            agent_id=setup.agent_id,
+            session_group_id=session_group_id,
+        )
+    )
+    assert isinstance(created, AnalysisTask)
+    assert created.import_id is None
+    assert created.session_group_id == session_group_id
+    assert await setup.tasks.get(created.id) == created
 
 
 async def test_list_by_job_orders_by_id(setup: Setup) -> None:
@@ -299,108 +355,6 @@ async def test_list_by_job_orders_by_id(setup: Setup) -> None:
     second = await setup.tasks.create(_agent_task(setup))
     tasks = await setup.tasks.list_by_job(setup.job_id)
     assert [task.id for task in tasks] == [first.id, second.id]
-
-
-async def test_count_settlement_stats_empty_job(setup: Setup) -> None:
-    """Omit an empty job from the bulk lookup and return zero stats for it alone."""
-    assert await setup.tasks.count_settlement_stats_many([setup.job_id]) == {}
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats == TaskSettlementStats()
-    assert stats.drained is False
-
-
-async def test_count_settlement_stats_mixed_job_not_drained(setup: Setup) -> None:
-    """Leave a mixed job of running and completed tasks undrained."""
-    running = _agent_task(setup)
-    running.claim(setup.worker_id, datetime.now(UTC))
-    running.start(datetime.now(UTC))
-    await setup.tasks.create(running)
-
-    completed = _agent_task(setup)
-    completed.claim(setup.worker_id, datetime.now(UTC))
-    completed.start(datetime.now(UTC))
-    completed.link_result_session(setup.session_id)
-    completed.complete(None, datetime.now(UTC))
-    await setup.tasks.create(completed)
-
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats.total == 2
-    assert stats.non_terminal == 1
-    assert stats.drained is False
-
-
-async def test_count_settlement_stats_ignored_failure_not_counted(
-    setup: Setup,
-) -> None:
-    """Exclude an ignored hard failure from counted_failures on a drained job."""
-    ignored = _agent_task(setup, on_failure=TaskOnFailure.IGNORE)
-    ignored.claim(setup.worker_id, datetime.now(UTC))
-    ignored.start(datetime.now(UTC))
-    ignored.fail("boom", None, datetime.now(UTC))
-    await setup.tasks.create(ignored)
-
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats.drained is True
-    assert stats.counted_failures == 0
-    assert stats.first_failure_error is None
-
-
-async def test_count_settlement_stats_first_failure_error_by_id_order(
-    setup: Setup,
-) -> None:
-    """Report the earliest counted failure's error in task id order."""
-    first = _agent_task(setup)
-    first.claim(setup.worker_id, datetime.now(UTC))
-    first.start(datetime.now(UTC))
-    first.fail("first error", None, datetime.now(UTC))
-    await setup.tasks.create(first)
-
-    second = _agent_task(setup)
-    second.claim(setup.worker_id, datetime.now(UTC))
-    second.start(datetime.now(UTC))
-    second.fail("second error", None, datetime.now(UTC))
-    await setup.tasks.create(second)
-
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats.counted_failures == 2
-    assert stats.first_failure_error == "first error"
-
-
-async def test_count_settlement_stats_abort_failures_only_abort(setup: Setup) -> None:
-    """Count only abort hard failures toward abort_failures."""
-    aborting = _agent_task(setup, on_failure=TaskOnFailure.ABORT)
-    aborting.claim(setup.worker_id, datetime.now(UTC))
-    aborting.start(datetime.now(UTC))
-    aborting.fail("abort error", None, datetime.now(UTC))
-    await setup.tasks.create(aborting)
-
-    continuing = _agent_task(setup, on_failure=TaskOnFailure.CONTINUE)
-    continuing.claim(setup.worker_id, datetime.now(UTC))
-    continuing.start(datetime.now(UTC))
-    continuing.fail("continue error", None, datetime.now(UTC))
-    await setup.tasks.create(continuing)
-
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats.counted_failures == 2
-    assert stats.abort_failures == 1
-
-
-async def test_count_settlement_stats_canceled_and_kinds(setup: Setup) -> None:
-    """Count canceled tasks and collect every distinct kind seen."""
-    await setup.tasks.create(_agent_task(setup))
-
-    canceled_import = ImportTask(
-        job_id=setup.job_id,
-        plugin_version_id=setup.plugin_version_id,
-        payload_blob_id=setup.payload_blob_id,
-        agent_id=setup.agent_id,
-    )
-    canceled_import.request_cancel(datetime.now(UTC))
-    await setup.tasks.create(canceled_import)
-
-    stats = await setup.tasks.count_settlement_stats(setup.job_id)
-    assert stats.canceled == 1
-    assert set(stats.kinds) == {TaskKind.AGENT, TaskKind.IMPORTER}
 
 
 async def test_query_filters(setup: Setup) -> None:
@@ -431,6 +385,40 @@ async def test_query_filters(setup: Setup) -> None:
     assert [t.id for t in tasks] == [task.id]
 
 
+async def test_query_filters_by_job_id(setup: Setup) -> None:
+    """Scope the query to one job, tasks of other jobs excluded."""
+    matching = await setup.tasks.create(_agent_task(setup))
+    other_job = await setup.jobs.create(
+        Job(owner_id=setup.owner_id, kind=JobKind.SESSION_RUN)
+    )
+    await setup.tasks.create(_agent_task(setup, job_id=other_job.id))
+
+    tasks, next_cursor = await setup.tasks.query(TaskFilter(job_id=setup.job_id))
+    assert next_cursor is None
+    assert [task.id for task in tasks] == [matching.id]
+
+
+async def test_query_filters_by_stale_before(setup: Setup) -> None:
+    """Filter in-flight tasks whose last heartbeat predates the bound."""
+    stale = await setup.tasks.create(_agent_task(setup))
+    await setup.tasks.create(_agent_task(setup))
+    await setup.tasks.claim_pending(
+        UNSCOPED_WORKER_SCOPE,
+        setup.worker_id,
+        1,
+        datetime.now(UTC) - timedelta(hours=2),
+    )
+    await setup.tasks.claim_pending(
+        UNSCOPED_WORKER_SCOPE, setup.worker_id, 1, datetime.now(UTC)
+    )
+
+    tasks, next_cursor = await setup.tasks.query(
+        TaskFilter(stale_before=datetime.now(UTC) - timedelta(hours=1))
+    )
+    assert next_cursor is None
+    assert [task.id for task in tasks] == [stale.id]
+
+
 async def test_update_persists_status(setup: Setup) -> None:
     """Persist a status transition and renew the updated timestamp."""
     created = await setup.tasks.create(_agent_task(setup))
@@ -448,7 +436,7 @@ async def test_claim_pending_orders_by_id_and_locks_rows(setup: Setup) -> None:
     first = await setup.tasks.create(_agent_task(setup))
     second = await setup.tasks.create(_agent_task(setup))
     claimed = await setup.tasks.claim_pending(
-        WorkerScope(), setup.worker_id, 1, datetime.now(UTC)
+        UNSCOPED_WORKER_SCOPE, setup.worker_id, 1, datetime.now(UTC)
     )
     assert [task.id for task in claimed] == [first.id]
     assert claimed[0].attempt == 1
@@ -468,15 +456,13 @@ async def test_claim_pending_kind_filter(setup: Setup) -> None:
     """Claim respects a kind-scoped worker."""
     agent_task = await setup.tasks.create(_agent_task(setup))
     import_task = await setup.tasks.create(
-        ImportTask(
-            job_id=setup.job_id,
-            plugin_version_id=setup.plugin_version_id,
-            payload_blob_id=setup.payload_blob_id,
-            agent_id=setup.agent_id,
-        )
+        ImportTask(job_id=setup.job_id, import_id=uuid.uuid4())
     )
     claimed = await setup.tasks.claim_pending(
-        WorkerScope(kinds=[TaskKind.IMPORTER]), setup.worker_id, 10, datetime.now(UTC)
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
+        setup.worker_id,
+        10,
+        datetime.now(UTC),
     )
     assert [task.id for task in claimed] == [import_task.id]
     assert agent_task.id != import_task.id
@@ -488,7 +474,8 @@ async def test_claim_pending_required_selector(setup: Setup) -> None:
     await setup.tasks.create(_agent_task(setup, labels={"env": "dev"}))
     claimed = await setup.tasks.claim_pending(
         WorkerScope(
-            selectors=[LabelSelector(key="env", values=["prod"], required=True)]
+            claims=[WorkerClaim(kind=TaskKind.AGENT)],
+            selectors=[LabelSelector(key="env", values=["prod"], required=True)],
         ),
         setup.worker_id,
         10,
@@ -506,7 +493,8 @@ async def test_claim_pending_non_required_selector_matches_unlabeled(
     await setup.tasks.create(_agent_task(setup, labels={"env": "dev"}))
     claimed = await setup.tasks.claim_pending(
         WorkerScope(
-            selectors=[LabelSelector(key="env", values=["prod"], required=False)]
+            claims=[WorkerClaim(kind=TaskKind.AGENT)],
+            selectors=[LabelSelector(key="env", values=["prod"], required=False)],
         ),
         setup.worker_id,
         10,
@@ -519,21 +507,232 @@ async def test_claim_pending_job_pin(setup: Setup) -> None:
     """A job-pinned worker only claims that job's tasks."""
     pinned = await setup.tasks.create(_agent_task(setup))
     claimed = await setup.tasks.claim_pending(
-        WorkerScope(job_id=setup.job_id), setup.worker_id, 10, datetime.now(UTC)
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=setup.job_id),
+        setup.worker_id,
+        10,
+        datetime.now(UTC),
     )
     assert [task.id for task in claimed] == [pinned.id]
 
     claimed_wrong_job = await setup.tasks.claim_pending(
-        WorkerScope(job_id=uuid.uuid4()), uuid.uuid4(), 10, datetime.now(UTC)
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=uuid.uuid4()),
+        uuid.uuid4(),
+        10,
+        datetime.now(UTC),
     )
     assert claimed_wrong_job == []
+
+
+async def test_claim_pending_agent_version_scoped_workers_claim_only_their_own(
+    setup: Setup,
+) -> None:
+    """Two agent-version-scoped workers each claim only their own version's tasks."""
+    first_version_tasks = [
+        await setup.tasks.create(_agent_task(setup)) for _ in range(2)
+    ]
+    second_version_tasks = [
+        await setup.tasks.create(
+            _agent_task(setup, agent_version_id=setup.agent_version_id_2)
+        )
+        for _ in range(2)
+    ]
+    first_scope = WorkerScope(
+        claims=[
+            WorkerClaim(kind=TaskKind.AGENT, agent_version_id=setup.agent_version_id)
+        ]
+    )
+    second_scope = WorkerScope(
+        claims=[
+            WorkerClaim(kind=TaskKind.AGENT, agent_version_id=setup.agent_version_id_2)
+        ]
+    )
+
+    claimed_first = await setup.tasks.claim_pending(
+        first_scope, setup.worker_id, 10, datetime.now(UTC)
+    )
+    claimed_second = await setup.tasks.claim_pending(
+        second_scope, setup.worker_id_2, 10, datetime.now(UTC)
+    )
+    assert {task.id for task in claimed_first} == {
+        task.id for task in first_version_tasks
+    }
+    assert {task.id for task in claimed_second} == {
+        task.id for task in second_version_tasks
+    }
+
+
+async def test_claim_pending_unversioned_agent_claim_spans_every_version(
+    setup: Setup,
+) -> None:
+    """An unversioned agent claim claims tasks across every version, oldest first."""
+    first_version_task = await setup.tasks.create(_agent_task(setup))
+    second_version_task = await setup.tasks.create(
+        _agent_task(setup, agent_version_id=setup.agent_version_id_2)
+    )
+    claimed = await setup.tasks.claim_pending(
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]),
+        setup.worker_id,
+        10,
+        datetime.now(UTC),
+    )
+    assert [task.id for task in claimed] == [
+        first_version_task.id,
+        second_version_task.id,
+    ]
+
+
+async def test_claim_pending_unversioned_agent_claim_does_not_starve_other_versions(
+    setup: Setup,
+) -> None:
+    """A young backlog in one agent version does not starve an older task in another."""
+    if setup.agent_version_id < setup.agent_version_id_2:
+        lower_version_id, higher_version_id = (
+            setup.agent_version_id,
+            setup.agent_version_id_2,
+        )
+    else:
+        lower_version_id, higher_version_id = (
+            setup.agent_version_id_2,
+            setup.agent_version_id,
+        )
+    limit = 4
+    older_task = await setup.tasks.create(
+        _agent_task(setup, agent_version_id=higher_version_id)
+    )
+    for _ in range(limit):
+        await setup.tasks.create(_agent_task(setup, agent_version_id=lower_version_id))
+
+    claimed = await setup.tasks.claim_pending(
+        WorkerScope(
+            claims=[
+                WorkerClaim(kind=TaskKind.AGENT),
+                WorkerClaim(kind=TaskKind.EVALUATOR),
+            ]
+        ),
+        setup.worker_id,
+        limit,
+        datetime.now(UTC),
+    )
+    assert older_task.id in {task.id for task in claimed}
+
+
+async def test_claim_pending_kind_isolation_across_claims(setup: Setup) -> None:
+    """A version-scoped agent claim and an evaluator claim never cross kinds."""
+    agent_task = await setup.tasks.create(_agent_task(setup))
+    evaluation_task = await setup.tasks.create(
+        EvaluationTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            input_session_id=setup.session_id,
+        )
+    )
+    await setup.tasks.create(ImportTask(job_id=setup.job_id, import_id=uuid.uuid4()))
+
+    claimed_by_agent_scope = await setup.tasks.claim_pending(
+        WorkerScope(
+            claims=[
+                WorkerClaim(
+                    kind=TaskKind.AGENT, agent_version_id=setup.agent_version_id
+                )
+            ]
+        ),
+        setup.worker_id,
+        10,
+        datetime.now(UTC),
+    )
+    assert [task.id for task in claimed_by_agent_scope] == [agent_task.id]
+
+    claimed_by_evaluator_scope = await setup.tasks.claim_pending(
+        WorkerScope(claims=[WorkerClaim(kind=TaskKind.EVALUATOR)]),
+        setup.worker_id_2,
+        10,
+        datetime.now(UTC),
+    )
+    assert [task.id for task in claimed_by_evaluator_scope] == [evaluation_task.id]
+
+
+async def test_claim_pending_merges_claims_oldest_first(setup: Setup) -> None:
+    """Mixed claims hand out the oldest tasks in exact id order, regardless of kind."""
+    evaluation_task = await setup.tasks.create(
+        EvaluationTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            input_session_id=setup.session_id,
+        )
+    )
+    agent_tasks = [await setup.tasks.create(_agent_task(setup)) for _ in range(5)]
+
+    claimed = await setup.tasks.claim_pending(
+        WorkerScope(
+            claims=[
+                WorkerClaim(kind=TaskKind.EVALUATOR),
+                WorkerClaim(
+                    kind=TaskKind.AGENT, agent_version_id=setup.agent_version_id
+                ),
+            ]
+        ),
+        setup.worker_id,
+        4,
+        datetime.now(UTC),
+    )
+    assert [task.id for task in claimed] == [
+        evaluation_task.id,
+        *[task.id for task in agent_tasks[:3]],
+    ]
+
+
+async def test_claim_pending_full_scope_takes_an_older_task_of_any_kind(
+    setup: Setup,
+) -> None:
+    """A scope claiming everything takes an older task before newer agent tasks."""
+    evaluation_task = await setup.tasks.create(
+        EvaluationTask(
+            job_id=setup.job_id,
+            plugin_version_id=setup.plugin_version_id,
+            input_session_id=setup.session_id,
+        )
+    )
+    for _ in range(3):
+        await setup.tasks.create(_agent_task(setup))
+
+    claimed = await setup.tasks.claim_pending(
+        UNSCOPED_WORKER_SCOPE, setup.worker_id, 1, datetime.now(UTC)
+    )
+    assert [task.id for task in claimed] == [evaluation_task.id]
+
+
+@pytest.mark.parametrize(
+    "case", COVERAGE_CASES, ids=[case.name for case in COVERAGE_CASES]
+)
+async def test_claim_pending_matches_coverage_cases(
+    setup: Setup, case: CoverageCase
+) -> None:
+    """Claim agrees with the shared worker coverage cases."""
+    ids = CoverageIds(
+        job_id=setup.job_id,
+        other_job_id=uuid.uuid4(),
+        agent_version_id=setup.agent_version_id,
+        agent_version_id_2=setup.agent_version_id_2,
+        plugin_version_id=setup.plugin_version_id,
+        import_id=uuid.uuid4(),
+        session_id=setup.session_id,
+    )
+    task = await setup.tasks.create(case.task(ids))
+    claimed = await setup.tasks.claim_pending(
+        case.scope(ids), setup.worker_id, 10, datetime.now(UTC)
+    )
+    expected = [task.id] if case.covered else []
+    assert [claimed_task.id for claimed_task in claimed] == expected
 
 
 async def test_claim_stale(setup: Setup) -> None:
     """Lock one in-flight task whose last heartbeat predates the cutoff."""
     task = await setup.tasks.create(_agent_task(setup))
     claimed = await setup.tasks.claim_pending(
-        WorkerScope(), setup.worker_id, 10, datetime.now(UTC) - timedelta(hours=1)
+        UNSCOPED_WORKER_SCOPE,
+        setup.worker_id,
+        10,
+        datetime.now(UTC) - timedelta(hours=1),
     )
     assert len(claimed) == 1
 
@@ -551,7 +750,10 @@ async def test_list_stale_ids(setup: Setup) -> None:
     """Read the ids of in-flight tasks whose last heartbeat predates the cutoff."""
     task = await setup.tasks.create(_agent_task(setup))
     await setup.tasks.claim_pending(
-        WorkerScope(), setup.worker_id, 10, datetime.now(UTC) - timedelta(hours=1)
+        UNSCOPED_WORKER_SCOPE,
+        setup.worker_id,
+        10,
+        datetime.now(UTC) - timedelta(hours=1),
     )
 
     assert await setup.tasks.list_stale_ids(datetime.now(UTC), 10) == [task.id]
@@ -576,7 +778,6 @@ async def test_stamp_cancel_requested_skips_terminal_tasks(setup: Setup) -> None
     completed = _agent_task(setup)
     completed.claim(setup.worker_id, datetime.now(UTC))
     completed.start(datetime.now(UTC))
-    completed.link_result_session(setup.session_id)
     completed.complete(None, datetime.now(UTC))
     stored_completed = await setup.tasks.create(completed)
 
@@ -598,7 +799,6 @@ async def test_stamp_heartbeats_writes_only_the_heartbeat_column(
     held = _agent_task(setup)
     held.claim(setup.worker_id, start)
     held.start(start)
-    held.link_result_session(setup.session_id)
     stored_held = await setup.tasks.create(held)
 
     canceling = _agent_task(setup)
@@ -637,7 +837,6 @@ async def test_stamp_heartbeats_writes_only_the_heartbeat_column(
     assert isinstance(reloaded_held, AgentTask)
     assert reloaded_held.heartbeat_at == now
     assert reloaded_held.status is TaskStatus.RUNNING
-    assert reloaded_held.result_session_id == setup.session_id
 
     reloaded_completed = await setup.tasks.get(stored_completed.id)
     assert reloaded_completed.heartbeat_at != now
@@ -694,7 +893,7 @@ async def test_claim_pending_skip_locked_never_double_claims() -> None:
         async def claim_one() -> list[Task]:
             async with session_factory() as session:
                 claimed = await SQLTaskRepository(session).claim_pending(
-                    WorkerScope(), setup.worker_id, 1, datetime.now(UTC)
+                    UNSCOPED_WORKER_SCOPE, setup.worker_id, 1, datetime.now(UTC)
                 )
                 await session.commit()
                 return claimed
@@ -759,3 +958,16 @@ async def test_stamp_heartbeats_skips_a_task_row_locked_elsewhere() -> None:
         assert stamped == {stored_free.id: None}
         assert reloaded_locked.heartbeat_at is None
         assert reloaded_free.heartbeat_at == now
+
+
+async def test_query_filters_by_job_ids(setup: Setup) -> None:
+    """Scope a diagnostic scan to multiple jobs, including the empty set."""
+    matching = await setup.tasks.create(_agent_task(setup))
+    other_job = await setup.jobs.create(
+        Job(owner_id=setup.owner_id, kind=JobKind.SESSION_RUN)
+    )
+    await setup.tasks.create(_agent_task(setup, job_id=other_job.id))
+    tasks, cursor = await setup.tasks.query(TaskFilter(job_ids=[setup.job_id]))
+    assert cursor is None
+    assert [task.id for task in tasks] == [matching.id]
+    assert await setup.tasks.query(TaskFilter(job_ids=[])) == ([], None)

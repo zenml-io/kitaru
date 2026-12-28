@@ -20,25 +20,17 @@ from kitaru.api_models.v1.experiment import (
     ExperimentCreateRequest,
     ExperimentUpdateRequest,
 )
-from kitaru.api_models.v1.replay_config import ReplayOverride, ToolPolicy
+from kitaru.cli.links import resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import (
     list_params,
     page_result,
-    parse_json_object,
+    parse_replay_override,
+    parse_tool_policy,
     resolve_asset,
     resolve_evaluator_configs,
 )
-
-
-def parse_replay_override(value: str, *, option: str) -> ReplayOverride:
-    """Parse an inline replay override using the existing API model."""
-    return ReplayOverride.model_validate(parse_json_object(value, option=option))
-
-
-def parse_tool_policy(value: str, *, option: str) -> ToolPolicy:
-    """Parse an inline tool policy using the existing API model."""
-    return ToolPolicy.model_validate(parse_json_object(value, option=option))
+from kitaru.client.dashboard_urls import get_experiment_url
 
 
 async def create_experiment(
@@ -51,6 +43,8 @@ async def create_experiment(
     tool_policy: str | None,
     evaluators: Sequence[str],
     evaluator_params: Sequence[str] | None,
+    evaluator_connections: Sequence[str] | None = None,
+    idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create an experiment with exact evaluator versions."""
     resolved_agent = await resolve_asset(client.agents, agent, "Agent")
@@ -62,12 +56,26 @@ async def create_experiment(
     if tool_policy is not None:
         fields["tool_policy"] = parse_tool_policy(tool_policy, option="--tool-policy")
     configs, _, _ = await resolve_evaluator_configs(
-        client, evaluators, evaluator_params or []
+        client, evaluators, evaluator_params or [], evaluator_connections or []
     )
     fields["evaluators"] = configs
 
-    experiment = await client.experiments.create(ExperimentCreateRequest(**fields))
-    return CommandResult(item=experiment.model_dump(mode="json"))
+    experiment = await client.experiments.create(
+        ExperimentCreateRequest(**fields), idempotency_key=idempotency_key
+    )
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {"dashboard": get_experiment_url(base, experiment.id)},
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment was created."
+        ),
+    )
+    return CommandResult(
+        item=experiment.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def list_experiments(
@@ -88,7 +96,19 @@ async def list_experiments(
 async def get_experiment(client: Any, reference: str) -> CommandResult:
     """Get one experiment by exact UUID or case-sensitive name."""
     experiment = await resolve_asset(client.experiments, reference, "Experiment")
-    return CommandResult(item=experiment.model_dump(mode="json"))
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {"dashboard": get_experiment_url(base, experiment.id)},
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment read succeeded."
+        ),
+    )
+    return CommandResult(
+        item=experiment.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def update_experiment(
@@ -103,6 +123,7 @@ async def update_experiment(
     tool_policy: str | None,
     evaluators: Sequence[str] | None,
     evaluator_params: Sequence[str] | None,
+    evaluator_connections: Sequence[str] | None = None,
 ) -> CommandResult:
     """Update only explicitly selected experiment fields."""
     if description is not None and clear_description:
@@ -120,6 +141,11 @@ async def update_experiment(
             "invalid_arguments",
             "--evaluator-params requires at least one --evaluator.",
         )
+    if evaluator_connections and evaluators is None:
+        raise CLIError(
+            "invalid_arguments",
+            "--evaluator-connection requires at least one --evaluator.",
+        )
 
     fields: dict[str, Any] = {}
     if name is not None:
@@ -136,7 +162,7 @@ async def update_experiment(
         fields["tool_policy"] = parse_tool_policy(tool_policy, option="--tool-policy")
     if evaluators is not None:
         configs, _, _ = await resolve_evaluator_configs(
-            client, evaluators, evaluator_params or []
+            client, evaluators, evaluator_params or [], evaluator_connections or []
         )
         fields["evaluators"] = configs
     if not fields:
@@ -146,7 +172,19 @@ async def update_experiment(
     updated = await client.experiments.update(
         experiment.id, ExperimentUpdateRequest(**fields)
     )
-    return CommandResult(item=updated.model_dump(mode="json"))
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {"dashboard": get_experiment_url(base, updated.id)},
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment was updated."
+        ),
+    )
+    return CommandResult(
+        item=updated.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def delete_experiment(

@@ -13,11 +13,22 @@
 #  permissions and limitations under the License.
 """Importer plugin contract and the import flow."""
 
+import asyncio
 import uuid
-from collections.abc import Callable, Iterator
+from collections import deque
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+)
+from contextlib import aclosing
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -26,16 +37,24 @@ from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES, ImportFailure, Imp
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
     SessionOrigin,
+    SessionResponse,
     SessionStatus,
     TokenUsage,
 )
 from kitaru.api_models.v1.session_node import (
+    NodeLink,
     NodeStatus,
     NodeType,
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeCreateRequest,
 )
-from kitaru.api_models.v1.task import ImportTaskDetails, ScriptPluginSpec
+from kitaru.api_models.v1.task import (
+    ApiImportSourceSpec,
+    BlobImportSourceSpec,
+    ImportTaskDetails,
+    ScriptPluginSpec,
+)
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
@@ -44,20 +63,31 @@ from kitaru.task.task_io import get_required_env, write_task_result
 __all__ = [
     "MAX_IMPORT_FAILURES",
     "NODE_BATCH_SIZE",
+    "Fetcher",
+    "FetchingImporter",
     "ImportFailure",
     "ImportStats",
     "ImportedItem",
     "ImportedNode",
     "ImportedSession",
+    "Importer",
     "Parser",
     "SessionImportError",
+    "call_fetcher",
     "call_parser",
     "flatten_nodes",
+    "gather_bounded",
+    "ingest_session",
+    "retry_rate_limited",
     "run",
     "session_request",
+    "stream_bounded",
 ]
 
 NODE_BATCH_SIZE = 200
+MAX_RATE_LIMIT_RETRIES = 10
+
+T = TypeVar("T")
 
 _LABEL = "Importer"
 
@@ -71,10 +101,9 @@ class ImportedNode(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    index: int | None = None
-    parent_index: int | None = None
-    secondary_parent_indexes: list[int] = Field(default_factory=list)
-    external_id: str | None = None
+    external_id: str
+    parent_external_id: str | None = None
+    links: list[NodeLink] = Field(default_factory=list)
     trace_id: str | None = None
     node_type: NodeType
     name: str
@@ -85,7 +114,7 @@ class ImportedNode(BaseModel):
     input_text_selector: str | None = None
     output_text_selector: str | None = None
     system_prompt_selector: str | None = None
-    reasoning: str | None = None
+    reasoning_selectors: list[str] = Field(default_factory=list)
     inputs: Any
     outputs: Any
     requested_model: str | None = None
@@ -111,6 +140,8 @@ class ImportedSession(BaseModel):
 
     status: SessionStatus
     name: str | None = None
+    input_text_selector: str | None = None
+    output_text_selector: str | None = None
     inputs: Any
     outputs: Any
     error: str | None = None
@@ -124,12 +155,146 @@ class ImportedSession(BaseModel):
 
 ImportedItem = ImportedSession | ImportFailure
 
-Parser = Callable[[bytes, dict[str, Any]], Iterator[ImportedItem]]
+Parser = Callable[
+    [bytes, dict[str, Any]], Iterator[ImportedItem] | AsyncIterator[ImportedItem]
+]
+
+Fetcher = Callable[[dict[str, Any]], Iterator[bytes] | AsyncIterator[bytes]]
 
 
-def call_parser(
+@runtime_checkable
+class Importer(Protocol):
+    """Importer object."""
+
+    def parse(
+        self, payload: bytes, params: dict[str, Any]
+    ) -> Iterator[ImportedItem] | AsyncIterator[ImportedItem]:
+        """Parse one payload into imported items, sync or async."""
+        ...
+
+
+@runtime_checkable
+class FetchingImporter(Importer, Protocol):
+    """Importer object that also fetches payloads from a provider API."""
+
+    def fetch(self, query: dict[str, Any]) -> Iterator[bytes] | AsyncIterator[bytes]:
+        """Fetch payloads matching a query, sync or async."""
+        ...
+
+
+# TODO: Move gather_bounded and retry_rate_limited into a module importer
+# implementations import, separate from the runtime in this module that calls
+# them.
+async def gather_bounded(
+    awaitables: Iterable[Awaitable[T]], concurrency: int
+) -> list[T]:
+    """Await every awaitable with at most concurrency in flight, in input order.
+
+    Args:
+        awaitables: Awaitables to run.
+        concurrency: Maximum number in flight at once.
+
+    Returns:
+        Results in input order.
+    """
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _run(awaitable: Awaitable[T]) -> T:
+        async with semaphore:
+            return await awaitable
+
+    return list(await asyncio.gather(*(_run(item) for item in awaitables)))
+
+
+async def stream_bounded(
+    awaitables: Iterable[Awaitable[T]], concurrency: int
+) -> AsyncGenerator[T, None]:
+    """Yield each result in input order, starting at most concurrency ahead.
+
+    Args:
+        awaitables: Awaitables to run, consumed lazily.
+        concurrency: Maximum number started ahead of the one being yielded.
+
+    Yields:
+        Results in input order.
+    """
+    iterator = iter(awaitables)
+    pending: deque[asyncio.Task[T]] = deque()
+    try:
+        while True:
+            while len(pending) < concurrency:
+                try:
+                    awaitable = next(iterator)
+                except StopIteration:
+                    break
+                pending.append(asyncio.ensure_future(awaitable))
+            if not pending:
+                return
+            yield await pending.popleft()
+    finally:
+        # Cancel whatever was started ahead when the consumer stops early or
+        # an earlier awaitable fails, and wait for the cancellations to land.
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def retry_rate_limited(
+    call: Callable[[], Awaitable[T]],
+    get_retry_after: Callable[[Exception], float | None],
+    max_retries: int = MAX_RATE_LIMIT_RETRIES,
+) -> T:
+    """Await a call, sleeping and retrying while it reports a rate limit.
+
+    Args:
+        call: Factory of the awaitable to run.
+        get_retry_after: Seconds to wait when the exception is a rate limit,
+            None when it is not.
+        max_retries: Retries before the rate limit error propagates.
+
+    Returns:
+        Result of the call.
+    """
+    retries = 0
+    while True:
+        try:
+            return await call()
+        except Exception as exc:
+            retry_after = get_retry_after(exc)
+            if retry_after is None or retries >= max_retries:
+                raise
+            retries += 1
+            await asyncio.sleep(retry_after)
+
+
+async def _advance(iterator: Iterator[T] | AsyncIterator[T]) -> T:
+    """Advance a sync or async iterator by one item.
+
+    Raises:
+        StopAsyncIteration: The iterator is exhausted.
+
+    Returns:
+        The next item.
+    """
+    if isinstance(iterator, AsyncIterator):
+        return await anext(iterator)
+    try:
+        return next(iterator)
+    except StopIteration:
+        raise StopAsyncIteration from None
+
+
+async def _close(iterator: Iterator[T] | AsyncIterator[T]) -> None:
+    """Close a sync or async generator without waiting for garbage collection."""
+    if isinstance(iterator, AsyncGenerator):
+        await iterator.aclose()
+    elif isinstance(iterator, Generator):
+        iterator.close()
+
+
+async def call_parser(
     parser: Parser, payload: bytes, params: dict[str, Any]
-) -> Iterator[ImportedItem]:
+) -> AsyncGenerator[ImportedItem, None]:
     """Advance a parser one item at a time, wrapping any failure.
 
     Wrapping only the parser call would protect nothing, since a generator
@@ -137,7 +302,7 @@ def call_parser(
     iteration instead.
 
     Args:
-        parser: Parser callable.
+        parser: Parser callable, sync or async.
         payload: Raw payload bytes.
         params: Parameters passed to the parser.
 
@@ -149,41 +314,103 @@ def call_parser(
         Imported items.
     """
     try:
-        iterator = iter(parser(payload, params))
+        result = parser(payload, params)
+        iterator = result if isinstance(result, AsyncIterator) else iter(result)
     except Exception as exc:
-        raise SessionImportError(f"Parser raised an error: {exc}") from exc
-    while True:
-        try:
-            item = next(iterator)
-        except StopIteration:
-            return
-        except Exception as exc:
-            raise SessionImportError(f"Parser raised an error: {exc}") from exc
-        if not isinstance(item, ImportedSession | ImportFailure):
-            raise SessionImportError(
-                f"Parser yielded an item that is not an ImportedSession or "
-                f"ImportFailure: {item!r}"
-            )
-        yield item
+        raise SessionImportError(
+            f"Parser raised an error: {type(exc).__name__}: {exc}"
+        ) from exc
+    try:
+        while True:
+            try:
+                item = await _advance(iterator)
+            except StopAsyncIteration:
+                return
+            except Exception as exc:
+                raise SessionImportError(
+                    f"Parser raised an error: {type(exc).__name__}: {exc}"
+                ) from exc
+            if not isinstance(item, ImportedSession | ImportFailure):
+                raise SessionImportError(
+                    f"Parser yielded an item that is not an ImportedSession or "
+                    f"ImportFailure: {item!r}"
+                )
+            yield item
+    finally:
+        await _close(iterator)
+
+
+async def call_fetcher(
+    fetcher: Fetcher, query: dict[str, Any]
+) -> AsyncGenerator[bytes, None]:
+    """Advance a fetcher one payload at a time, wrapping any failure.
+
+    Wrapping only the fetcher call would protect nothing, since a generator
+    function runs no code until iterated. This wraps every step of the
+    iteration instead.
+
+    Args:
+        fetcher: Fetcher callable, sync or async.
+        query: Importer-defined selection of what to fetch.
+
+    Raises:
+        SessionImportError: The fetcher raised while starting or advancing,
+            or yielded an item that is not bytes.
+
+    Yields:
+        Fetched payloads.
+    """
+    try:
+        result = fetcher(query)
+        iterator = result if isinstance(result, AsyncIterator) else iter(result)
+    except Exception as exc:
+        raise SessionImportError(
+            f"Fetcher raised an error: {type(exc).__name__}: {exc}"
+        ) from exc
+    try:
+        while True:
+            try:
+                payload = await _advance(iterator)
+            except StopAsyncIteration:
+                return
+            except Exception as exc:
+                raise SessionImportError(
+                    f"Fetcher raised an error: {type(exc).__name__}: {exc}"
+                ) from exc
+            if not isinstance(payload, bytes):
+                raise SessionImportError(
+                    f"Fetcher yielded an item that is not bytes: {payload!r}"
+                )
+            yield payload
+    finally:
+        await _close(iterator)
 
 
 def session_request(
-    importer: ImportTaskDetails, parsed: ImportedSession
+    parsed: ImportedSession,
+    agent_id: uuid.UUID | None,
+    provider: str | None,
+    origin: SessionOrigin = SessionOrigin.IMPORTED,
 ) -> SessionCreateRequest:
     """Build a session create request for one parsed import item.
 
     Args:
-        importer: Importer task details.
         parsed: Imported session.
+        agent_id: Agent the session is created under, None resolves it from
+            the task.
+        provider: Source system named on the import.
+        origin: Session origin.
 
     Returns:
         Session create request.
     """
     return SessionCreateRequest(
-        agent_id=importer.agent_id,
-        origin=SessionOrigin.IMPORTED,
+        agent_id=agent_id,
+        origin=origin,
         status=parsed.status,
         name=parsed.name,
+        input_text_selector=parsed.input_text_selector,
+        output_text_selector=parsed.output_text_selector,
         inputs=parsed.inputs,
         outputs=parsed.outputs,
         error=parsed.error,
@@ -191,20 +418,19 @@ def session_request(
         ended_at=parsed.ended_at,
         external_id=parsed.external_id,
         metadata=parsed.metadata,
-        imported_from=importer.provider,
+        imported_from=provider,
         framework=parsed.framework,
     )
 
 
 def _node_request(
-    node: ImportedNode, *, index: int, parent_index: int | None
+    node: ImportedNode, parent_external_id: str | None
 ) -> SessionNodeCreateRequest:
     """Convert an imported node to an ingest request."""
     return SessionNodeCreateRequest(
-        index=index,
-        parent_index=parent_index,
-        secondary_parent_indexes=node.secondary_parent_indexes,
         external_id=node.external_id,
+        parent_external_id=parent_external_id,
+        links=node.links,
         trace_id=node.trace_id,
         node_type=node.node_type,
         name=node.name,
@@ -215,7 +441,7 @@ def _node_request(
         input_text_selector=node.input_text_selector,
         output_text_selector=node.output_text_selector,
         system_prompt_selector=node.system_prompt_selector,
-        reasoning=node.reasoning,
+        reasoning_selectors=node.reasoning_selectors,
         inputs=node.inputs,
         outputs=node.outputs,
         requested_model=node.requested_model,
@@ -231,72 +457,188 @@ def _node_request(
     )
 
 
+def _reject_duplicate_external_ids(external_ids: Iterable[str]) -> None:
+    """Raise SessionImportError when an external id repeats within a session."""
+    seen: set[str] = set()
+    for external_id in external_ids:
+        if external_id in seen:
+            raise SessionImportError(
+                f"Imported node external id '{external_id}' is not unique "
+                "within the session"
+            )
+        seen.add(external_id)
+
+
 def flatten_nodes(nodes: list[ImportedNode]) -> list[SessionNodeCreateRequest]:
-    """Flatten an imported node tree into indexed ingest requests, depth-first.
+    """Flatten imported nodes into ingest requests, depth-first.
+
+    A top-level node names its parent by ``parent_external_id`` and a nested
+    node's parent is the node it nests under.
 
     Args:
         nodes: Top-level imported nodes.
 
+    Raises:
+        SessionImportError: The node tree contains a cycle, a nested node
+            names a parent, or an external id repeats within the session.
+
     Returns:
         Flat session node create requests in depth-first order.
     """
-    explicit_indexes = [node.index is not None for node in nodes]
-    if any(explicit_indexes):
-        if not all(explicit_indexes) or any(node.children for node in nodes):
-            raise SessionImportError(
-                "Indexed imported nodes must all have indexes and cannot have children"
-            )
-        indexed_nodes = sorted(
-            nodes, key=lambda node: node.index if node.index is not None else -1
-        )
-        direct = [
-            _node_request(
-                node,
-                index=node.index,
-                parent_index=node.parent_index,
-            )
-            for node in indexed_nodes
-            if node.index is not None
-        ]
-        return SessionNodeBatchRequest(nodes=direct).nodes
-
     flattened: list[SessionNodeCreateRequest] = []
 
-    def _walk(node: ImportedNode, parent_index: int | None) -> None:
-        index = len(flattened)
-        flattened.append(_node_request(node, index=index, parent_index=parent_index))
-        for child in node.children:
-            _walk(child, index)
-
-    for node in nodes:
-        _walk(node, None)
+    active: set[int] = set()
+    stack: list[tuple[ImportedNode, str | None, bool]] = [
+        (node, node.parent_external_id, False) for node in reversed(nodes)
+    ]
+    while stack:
+        node, parent_external_id, exiting = stack.pop()
+        if exiting:
+            active.remove(id(node))
+            continue
+        if id(node) in active:
+            raise SessionImportError("Imported node tree contains a cycle")
+        active.add(id(node))
+        flattened.append(_node_request(node, parent_external_id))
+        stack.append((node, parent_external_id, True))
+        for child in reversed(node.children):
+            if child.parent_external_id is not None:
+                raise SessionImportError(
+                    "Imported node nested under a parent cannot name another parent"
+                )
+            stack.append((child, node.external_id, False))
+    _reject_duplicate_external_ids(request.external_id for request in flattened)
     return flattened
 
 
-def _resolve_parser(details: ImportTaskDetails) -> Parser:
-    """Load the parser callable named by a task's plugin spec.
+async def ingest_session(
+    client: KitaruAPIClient,
+    parsed: ImportedSession,
+    agent_id: uuid.UUID | None,
+    provider: str | None,
+    origin: SessionOrigin = SessionOrigin.IMPORTED,
+) -> SessionResponse | None:
+    """Create a session and all its initial nodes atomically.
+
+    Args:
+        client: API client.
+        parsed: Imported session.
+        agent_id: Agent the session is created under, None resolves it from
+            the task.
+        provider: Source system named on the import. Required when initial
+            nodes accompany a terminal session whose origin is not IMPORTED.
+        origin: Session origin.
+
+    Raises:
+        APIError: Session creation or node ingestion failed.
+        SessionImportError: The imported node tree is invalid.
+
+    Returns:
+        Created session, None only when the same agent already has a session
+        with the requested source provider and external id.
+    """
+    request = SessionIngestRequest(
+        session=session_request(parsed, agent_id, provider, origin),
+        nodes=flatten_nodes(parsed.nodes),
+    )
+    try:
+        return await client.sessions.ingest(request)
+    except APIError as exc:
+        if exc.status_code == httpx.codes.CONFLICT:
+            legacy_detail = (
+                f"Session with imported_from '{request.session.imported_from}' "
+                f"and external_id '{request.session.external_id}' "
+                "is already registered"
+            )
+            if exc.code == "duplicate_session_external_id" or (
+                exc.code is None and exc.detail == legacy_detail
+            ):
+                return None
+        raise
+
+
+async def _ingest_nodes(
+    client: KitaruAPIClient, session_id: uuid.UUID, nodes: list[ImportedNode]
+) -> None:
+    """Flatten imported nodes and ingest them into a session in batches."""
+    requests = flatten_nodes(nodes)
+    for start in range(0, len(requests), NODE_BATCH_SIZE):
+        batch = requests[start : start + NODE_BATCH_SIZE]
+        await client.sessions.ingest_nodes(
+            session_id, SessionNodeBatchRequest(nodes=batch)
+        )
+
+
+def _resolve_importer(details: ImportTaskDetails) -> tuple[Parser, Fetcher | None]:
+    """Load the parser and optional fetcher named by a task's plugin spec.
+
+    The entrypoint is either a parse callable or an importer object exposing
+    parse and, when it supports API imports, fetch.
 
     Args:
         details: Import task details.
 
     Raises:
-        SessionImportError: The plugin file or module fails to import, or
-            the entrypoint is missing or not callable.
+        SessionImportError: The plugin file or module fails to import, the
+            entrypoint is missing, or it is neither callable nor an importer.
 
     Returns:
-        Parser callable.
+        Parser and fetcher, None when the importer only parses uploads.
     """
     try:
         if isinstance(details.plugin, ScriptPluginSpec):
             path = Path(get_required_env("KITARU_TASK_PLUGIN_PATH"))
-            return load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
-        return load_source_ref(details.plugin.entrypoint, _LABEL)
+            entrypoint = load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
+        else:
+            entrypoint = load_source_ref(details.plugin.entrypoint, _LABEL)
     except PluginLoadError as exc:
         raise SessionImportError(str(exc)) from exc
+    if isinstance(entrypoint, FetchingImporter):
+        return entrypoint.parse, entrypoint.fetch
+    if isinstance(entrypoint, Importer):
+        return entrypoint.parse, None
+    if callable(entrypoint):
+        return entrypoint, None
+    raise SessionImportError(
+        f"{_LABEL} entrypoint '{details.plugin.entrypoint}' is neither callable "
+        "nor an importer"
+    )
+
+
+async def _iter_payloads(
+    details: ImportTaskDetails, fetcher: Fetcher | None
+) -> AsyncGenerator[bytes, None]:
+    """Yield the payloads to parse for a blob or API import source.
+
+    Args:
+        details: Import task details.
+        fetcher: Importer fetcher, None when it only parses uploads.
+
+    Raises:
+        SessionImportError: The source is an API but the importer has no
+            fetcher, or the fetcher raised while starting or advancing, or
+            yielded an item that is not bytes.
+
+    Yields:
+        Raw payload bytes.
+    """
+    if isinstance(details.source, BlobImportSourceSpec):
+        yield Path(get_required_env("KITARU_TASK_PAYLOAD_PATH")).read_bytes()
+        return
+    assert isinstance(details.source, ApiImportSourceSpec)
+    if fetcher is None:
+        raise SessionImportError(
+            f"{_LABEL} entrypoint '{details.plugin.entrypoint}' does not fetch "
+            "from an API"
+        )
+    query = details.source.query.model_dump(mode="json")
+    async with aclosing(call_fetcher(fetcher, query)) as payloads:
+        async for payload in payloads:
+            yield payload
 
 
 async def run(client: KitaruAPIClient, task_id: str) -> None:
-    """Run the import flow: parse the payload and ingest sessions and nodes.
+    """Run the import flow: fetch, parse, and ingest sessions and nodes.
 
     Args:
         client: API client.
@@ -304,19 +646,20 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
 
     Raises:
         SessionImportError: The task is not an importer task, the plugin
-            fails to load, or the parser crashes mid-stream.
+            fails to load, or the fetcher or parser crashes mid-stream.
     """
     task_uuid = uuid.UUID(task_id)
     spec = await client.tasks.get_spec(task_uuid)
     details = spec.details
     if not isinstance(details, ImportTaskDetails):
         raise SessionImportError(f"Task {task_id} is not an importer task")
-    parser = _resolve_parser(details)
-    payload = Path(get_required_env("KITARU_TASK_PAYLOAD_PATH")).read_bytes()
+    parser, fetcher = _resolve_importer(details)
 
     created = 0
     skipped = 0
+    session_ids: dict[str, uuid.UUID] = {}
     failed = 0
+    limit_reached = False
     failures: list[ImportFailure] = []
     line = 0
 
@@ -328,43 +671,60 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
 
     def _stats() -> ImportStats:
         return ImportStats(
-            created=created, skipped=skipped, failed=failed, failures=failures
+            created=created,
+            skipped=skipped,
+            failed=failed,
+            failures=failures,
+            limit_reached=limit_reached,
         )
 
     try:
-        for item in call_parser(parser, payload, details.params):
-            line += 1
-            if isinstance(item, ImportFailure):
-                _record_failure(item)
-                continue
-            request = session_request(details, item)
-            try:
-                session = await client.sessions.create(request)
-            except APIError as exc:
-                if exc.status_code == httpx.codes.CONFLICT:
-                    skipped += 1
-                else:
-                    _record_failure(
-                        ImportFailure(
-                            line=line, external_id=item.external_id, error=str(exc)
-                        )
-                    )
-                continue
-            nodes = flatten_nodes(item.nodes)
-            try:
-                for start in range(0, len(nodes), NODE_BATCH_SIZE):
-                    batch = nodes[start : start + NODE_BATCH_SIZE]
-                    await client.sessions.ingest_nodes(
-                        session.id, SessionNodeBatchRequest(nodes=batch)
-                    )
-            except APIError as exc:
-                _record_failure(
-                    ImportFailure(
-                        line=line, external_id=item.external_id, error=str(exc)
-                    )
-                )
-                continue
-            created += 1
+        # Close the generators explicitly on an early stop so a fetcher
+        # cancels its in-flight requests before the result is written.
+        async with aclosing(_iter_payloads(details, fetcher)) as payloads:
+            async for payload in payloads:
+                async with aclosing(
+                    call_parser(parser, payload, details.params)
+                ) as items:
+                    async for item in items:
+                        line += 1
+                        if isinstance(item, ImportFailure):
+                            _record_failure(item)
+                            continue
+                        if (
+                            details.max_sessions is not None
+                            and created >= details.max_sessions
+                        ):
+                            limit_reached = True
+                            break
+                        try:
+                            # A session this run already created takes the
+                            # nodes of a repeated item instead of being created
+                            # again.
+                            session_id = session_ids.get(item.external_id)
+                            if session_id is not None:
+                                await _ingest_nodes(client, session_id, item.nodes)
+                                skipped += 1
+                                continue
+                            session = await ingest_session(
+                                client, item, details.agent_id, details.provider
+                            )
+                        except APIError as exc:
+                            _record_failure(
+                                ImportFailure(
+                                    line=line,
+                                    external_id=item.external_id,
+                                    error=str(exc),
+                                )
+                            )
+                            continue
+                        if session is None:
+                            skipped += 1
+                        else:
+                            created += 1
+                            session_ids[item.external_id] = session.id
+                if limit_reached:
+                    break
     except SessionImportError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
         write_task_result(_stats())

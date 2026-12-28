@@ -17,11 +17,13 @@ from typing import Any
 
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
+    SessionDetailResponse,
     SessionListParams,
     SessionResponse,
     SessionUpdateRequest,
 )
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
+from kitaru.server.adapters.rest.mapping.tags import tag_to_response
 from kitaru.server.application.models.session import (
     SessionCreate,
     SessionFilter,
@@ -45,6 +47,8 @@ def session_create_to_command(body: SessionCreateRequest) -> SessionCreate:
         origin=body.origin,
         status=body.status,
         name=body.name,
+        input_text_selector=body.input_text_selector,
+        output_text_selector=body.output_text_selector,
         inputs=body.inputs,
         outputs=body.outputs,
         error=body.error,
@@ -76,11 +80,10 @@ def session_to_response(session: Session) -> SessionResponse:
         number=session.number,
         agent_version_id=session.agent_version_id,
         task_id=session.task_id,
+        import_id=session.import_id,
         origin=session.origin,
         status=session.status,
         name=session.name,
-        inputs=session.inputs,
-        outputs=session.outputs,
         error=session.error,
         started_at=session.started_at,
         ended_at=session.ended_at,
@@ -93,8 +96,27 @@ def session_to_response(session: Session) -> SessionResponse:
         tokens=session.tokens,
         llm_call_count=session.llm_call_count,
         tool_call_count=session.tool_call_count,
+        tags=[tag_to_response(tag) for tag in session.tags],
         created=session.created,
         updated=session.updated,
+    )
+
+
+def session_to_detail_response(session: Session) -> SessionDetailResponse:
+    """Convert a session entity to its detail response DTO.
+
+    Args:
+        session: Stored session with payloads resolved.
+
+    Returns:
+        Session detail response.
+    """
+    return SessionDetailResponse(
+        **dict(session_to_response(session)),
+        input_text_selector=session.input_text_selector,
+        output_text_selector=session.output_text_selector,
+        inputs=session.inputs.value if session.inputs is not None else None,
+        outputs=session.outputs.value if session.outputs is not None else None,
     )
 
 
@@ -130,7 +152,9 @@ def session_update_to_command(body: SessionUpdateRequest) -> SessionUpdate:
     values: dict[str, Any] = {}
     for field in (
         "status",
+        "inputs",
         "outputs",
+        "output_text_selector",
         "error",
         "ended_at",
         "name",

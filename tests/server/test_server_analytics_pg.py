@@ -21,6 +21,11 @@ import pytest
 from conftest import pg_session, postgres_available
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AnalyticsEvent
+from kitaru.analytics.source import (
+    EventContext,
+    analytics_event_context,
+    current_event_context,
+)
 from kitaru.server.adapters.db.analytics import register_analytics_listeners
 from kitaru.server.application.services.server_analytics import (
     ServerAnalytics,
@@ -250,6 +255,51 @@ async def test_track_merges_the_current_actor() -> None:
     _, traits = client.identified[0]
     assert "service_account" not in traits
     assert "control_plane_user_id" not in traits
+
+
+async def test_track_merges_the_event_context() -> None:
+    """The event context lands in tracked properties but not identify traits."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    client = _RecordingAnalyticsClient()
+    user_id = uuid.uuid4()
+    token = current_event_context.set(
+        EventContext(properties={"skill": "data-analysis"})
+    )
+    try:
+        async with pg_session() as session:
+            analytics = ServerAnalytics(client=client, session=session)
+            analytics.track(user_id, AnalyticsEvent.SESSION_COMPLETED)
+            analytics.identify(user_id)
+            await session.commit()
+    finally:
+        current_event_context.reset(token)
+
+    _, _, properties = client.tracked[0]
+    assert properties["skill"] == "data-analysis"
+    _, traits = client.identified[0]
+    assert "skill" not in traits
+
+
+async def test_track_merges_properties_added_by_the_event_context_block() -> None:
+    """Properties added inside an event context block land on tracked events."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    client = _RecordingAnalyticsClient()
+    user_id = uuid.uuid4()
+    async with pg_session() as session:
+        analytics = ServerAnalytics(client=client, session=session)
+        with analytics_event_context(sample_data=True):
+            analytics.track(user_id, AnalyticsEvent.SESSION_COMPLETED)
+        analytics.track(user_id, AnalyticsEvent.SESSION_COMPLETED)
+        await session.commit()
+
+    _, _, properties = client.tracked[0]
+    assert properties["sample_data"] is True
+    _, _, properties = client.tracked[1]
+    assert "sample_data" not in properties
 
 
 async def test_track_omits_control_plane_user_id_without_external_id() -> None:

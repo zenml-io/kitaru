@@ -21,7 +21,6 @@ from fastapi import APIRouter, Depends, Query, status
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.job import JobListParams, JobResponse, JobTasksListParams
 from kitaru.api_models.v1.task import TaskResponse
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_worker,
@@ -33,10 +32,12 @@ from kitaru.server.adapters.rest.mapping.jobs import (
     job_to_response,
 )
 from kitaru.server.adapters.rest.mapping.tasks import task_to_response
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.job_service import JobService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
 @router.get("")
@@ -65,7 +66,7 @@ async def list_jobs(
     )
 
 
-@router.get("/{job_id}")
+@router.get("/{job_id}", responses=error_responses(404))
 async def get_job(
     job_id: uuid.UUID,
     service: Annotated[JobService, Depends(get_job_service)],
@@ -87,7 +88,7 @@ async def get_job(
     return job_to_response(job)
 
 
-@router.get("/{job_id}/tasks")
+@router.get("/{job_id}/tasks", responses=error_responses(404))
 async def list_job_tasks(
     job_id: uuid.UUID,
     service: Annotated[JobService, Depends(get_job_service)],
@@ -114,7 +115,7 @@ async def list_job_tasks(
     )
 
 
-@router.post("/{job_id}/cancel")
+@router.post("/{job_id}/cancel", responses=error_responses(404, 409))
 async def cancel_job(
     job_id: uuid.UUID,
     service: Annotated[JobService, Depends(get_job_service)],
@@ -137,15 +138,20 @@ async def cancel_job(
     return job_to_response(job)
 
 
-@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{job_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+)
 async def delete_job(
     job_id: uuid.UUID,
     service: Annotated[JobService, Depends(get_job_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> None:
-    """Delete a job, cascading its tasks.
+    """Delete a settled job, cascading its tasks.
 
-    Clients observe HTTP 204 on success and 404 when no job has this id.
+    Clients observe HTTP 204 on success, 404 when no job has this id, and
+    409 when the job has not settled.
 
     Args:
         job_id: Id of the job.

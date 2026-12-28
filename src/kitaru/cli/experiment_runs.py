@@ -23,9 +23,14 @@ from typing import Any
 from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunJobsListParams,
+    ExperimentRunListParams,
     ExperimentRunResponse,
     ExperimentRunStatus,
 )
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
+from kitaru.api_models.v1.replay import BaselineEvaluationMode
+from kitaru.cli.filters import and_filters
+from kitaru.cli.links import resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.receipts import get_wait_settings
 from kitaru.cli.registration import (
@@ -34,6 +39,20 @@ from kitaru.cli.registration import (
     list_params,
     page_result,
     resolve_asset,
+)
+from kitaru.cli.schema import ParameterSpec
+from kitaru.cli.task_diagnostics import get_task_diagnostics
+from kitaru.client.dashboard_urls import get_experiment_run_url
+
+GET_PARAMETERS = (
+    ParameterSpec("RUN", "UUID", "argument", True, "Experiment-run ID."),
+    ParameterSpec(
+        "--aggregate",
+        "boolean",
+        "option",
+        False,
+        "Include pinned baseline and result evaluation aggregates.",
+    ),
 )
 
 _TERMINAL_STATUSES = {
@@ -123,19 +142,21 @@ async def poll_run(
         else initial_run.model_dump(mode="json", exclude={"updated"})
     )
 
+    previous_diagnostics: dict[str, Any] | None = None
+    latest_diagnostics: dict[str, Any] | None = None
     while True:
         if deadline is None:
             run: ExperimentRunResponse = await client.experiment_runs.get(run_id)
         else:
             remaining = deadline - clock()
             if remaining <= 0:
-                raise _get_poll_timeout(run_id, previous)
+                raise _get_poll_timeout(run_id, previous, latest_diagnostics)
             try:
                 run = await asyncio.wait_for(
                     client.experiment_runs.get(run_id), timeout=remaining
                 )
             except TimeoutError as error:
-                raise _get_poll_timeout(run_id, previous) from error
+                raise _get_poll_timeout(run_id, previous, latest_diagnostics) from error
 
         item = run.model_dump(mode="json")
         fingerprint = dict(item)
@@ -147,18 +168,42 @@ async def poll_run(
         if run.status in _TERMINAL_STATUSES:
             return run
 
+        diagnostics, warnings = await get_task_diagnostics(
+            client,
+            experiment_run_id=run_id,
+            timeout=5.0 if deadline is None else deadline - clock(),
+        )
+        diagnostic_item = {
+            "experiment_run_id": str(run_id),
+            "task_diagnostics": diagnostics.model_dump(mode="json")
+            if diagnostics
+            else None,
+            "warnings": warnings,
+        }
+        latest_diagnostics = {
+            "task_diagnostics": diagnostic_item["task_diagnostics"],
+            "warnings": warnings,
+        }
+        if diagnostic_item != previous_diagnostics and (
+            warnings or previous_diagnostics is not None
+        ):
+            emit_event("diagnostics", diagnostic_item)
+        previous_diagnostics = (
+            diagnostic_item if warnings or previous_diagnostics is not None else None
+        )
+
         if deadline is None:
             await sleep(interval)
         else:
             remaining = deadline - clock()
             if remaining <= 0:
-                raise _get_poll_timeout(run_id, previous)
+                raise _get_poll_timeout(run_id, previous, latest_diagnostics)
             try:
                 await asyncio.wait_for(
                     sleep(min(interval, remaining)), timeout=remaining
                 )
             except TimeoutError as error:
-                raise _get_poll_timeout(run_id, previous) from error
+                raise _get_poll_timeout(run_id, previous, latest_diagnostics) from error
 
 
 async def start_run(
@@ -167,12 +212,13 @@ async def start_run(
     *,
     cohort_version_id: uuid.UUID,
     agent_reference: str,
-    evaluate_baselines: bool,
+    baseline_evaluation_mode: BaselineEvaluationMode,
     wait: bool,
     interval: float | None,
     timeout: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    idempotency_key: str | None = None,
 ) -> CommandResult:
     """Start one run and optionally wait locally for terminal settlement."""
     wait_settings = get_wait_settings(wait=wait, interval=interval, timeout=timeout)
@@ -186,8 +232,9 @@ async def start_run(
         ExperimentRunCreateRequest(
             cohort_version_id=cohort_version.id,
             agent_version_id=agent_version.id,
-            evaluate_baselines=evaluate_baselines,
+            baseline_evaluation_mode=baseline_evaluation_mode,
         ),
+        idempotency_key=idempotency_key,
     )
     experiment_identity = _experiment_identity(experiment)
     cohort_version_identity = _cohort_version_identity(cohort_version)
@@ -205,8 +252,26 @@ async def start_run(
         f"kitaru experiment run cancel {run.id}",
     ]
     if wait_settings is None:
+        diagnostics, warnings = await get_task_diagnostics(
+            client, experiment_run_id=run.id
+        )
+        receipt["task_diagnostics"] = (
+            diagnostics.model_dump(mode="json") if diagnostics else None
+        )
+        links, link_warnings = await resolve_dashboard_links(
+            client,
+            lambda base: {
+                "dashboard": get_experiment_run_url(base, run.experiment_id, run.number)
+            },
+            warning=(
+                "Could not resolve a dashboard link because the server info "
+                "request failed. The experiment run was started."
+            ),
+        )
         return CommandResult(
+            warnings=[*warnings, *link_warnings],
             item=receipt,
+            links=links,
             event="created",
             next_actions=next_actions,
         )
@@ -227,12 +292,28 @@ async def start_run(
         cohort_version=cohort_version_identity,
         agent_version=agent_version_identity,
     )
-    return _terminal_result(settled, terminal_receipt)
+    result = _terminal_result(settled, terminal_receipt)
+    links, link_warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_experiment_run_url(
+                base, settled.experiment_id, settled.number
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment run completed."
+        ),
+    )
+    result.links = links
+    result.warnings.extend(link_warnings)
+    return result
 
 
 async def list_runs(
     client: Any,
     *,
+    experiment: str | None = None,
     size: int,
     cursor: str | None,
     sort: str,
@@ -242,13 +323,40 @@ async def list_runs(
     params = list_params(
         "experiment_run", size=size, cursor=cursor, sort=sort, filter=filter
     )
+    assert isinstance(params, ExperimentRunListParams)
+    if experiment is not None:
+        resolved = await resolve_asset(client.experiments, experiment, "Experiment")
+        experiment_filter = FilterCondition(
+            field="experiment_id", op=FilterOp.EQ, value=str(resolved.id)
+        )
+        params = params.model_copy(
+            update={"filter": and_filters(params.filter, experiment_filter)}
+        )
     return page_result(await client.experiment_runs.list(params), size=size)
 
 
-async def get_run(client: Any, run_id: uuid.UUID) -> CommandResult:
+async def get_run(
+    client: Any, run_id: uuid.UUID, *, aggregate: bool = False
+) -> CommandResult:
     """Get one experiment run without mapping its terminal status to an error."""
     run = await client.experiment_runs.get(run_id)
-    return CommandResult(item=run.model_dump(mode="json"))
+    item = run.model_dump(mode="json")
+    if aggregate:
+        evaluations = await client.experiment_runs.get_evaluation_aggregates(run_id)
+        item["evaluation_aggregates"] = [
+            evaluation.model_dump(mode="json") for evaluation in evaluations
+        ]
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_experiment_run_url(base, run.experiment_id, run.number)
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment run read succeeded."
+        ),
+    )
+    return CommandResult(item=item, links=links, warnings=warnings)
 
 
 async def list_run_jobs(
@@ -302,7 +410,20 @@ async def watch_run(
         cohort_version=cohort_version_identity,
         agent_version=agent_version_identity,
     )
-    return _terminal_result(run, receipt)
+    result = _terminal_result(run, receipt)
+    links, link_warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_experiment_run_url(base, run.experiment_id, run.number)
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The experiment run completed."
+        ),
+    )
+    result.links = links
+    result.warnings.extend(link_warnings)
+    return result
 
 
 async def cancel_run(client: Any, run_id: uuid.UUID) -> CommandResult:
@@ -315,7 +436,22 @@ async def cancel_run(client: Any, run_id: uuid.UUID) -> CommandResult:
         if run.status is ExperimentRunStatus.CANCELED
         else f"kitaru experiment run watch {run_id}"
     )
-    return CommandResult(item=item, next_actions=[next_action])
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_experiment_run_url(base, run.experiment_id, run.number)
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. Cancellation was requested."
+        ),
+    )
+    return CommandResult(
+        item=item,
+        links=links,
+        warnings=warnings,
+        next_actions=[next_action],
+    )
 
 
 async def delete_run(client: Any, run_id: uuid.UUID, *, force: bool) -> CommandResult:
@@ -364,12 +500,17 @@ def _terminal_result(
     )
 
 
-def _get_poll_timeout(run_id: uuid.UUID, previous: dict[str, Any] | None) -> CLIError:
+def _get_poll_timeout(
+    run_id: uuid.UUID,
+    previous: dict[str, Any] | None,
+    diagnostics: dict[str, Any] | None = None,
+) -> CLIError:
     """Build the recoverable local run polling-timeout error."""
     return CLIError(
         "timeout",
         f"Timed out waiting for experiment run {run_id}; remote work continues.",
         details={
+            **(diagnostics or {}),
             "run_id": str(run_id),
             "last_status": previous["status"] if previous is not None else None,
             "remote_continues": True,

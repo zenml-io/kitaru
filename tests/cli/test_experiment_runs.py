@@ -16,24 +16,24 @@
 import asyncio
 import io
 import json
-import uuid
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
+from tests.cli.experiment_run_fakes import (
+    StubRunsClient,
+    build_run,
+    install_runs_client,
+)
 
 from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunJobsListParams,
     ExperimentRunListParams,
-    ExperimentRunProgress,
-    ExperimentRunResponse,
     ExperimentRunStatus,
 )
+from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.cli import app as app_module
-from kitaru.cli import experiment_runs
+from kitaru.cli import experiment_runs, invocation_context
 from kitaru.cli.output import (
     CLIError,
     OutputContext,
@@ -41,175 +41,6 @@ from kitaru.cli.output import (
     reset_output_context,
     set_output_context,
 )
-
-
-def _run(
-    run_id: uuid.UUID,
-    status: ExperimentRunStatus,
-    *,
-    experiment_id: uuid.UUID,
-    cohort_version_id: uuid.UUID,
-    agent_version_id: uuid.UUID,
-    updated_offset: int = 0,
-    completed: int = 0,
-) -> ExperimentRunResponse:
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return ExperimentRunResponse(
-        id=run_id,
-        owner_id=uuid.uuid5(uuid.NAMESPACE_URL, str(run_id)),
-        created=now,
-        updated=now + timedelta(seconds=updated_offset),
-        experiment_id=experiment_id,
-        number=3,
-        status=status,
-        cohort_version_id=cohort_version_id,
-        agent_version_id=agent_version_id,
-        evaluate_baselines=True,
-        started_at=now,
-        ended_at=now
-        if status
-        in {
-            ExperimentRunStatus.COMPLETED,
-            ExperimentRunStatus.FAILED,
-            ExperimentRunStatus.CANCELED,
-        }
-        else None,
-        error="remote failure" if status is ExperimentRunStatus.FAILED else None,
-        progress=ExperimentRunProgress(
-            pending=0 if completed else 1,
-            evaluating=0,
-            completed=completed,
-            failed=1 if status is ExperimentRunStatus.FAILED else 0,
-            canceled=1 if status is ExperimentRunStatus.CANCELED else 0,
-            total=1,
-        ),
-    )
-
-
-class StubRunsClient:
-    """Protocol-shaped client recording all experiment-run SDK calls."""
-
-    def __init__(self) -> None:
-        self.experiment = SimpleNamespace(id=uuid.uuid4(), name="regression")
-        self.cohort_version = SimpleNamespace(
-            id=uuid.uuid4(), cohort_id=uuid.uuid4(), version=4
-        )
-        self.agent = SimpleNamespace(
-            id=uuid.uuid4(), name="candidate", latest_version=2
-        )
-        self.agent_version = SimpleNamespace(
-            id=uuid.uuid4(), agent_id=self.agent.id, version=2
-        )
-        self.run_id = uuid.uuid4()
-        self.created_run = _run(
-            self.run_id,
-            ExperimentRunStatus.RUNNING,
-            experiment_id=self.experiment.id,
-            cohort_version_id=self.cohort_version.id,
-            agent_version_id=self.agent_version.id,
-        )
-        self.get_responses = [self.created_run]
-        self.start_calls: list[tuple[uuid.UUID, ExperimentRunCreateRequest]] = []
-        self.list_calls: list[ExperimentRunListParams] = []
-        self.jobs_calls: list[tuple[uuid.UUID, ExperimentRunJobsListParams]] = []
-        self.get_calls = 0
-        self.cancel_calls = 0
-        self.delete_calls = 0
-        self.experiment_lookups = 0
-        self.experiments = self._Experiments(self)
-        self.experiment_runs = self._Runs(self)
-        self.cohort_versions = self._CohortVersions(self)
-        self.agents = self._Agents(self)
-        self.agent_versions = self._AgentVersions(self)
-
-    class _Experiments:
-        def __init__(self, owner: "StubRunsClient") -> None:
-            self.owner = owner
-
-        async def iter(self):
-            self.owner.experiment_lookups += 1
-            yield self.owner.experiment
-
-        async def list(self, params: Any) -> Any:
-            assert params.size == 2
-            self.owner.experiment_lookups += 1
-            return SimpleNamespace(items=[self.owner.experiment], next_cursor=None)
-
-        async def get(self, experiment_id: uuid.UUID) -> Any:
-            self.owner.experiment_lookups += 1
-            assert experiment_id == self.owner.experiment.id
-            return self.owner.experiment
-
-        async def start_run(
-            self, experiment_id: uuid.UUID, request: ExperimentRunCreateRequest
-        ) -> ExperimentRunResponse:
-            self.owner.start_calls.append((experiment_id, request))
-            return self.owner.created_run
-
-    class _Runs:
-        def __init__(self, owner: "StubRunsClient") -> None:
-            self.owner = owner
-
-        async def get(self, run_id: uuid.UUID) -> ExperimentRunResponse:
-            assert run_id == self.owner.run_id
-            index = min(self.owner.get_calls, len(self.owner.get_responses) - 1)
-            self.owner.get_calls += 1
-            return self.owner.get_responses[index]
-
-        async def list(self, params: ExperimentRunListParams) -> Any:
-            self.owner.list_calls.append(params)
-            return SimpleNamespace(items=[self.owner.created_run], next_cursor="next")
-
-        async def list_jobs(
-            self, run_id: uuid.UUID, params: ExperimentRunJobsListParams
-        ) -> Any:
-            self.owner.jobs_calls.append((run_id, params))
-            job = SimpleNamespace(model_dump=lambda **_: {"id": "job-1"})
-            return SimpleNamespace(items=[job], next_cursor=None)
-
-        async def cancel(self, run_id: uuid.UUID) -> ExperimentRunResponse:
-            assert run_id == self.owner.run_id
-            self.owner.cancel_calls += 1
-            return self.owner.get_responses[-1]
-
-        async def delete(self, run_id: uuid.UUID) -> None:
-            assert run_id == self.owner.run_id
-            self.owner.delete_calls += 1
-
-    class _CohortVersions:
-        def __init__(self, owner: "StubRunsClient") -> None:
-            self.owner = owner
-
-        async def get(self, version_id: uuid.UUID) -> Any:
-            assert version_id == self.owner.cohort_version.id
-            return self.owner.cohort_version
-
-    class _Agents:
-        def __init__(self, owner: "StubRunsClient") -> None:
-            self.owner = owner
-
-        async def iter(self):
-            yield self.owner.agent
-
-        async def list(self, params: Any) -> Any:
-            assert params.size == 2
-            return SimpleNamespace(items=[self.owner.agent], next_cursor=None)
-
-        async def get(self, agent_id: uuid.UUID) -> Any:
-            assert agent_id == self.owner.agent.id
-            return self.owner.agent
-
-        async def iter_versions(self, agent_id: uuid.UUID):
-            assert agent_id == self.owner.agent.id
-            yield self.owner.agent_version
-
-    class _AgentVersions:
-        def __init__(self, owner: "StubRunsClient") -> None:
-            self.owner = owner
-
-        async def get(self, version_id: uuid.UUID) -> Any:
-            assert version_id == self.owner.agent_version.id
-            return self.owner.agent_version
 
 
 def _output_context(
@@ -235,7 +66,7 @@ async def test_start_returns_exact_created_receipt() -> None:
         "regression",
         cohort_version_id=client.cohort_version.id,
         agent_reference="candidate@latest",
-        evaluate_baselines=True,
+        baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
         wait=False,
         interval=None,
         timeout=None,
@@ -246,7 +77,7 @@ async def test_start_returns_exact_created_receipt() -> None:
     assert request == ExperimentRunCreateRequest(
         cohort_version_id=client.cohort_version.id,
         agent_version_id=client.agent_version.id,
-        evaluate_baselines=True,
+        baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
     )
     assert result.event == "created"
     assert result.item["operation"] == "experiment_run"
@@ -269,7 +100,7 @@ async def test_start_returns_exact_created_receipt() -> None:
 async def test_waited_start_emits_executable_created_and_terminal_actions() -> None:
     """Waited starts preserve immediate actions and terminal inspection actions."""
     client = StubRunsClient()
-    completed = _run(
+    completed = build_run(
         client.run_id,
         ExperimentRunStatus.COMPLETED,
         experiment_id=client.experiment.id,
@@ -287,7 +118,7 @@ async def test_waited_start_emits_executable_created_and_terminal_actions() -> N
             "regression",
             cohort_version_id=client.cohort_version.id,
             agent_reference="candidate@2",
-            evaluate_baselines=False,
+            baseline_evaluation_mode=BaselineEvaluationMode.NONE,
             wait=True,
             interval=1,
             timeout=2,
@@ -333,7 +164,7 @@ async def test_waited_start_preserves_actions_on_terminal_errors(
     """Waited terminal errors retain created and recovery inspection actions."""
     client = StubRunsClient()
     client.get_responses = [
-        _run(
+        build_run(
             client.run_id,
             status,
             experiment_id=client.experiment.id,
@@ -351,7 +182,7 @@ async def test_waited_start_preserves_actions_on_terminal_errors(
                 "regression",
                 cohort_version_id=client.cohort_version.id,
                 agent_reference="candidate@2",
-                evaluate_baselines=False,
+                baseline_evaluation_mode=BaselineEvaluationMode.NONE,
                 wait=True,
                 interval=1,
                 timeout=2,
@@ -388,7 +219,7 @@ async def test_start_validates_wait_settings_before_network_access() -> None:
             "regression",
             cohort_version_id=client.cohort_version.id,
             agent_reference="candidate@2",
-            evaluate_baselines=False,
+            baseline_evaluation_mode=BaselineEvaluationMode.NONE,
             wait=False,
             interval=1,
             timeout=None,
@@ -402,7 +233,7 @@ async def test_poll_suppresses_updated_only_changes_and_created_snapshot() -> No
     """Run polling fingerprints the complete response except its updated timestamp."""
     client = StubRunsClient()
     client.get_responses = [
-        _run(
+        build_run(
             client.run_id,
             ExperimentRunStatus.RUNNING,
             experiment_id=client.experiment.id,
@@ -410,7 +241,7 @@ async def test_poll_suppresses_updated_only_changes_and_created_snapshot() -> No
             agent_version_id=client.agent_version.id,
             updated_offset=1,
         ),
-        _run(
+        build_run(
             client.run_id,
             ExperimentRunStatus.RUNNING,
             experiment_id=client.experiment.id,
@@ -419,7 +250,7 @@ async def test_poll_suppresses_updated_only_changes_and_created_snapshot() -> No
             updated_offset=2,
             completed=1,
         ),
-        _run(
+        build_run(
             client.run_id,
             ExperimentRunStatus.COMPLETED,
             experiment_id=client.experiment.id,
@@ -509,6 +340,13 @@ async def test_poll_timeout_is_recoverable_and_does_not_cancel() -> None:
         "run_id": str(client.run_id),
         "last_status": "running",
         "remote_continues": True,
+        "task_diagnostics": {
+            "live_worker_count": 1,
+            "pending_task_count": 0,
+            "groups": [],
+            "truncated": False,
+        },
+        "warnings": [],
     }
     assert f"experiment run watch {client.run_id}" in str(error.value.hint)
     assert client.cancel_calls == 0
@@ -553,7 +391,7 @@ async def test_watch_maps_terminal_errors_with_receipts(
     """Failed and canceled watches carry terminal run evidence in stable errors."""
     client = StubRunsClient()
     client.get_responses = [
-        _run(
+        build_run(
             client.run_id,
             status,
             experiment_id=client.experiment.id,
@@ -585,7 +423,7 @@ async def test_watch_maps_terminal_errors_with_receipts(
 async def test_completed_watch_jsonl_emits_snapshot_then_terminal_receipt() -> None:
     """JSONL watch output is append-only and ends with one receipt."""
     client = StubRunsClient()
-    completed = _run(
+    completed = build_run(
         client.run_id,
         ExperimentRunStatus.COMPLETED,
         experiment_id=client.experiment.id,
@@ -672,14 +510,7 @@ async def test_inspection_cancel_and_delete_map_directly_to_sdk() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubRunsClient:
     """Route public run commands through one recording client."""
-    client = StubRunsClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
-    return client
+    return install_runs_client(monkeypatch)
 
 
 def test_public_argv_covers_every_run_leaf(
@@ -720,7 +551,7 @@ def test_public_argv_covers_every_run_leaf(
     assert app_module.main(["experiment", "run", "jobs", str(client.run_id)]) == 0
     assert json.loads(capsys.readouterr().out)["items"] == [{"id": "job-1"}]
 
-    completed = _run(
+    completed = build_run(
         client.run_id,
         ExperimentRunStatus.COMPLETED,
         experiment_id=client.experiment.id,
@@ -760,6 +591,36 @@ def test_public_argv_covers_every_run_leaf(
         == 0
     )
     assert json.loads(capsys.readouterr().out)["item"]["deleted"] is True
+
+
+def test_public_run_start_forwards_baseline_evaluation_mode(
+    argv_client: StubRunsClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The public start command parses and forwards --baseline-evaluation-mode."""
+    client = argv_client
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "start",
+                "regression",
+                "--cohort-version",
+                str(client.cohort_version.id),
+                "--agent",
+                "candidate@2",
+                "--baseline-evaluation-mode",
+                "force",
+                "--output",
+                "json",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    [(_, request)] = client.start_calls
+    assert request.baseline_evaluation_mode is BaselineEvaluationMode.FORCE
 
 
 def test_public_start_wait_validation_is_structured_and_non_mutating(
@@ -815,3 +676,141 @@ def test_watch_ctrl_c_does_not_cancel_remote_run(
     assert captured.out == ""
     assert json.loads(captured.err)["error"]["message"] == "Interrupted."
     assert client.cancel_calls == 0
+
+
+@pytest.mark.parametrize("use_uuid", [False, True])
+def test_public_run_list_accepts_optional_experiment_positionally(
+    use_uuid: bool,
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Positional EXPERIMENT resolves to experiment_id and combines with --filter."""
+    client = argv_client
+    reference = str(client.experiment.id) if use_uuid else client.experiment.name
+
+    assert app_module.main(["experiment", "run", "list", reference, "--machine"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "experiment.run.list"
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "field": "experiment_id",
+        "op": "eq",
+        "value": str(client.experiment.id),
+    }
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                reference,
+                "--filter",
+                '{"field":"status","op":"eq","value":"running"}',
+                "--machine",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "and": [
+            {"field": "status", "op": "eq", "value": "running"},
+            {
+                "field": "experiment_id",
+                "op": "eq",
+                "value": str(client.experiment.id),
+            },
+        ]
+    }
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                reference,
+                "--filter",
+                '{"and":[{"field":"status","op":"eq","value":"running"},'
+                '{"field":"tag","op":"eq","value":"nightly"}]}',
+                "--machine",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert client.list_calls[-1].filter is not None
+    assert client.list_calls[-1].filter.model_dump(mode="json", by_alias=True) == {
+        "and": [
+            {"field": "status", "op": "eq", "value": "running"},
+            {"field": "tag", "op": "eq", "value": "nightly"},
+            {
+                "field": "experiment_id",
+                "op": "eq",
+                "value": str(client.experiment.id),
+            },
+        ]
+    }
+
+
+@pytest.mark.parametrize("blank_reference", ["", "   "])
+def test_public_run_list_blank_experiment_fails_before_opening_client(
+    blank_reference: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Blank positional EXPERIMENT fails locally without loading client config."""
+
+    def fail_client():
+        pytest.fail("blank experiment opened a remote client")
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", fail_client)
+    assert (
+        app_module.main(["experiment", "run", "list", blank_reference, "--machine"])
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["kind"] == "invalid_arguments"
+    assert "Experiment reference cannot be blank." in error["message"]
+
+
+def test_public_run_list_missing_experiment_fails_without_listing_runs(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unknown positional experiment fails with not_found before listing runs."""
+    client = argv_client
+
+    assert (
+        app_module.main(["experiment", "run", "list", "missing-exp", "--machine"]) == 4
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "not_found"
+    assert client.list_calls == []
+
+
+def test_public_run_list_invalid_filter_fails_before_experiment_lookup(
+    argv_client: StubRunsClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid list options fail locally before resolving positional EXPERIMENT."""
+    client = argv_client
+
+    assert (
+        app_module.main(
+            [
+                "experiment",
+                "run",
+                "list",
+                "regression",
+                "--filter",
+                "{bad",
+                "--machine",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "invalid_arguments"
+    assert client.experiment_lookups == 0
+    assert client.list_calls == []

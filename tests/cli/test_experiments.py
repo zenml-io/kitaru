@@ -29,7 +29,7 @@ from kitaru.api_models.v1.experiment import (
     ExperimentUpdateRequest,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import experiments
+from kitaru.cli import experiments, invocation_context
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
@@ -80,6 +80,7 @@ class StubExperimentClient:
         self.evaluator_lookups = 0
         self.experiment_lookups = 0
         self.create_calls: list[ExperimentCreateRequest] = []
+        self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[ExperimentListParams] = []
         self.update_calls: list[tuple[uuid.UUID, ExperimentUpdateRequest]] = []
         self.deleted: list[uuid.UUID] = []
@@ -137,8 +138,11 @@ class StubExperimentClient:
         def __init__(self, owner: "StubExperimentClient") -> None:
             self.owner = owner
 
-        async def create(self, request: ExperimentCreateRequest) -> StubModel:
+        async def create(
+            self, request: ExperimentCreateRequest, idempotency_key: str | None = None
+        ) -> StubModel:
             self.owner.create_calls.append(request)
+            self.owner.create_idempotency_keys.append(idempotency_key)
             return self.owner.experiment
 
         async def get(self, experiment_id: uuid.UUID) -> StubModel:
@@ -207,6 +211,7 @@ async def test_create_parses_inline_config_and_pins_exact_evaluators() -> None:
                 "evaluator": "quality",
                 "version": 2,
                 "params": {"threshold": 0.8},
+                "connection_id": None,
             }
         ],
     }
@@ -233,7 +238,14 @@ async def test_create_omits_tool_policy_for_server_default() -> None:
     assert request.model_dump(mode="json", exclude_unset=True) == {
         "name": "default-policy",
         "agent_id": str(client.agent.id),
-        "evaluators": [{"evaluator": "quality", "version": 2, "params": {}}],
+        "evaluators": [
+            {
+                "evaluator": "quality",
+                "version": 2,
+                "params": {},
+                "connection_id": None,
+            }
+        ],
     }
     assert result.item["tool_policy"] == {
         "default": {"type": "passthrough"},
@@ -421,6 +433,7 @@ async def test_update_replaces_complete_config_atomically() -> None:
                 "evaluator": "quality",
                 "version": 2,
                 "params": {"strict": True},
+                "connection_id": None,
             }
         ],
     }
@@ -485,7 +498,7 @@ def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubExperimentClient:
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
     return client
 
 

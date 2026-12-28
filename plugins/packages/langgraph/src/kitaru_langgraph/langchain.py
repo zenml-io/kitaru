@@ -4,8 +4,9 @@
 #  you may not use this file except in compliance with the License.
 """Construction-time LangChain middleware for replay overrides."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any, cast
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ToolCallRequest
@@ -13,9 +14,10 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from kitaru.api_models.v1.replay import ToolLookupRequest
+from kitaru.api_models.v1.replay import ToolLookupMatch, ToolLookupRequest
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
+    HistoryScope,
     LLMConfig,
     PassthroughConfig,
     StaticCase,
@@ -24,7 +26,11 @@ from kitaru.api_models.v1.replay_config import (
     ToolConfig,
     ToolPolicyOnMiss,
 )
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.api_models.v1.session_node import NodeStatus
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 
 from .capability import ToolPolicyError, ToolPolicyMissError
 from .capture import capture_value
@@ -49,7 +55,7 @@ def _tool_identity(request: ToolCallRequest) -> tuple[str, str, dict[str, Any]]:
     call = request.tool_call
     name = str(call["name"])
     call_id = str(call["id"])
-    arguments = cast(dict[str, Any], call.get("args") or {})
+    arguments = call.get("args") or {}
     return name, call_id, arguments
 
 
@@ -58,6 +64,35 @@ def _tool_policy(recorder: InvocationRecorder, name: str) -> ToolConfig | None:
         return None
     policy = recorder.replay.tool_policy
     return policy.tools.get(name, policy.default)
+
+
+async def _lookup_history_match(
+    recorder: InvocationRecorder,
+    name: str,
+    cache_key: str,
+    occurrence: int | None,
+    ignore_args: Sequence[str] = (),
+) -> ToolLookupMatch | None:
+    assert recorder.replay is not None
+    request = (
+        ToolLookupRequest(
+            tool_name=name,
+            cache_key=cache_key,
+            occurrence=occurrence,
+            ignored_args=list(ignore_args),
+        )
+        if ignore_args
+        else ToolLookupRequest(
+            tool_name=name, cache_key=cache_key, occurrence=occurrence
+        )
+    )
+    lookup = await recorder.client.replays.tool_lookup(recorder.replay.id, request)
+    if "match" not in lookup.model_fields_set:
+        raise ToolPolicyError(
+            "Kitaru server tool lookup response does not include 'match'; "
+            "upgrade the server before using history replay"
+        )
+    return lookup.match
 
 
 def _replace_prompt(request: ModelRequest[Any], prompt: str) -> ModelRequest[Any]:
@@ -157,9 +192,22 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                     case.result, tool_call_id=call_id, tool_name=name
                 )
         elif isinstance(policy, HistoryConfig):
-            result = bridge.run(
-                self._history_result(recorder, name, call_id, arguments)
-            )
+            try:
+                result = bridge.run(
+                    self._history_result(recorder, policy, name, call_id, arguments)
+                )
+            except ToolPolicyError as error:
+                bridge.run(
+                    recorder.record_tool_substitution(
+                        tool_call_id=call_id,
+                        tool_name=name,
+                        arguments=arguments,
+                        result=None,
+                        policy_name=policy.type,
+                        error=error,
+                    )
+                )
+                raise
         if result is None:
             if policy.on_miss is ToolPolicyOnMiss.PASSTHROUGH:
                 return handler(request)
@@ -181,7 +229,14 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                     )
                 )
                 return result
-            error = ToolPolicyMissError(message)
+            error = ToolPolicyMissError(
+                format_tool_policy_miss_message(
+                    policy.type,
+                    name,
+                    arguments,
+                    include_arguments=policy.type == "history",
+                )
+            )
             bridge.run(
                 recorder.record_tool_substitution(
                     tool_call_id=call_id,
@@ -246,7 +301,20 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                     case.result, tool_call_id=call_id, tool_name=name
                 )
         elif isinstance(policy, HistoryConfig):
-            result = await self._history_result(recorder, name, call_id, arguments)
+            try:
+                result = await self._history_result(
+                    recorder, policy, name, call_id, arguments
+                )
+            except ToolPolicyError as error:
+                await recorder.record_tool_substitution(
+                    tool_call_id=call_id,
+                    tool_name=name,
+                    arguments=arguments,
+                    result=None,
+                    policy_name=policy.type,
+                    error=error,
+                )
+                raise
         if result is None:
             return await self._handle_miss(
                 recorder, request, handler, policy.type, policy.on_miss
@@ -287,7 +355,14 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
                 policy_name=policy_name,
             )
             return result
-        error = ToolPolicyMissError(message)
+        error = ToolPolicyMissError(
+            format_tool_policy_miss_message(
+                policy_name,
+                name,
+                arguments,
+                include_arguments=policy_name == "history",
+            )
+        )
         await recorder.record_tool_substitution(
             tool_call_id=call_id,
             tool_name=name,
@@ -301,6 +376,7 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
     async def _history_result(
         self,
         recorder: InvocationRecorder,
+        policy: HistoryConfig,
         name: str,
         call_id: str,
         arguments: dict[str, Any],
@@ -309,20 +385,35 @@ class KitaruLangGraphMiddleware(AgentMiddleware[Any, Any]):
         captured = capture_value(arguments, recorder.policy)
         if not captured.replayable:
             return None
-        cache_key = compute_tool_cache_key(name, arguments)
+        cache_key = compute_tool_cache_key(name, arguments, policy.ignore_args)
         if cache_key is None or recorder.replay is None:
             return None
-        lookup = await recorder.client.replays.tool_lookup(
-            recorder.replay.id,
-            ToolLookupRequest(tool_name=name, cache_key=cache_key),
-        )
-        if not lookup.found:
+        if policy.scope is HistoryScope.BASELINE:
+            # Hold the lock across the lookup so identical parallel calls claim
+            # successive occurrences; a claim is final only once the server matches.
+            lock = recorder.history_locks.setdefault(cache_key, asyncio.Lock())
+            async with lock:
+                occurrence = recorder.history_occurrences.get(cache_key, 0)
+                match = await _lookup_history_match(
+                    recorder, name, cache_key, occurrence, policy.ignore_args
+                )
+                if match is not None:
+                    recorder.history_occurrences[cache_key] = occurrence + 1
+        else:
+            match = await _lookup_history_match(
+                recorder, name, cache_key, None, policy.ignore_args
+            )
+        if match is None:
             return None
-        try:
+        if match.status is NodeStatus.COMPLETED:
             return decode_tool_outcome(
-                lookup.result,
+                match.result,
                 tool_call_id=call_id,
                 tool_name=name,
             )
-        except ToolPolicyError:
-            return None
+        if match.status is NodeStatus.FAILED:
+            raise ToolPolicyError(match.error or f"Recorded tool call '{name}' failed")
+        raise ToolPolicyError(
+            f"History lookup for tool '{name}' returned unexpected status "
+            f"'{match.status.value}'"
+        )

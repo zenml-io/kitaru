@@ -1,0 +1,309 @@
+schema-version = 1
+
+[release-checks]
+common = [
+    "release-units",
+    "lint",
+    "artifact-contracts",
+    "typos",
+    "typecheck",
+    "audit",
+    "Quickstart example end to end",
+    "docker-smoke",
+    "plugin-tests",
+    "test (py311-base)",
+    "test (py312-base)",
+    "test (py313-base)",
+    "test (py314-base-1)",
+    "test (py314-base-2)",
+]
+
+[[units]]
+slug = "kitaru"
+path = "."
+distribution = "kitaru"
+registry = "pypi"
+version-source = "pyproject.toml"
+changelog = "CHANGELOG.md"
+lock-source = "uv.lock"
+default-catalog = false
+release-label = "requires:core"
+impact-paths = [
+    "pyproject.toml",
+    "CHANGELOG.md",
+    "changelog.d/**",
+    "uv.lock",
+    "src/kitaru/**",
+    "openapi/**",
+    "releases/python/kitaru/**",
+    "docker/**",
+    "helm/**",
+]
+tag-prefix = "python/kitaru/v"
+maintenance-branch-prefix = "release/kitaru/"
+checks = [
+    "artifact-contracts",
+    "test (py311-cli)",
+    "test (py312-cli)",
+    "test (py313-cli)",
+    "test (py314-cli)",
+    "test (py311-mcp)",
+    "test (py312-mcp)",
+    "test (py313-mcp)",
+    "test (py314-mcp)",
+]
+
+[[units]]
+slug = "atif-importer"
+path = "plugins/packages/atif-importer"
+distribution = "kitaru-atif-importer"
+registry = "pypi"
+version-source = "plugins/packages/atif-importer/pyproject.toml"
+changelog = "plugins/packages/atif-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:atif"
+impact-paths = ["plugins/packages/atif-importer/**"]
+tag-prefix = "python/kitaru-atif-importer/v"
+maintenance-branch-prefix = "release/atif/"
+checks = []
+
+[[units]]
+slug = "braintrust-importer"
+path = "plugins/packages/braintrust-importer"
+distribution = "kitaru-braintrust-importer"
+registry = "pypi"
+version-source = "plugins/packages/braintrust-importer/pyproject.toml"
+changelog = "plugins/packages/braintrust-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:braintrust"
+impact-paths = ["plugins/packages/braintrust-importer/**"]
+tag-prefix = "python/kitaru-braintrust-importer/v"
+maintenance-branch-prefix = "release/braintrust/"
+checks = []
+
+[[units]]
+slug = "claude-agent-sdk"
+path = "plugins/packages/claude-agent-sdk"
+distribution = "kitaru-claude-agent-sdk"
+registry = "pypi"
+version-source = "plugins/packages/claude-agent-sdk/pyproject.toml"
+changelog = "plugins/packages/claude-agent-sdk/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:claude-agent-sdk"
+impact-paths = ["plugins/packages/claude-agent-sdk/**"]
+tag-prefix = "python/kitaru-claude-agent-sdk/v"
+maintenance-branch-prefix = "release/claude-agent-sdk/"
+checks = []
+
+[[units]]
+slug = "elevenlabs-importer"
+path = "plugins/packages/elevenlabs-importer"
+distribution = "kitaru-elevenlabs-importer"
+registry = "pypi"
+version-source = "plugins/packages/elevenlabs-importer/pyproject.toml"
+changelog = "plugins/packages/elevenlabs-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:elevenlabs"
+impact-paths = ["plugins/packages/elevenlabs-importer/**"]
+tag-prefix = "python/kitaru-elevenlabs-importer/v"
+maintenance-branch-prefix = "release/elevenlabs/"
+checks = []
+
+[[units]]
+slug = "evaluator"
+path = "plugins/packages/evaluator"
+distribution = "kitaru-evaluator"
+registry = "pypi"
+version-source = "plugins/packages/evaluator/pyproject.toml"
+changelog = "plugins/packages/evaluator/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:evaluator"
+impact-paths = ["plugins/packages/evaluator/**"]
+tag-prefix = "python/kitaru-evaluator/v"
+maintenance-branch-prefix = "release/evaluator/"
+checks = []
+
+[[units]]
+slug = "jsonl-importer"
+path = "plugins/packages/jsonl-importer"
+distribution = "kitaru-jsonl-importer"
+registry = "pypi"
+version-source = "plugins/packages/jsonl-importer/pyproject.toml"
+changelog = "plugins/packages/jsonl-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:jsonl"
+impact-paths = ["plugins/packages/jsonl-importer/**"]
+tag-prefix = "python/kitaru-jsonl-importer/v"
+maintenance-branch-prefix = "release/jsonl/"
+checks = []
+
+[[units]]
+slug = "langfuse-importer"
+path = "plugins/packages/langfuse-importer"
+distribution = "kitaru-langfuse-importer"
+registry = "pypi"
+version-source = "plugins/packages/langfuse-importer/pyproject.toml"
+changelog = "plugins/packages/langfuse-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:langfuse"
+impact-paths = ["plugins/packages/langfuse-importer/**"]
+tag-prefix = "python/kitaru-langfuse-importer/v"
+maintenance-branch-prefix = "release/langfuse/"
+checks = []
+
+[[units]]
+slug = "langgraph"
+path = "plugins/packages/langgraph"
+distribution = "kitaru-langgraph"
+registry = "pypi"
+version-source = "plugins/packages/langgraph/pyproject.toml"
+changelog = "plugins/packages/langgraph/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:langgraph"
+impact-paths = ["plugins/packages/langgraph/**"]
+tag-prefix = "python/kitaru-langgraph/v"
+maintenance-branch-prefix = "release/langgraph/"
+checks = []
+
+[[units]]
+slug = "logfire-importer"
+path = "plugins/packages/logfire-importer"
+distribution = "kitaru-logfire-importer"
+registry = "pypi"
+version-source = "plugins/packages/logfire-importer/pyproject.toml"
+changelog = "plugins/packages/logfire-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:logfire"
+impact-paths = ["plugins/packages/logfire-importer/**"]
+tag-prefix = "python/kitaru-logfire-importer/v"
+maintenance-branch-prefix = "release/logfire/"
+checks = []
+
+[[units]]
+slug = "langsmith-importer"
+path = "plugins/packages/langsmith-importer"
+distribution = "kitaru-langsmith-importer"
+registry = "pypi"
+version-source = "plugins/packages/langsmith-importer/pyproject.toml"
+changelog = "plugins/packages/langsmith-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:langsmith"
+impact-paths = ["plugins/packages/langsmith-importer/**"]
+tag-prefix = "python/kitaru-langsmith-importer/v"
+maintenance-branch-prefix = "release/langsmith/"
+checks = []
+
+[[units]]
+slug = "mastra-importer"
+path = "plugins/packages/mastra-importer"
+distribution = "kitaru-mastra-importer"
+registry = "pypi"
+version-source = "plugins/packages/mastra-importer/pyproject.toml"
+changelog = "plugins/packages/mastra-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:mastra"
+impact-paths = ["plugins/packages/mastra-importer/**"]
+tag-prefix = "python/kitaru-mastra-importer/v"
+maintenance-branch-prefix = "release/mastra/"
+checks = []
+
+[[units]]
+slug = "mlflow-importer"
+path = "plugins/packages/mlflow-importer"
+distribution = "kitaru-mlflow-importer"
+registry = "pypi"
+version-source = "plugins/packages/mlflow-importer/pyproject.toml"
+changelog = "plugins/packages/mlflow-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:mlflow"
+impact-paths = ["plugins/packages/mlflow-importer/**"]
+tag-prefix = "python/kitaru-mlflow-importer/v"
+maintenance-branch-prefix = "release/mlflow/"
+checks = []
+
+[[units]]
+slug = "openai-agents"
+path = "plugins/packages/openai-agents"
+distribution = "kitaru-openai-agents"
+registry = "pypi"
+version-source = "plugins/packages/openai-agents/pyproject.toml"
+changelog = "plugins/packages/openai-agents/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:openai-agents"
+impact-paths = ["plugins/packages/openai-agents/**"]
+tag-prefix = "python/kitaru-openai-agents/v"
+maintenance-branch-prefix = "release/openai-agents/"
+checks = []
+
+[[units]]
+slug = "phoenix-importer"
+path = "plugins/packages/phoenix-importer"
+distribution = "kitaru-phoenix-importer"
+registry = "pypi"
+version-source = "plugins/packages/phoenix-importer/pyproject.toml"
+changelog = "plugins/packages/phoenix-importer/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:phoenix"
+impact-paths = ["plugins/packages/phoenix-importer/**"]
+tag-prefix = "python/kitaru-phoenix-importer/v"
+maintenance-branch-prefix = "release/phoenix/"
+checks = []
+
+[[units]]
+slug = "post-import-insights"
+path = "plugins/packages/post-import-insights"
+distribution = "kitaru-post-import-insights"
+registry = "pypi"
+version-source = "plugins/packages/post-import-insights/pyproject.toml"
+changelog = "plugins/packages/post-import-insights/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = true
+release-label = "requires:plugin:post-import-insights"
+impact-paths = ["plugins/packages/post-import-insights/**"]
+tag-prefix = "python/kitaru-post-import-insights/v"
+maintenance-branch-prefix = "release/post-import-insights/"
+checks = []
+
+[[units]]
+slug = "pydantic-ai"
+path = "plugins/packages/pydantic-ai"
+distribution = "kitaru-pydantic-ai"
+registry = "pypi"
+version-source = "plugins/packages/pydantic-ai/pyproject.toml"
+changelog = "plugins/packages/pydantic-ai/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:pydantic-ai"
+impact-paths = ["plugins/packages/pydantic-ai/**"]
+tag-prefix = "python/kitaru-pydantic-ai/v"
+maintenance-branch-prefix = "release/pydantic-ai/"
+checks = []
+
+[[units]]
+slug = "typesafe-evaluator"
+path = "plugins/packages/typesafe-evaluator"
+distribution = "kitaru-typesafe-evaluator"
+registry = "pypi"
+version-source = "plugins/packages/typesafe-evaluator/pyproject.toml"
+changelog = "plugins/packages/typesafe-evaluator/CHANGELOG.md"
+lock-source = "plugins/uv.lock"
+default-catalog = false
+release-label = "requires:plugin:typesafe-evaluator"
+impact-paths = ["plugins/packages/typesafe-evaluator/**"]
+tag-prefix = "python/kitaru-typesafe-evaluator/v"
+maintenance-branch-prefix = "release/typesafe-evaluator/"
+checks = []

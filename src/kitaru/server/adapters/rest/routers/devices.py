@@ -25,16 +25,17 @@ from kitaru.api_models.v1.device import (
     DeviceUpdateRequest,
     DeviceVerifyRequest,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import authorize, get_device_service
 from kitaru.server.adapters.rest.mapping.devices import (
     device_list_params_to_filter,
     device_to_response,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.device_service import DeviceService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
 @router.get("")
@@ -64,30 +65,33 @@ async def list_devices(
     )
 
 
-@router.get("/{device_id}")
+@router.get("/{device_id}", responses=error_responses(404))
 async def get_device(
     device_id: uuid.UUID,
     service: Annotated[DeviceService, Depends(get_device_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
+    user_code: str | None = None,
 ) -> DeviceResponse:
     """Get a device by id.
 
-    Clients observe HTTP 200 on success and 404 when the caller owns no device
-    with this id.
+    Clients observe HTTP 200 on success and 404 when no device has this id,
+    another account already approved it, or the user code of an unapproved
+    device is missing or wrong.
 
     Args:
         device_id: Id of the device.
         service: Device service.
         actor: Caller context.
+        user_code: User code of a device no account approved yet.
 
     Returns:
         Stored device.
     """
-    device = await service.get_device(device_id, actor=actor)
+    device = await service.get_device(device_id, actor=actor, user_code=user_code)
     return device_to_response(device)
 
 
-@router.post("/{device_id}/verify")
+@router.post("/{device_id}/verify", responses=error_responses(404))
 async def verify_device(
     device_id: uuid.UUID,
     body: DeviceVerifyRequest,
@@ -120,7 +124,7 @@ async def verify_device(
     return device_to_response(device)
 
 
-@router.patch("/{device_id}")
+@router.patch("/{device_id}", responses=error_responses(404))
 async def update_device(
     device_id: uuid.UUID,
     body: DeviceUpdateRequest,
@@ -151,7 +155,11 @@ async def update_device(
     return device_to_response(device)
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404),
+)
 async def delete_device(
     device_id: uuid.UUID,
     service: Annotated[DeviceService, Depends(get_device_service)],

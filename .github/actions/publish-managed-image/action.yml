@@ -1,12 +1,15 @@
 ---
 name: Publish managed Kitaru image
-description: Build and publish the managed Kitaru image to Amazon ECR.
+description: Build and publish the managed Kitaru server image to Amazon ECR.
 inputs:
-  version:
-    description: Kitaru release version.
+  package-version:
+    description: Published Kitaru Python package version.
+    required: true
+  image-tag:
+    description: Managed image tag.
     required: true
   dry-run:
-    description: Validate the Dockerfile without publishing an image.
+    description: Validate the Dockerfile without publishing the image.
     required: false
     default: 'false'
   aws-role-arn:
@@ -31,7 +34,7 @@ runs:
       if: inputs.dry-run == 'true'
       shell: bash
       run: docker build --check -f docker/release-server.Dockerfile .
-    - name: Build and publish image
+    - name: Build and publish server image
       if: inputs.dry-run != 'true'
       uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
       with:
@@ -40,12 +43,13 @@ runs:
         target: server
         push: true
         build-args: |
-          KITARU_VERSION=${{ inputs.version }}
-        tags: 715803424590.dkr.ecr.eu-central-1.amazonaws.com/kitaru-pro-server:${{ inputs.version }}
+          KITARU_VERSION=${{ inputs.package-version }}
+          ADDITIONAL_EXTRAS=modal
+        tags: 715803424590.dkr.ecr.eu-central-1.amazonaws.com/kitaru-pro-server:${{ inputs.image-tag }}
         labels: |-
           org.opencontainers.image.title=kitaru
           org.opencontainers.image.description=Kitaru server
-          org.opencontainers.image.version=${{ inputs.version }}
+          org.opencontainers.image.version=${{ inputs.image-tag }}
           org.opencontainers.image.source=https://github.com/zenml-io/kitaru
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.licenses=Apache-2.0

@@ -1,6 +1,6 @@
 ---
 name: kitaru-tests-release
-description: Use for Kitaru tests, CI, releases.
+description: Kitaru test layout, CI workflows, and release-workflow behavior. Use when adding or debugging tests on any surface (CLI, server, task, worker, MCP, plugins), changing CI, or explaining what a release tag triggers.
 ---
 
 # Kitaru Tests, CI, and Release Workflow
@@ -41,15 +41,16 @@ Use the PostgreSQL-backed tests for transaction, locking, migration, or cross-re
 - Worker lifecycle and handler contracts live under `tests/worker/`.
 - Keep subprocess tests bounded and assert structured receipts, exit behavior, and redaction.
 - Use the existing worker fakes rather than starting unrelated services.
+- When changing dynamic task dependencies or adding a first-party Python distribution, compare the worker's package-age allowlist with every PyPI unit in `release/release-units.toml`, including non-default packages. Exercise an exact pin under an older `exclude-newer` cutoff with a candidate or published wheel, and cover the fallback when the installed `uv` lacks `--exclude-newer-package`.
 
 ## Default Plugin Packages
 
 - Read `plugins/DEVELOPMENT.md` for the package map, local candidate-image rehearsal, version preparation, dry-run dispatch, PyPI Trusted Publisher setup, publish workflow, and verification commands.
-- Standalone adapter distributions also live under `plugins/packages/`, but agent projects install them directly. Keep them out of `plugins/default-requirements.txt` and the server default catalog.
+- Standalone adapter distributions also live under `plugins/packages/`, but agent projects install them directly. Keep `default-catalog = false` in the release inventory and keep them out of the server default catalog.
 - Run `just plugin-artifact-smoke` after changing plugin package metadata, default definitions, requirement pins, or release installation paths.
 - The smoke builds Kitaru and every selected plugin as wheels, installs them into a clean environment, loads each configured package entrypoint, and verifies idempotent default registration.
 - CI runs plugin distributions as a package matrix. Keep the matrix aligned with `plugins/packages/` and the choices in `.github/workflows/release-plugins.yml`.
-- Plugin workflow dispatches are dry-runs. A package tag triggers publishing only when its commit is contained in `main`.
+- Plugin workflow dispatches are dry-runs. Package tags publish from reviewed commits reachable from `develop` or the unit's matching maintenance branch. Dependent plugins wait for core PyPI availability; other core jobs can continue.
 - Kitaru release dry-runs build plugin-owned candidate images from `plugins/candidate-wheels`; production release Dockerfiles continue to install exact versions from PyPI.
 - Commit `plugins/candidate.Dockerfile` and `plugins/docker-compose.candidate.yml`. Do not commit generated files under `plugins/candidate-wheels/`.
 - Keep production release Dockerfiles unchanged when a plugin change only needs local candidate-wheel testing.
@@ -91,34 +92,41 @@ When adding a new CLI command, MCP tool, SDK resource, task, or worker capabilit
 
 `.github/workflows/ci.yml` runs on pushes to `develop` and on pull requests. It includes separate base, CLI, and MCP matrices across Python 3.11 through 3.14, plus installed CLI-artifact and MCP-wheel contracts. Push-only jobs cover Docker server smoke and UI wheel packaging because those paths may require trusted UI release credentials.
 
-Do not describe the inherited `llm-integration.yml` provider markers or absent `tests/live/` suite as v2 release evidence. V2 currently has no tracked `live_llm`, `live_openai`, `live_anthropic`, or `live_gemini` test surface.
+This repository has no live-LLM test surface; do not cite one as release evidence.
 
 ## Docs CI
 
-`.github/workflows/docs.yml` runs on manual dispatch, `main` pushes, and selected docs/reference pull-request paths. It is configured to regenerate SDK reference docs and build the FumaDocs export, but the v2 checkout currently lacks `scripts/generate_sdk_docs.py`; treat that workflow as blocked until a v2 generator is restored. Deployment conditions remain `main` push or manual dispatch, and hand-written docs publish separately through GitBook Git Sync.
+`.github/workflows/docs.yml` runs on manual dispatch, `main` pushes, and selected docs/reference pull-request paths. It regenerates the SDK and CLI reference content, builds the FumaDocs export, and tests the redirect worker. Pull requests build without deploying; deployment runs on `main` pushes or manual dispatch. Hand-written docs publish separately through GitBook Git Sync.
 
-## Release Workflow
+## Release Workflows
 
-The authoritative release procedure is `.github/workflows/release.yml`. A normal dispatch checks out `develop`; a recovery dispatch may reuse an existing release tag. Therefore a v2 feature branch cannot be released through the normal dispatch until the intended v2 history is present on the release source branch.
+Use the current host's `kitaru-release` skill for the release interview, metadata edits, validation, and preparation PR. Keep this skill focused on selecting and running test surfaces.
 
-Before dispatching:
+`.github/workflows/release.yml` handles the core tag `python/kitaru/v<VERSION>`. It publishes Kitaru to PyPI, then publishes client, server, worker, and managed images plus Helm, and creates the GitHub Release. Python RC versions such as `0.22.0rc1` become deployable tags such as `0.22.0-rc.1`. There is no separate bundle tag.
+
+`.github/workflows/release-plugins.yml` handles one Python plugin distribution per namespaced tag. In a coordinated release, dependent plugin tags follow successful core PyPI publication. They can publish while core deployables and post-release jobs continue. Independent plugins use an already-published compatible core.
+
+`.github/workflows/release-typescript.yml` publishes `@zenml-io/kitaru`, `@zenml-io/kitaru-mastra`, and `@zenml-io/kitaru-vercel-ai` together from an immutable `typescript/kitaru/v<VERSION>` tag. Read `release/typescript.md` before preparing or recovering a TypeScript release. Manual dispatch is a non-publishing rehearsal; pushing the tag publishes the tested tarballs, waits for npm publish-time scanning, verifies a clean registry install, and creates the GitHub Release. The three packages use one lockstep stable or `-rc.N` version.
+
+Before creating a core tag:
 
 1. Fetch `develop`, `main`, and tags.
 2. Confirm the intended release commits are on `develop` and identify the last immutable release tag.
-3. Review the `[Unreleased]` changelog and version classification.
+3. Review the changelog fragments in `changelog.d/` and the version classification.
 4. Confirm no other release run is active.
-5. Run `just check`, the relevant base/CLI/MCP tests, `just mcp-schema-check`, `just cli-artifact-smoke`, `just plugin-artifact-smoke`, `just migration-check`, and `just build` as applicable. Run `just mcp-wheel-smoke` only after `just build`; it consumes the wheel under `dist/`.
-6. Use the workflow's `dry-run` input when a non-publishing rehearsal is needed.
+5. After changing the core version, run `uv run python scripts/generate_openapi.py` and commit the updated `openapi/openapi.json`.
+6. Run `just check`, the relevant base/CLI/MCP tests, `just mcp-schema-check`, `just cli-artifact-smoke`, `just plugin-artifact-smoke`, `just migration-check`, and `just build` as applicable. Run `just mcp-wheel-smoke` only after `just build`; it consumes the wheel under `dist/`.
+7. Dispatch `release.yml` with the proposed core tag when a non-publishing rehearsal is needed. Use `release-plugins.yml` for a plugin rehearsal.
 
-The release workflow itself installs the CLI, MCP, and worker extras; checks lint, types, MCP schemas, base/CLI/MCP tests, clean CLI artifacts, migrations, UI wheel contents, and the installed MCP wheel contract; then handles versioning, tagging, PyPI, GitHub Release, public and managed images, Helm packaging, release branches, and `main` advancement.
-
-Do not use the removed `scripts/smoke-test.sh`, provider-area flags, remote-stack smoke, v1 adapters, or local ZenML flow runs as v2 release gates.
+Stable core releases move the public Docker `latest` aliases, advance the core maintenance branch, and create a draft development-reset PR. The release owner fast-forwards `main` to the immutable core tag before merging the reset into `develop`. Report PyPI publication, public deployables, managed-image warnings, installer smoke, maintenance state, and reset state separately. A reset failure can leave the workflow red after artifact publication succeeds.
 
 ## Branching and Releases
 
 - Default branch is `develop`.
-- Pull requests normally target `develop`; v2 feature work may target its explicit integration branch until that migration lands.
+- Pull requests target `develop`.
 - `main` tracks the latest released version only; do not push directly.
-- Releases are cut through `.github/workflows/release.yml` by dispatch or `v*` tag push.
-- The workflow maintains the version in `pyproject.toml`; application code should use `importlib.metadata.version("kitaru")` rather than hardcoding it.
-- Update `CHANGELOG.md` under `[Unreleased]` for user-facing changes.
+- Python core and plugin releases use namespaced tags handled by `release.yml` and `release-plugins.yml`, respectively.
+- TypeScript releases are cut with `typescript/kitaru/v<VERSION>` tags handled by `.github/workflows/release-typescript.yml`; rehearse the exact tag through manual dispatch before pushing it.
+- A core tag directly starts `.github/workflows/release.yml`. Manual dispatch rehearses without publishing; recover publication by inspecting and rerunning the original failed jobs with the same immutable artifacts.
+- Release preparation maintains the version in `pyproject.toml`; application code should use `importlib.metadata.version("kitaru")` rather than hardcoding it.
+- Add a `changelog.d/<pr-number>.<section>.md` fragment for user-facing changes instead of editing `CHANGELOG.md`. Any slug works in place of the number while the PR does not exist yet.

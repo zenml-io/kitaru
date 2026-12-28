@@ -17,10 +17,11 @@ import json
 import traceback as traceback_module
 import unicodedata
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import Any, Literal, TextIO
 
+from pydantic import ValidationError
 from rich.console import Console
 from rich.rule import Rule
 from rich.table import Table
@@ -38,6 +39,7 @@ ERROR_EXIT_CODES: dict[str, int] = {
     "invalid_arguments": 2,
     "invalid_configuration": 2,
     "authentication_failed": 3,
+    "forbidden": 3,
     "not_found": 4,
     "conflict": 5,
     "interaction_required": 5,
@@ -51,6 +53,7 @@ ERROR_EXIT_CODES: dict[str, int] = {
 _ERROR_TITLES = {
     "authentication_failed": "Authentication failed",
     "conflict": "Conflict",
+    "forbidden": "Forbidden",
     "interaction_required": "Interaction required",
     "internal_error": "Internal error",
     "interrupted": "Interrupted",
@@ -82,12 +85,29 @@ class CLIError(Exception):
     details: Any = None
     hint: str | None = None
     exit_code: int | None = None
+    text: str | None = None
+    """Prerendered text that text mode prints after the message."""
 
     def __post_init__(self) -> None:
         """Initialize the base exception message."""
         Exception.__init__(self, self.message)
         if self.exit_code is None:
             self.exit_code = ERROR_EXIT_CODES.get(self.kind, 1)
+
+
+def describe_validation_error(error: ValidationError) -> tuple[str, str]:
+    """Return the dotted location and message of a validation error's first issue.
+
+    Args:
+        error: Pydantic validation error.
+
+    Returns:
+        The location, or ``value`` when the issue has none, and the message
+        without Pydantic's ``Value error,`` prefix.
+    """
+    issue = error.errors(include_url=False)[0]
+    location = ".".join(str(part) for part in issue["loc"]) or "value"
+    return location, issue["msg"].removeprefix("Value error, ")
 
 
 @dataclass(slots=True)
@@ -102,6 +122,8 @@ class CommandResult:
     next_actions: list[str] = field(default_factory=list)
     event: str | None = None
     exit_code: int = 0
+    text: str | None = None
+    """Prerendered text that text mode prints in place of the item or items."""
 
 
 @dataclass(slots=True)
@@ -250,7 +272,14 @@ def emit_event(event: str, item: Any = None) -> None:
             },
         )
         return
-    suffix = "" if item is None else f": {_display_value(item)}"
+    if event == "diagnostics" and isinstance(item, dict):
+        warnings = item.get("warnings", [])
+        for warning in warnings:
+            print(f"Warning: {redact(warning)}", file=context.stdout, flush=True)
+        if not warnings:
+            print("Worker coverage restored.", file=context.stdout, flush=True)
+        return
+    suffix = "" if item is None else f": {_display_value(redact_data(item))}"
     print(f"{event}{suffix}", file=context.stdout, flush=True)
 
 
@@ -303,6 +332,8 @@ def emit_error(
             )
             console.print(f"[bold red]Error: {title}[/bold red]")
             console.print(Text(redact(error.message)))
+            if error.text:
+                console.print(Text(redact(error.text)))
             hint = error.hint or _get_human_error_hint(context.command, error.kind)
             if hint:
                 label = Text("Try:", style="bold")
@@ -310,6 +341,8 @@ def emit_error(
                 console.print(label)
         else:
             print(f"Error: {redact(error.message)}", file=context.stderr)
+            if error.text:
+                print(redact(error.text), file=context.stderr)
             if error.hint:
                 print(f"Hint: {redact(error.hint)}", file=context.stderr)
         if debug:
@@ -328,7 +361,18 @@ def write_interaction(message: str) -> None:
 
 def _emit_text(context: OutputContext, result: CommandResult) -> None:
     """Render one result as rich or plain text."""
-    value = result.items if result.items is not None else result.item
+    # Sanitize before field selection loses the containing credential key.
+    result = replace(
+        result,
+        page=redact_data(result.page),
+        warnings=redact_data(result.warnings),
+        links=redact_data(result.links),
+        next_actions=redact_data(result.next_actions),
+    )
+    if result.text is not None:
+        value: Any = redact(result.text)
+    else:
+        value = redact_data(result.items if result.items is not None else result.item)
     if context.rich:
         console = _get_console(context, context.stdout)
         view = get_human_view(context.command)
@@ -346,7 +390,11 @@ def _emit_text(context: OutputContext, result: CommandResult) -> None:
         for warning in result.warnings:
             Console(file=context.stderr).print(Text(f"Warning: {warning}"))
         return
-    if isinstance(value, dict):
+    if context.command == "kitaru" and isinstance(value, dict):
+        summary = _get_root_summary(value)
+        if summary is not None:
+            print(summary.plain, file=context.stdout)
+    elif isinstance(value, dict):
         for key, item in value.items():
             print(f"{key}: {_display_value(item)}", file=context.stdout)
     elif isinstance(value, list):
@@ -437,6 +485,9 @@ def _emit_human_detail(
     if view.renderer == "doctor":
         _emit_doctor(console, value)
         return
+    if view.renderer == "setup":
+        _emit_setup(console, value)
+        return
     if not view.sections:
         fields = tuple(
             field for field in view.fields if field.min_console_width <= console.width
@@ -453,9 +504,16 @@ def _emit_human_detail(
 
 def _emit_root(console: Console, value: dict[str, Any]) -> None:
     """Render concise agent-skill onboarding after root help."""
+    summary = _get_root_summary(value)
+    if summary is not None:
+        console.print(summary)
+
+
+def _get_root_summary(value: dict[str, Any]) -> Text | None:
+    """Build concise agent-skill onboarding for text output."""
     skills = value.get("skills")
     if not isinstance(skills, dict):
-        return
+        return None
     names = skills.get("skills")
     if skills.get("installed") and isinstance(names, list):
         visible_names, remainder = select_visible_skill_names(
@@ -465,9 +523,8 @@ def _emit_root(console: Console, value: dict[str, Any]) -> None:
         escaped_names = (_escape_terminal_controls(name) for name in visible_names)
         line = Text("Kitaru agent skills detected", style="green")
         line.append(f": {', '.join(escaped_names)}{suffix}.")
-        console.print(line)
-        return
-    console.print(
+        return line
+    return Text(
         "Install the Kitaru agent skills for guided setup and investigation workflows."
     )
 
@@ -475,9 +532,10 @@ def _emit_root(console: Console, value: dict[str, Any]) -> None:
 def _emit_doctor(console: Console, value: dict[str, Any]) -> None:
     """Render diagnostic checks as an operational checklist."""
     healthy = bool(value.get("healthy"))
-    label = "healthy" if healthy else "needs attention"
-    style = "green" if healthy else "red"
-    console.print(f"Kitaru is [{style}]{label}[/{style}].")
+    if healthy:
+        console.print("Kitaru is [green]healthy[/green].")
+    else:
+        console.print("Kitaru [red]needs attention[/red].")
     checks = value.get("checks")
     if not isinstance(checks, list) or not checks:
         return
@@ -497,6 +555,42 @@ def _emit_doctor(console: Console, value: dict[str, Any]) -> None:
             Text(_display_value(check.get("detail"))),
         )
     console.print(table)
+
+
+def _emit_setup(console: Console, value: dict[str, Any]) -> None:
+    """Render setup steps as a checklist plus the manual MCP snippet."""
+    install = _display_value(value.get("install"))
+    console.print(
+        f"Kitaru MCP server: [bold]{_display_value(value.get('server_url'))}[/bold] "
+        f"in [bold]{_display_value(value.get('mode'))}[/bold] mode "
+        f"({install} install)."
+    )
+    steps = value.get("steps")
+    if isinstance(steps, list) and steps:
+        table = Table(title="Steps", title_justify="left")
+        table.add_column("Step")
+        table.add_column("Target")
+        table.add_column("Status")
+        table.add_column("Detail")
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            status = _display_value(step.get("status"))
+            table.add_row(
+                Text(_display_value(step.get("kind"))),
+                Text(_display_value(step.get("target"))),
+                Text(status, style=_SETUP_STATUS_STYLES.get(status, "")),
+                Text(_display_value(step.get("detail"))),
+            )
+        console.print(table)
+    if isinstance(steps, list) and any(
+        isinstance(step, dict) and step.get("target") == "manual" for step in steps
+    ):
+        console.print("For any other MCP client, add:")
+        console.print(json.dumps(value.get("mcp_snippet"), indent=2))
+
+
+_SETUP_STATUS_STYLES = {"done": "green", "skipped": "yellow", "failed": "red"}
 
 
 def _emit_human_section(
@@ -558,7 +652,9 @@ def _get_human_error_hint(command: str, kind: str) -> str | None:
             "evaluator",
             "experiment",
             "importer",
+            "insight",
             "investigation",
+            "job",
             "session",
             "worker",
         }:
@@ -596,7 +692,7 @@ def _human_field_value(
     if item is _MISSING:
         return "-"
     if field.formatter is not None:
-        return field.formatter(redact_data(item))
+        return _escape_terminal_controls(field.formatter(item))
     if detail:
         return _detail_value(item)
     return _display_value(item)
@@ -604,7 +700,6 @@ def _human_field_value(
 
 def _detail_value(value: Any) -> str:
     """Format nested detail data as readable indented JSON."""
-    value = redact_data(value)
     if isinstance(value, (dict, list)):
         return json.dumps(value, indent=2, sort_keys=True)
     return _display_value(value)
@@ -612,7 +707,6 @@ def _detail_value(value: Any) -> str:
 
 def _display_value(value: Any) -> str:
     """Format a value for a human-oriented cell or line."""
-    value = redact_data(value)
     if isinstance(value, (dict, list)):
         return json.dumps(value, sort_keys=True)
     if value is None:

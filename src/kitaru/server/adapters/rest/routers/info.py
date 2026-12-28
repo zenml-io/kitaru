@@ -13,16 +13,24 @@
 #  permissions and limitations under the License.
 """Server info routes."""
 
+import uuid
 from importlib.metadata import version
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
 from kitaru.api_models.v1.info import AuthScheme, ServerInfoResponse
-from kitaru.server.adapters.rest.dependencies import get_app_settings
+from kitaru.server.adapters.rest.dependencies import (
+    get_app_settings,
+    get_server_id_state,
+    get_ui_version_state,
+    get_user_activity_service,
+)
+from kitaru.server.adapters.rest.route import KitaruAPIRoute
 from kitaru.server.api.config import APISettings
+from kitaru.server.application.services.user_activity import UserActivityService
 
-router = APIRouter()
+router = APIRouter(route_class=KitaruAPIRoute)
 
 KITARU_VERSION = version("kitaru")
 
@@ -30,6 +38,9 @@ KITARU_VERSION = version("kitaru")
 @router.get("")
 async def get_info(
     settings: Annotated[APISettings, Depends(get_app_settings)],
+    server_id: Annotated[uuid.UUID | None, Depends(get_server_id_state)],
+    ui_version: Annotated[str | None, Depends(get_ui_version_state)],
+    activity: Annotated[UserActivityService | None, Depends(get_user_activity_service)],
 ) -> ServerInfoResponse:
     """Report how this server identifies itself and authenticates its callers.
 
@@ -38,6 +49,9 @@ async def get_info(
 
     Args:
         settings: Service settings governing auth behavior.
+        server_id: Persisted server id.
+        ui_version: UI version served by this process.
+        activity: User activity service, absent before startup.
 
     Returns:
         Server info.
@@ -46,10 +60,17 @@ async def get_info(
     if settings.AUTH_SCHEME is AuthScheme.CONTROL_PLANE:
         control_plane_api_url = settings.CONTROL_PLANE_API_URL.rstrip("/")
     return ServerInfoResponse(
-        id=settings.SERVER_ID,
+        id=server_id,
         version=KITARU_VERSION,
+        ui_version=ui_version,
         auth_scheme=settings.AUTH_SCHEME,
         server_url=settings.SERVER_URL.rstrip("/") or None,
         dashboard_url=settings.DASHBOARD_URL.rstrip("/") or None,
         control_plane_api_url=control_plane_api_url,
+        analytics_enabled=settings.ANALYTICS_OPT_IN,
+        max_blob_size_bytes=settings.MAX_BLOB_SIZE_BYTES,
+        evaluation_pair_limit=settings.EVALUATION_PAIR_LIMIT,
+        last_user_activity=(
+            await activity.get_last_user_activity() if activity is not None else None
+        ),
     )

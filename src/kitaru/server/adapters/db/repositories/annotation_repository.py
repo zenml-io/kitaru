@@ -14,21 +14,25 @@
 """SQL annotation repository."""
 
 import uuid
-from collections.abc import Mapping
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping
 
 from sqlalchemy import ColumnElement, select
-from sqlalchemy.dialects.postgresql import insert
 
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
-from kitaru.server.adapters.db.orm.annotation import AnnotationORM
+from kitaru.server.adapters.db.orm.annotation import (
+    ANNOTATION_INVESTIGATION_SESSION_ID_FOREIGN_KEY,
+    ANNOTATION_SESSION_ID_FOREIGN_KEY,
+    AnnotationORM,
+)
 from kitaru.server.adapters.db.orm.investigation_session import InvestigationSessionORM
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.annotation import AnnotationFilter
 from kitaru.server.domain.annotation import Annotation, AnnotationNotFound
-from kitaru.server.domain.base import NotFoundError
+from kitaru.server.domain.base import DomainError, NotFoundError
+from kitaru.server.domain.investigation import InvestigationSessionNotFound
+from kitaru.server.domain.session import SessionNotFound
 from kitaru.server.filtering import FilterCondition
 
 
@@ -60,6 +64,7 @@ def _compile_investigation_id_condition(
 
 
 ANNOTATION_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": AnnotationORM.id,
     "session_id": AnnotationORM.session_id,
     "investigation_session_id": AnnotationORM.investigation_session_id,
     "investigation_id": _compile_investigation_id_condition,
@@ -83,39 +88,31 @@ class SQLAnnotationRepository(BaseSQLRepository[AnnotationORM]):
         return AnnotationNotFound(entity_id)
 
     async def create(self, annotation: Annotation) -> Annotation:
-        """Persist a new annotation, upserting an investigation answer.
-
-        An investigation answer upserts on (investigation_session_id,
-        question_key), renewing the selector, value, and updated timestamp
-        of the existing row. A manual annotation always inserts, since
-        Postgres treats its null investigation_session_id as distinct from
-        every other row.
+        """Persist a new annotation.
 
         Args:
             annotation: Annotation to store.
 
+        Raises:
+            SessionNotFound: No session has the annotation's session id.
+            InvestigationSessionNotFound: No investigation session has the
+                annotation's investigation session id.
+
         Returns:
             Stored annotation with timestamps set.
         """
-        statement = insert(AnnotationORM).values(
-            **AnnotationORM.column_values(annotation)
-        )
-        statement = statement.on_conflict_do_update(
-            index_elements=[
-                AnnotationORM.investigation_session_id,
-                AnnotationORM.question_key,
-            ],
-            set_={
-                "selector": statement.excluded.selector,
-                "value": statement.excluded.value,
-                "updated": datetime.now(UTC),
-            },
-        ).returning(AnnotationORM)
-        row = (
-            await self._session.scalars(
-                statement, execution_options={"populate_existing": True}
+        row = AnnotationORM.from_domain(annotation)
+        constraints: dict[str, Callable[[], DomainError]] = {
+            ANNOTATION_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(
+                annotation.session_id
+            ),
+        }
+        investigation_session_id = annotation.investigation_session_id
+        if investigation_session_id is not None:
+            constraints[ANNOTATION_INVESTIGATION_SESSION_ID_FOREIGN_KEY] = lambda: (
+                InvestigationSessionNotFound(investigation_session_id)
             )
-        ).one()
+        await self._add(row, constraints)
         return row.to_domain()
 
     async def get(self, annotation_id: uuid.UUID) -> Annotation:
@@ -152,7 +149,10 @@ class SQLAnnotationRepository(BaseSQLRepository[AnnotationORM]):
                 )
             )
         rows, next_cursor = await paginate(
-            self._session, statement, annotation_filter, id_column=AnnotationORM.id
+            self._session,
+            statement,
+            annotation_filter,
+            IdOrder(AnnotationORM.id, annotation_filter.sort),
         )
         return [row.to_domain() for row in rows], next_cursor
 

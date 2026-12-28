@@ -40,6 +40,7 @@ class TaskSettlementStats(FrozenModel):
     total: int = 0
     non_terminal: int = 0
     canceled: int = 0
+    successful: int = 0
     counted_failures: int = 0
     abort_failures: int = 0
     first_failure_error: str | None = None
@@ -69,6 +70,7 @@ class TaskSettlementStats(FrozenModel):
             total=len(tasks),
             non_terminal=sum(1 for task in tasks if not task.terminal),
             canceled=sum(1 for task in tasks if task.status is TaskStatus.CANCELED),
+            successful=sum(1 for task in tasks if task.status is TaskStatus.COMPLETED),
             counted_failures=len(counted),
             abort_failures=sum(
                 1 for task in counted if task.on_failure is TaskOnFailure.ABORT
@@ -82,6 +84,7 @@ class TaskFilter(ListFilter):
     """Task list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "job_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "kind": FilterField(value_type=TaskKind, ops=EQUALITY_OPS),
         "status": FilterField(value_type=TaskStatus, ops=EQUALITY_OPS),
@@ -89,6 +92,7 @@ class TaskFilter(ListFilter):
     }
 
     job_id: uuid.UUID | None = None
+    job_ids: list[uuid.UUID] | None = None
     stale_before: AwareDatetime | None = None
 
 
@@ -96,6 +100,7 @@ class JobTasksFilter(TaskFilter):
     """Job tasks list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": TaskFilter.filterable_fields["id"],
         "kind": TaskFilter.filterable_fields["kind"],
         "status": TaskFilter.filterable_fields["status"],
     }
@@ -118,6 +123,8 @@ class TaskPolicy(FrozenModel):
     settlement_batch_limit: int = 100
     settlement_grace_seconds: int = 30
     evaluator_timeout_seconds: int = 300
-    importer_timeout_seconds: int = 600
+    importer_timeout_seconds: int = 1200
+    analyzer_timeout_seconds: int = 900
     max_result_bytes: int = 1024 * 1024
     evaluation_pair_limit: int = 100
+    analysis_session_limit: int = 1000

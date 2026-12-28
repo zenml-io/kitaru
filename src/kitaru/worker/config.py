@@ -13,16 +13,24 @@
 #  permissions and limitations under the License.
 """Worker configuration read from the environment."""
 
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from kitaru.api_models.v1.worker import WorkerScope
+from kitaru.api_models.v1.task import TaskKind
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.worker.heartbeat import DEFAULT_HEARTBEAT_INTERVAL_SECONDS
 
 RUN_POLL_INTERVAL_SECONDS = 2.0
+
+DEFAULT_CONCURRENCY = 10
+
+DEFAULT_WORKER_CLAIMS: tuple[WorkerClaim, ...] = tuple(
+    WorkerClaim(kind=kind) for kind in TaskKind if kind is not TaskKind.AGENT
+)
 
 
 class WorkerConfig(BaseSettings):
@@ -32,9 +40,10 @@ class WorkerConfig(BaseSettings):
         env_prefix="KITARU_WORKER_", env_nested_delimiter="__", frozen=True
     )
 
+    id: uuid.UUID | None = None
     name: str | None = None
-    scope: WorkerScope = WorkerScope()
-    concurrency: int = Field(default=1, ge=1)
+    scope: WorkerScope = WorkerScope(claims=list(DEFAULT_WORKER_CLAIMS))
+    concurrency: int = Field(default=DEFAULT_CONCURRENCY, ge=1)
     claim_batch_size: int | None = Field(default=None, ge=1)
     poll_interval: float = Field(default=RUN_POLL_INTERVAL_SECONDS, gt=0)
     heartbeat_interval: float = Field(default=DEFAULT_HEARTBEAT_INTERVAL_SECONDS, gt=0)
@@ -43,3 +52,17 @@ class WorkerConfig(BaseSettings):
     blob_cache_root: Path | None = None
     payload_cache_root: Path | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_scope_with_id(self) -> Self:
+        """Reject a scope alongside a pre-registered worker id.
+
+        Raises:
+            ValueError: Both a scope and a worker id are set.
+
+        Returns:
+            The validated configuration.
+        """
+        if self.id is not None and "scope" in self.model_fields_set:
+            raise ValueError("KITARU_WORKER_SCOPE cannot be set with KITARU_WORKER_ID")
+        return self

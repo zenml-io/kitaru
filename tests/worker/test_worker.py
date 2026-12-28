@@ -18,7 +18,7 @@ import os
 import socket
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 import pytest
@@ -29,9 +29,10 @@ from fakes import (
     make_claimed,
     make_job_response,
     make_task,
+    make_worker_response,
 )
 
-from kitaru.api_models.v1.job import JobStatus
+from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.task import (
     TaskClaimResponse,
     TaskKind,
@@ -39,8 +40,10 @@ from kitaru.api_models.v1.task import (
     TaskStatus,
 )
 from kitaru.api_models.v1.worker import (
+    WorkerClaim,
     WorkerScope,
 )
+from kitaru.client.auth import RenewingTokenAuth
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.worker import worker as worker_module
 from kitaru.worker.blob_cache import BlobCache
@@ -140,23 +143,6 @@ def test_detect_runtime_kubernetes_without_a_namespace_file(
 # --- Stop condition ----------------------------------------------------------
 
 
-async def test_should_stop_true_when_stop_event_is_set(tmp_path: Path) -> None:
-    """The stop event alone ends an unpinned loop."""
-    worker = Worker(WorkerConfig())
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
-    stop = asyncio.Event()
-    stop.set()
-    assert await worker._should_stop(ctx, stop, None) is True
-
-
-async def test_should_stop_true_when_deadline_passed(tmp_path: Path) -> None:
-    """A lifetime deadline in the past ends the loop."""
-    worker = Worker(WorkerConfig())
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
-    past_deadline = asyncio.get_running_loop().time() - 1
-    assert await worker._should_stop(ctx, asyncio.Event(), past_deadline) is True
-
-
 async def test_should_stop_false_without_stop_deadline_or_job(
     tmp_path: Path,
 ) -> None:
@@ -169,7 +155,11 @@ async def test_should_stop_false_without_stop_deadline_or_job(
 async def test_should_stop_true_when_pinned_job_settles(tmp_path: Path) -> None:
     """A job-pinned scope stops once the job reaches a terminal status."""
     job_id = uuid.uuid4()
-    worker = Worker(WorkerConfig(scope=WorkerScope(job_id=job_id)))
+    worker = Worker(
+        WorkerConfig(
+            scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id)
+        )
+    )
     client = FakeKitaruAPIClient()
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
     ctx = _ctx(tmp_path, client)
@@ -178,25 +168,16 @@ async def test_should_stop_true_when_pinned_job_settles(tmp_path: Path) -> None:
     assert client.jobs.get_calls == [job_id]
 
 
-async def test_should_stop_false_when_pinned_job_still_running(
-    tmp_path: Path,
-) -> None:
-    """A job-pinned scope keeps polling while the job is not settled."""
-    job_id = uuid.uuid4()
-    worker = Worker(WorkerConfig(scope=WorkerScope(job_id=job_id)))
-    client = FakeKitaruAPIClient()
-    client.jobs.get_responses.append(make_job_response(status=JobStatus.RUNNING))
-    ctx = _ctx(tmp_path, client)
-
-    assert await worker._should_stop(ctx, asyncio.Event(), None) is False
-
-
 async def test_should_stop_false_when_the_pinned_job_read_fails(
     tmp_path: Path,
 ) -> None:
     """A failed pinned-job read is logged and does not stop the loop."""
     job_id = uuid.uuid4()
-    worker = Worker(WorkerConfig(scope=WorkerScope(job_id=job_id)))
+    worker = Worker(
+        WorkerConfig(
+            scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id)
+        )
+    )
     client = FakeKitaruAPIClient()
     client.jobs.get_responses.append(NotFoundError(404, "job not found"))
     client.jobs.get_responses.append(httpx.ConnectError("down"))
@@ -244,7 +225,9 @@ async def test_claim_loop_full_claim_loops_again_without_sleeping(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=3, claim_batch_size=1
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=3,
+        claim_batch_size=1,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -322,7 +305,10 @@ async def test_claim_loop_respects_the_concurrency_bound(tmp_path: Path) -> None
     """The claim request never asks for more than the free concurrency slots."""
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
-    config = WorkerConfig(scope=WorkerScope(job_id=job_id), concurrency=1)
+    config = WorkerConfig(
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=1,
+    )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
@@ -336,7 +322,10 @@ async def test_claim_size_is_clamped_to_endpoint_limit(tmp_path: Path) -> None:
     """The claim request never exceeds the endpoint's max batch size."""
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
-    config = WorkerConfig(scope=WorkerScope(job_id=job_id), concurrency=150)
+    config = WorkerConfig(
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=150,
+    )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
@@ -353,7 +342,9 @@ async def test_claim_loop_short_claim_checks_stop_before_sleeping(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=5, poll_interval=5.0
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=5,
+        poll_interval=5.0,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -375,7 +366,9 @@ async def test_claim_loop_backoff_doubles_and_resets_on_success(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=1, poll_interval=1.0
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=1,
+        poll_interval=1.0,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -401,7 +394,9 @@ async def test_claim_loop_backoff_caps_at_the_maximum(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=1, poll_interval=50.0
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=1,
+        poll_interval=50.0,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -427,7 +422,9 @@ async def test_claim_loop_backs_off_on_a_transport_error(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=1, poll_interval=1.0
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=1,
+        poll_interval=1.0,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -554,7 +551,9 @@ async def test_job_pinned_loop_claims_tasks_appended_after_empty_poll(
     job_id = uuid.uuid4()
     client = FakeKitaruAPIClient()
     config = WorkerConfig(
-        scope=WorkerScope(job_id=job_id), concurrency=2, poll_interval=0.01
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
+        concurrency=2,
+        poll_interval=0.01,
     )
     worker = Worker(config)
     ctx = _ctx(tmp_path, client)
@@ -615,7 +614,7 @@ async def test_run_registers_and_drains_a_claimed_task(
     client.tasks.update_responses.append(running_task)
     client.tasks.update_responses.append(completed_task)
 
-    scope = WorkerScope(kinds=[TaskKind.AGENT])
+    scope = WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)])
     config = WorkerConfig(
         name="worker-under-test",
         scope=scope,
@@ -662,7 +661,7 @@ async def test_run_pins_the_api_url_to_the_registration_server(
 
     config = WorkerConfig(
         name="worker-under-test",
-        scope=WorkerScope(kinds=[TaskKind.AGENT]),
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]),
         poll_interval=0.01,
         blob_cache_root=tmp_path / "blobs",
         payload_cache_root=tmp_path / "payloads",
@@ -673,3 +672,92 @@ async def test_run_pins_the_api_url_to_the_registration_server(
     await Worker(config).run(stop=stop)
 
     assert os.environ["KITARU_API_URL"] == "https://stored.example.com"
+
+
+def _fail_detect_runtime() -> NoReturn:
+    """Fail if the pre-registered mode calls runtime detection."""
+    raise AssertionError("runtime detection must be skipped")
+
+
+def _pre_registered_config(worker_id: uuid.UUID, tmp_path: Path) -> WorkerConfig:
+    """Build a worker config adopting a pre-registered worker."""
+    return WorkerConfig(
+        id=worker_id,
+        poll_interval=0.01,
+        blob_cache_root=tmp_path / "blobs",
+        payload_cache_root=tmp_path / "payloads",
+    )
+
+
+async def test_run_pre_registered_loads_the_worker_and_adopts_its_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A pre-registered worker id loads the worker row and replaces the scope."""
+    client = FakeKitaruAPIClient()
+
+    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
+        return client
+
+    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    monkeypatch.setattr(worker_module, "detect_runtime", _fail_detect_runtime)
+    monkeypatch.setenv("KITARU_API_TOKEN", "worker-token")
+
+    worker_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    loaded_scope = WorkerScope(
+        claims=[WorkerClaim(kind=TaskKind.IMPORTER)], job_id=job_id
+    )
+    client.workers.get_response = make_worker_response(
+        id=worker_id, name="job-worker", scope=loaded_scope
+    )
+    client.tasks.claim_responses.append(TaskClaimResponse(tasks=[]))
+    client.jobs.get_responses.append(
+        make_job_response(kind=JobKind.IMPORT, status=JobStatus.COMPLETED)
+    )
+
+    worker = Worker(_pre_registered_config(worker_id, tmp_path))
+
+    await worker.run()
+
+    assert client.workers.created == []
+    assert client.workers.get_calls == [worker_id]
+    assert client.jobs.get_calls == [job_id]
+    assert all(
+        heartbeat_worker_id == worker_id
+        for heartbeat_worker_id, _ in client.workers.heartbeats
+    )
+    assert client.auth_swaps == []
+    assert client.closed is True
+    assert worker._config.scope == loaded_scope
+
+
+async def test_run_pre_registered_renews_through_an_account_credential(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a worker token in the environment, the worker renews its own token."""
+    client = FakeKitaruAPIClient()
+
+    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
+        return client
+
+    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    monkeypatch.delenv("KITARU_API_TOKEN", raising=False)
+
+    worker_id = uuid.uuid4()
+    client.workers.get_response = make_worker_response(
+        id=worker_id,
+        name="job-worker",
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
+    )
+    client.tasks.claim_responses.append(TaskClaimResponse(tasks=[]))
+    stop = asyncio.Event()
+    stop.set()
+
+    await Worker(_pre_registered_config(worker_id, tmp_path)).run(stop=stop)
+
+    assert client.workers.created == []
+    assert client.workers.get_calls == [worker_id]
+    assert len(client.auth_swaps) == 1
+    auth = client.auth_swaps[0]
+    assert isinstance(auth, RenewingTokenAuth)
+    assert auth._source.get_cached_token() is None

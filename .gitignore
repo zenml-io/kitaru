@@ -6,6 +6,16 @@
 helm/charts/
 helm/Chart.lock
 
+# Root TypeScript workspace
+/node_modules/
+/packages/*/node_modules/
+/packages/mastra-compat/*/node_modules/
+/examples/typescript/mastra_support_triage/node_modules/
+/examples/typescript/mastra_adaptive_conversation/node_modules/
+/examples/typescript/vercel_ai_support_triage/node_modules/
+/packages/*/dist/
+/typescript-dist/
+
 # pnpm
 **/.pnpm-store
 
@@ -112,6 +122,7 @@ ipython_config.py
 #Pipfile.lock
 
 # UV
+/uv-????????????????.lock
 #   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
 #   This is especially recommended for binary packages to ensure reproducibility, and is more
 #   commonly ignored for libraries.
@@ -262,10 +273,22 @@ AGENTS.override.md
 .agents/skills/*
 !.agents/skills/kitaru-dev/
 !.agents/skills/kitaru-dev/**
+!.agents/skills/kitaru-adapter-development/
+!.agents/skills/kitaru-adapter-development/**
 !.agents/skills/kitaru-docs/
 !.agents/skills/kitaru-docs/**
+!.agents/skills/kitaru-importer-development/
+!.agents/skills/kitaru-importer-development/**
+!.agents/skills/kitaru-release/
+!.agents/skills/kitaru-release/**
+!.agents/skills/kitaru-evaluator-authoring/
+!.agents/skills/kitaru-evaluator-authoring/**
+!.agents/skills/kitaru-session-improvement/
+!.agents/skills/kitaru-session-improvement/**
 !.agents/skills/kitaru-tests-release/
 !.agents/skills/kitaru-tests-release/**
+!.agents/skills/kitaru-ui-api-development/
+!.agents/skills/kitaru-ui-api-development/**
 
 # Agent Skills
 .pi/
@@ -289,3 +312,10 @@ replay-verify-reports/
 
 # OpenAPI baseline build output
 openapi/.build/
+src/kitaru/server/application/services/sample_data.json.gz
+
+# Generated MCP docs index (built into wheels by hatch_build.py)
+src/kitaru/mcp/data/docs_index.json
+
+# Per-user publish settings, see devtools/publish.env.example
+devtools/publish.env

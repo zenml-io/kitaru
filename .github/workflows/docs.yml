@@ -10,6 +10,7 @@ on:
       - .github/workflows/docs.yml
       - docs/**
       - scripts/generate_*.py
+      - tests/scripts/test_generate_sdk_docs.py
       - src/kitaru/**
       - CHANGELOG.md
       - pyproject.toml
@@ -32,30 +33,54 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      WRANGLER_VERSION: 4.95.0
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
-        with:
-          enable-cache: false
-      - run: uv sync --frozen
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271  # v6.0.9
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
           version: 10.33.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version-file: docs/.node-version
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         working-directory: docs
+      # Lint before the Python toolchain install so a lint failure fails fast.
+      - name: Lint docs app
+        run: pnpm run lint
+        working-directory: docs
+      - name: Test SDK reference converter
+        run: pnpm run test:convert
+        working-directory: docs
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+      # The cli extra provides cyclopts, which generate_cli_docs.py needs to
+      # run `kitaru schema` in-process.
+      - run: uv sync --frozen --extra cli
+      - name: Generate CLI reference pages
+        run: uv run python scripts/generate_cli_docs.py
+      - name: Check SDK reference generator availability
+        id: sdk_generator
+        run: |
+          if test -f scripts/generate_sdk_docs.py; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SDK reference generation is disabled until the v2 generator is restored."
+          fi
       - name: Install SDK docs generator bridge
+        if: steps.sdk_generator.outputs.available == 'true'
         run: uv pip install ./docs/node_modules/fumadocs-python
+      - name: Test SDK reference generator
+        if: steps.sdk_generator.outputs.available == 'true'
+        run: uv run --frozen --extra cli --extra server pytest -q tests/scripts/test_generate_sdk_docs.py
       - name: Generate SDK reference data
+        if: steps.sdk_generator.outputs.available == 'true'
         run: uv run python scripts/generate_sdk_docs.py
       - name: Convert SDK reference to MDX
+        if: steps.sdk_generator.outputs.available == 'true'
         run: node scripts/convert-sdk-docs.mjs
         working-directory: docs
       - name: Build docs static export
@@ -63,26 +88,44 @@ jobs:
         working-directory: docs
       - name: Test redirect worker mapping
         run: node --test docs/worker/redirect.test.mjs
+      - name: Validate Cloudflare deployment bundles
+        # Exercise the same lockfile-pinned binary on PRs before it can deploy.
+        if: steps.sdk_generator.outputs.available == 'true'
+        run: |
+          docs/node_modules/.bin/wrangler --version
+          docs/node_modules/.bin/wrangler deploy --dry-run
+          docs/node_modules/.bin/wrangler deploy --dry-run --config wrangler.redirect.toml
       - name: Deploy production docs
         # Push deploys only from main; a manual workflow_dispatch deploys whichever
         # branch it runs against, so docs can be shipped to production from develop.
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name
-          == 'workflow_dispatch'
-        uses: cloudflare/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0  # v4.0.0
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: ${{ env.WRANGLER_VERSION }}
-          command: deploy
+        if: >-
+          steps.sdk_generator.outputs.available == 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          github.event_name == 'workflow_dispatch')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: docs/node_modules/.bin/wrangler deploy
       - name: Deploy redirect worker
         # The kitaru-site worker redirects kitaru.ai/docs/* to their new homes
         # (docs.zenml.io/kitaru, sdkdocs.kitaru.ai). It has no build output, so
         # redeploy it alongside the SDK site to keep the cutover in sync.
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name
-          == 'workflow_dispatch'
-        uses: cloudflare/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0  # v4.0.0
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: ${{ env.WRANGLER_VERSION }}
-          command: deploy --config wrangler.redirect.toml
+        if: >-
+          steps.sdk_generator.outputs.available == 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          github.event_name == 'workflow_dispatch')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: docs/node_modules/.bin/wrangler deploy --config wrangler.redirect.toml
+  notify-failure:
+    # PR runs already surface as a red check; only the production deploy path
+    # (push to main, manual dispatch) needs a Discord ping.
+    needs: build-deploy
+    if: failure() && github.event_name != 'pull_request'
+    permissions: {}
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: SDK Reference Docs deploy
+    secrets:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_SRE }}

@@ -21,6 +21,7 @@ import pytest
 from conftest import db_settings, lifespan_client
 
 RUNTIME = {"platform": "bare"}
+SCOPE = {"claims": [{"kind": "agent"}]}
 
 
 @pytest.fixture
@@ -33,10 +34,10 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
 async def test_workers_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
     response = await client.post(
-        "/v1/workers",
+        "/api/v1/workers",
         json={
             "name": "worker-1",
-            "scope": {"kinds": ["agent"]},
+            "scope": SCOPE,
             "runtime": RUNTIME,
             "metadata": {"region": "eu"},
         },
@@ -44,25 +45,25 @@ async def test_workers_persist_across_requests(client: httpx.AsyncClient) -> Non
     assert response.status_code == 200
     created = response.json()["worker"]
 
-    response = await client.get(f"/v1/workers/{created['id']}")
+    response = await client.get(f"/api/v1/workers/{created['id']}")
     assert response.status_code == 200
     assert response.json() == created
 
-    response = await client.get("/v1/workers")
+    response = await client.get("/api/v1/workers")
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
     assert body["items"][0] == created
 
 
-async def test_upsert_persists_across_requests(client: httpx.AsyncClient) -> None:
-    """Persist a re-registration across requests, keeping id and created."""
+async def test_same_name_registers_a_second_worker(client: httpx.AsyncClient) -> None:
+    """Persist two workers registered under one name across requests."""
     first = (
         await client.post(
-            "/v1/workers",
+            "/api/v1/workers",
             json={
                 "name": "worker-1",
-                "scope": {"kinds": ["agent"]},
+                "scope": SCOPE,
                 "runtime": RUNTIME,
                 "metadata": {"region": "eu"},
             },
@@ -71,38 +72,65 @@ async def test_upsert_persists_across_requests(client: httpx.AsyncClient) -> Non
 
     second = (
         await client.post(
-            "/v1/workers",
+            "/api/v1/workers",
             json={
                 "name": "worker-1",
-                "scope": {"kinds": ["importer"]},
+                "scope": {"claims": [{"kind": "importer"}]},
                 "runtime": {"platform": "docker"},
                 "metadata": {"region": "us"},
             },
         )
     ).json()["worker"]
 
-    assert second["id"] == first["id"]
-    assert second["created"] == first["created"]
-    assert second["updated"] > first["updated"]
+    assert second["id"] != first["id"]
 
-    response = await client.get(f"/v1/workers/{first['id']}")
+    response = await client.get(f"/api/v1/workers/{first['id']}")
     assert response.status_code == 200
     body = response.json()
-    assert body["scope"]["kinds"] == ["importer"]
-    assert body["runtime"]["platform"] == "docker"
-    assert body["metadata"] == {"region": "us"}
+    assert body["scope"]["claims"] == [{"kind": "agent", "agent_version_id": None}]
+    assert body["runtime"]["platform"] == "bare"
+    assert body["metadata"] == {"region": "eu"}
+
+
+async def test_token_renewal_persists_across_requests(
+    client: httpx.AsyncClient,
+) -> None:
+    """Renew a worker token and observe the seen stamp on a later read."""
+    created = (
+        await client.post(
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
+        )
+    ).json()["worker"]
+
+    response = await client.post(f"/api/v1/workers/{created['id']}/token")
+    assert response.status_code == 200
+    assert response.json()["token"]
+
+    response = await client.get(f"/api/v1/workers/{created['id']}")
+    assert response.json()["last_seen_at"] >= created["last_seen_at"]
 
 
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist a deletion across requests."""
     created = (
         await client.post(
-            "/v1/workers",
-            json={"name": "worker-1", "scope": {}, "runtime": RUNTIME, "metadata": {}},
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "scope": SCOPE,
+                "runtime": RUNTIME,
+                "metadata": {},
+            },
         )
     ).json()["worker"]
-    response = await client.delete(f"/v1/workers/{created['id']}")
+    response = await client.delete(f"/api/v1/workers/{created['id']}")
     assert response.status_code == 204
 
-    response = await client.get(f"/v1/workers/{created['id']}")
+    response = await client.get(f"/api/v1/workers/{created['id']}")
     assert response.status_code == 404

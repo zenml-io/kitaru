@@ -14,7 +14,10 @@
 """Server settings repository interface."""
 
 import uuid
+from datetime import datetime
 from typing import Protocol
+
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 
 
 class ServerSettingsRepository(Protocol):
@@ -28,5 +31,37 @@ class ServerSettingsRepository(Protocol):
 
         Returns:
             Stored server id.
+        """
+        ...
+
+    async def get_last_user_activity(self) -> datetime | None:
+        """Load the time of the last recorded user activity.
+
+        Returns:
+            Stored timestamp, or ``None`` when none was recorded yet.
+        """
+        ...
+
+    async def record_user_activity(self, at: datetime) -> None:
+        """Store a user activity time unless a later one is already stored.
+
+        Args:
+            at: Time of the activity.
+        """
+        ...
+
+    async def get_workspace_identity(self) -> WorkspaceIdentity | None:
+        """Load the stored control plane workspace of this server.
+
+        Returns:
+            Stored workspace identity, or ``None`` when none was stored yet.
+        """
+        ...
+
+    async def update_workspace_identity(self, identity: WorkspaceIdentity) -> None:
+        """Store the control plane workspace of this server.
+
+        Args:
+            identity: Workspace identity to store.
         """
         ...

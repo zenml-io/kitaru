@@ -1,186 +1,402 @@
 {
   "budgets": {
-    "maximum_destructive_discovery_bytes": 196608,
-    "maximum_tool_schema_bytes": 33792,
-    "maximum_tools": 12
+    "maximum_destructive_model_discovery_bytes": 368640,
+    "maximum_model_tools": 19,
+    "maximum_tool_schema_bytes": 106496
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 142585,
-      "tool_count": 11,
+      "discovery_response_bytes": 385185,
+      "model_discovery_response_bytes": 363802,
+      "model_tool_count": 19,
+      "tool_count": 22,
       "tools": {
         "kitaru_activity_read": {
-          "$defs_count": 43,
-          "combined_bytes": 33543,
-          "input_bytes": 5090,
+          "$defs_count": 54,
+          "combined_bytes": 46136,
+          "input_bytes": 5416,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28453
+          "output_bytes": 40720
+        },
+        "kitaru_analyzers_manage": {
+          "$defs_count": 11,
+          "combined_bytes": 9822,
+          "input_bytes": 5013,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4809
         },
         "kitaru_cohorts_manage": {
           "$defs_count": 7,
-          "combined_bytes": 6333,
-          "input_bytes": 2970,
+          "combined_bytes": 7070,
+          "input_bytes": 3707,
           "maximum_nesting_depth": 7,
           "output_bytes": 3363
         },
-        "kitaru_delete": {
-          "$defs_count": 3,
-          "combined_bytes": 2041,
-          "input_bytes": 519,
+        "kitaru_connection_read": {
+          "$defs_count": 6,
+          "combined_bytes": 4438,
+          "input_bytes": 1358,
           "maximum_nesting_depth": 7,
-          "output_bytes": 1522
+          "output_bytes": 3080
+        },
+        "kitaru_connections_manage": {
+          "$defs_count": 5,
+          "combined_bytes": 6533,
+          "input_bytes": 4165,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 2368
+        },
+        "kitaru_delete": {
+          "$defs_count": 7,
+          "combined_bytes": 4103,
+          "input_bytes": 1738,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 2365
+        },
+        "kitaru_docs_search": {
+          "$defs_count": 4,
+          "combined_bytes": 2348,
+          "input_bytes": 518,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1830
         },
         "kitaru_evaluators_manage": {
           "$defs_count": 11,
-          "combined_bytes": 8431,
-          "input_bytes": 3958,
+          "combined_bytes": 10067,
+          "input_bytes": 5042,
           "maximum_nesting_depth": 7,
-          "output_bytes": 4473
+          "output_bytes": 5025
         },
         "kitaru_experiments_manage": {
           "$defs_count": 26,
-          "combined_bytes": 14374,
-          "input_bytes": 7057,
+          "combined_bytes": 15475,
+          "input_bytes": 7659,
           "maximum_nesting_depth": 8,
-          "output_bytes": 7317
+          "output_bytes": 7816
+        },
+        "kitaru_failure_matrix": {
+          "$defs_count": 11,
+          "combined_bytes": 8577,
+          "input_bytes": 4192,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 4385
+        },
+        "kitaru_failure_matrix_cell": {
+          "$defs_count": 10,
+          "combined_bytes": 7234,
+          "input_bytes": 4536,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 2698
+        },
+        "kitaru_feedback_draft": {
+          "$defs_count": 3,
+          "combined_bytes": 2562,
+          "input_bytes": 1118,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1444
         },
         "kitaru_registry_read": {
-          "$defs_count": 37,
-          "combined_bytes": 25618,
-          "input_bytes": 4989,
+          "$defs_count": 51,
+          "combined_bytes": 37577,
+          "input_bytes": 5739,
           "maximum_nesting_depth": 8,
-          "output_bytes": 20629
+          "output_bytes": 31838
         },
         "kitaru_review_manage": {
-          "$defs_count": 25,
-          "combined_bytes": 15803,
-          "input_bytes": 7377,
-          "maximum_nesting_depth": 7,
-          "output_bytes": 8426
+          "$defs_count": 118,
+          "combined_bytes": 105675,
+          "input_bytes": 53240,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 52435
         },
         "kitaru_review_read": {
-          "$defs_count": 22,
-          "combined_bytes": 13174,
-          "input_bytes": 3775,
+          "$defs_count": 63,
+          "combined_bytes": 55612,
+          "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9399
+          "output_bytes": 51796
         },
         "kitaru_session_import": {
-          "$defs_count": 6,
-          "combined_bytes": 4336,
-          "input_bytes": 793,
+          "$defs_count": 11,
+          "combined_bytes": 8627,
+          "input_bytes": 4841,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 3786
+        },
+        "kitaru_session_read": {
+          "$defs_count": 9,
+          "combined_bytes": 5740,
+          "input_bytes": 1019,
           "maximum_nesting_depth": 7,
-          "output_bytes": 3543
+          "output_bytes": 4721
+        },
+        "kitaru_session_view": {
+          "$defs_count": 4,
+          "combined_bytes": 3688,
+          "input_bytes": 1078,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 2610
+        },
+        "kitaru_viewer_read": {
+          "$defs_count": 11,
+          "combined_bytes": 6870,
+          "input_bytes": 2381,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4489
+        },
+        "kitaru_viewer_write": {
+          "$defs_count": 8,
+          "combined_bytes": 6136,
+          "input_bytes": 4996,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1140
         },
         "kitaru_workflow_cancel": {
-          "$defs_count": 10,
-          "combined_bytes": 6939,
+          "$defs_count": 11,
+          "combined_bytes": 7261,
           "input_bytes": 929,
           "maximum_nesting_depth": 7,
-          "output_bytes": 6010
+          "output_bytes": 6332
         },
         "kitaru_workflow_start": {
-          "$defs_count": 13,
-          "combined_bytes": 9236,
-          "input_bytes": 1950,
-          "maximum_nesting_depth": 7,
-          "output_bytes": 7286
+          "$defs_count": 24,
+          "combined_bytes": 15674,
+          "input_bytes": 6552,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 9122
         }
       }
     },
     "read-only": {
-      "discovery_response_bytes": 73093,
-      "tool_count": 3,
+      "discovery_response_bytes": 185879,
+      "model_discovery_response_bytes": 170973,
+      "model_tool_count": 9,
+      "tool_count": 11,
       "tools": {
         "kitaru_activity_read": {
-          "$defs_count": 43,
-          "combined_bytes": 33543,
-          "input_bytes": 5090,
+          "$defs_count": 54,
+          "combined_bytes": 46136,
+          "input_bytes": 5416,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28453
+          "output_bytes": 40720
+        },
+        "kitaru_connection_read": {
+          "$defs_count": 6,
+          "combined_bytes": 4438,
+          "input_bytes": 1358,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 3080
+        },
+        "kitaru_docs_search": {
+          "$defs_count": 4,
+          "combined_bytes": 2348,
+          "input_bytes": 518,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1830
+        },
+        "kitaru_failure_matrix": {
+          "$defs_count": 11,
+          "combined_bytes": 8577,
+          "input_bytes": 4192,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 4385
+        },
+        "kitaru_failure_matrix_cell": {
+          "$defs_count": 10,
+          "combined_bytes": 7234,
+          "input_bytes": 4536,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 2698
+        },
+        "kitaru_feedback_draft": {
+          "$defs_count": 3,
+          "combined_bytes": 2562,
+          "input_bytes": 1118,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1444
         },
         "kitaru_registry_read": {
-          "$defs_count": 37,
-          "combined_bytes": 25618,
-          "input_bytes": 4989,
+          "$defs_count": 51,
+          "combined_bytes": 37577,
+          "input_bytes": 5739,
           "maximum_nesting_depth": 8,
-          "output_bytes": 20629
+          "output_bytes": 31838
         },
         "kitaru_review_read": {
-          "$defs_count": 22,
-          "combined_bytes": 13174,
-          "input_bytes": 3775,
+          "$defs_count": 63,
+          "combined_bytes": 55612,
+          "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9399
+          "output_bytes": 51796
+        },
+        "kitaru_session_read": {
+          "$defs_count": 9,
+          "combined_bytes": 5740,
+          "input_bytes": 1019,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4721
+        },
+        "kitaru_session_view": {
+          "$defs_count": 4,
+          "combined_bytes": 3688,
+          "input_bytes": 1078,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 2610
+        },
+        "kitaru_viewer_read": {
+          "$defs_count": 11,
+          "combined_bytes": 6870,
+          "input_bytes": 2381,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4489
         }
       }
     },
     "standard": {
-      "discovery_response_bytes": 133123,
-      "tool_count": 9,
+      "discovery_response_bytes": 373352,
+      "model_discovery_response_bytes": 351969,
+      "model_tool_count": 17,
+      "tool_count": 20,
       "tools": {
         "kitaru_activity_read": {
-          "$defs_count": 43,
-          "combined_bytes": 33543,
-          "input_bytes": 5090,
+          "$defs_count": 54,
+          "combined_bytes": 46136,
+          "input_bytes": 5416,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28453
+          "output_bytes": 40720
+        },
+        "kitaru_analyzers_manage": {
+          "$defs_count": 11,
+          "combined_bytes": 9822,
+          "input_bytes": 5013,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4809
         },
         "kitaru_cohorts_manage": {
           "$defs_count": 7,
-          "combined_bytes": 6333,
-          "input_bytes": 2970,
+          "combined_bytes": 7070,
+          "input_bytes": 3707,
           "maximum_nesting_depth": 7,
           "output_bytes": 3363
         },
+        "kitaru_connection_read": {
+          "$defs_count": 6,
+          "combined_bytes": 4438,
+          "input_bytes": 1358,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 3080
+        },
+        "kitaru_connections_manage": {
+          "$defs_count": 5,
+          "combined_bytes": 6533,
+          "input_bytes": 4165,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 2368
+        },
+        "kitaru_docs_search": {
+          "$defs_count": 4,
+          "combined_bytes": 2348,
+          "input_bytes": 518,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1830
+        },
         "kitaru_evaluators_manage": {
           "$defs_count": 11,
-          "combined_bytes": 8431,
-          "input_bytes": 3958,
+          "combined_bytes": 10067,
+          "input_bytes": 5042,
           "maximum_nesting_depth": 7,
-          "output_bytes": 4473
+          "output_bytes": 5025
         },
         "kitaru_experiments_manage": {
           "$defs_count": 26,
-          "combined_bytes": 14374,
-          "input_bytes": 7057,
+          "combined_bytes": 15475,
+          "input_bytes": 7659,
           "maximum_nesting_depth": 8,
-          "output_bytes": 7317
+          "output_bytes": 7816
+        },
+        "kitaru_failure_matrix": {
+          "$defs_count": 11,
+          "combined_bytes": 8577,
+          "input_bytes": 4192,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 4385
+        },
+        "kitaru_failure_matrix_cell": {
+          "$defs_count": 10,
+          "combined_bytes": 7234,
+          "input_bytes": 4536,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 2698
+        },
+        "kitaru_feedback_draft": {
+          "$defs_count": 3,
+          "combined_bytes": 2562,
+          "input_bytes": 1118,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1444
         },
         "kitaru_registry_read": {
-          "$defs_count": 37,
-          "combined_bytes": 25618,
-          "input_bytes": 4989,
+          "$defs_count": 51,
+          "combined_bytes": 37577,
+          "input_bytes": 5739,
           "maximum_nesting_depth": 8,
-          "output_bytes": 20629
+          "output_bytes": 31838
         },
         "kitaru_review_manage": {
-          "$defs_count": 25,
-          "combined_bytes": 15803,
-          "input_bytes": 7377,
-          "maximum_nesting_depth": 7,
-          "output_bytes": 8426
+          "$defs_count": 118,
+          "combined_bytes": 105675,
+          "input_bytes": 53240,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 52435
         },
         "kitaru_review_read": {
-          "$defs_count": 22,
-          "combined_bytes": 13174,
-          "input_bytes": 3775,
+          "$defs_count": 63,
+          "combined_bytes": 55612,
+          "input_bytes": 3816,
           "maximum_nesting_depth": 8,
-          "output_bytes": 9399
+          "output_bytes": 51796
         },
         "kitaru_session_import": {
-          "$defs_count": 6,
-          "combined_bytes": 4336,
-          "input_bytes": 793,
+          "$defs_count": 11,
+          "combined_bytes": 8627,
+          "input_bytes": 4841,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 3786
+        },
+        "kitaru_session_read": {
+          "$defs_count": 9,
+          "combined_bytes": 5740,
+          "input_bytes": 1019,
           "maximum_nesting_depth": 7,
-          "output_bytes": 3543
+          "output_bytes": 4721
+        },
+        "kitaru_session_view": {
+          "$defs_count": 4,
+          "combined_bytes": 3688,
+          "input_bytes": 1078,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 2610
+        },
+        "kitaru_viewer_read": {
+          "$defs_count": 11,
+          "combined_bytes": 6870,
+          "input_bytes": 2381,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 4489
+        },
+        "kitaru_viewer_write": {
+          "$defs_count": 8,
+          "combined_bytes": 6136,
+          "input_bytes": 4996,
+          "maximum_nesting_depth": 7,
+          "output_bytes": 1140
         },
         "kitaru_workflow_start": {
-          "$defs_count": 13,
-          "combined_bytes": 9236,
-          "input_bytes": 1950,
-          "maximum_nesting_depth": 7,
-          "output_bytes": 7286
+          "$defs_count": 24,
+          "combined_bytes": 15674,
+          "input_bytes": 6552,
+          "maximum_nesting_depth": 8,
+          "output_bytes": 9122
         }
       }
     }

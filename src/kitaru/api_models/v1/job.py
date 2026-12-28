@@ -40,6 +40,7 @@ class JobKind(StrEnum):
     IMPORT = "import"
     EVALUATION = "evaluation"
     REPLAY = "replay"
+    ANALYSIS = "analysis"
 
 
 class JobResponse(OwnedResponseModel):
@@ -55,9 +56,7 @@ class JobResponse(OwnedResponseModel):
         default=None, description="Time the job started."
     )
     ended_at: datetime | None = Field(default=None, description="Time the job settled.")
-    error: str | None = Field(
-        default=None, description="First counted task failure's error."
-    )
+    error: str | None = Field(default=None, description="Error the job settled with.")
 
 
 class JobListParams(FilterableListParams):

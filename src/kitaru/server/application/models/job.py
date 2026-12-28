@@ -17,19 +17,21 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from pydantic import Field
-
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.base import FrozenModel
-from kitaru.server.application.models.replay_config import EvaluatorConfigInput
+from kitaru.server.application.models.plugin import (
+    AnalyzerConfigInput,
+    EvaluatorConfigInput,
+)
 from kitaru.server.base import ListFilter
-from kitaru.server.filtering import EQUALITY_OPS, FilterField
+from kitaru.server.filtering import EQUALITY_OPS, FilterExpression, FilterField
 
 
 class JobFilter(ListFilter):
     """Job list filter."""
 
     filterable_fields: ClassVar[Mapping[str, FilterField]] = {
+        "id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS),
         "kind": FilterField(value_type=JobKind, ops=EQUALITY_OPS),
         "status": FilterField(value_type=JobStatus, ops=EQUALITY_OPS),
     }
@@ -45,19 +47,17 @@ class SessionRunCreate(FrozenModel):
     name: str | None = None
 
 
-class ImportCreate(FrozenModel):
-    """Import create command."""
-
-    importer: str
-    agent_id: uuid.UUID
-    agent_version_id: uuid.UUID | None = None
-    version: int | None = None
-    payload_blob_id: uuid.UUID
-    params: dict[str, Any] = Field(default_factory=dict)
-
-
 class EvaluationBatchCreate(FrozenModel):
     """Evaluation batch create command."""
 
     input_session_ids: list[uuid.UUID]
+    cohort_version_id: uuid.UUID | None = None
     evaluators: list[EvaluatorConfigInput]
+
+
+class AnalysisCreate(FrozenModel):
+    """Analysis create command."""
+
+    agent_id: uuid.UUID
+    filter: FilterExpression | None = None
+    analyzers: list[AnalyzerConfigInput]

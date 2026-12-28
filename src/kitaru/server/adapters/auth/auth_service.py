@@ -137,11 +137,13 @@ class AuthService:
             context = await self._authenticate_api_key(credential)
         else:
             context = await self._resolve_session_token(credential)
-        # Only a cookie rides along on a cross-site request, so only a cookie
-        # needs the caller to prove it can read the login response.
-        if from_cookie and (
-            context.csrf_token is None
-            or not secrets.compare_digest(csrf_token or "", context.csrf_token)
+        # Only a cookie rides along on a cross-site request. A header
+        # credential is attached by the caller itself, so a token that
+        # carries a CSRF token still resolves without one there.
+        if (
+            from_cookie
+            and context.csrf_token is not None
+            and not secrets.compare_digest(csrf_token or "", context.csrf_token)
         ):
             raise AuthenticationError("Missing or invalid CSRF token.")
         return context
@@ -293,20 +295,32 @@ class AuthService:
         return IssuedToken(token.encode(self._settings), session_expires_at, csrf_token)
 
     def issue_worker_token(
-        self, worker_id: uuid.UUID, account_id: uuid.UUID
+        self,
+        worker_id: uuid.UUID,
+        account_id: uuid.UUID,
+        timeout_seconds: int | None = None,
     ) -> IssuedToken:
         """Issue a token scoped to a registered worker.
+
+        Given a timeout, the token outlives it by the configured expiry
+        leeway. Otherwise the token lives for the configured worker token
+        lifetime.
 
         Args:
             worker_id: Id of the registered worker.
             account_id: Id of the registering account.
+            timeout_seconds: Lifetime of the worker the token is issued for.
 
         Returns:
             Issued token.
         """
-        expires_at = datetime.now(UTC) + timedelta(
-            seconds=self._settings.WORKER_TOKEN_LIFETIME_SECONDS
-        )
+        if timeout_seconds is None:
+            lifetime_seconds = self._settings.WORKER_TOKEN_LIFETIME_SECONDS
+        else:
+            lifetime_seconds = (
+                timeout_seconds + self._settings.TASK_TOKEN_EXPIRY_LEEWAY_SECONDS
+            )
+        expires_at = datetime.now(UTC) + timedelta(seconds=lifetime_seconds)
         token = JWTToken(
             subject=WorkerSubject(worker_id=worker_id, account_id=account_id),
             expires_at=expires_at,

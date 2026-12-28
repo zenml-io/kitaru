@@ -1,14 +1,109 @@
 """Callback recording and ancestry contracts."""
 
 import uuid
+from decimal import Decimal
 from typing import Any
 
-from langchain_core.outputs import LLMResult
+import pytest
+from deepagents import create_deep_agent
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langchain_core.tools import tool
 
+from kitaru.api_models.v1.session import TokenUsage
 from kitaru.api_models.v1.session_node import NodeType
+from kitaru.json_pointer import resolve_json_pointer
+from kitaru_langgraph import KitaruGraphRunner
 from kitaru_langgraph.callbacks import AsyncKitaruCallback
 from kitaru_langgraph.capture import CapturePolicy
-from kitaru_langgraph.recording import InvocationRecorder
+from kitaru_langgraph.recording import ROOT_EXTERNAL_ID, InvocationRecorder
+
+
+class ToolCallingFakeModel(FakeMessagesListChatModel):
+    """Allow the agent factory to bind tools to a deterministic fake model."""
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        return self
+
+
+def _make_agent_runner() -> KitaruGraphRunner[Any, Any]:
+    model = ToolCallingFakeModel(responses=[AIMessage(content="done")])
+    return KitaruGraphRunner.from_agent_factory(
+        create_agent,
+        factory_kwargs={
+            "model": model,
+            "tools": [],
+            "middleware": [ModelCallLimitMiddleware(run_limit=10)],
+        },
+        agent_id=uuid.uuid4(),
+    )
+
+
+def _assert_recorded_chain_names(fake_client: Any) -> None:
+    client = fake_client.instances[0]
+    nodes = [node for _, batch in client.sessions.node_batches for node in batch.nodes]
+    span_names = {node.name for node in nodes if node.node_type is NodeType.SPAN}
+    assert "ModelCallLimitMiddleware.before_model" in span_names
+    assert "model" in span_names
+    assert "ModelCallLimitMiddleware.after_model" in span_names
+    assert "graph" not in span_names
+
+
+def test_agent_factory_records_chain_names(fake_client: Any) -> None:
+    runner = _make_agent_runner()
+
+    runner.invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+    _assert_recorded_chain_names(fake_client)
+
+
+async def test_agent_factory_records_chain_names_async(fake_client: Any) -> None:
+    runner = _make_agent_runner()
+
+    await runner.ainvoke({"messages": [{"role": "user", "content": "hi"}]})
+
+    _assert_recorded_chain_names(fake_client)
+
+
+async def test_key_loss_in_recorded_copy_preserves_native_tool_result(
+    fake_client: Any,
+) -> None:
+    artifact = {1: "first", "1": "second"}
+    native_results: list[ToolMessage] = []
+
+    @tool(response_format="content_and_artifact")
+    def lookup() -> tuple[str, dict[Any, str]]:
+        """Return a mapping with distinct native keys."""
+        return "done", artifact
+
+    async def run(_: Any, config: RunnableConfig) -> ToolMessage:
+        result = await lookup.ainvoke(
+            {"name": "lookup", "args": {}, "id": "call-1", "type": "tool_call"},
+            config,
+        )
+        assert isinstance(result, ToolMessage)
+        native_results.append(result)
+        return result
+
+    returned = await KitaruGraphRunner(
+        RunnableLambda(run), agent_id=uuid.uuid4()
+    ).ainvoke("hello")
+
+    assert returned is native_results[0]
+    assert returned.artifact == {1: "first", "1": "second"}
+    assert artifact == {1: "first", "1": "second"}
+    client = fake_client.instances[0]
+    nodes = [node for _, batch in client.sessions.node_batches for node in batch.nodes]
+    recorded = next(node for node in nodes if node.node_type is NodeType.TOOL_CALL)
+    assert recorded.outputs["replayable"] is False
+    assert set(recorded.outputs["loss_reasons"]) == {
+        "non_string_key",
+        "key_collision",
+    }
 
 
 async def test_nested_ancestor_is_persisted_before_child(fake_client: Any) -> None:
@@ -45,8 +140,272 @@ async def test_nested_ancestor_is_persisted_before_child(fake_client: Any) -> No
     nodes = [node for _, batch in client.sessions.node_batches for node in batch.nodes]
     nested = next(node for node in nodes if node.name == "nested")
     model = next(node for node in nodes if node.node_type is NodeType.LLM_CALL)
-    assert nested.index < model.index
-    assert model.parent_index == nested.index
-    assert all(
-        node.parent_index is None or node.parent_index < node.index for node in nodes
+    assert model.parent_external_id == nested.external_id
+    assert nested.parent_external_id == ROOT_EXTERNAL_ID
+
+
+async def test_callback_failures_preserve_error_text(fake_client: Any) -> None:
+    """Persist useful messages for failed chains and tool calls."""
+    recorder = await InvocationRecorder.setup(
+        {"input": True},
+        None,
+        agent_id=uuid.uuid4(),
+        agent_version_id=None,
+        session_name=None,
+        batch_size=1,
+        policy=CapturePolicy(),
     )
+    callback = AsyncKitaruCallback(recorder)
+    root_id = uuid.uuid4()
+    nested_id = uuid.uuid4()
+    tool_id = uuid.uuid4()
+
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "nested"}, {}, run_id=nested_id, parent_run_id=root_id
+    )
+    await callback.on_chain_error(RuntimeError("chain failed"), run_id=nested_id)
+    await callback.on_tool_start(
+        {"name": "weather"},
+        "{}",
+        run_id=tool_id,
+        parent_run_id=root_id,
+    )
+    await callback.on_tool_error(RuntimeError("service down"), run_id=tool_id)
+    await recorder.finalize(error=RuntimeError("graph failed"))
+
+    client = fake_client.instances[0]
+    nodes = [node for _, batch in client.sessions.node_batches for node in batch.nodes]
+    nested = next(node for node in reversed(nodes) if node.name == "nested")
+    tool = next(node for node in reversed(nodes) if node.name == "weather")
+    root = next(
+        node for node in reversed(nodes) if node.external_id == ROOT_EXTERNAL_ID
+    )
+    assert nested.error == "chain failed"
+    assert tool.error == "service down"
+    assert root.error == "graph failed"
+    assert client.sessions.updated[-1][1].error == "graph failed"
+
+
+class OpenAIStyleFakeModel(ToolCallingFakeModel):
+    """Report model identity and usage the way ChatOpenAI does."""
+
+    def _get_ls_params(self, stop: list[str] | None = None, **kwargs: Any) -> Any:
+        return {
+            **super()._get_ls_params(stop=stop, **kwargs),
+            "ls_provider": "openai",
+            "ls_model_name": "gpt-5-nano",
+        }
+
+
+def _model_nodes(fake_client: Any) -> list[Any]:
+    batches = fake_client.instances[0].sessions.node_batches
+    return [
+        node
+        for _, batch in batches
+        for node in batch.nodes
+        if node.node_type is NodeType.LLM_CALL
+    ]
+
+
+def _openai_message(content: str, **fields: Any) -> AIMessage:
+    return AIMessage(
+        content=content,
+        response_metadata={
+            "model_name": "gpt-5-nano-2025-08-07",
+            "model_provider": "openai",
+        },
+        usage_metadata={
+            "input_tokens": 1000,
+            "output_tokens": 500,
+            "total_tokens": 1500,
+            "input_token_details": {"cache_read": 200},
+            "output_token_details": {"reasoning": 300},
+        },
+        **fields,
+    )
+
+
+@pytest.mark.parametrize("factory", [create_deep_agent, create_agent])
+def test_agent_factory_model_calls_record_model_usage_and_cost(
+    fake_client: Any, factory: Any
+) -> None:
+    @tool
+    def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return f"{order_id} shipped"
+
+    call = {"name": "lookup_order", "args": {"order_id": "ORD-1007"}, "id": "c-1"}
+    model = OpenAIStyleFakeModel(
+        responses=[_openai_message("", tool_calls=[call]), _openai_message("Shipped.")]
+    )
+    runner = KitaruGraphRunner.from_agent_factory(
+        factory,
+        factory_kwargs={"model": model, "tools": [lookup_order]},
+        agent_id=uuid.uuid4(),
+    )
+
+    result = runner.invoke({"messages": [{"role": "user", "content": "ORD-1007?"}]})
+
+    assert result["messages"][-1].content == "Shipped."
+    model_nodes = _model_nodes(fake_client)
+    assert len(model_nodes) == 2
+    for node in model_nodes:
+        assert node.requested_model == "gpt-5-nano"
+        assert node.model == "gpt-5-nano-2025-08-07"
+        assert node.model_provider == "openai"
+        assert node.tokens == TokenUsage(
+            input_tokens=1000,
+            output_tokens=500,
+            cached_input_tokens=200,
+            reasoning_tokens=300,
+        )
+        # 800 uncached and 200 cached input tokens plus 500 output tokens at
+        # gpt-5-nano's $0.05 / $0.005 / $0.40 per million token prices.
+        assert node.cost == Decimal("0.000241")
+        assert node.attributes == {
+            "cost": {"status": "estimated", "source": "genai-prices"}
+        }
+
+
+@pytest.mark.parametrize(
+    "cache_writes",
+    [
+        {"cache_creation": 300},
+        # langchain-anthropic's shape when Anthropic splits writes by lifetime.
+        {
+            "cache_creation": 0,
+            "ephemeral_5m_input_tokens": 200,
+            "ephemeral_1h_input_tokens": 100,
+        },
+    ],
+)
+def test_model_call_records_and_prices_cache_writes(
+    fake_client: Any, cache_writes: dict[str, int]
+) -> None:
+    message = AIMessage(
+        content="done",
+        response_metadata={
+            "model_name": "claude-sonnet-4-5",
+            "model_provider": "anthropic",
+        },
+        usage_metadata={
+            "input_tokens": 1000,
+            "output_tokens": 500,
+            "total_tokens": 1500,
+            "input_token_details": {"cache_read": 200, **cache_writes},
+        },
+    )
+    model = OpenAIStyleFakeModel(responses=[message])
+    runner = KitaruGraphRunner.from_agent_factory(
+        create_agent,
+        factory_kwargs={"model": model, "tools": []},
+        agent_id=uuid.uuid4(),
+    )
+
+    runner.invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+    [node] = _model_nodes(fake_client)
+    assert node.tokens == TokenUsage(
+        input_tokens=1000,
+        output_tokens=500,
+        cached_input_tokens=200,
+        cache_write_input_tokens=300,
+    )
+    # 500 uncached, 200 cache-read, and 300 cache-write input tokens plus 500
+    # output tokens at claude-sonnet-4-5's $3 / $0.30 / $3.75 / $15 per million.
+    assert node.cost == Decimal("0.010185")
+
+
+def test_model_call_without_usage_records_identity_but_no_cost(
+    fake_client: Any,
+) -> None:
+    model = OpenAIStyleFakeModel(responses=[AIMessage(content="done")])
+    runner = KitaruGraphRunner.from_agent_factory(
+        create_agent,
+        factory_kwargs={"model": model, "tools": []},
+        agent_id=uuid.uuid4(),
+    )
+
+    runner.invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+    [node] = _model_nodes(fake_client)
+    assert (node.requested_model, node.model, node.model_provider) == (
+        "gpt-5-nano",
+        "gpt-5-nano",
+        "openai",
+    )
+    assert node.tokens is None
+    assert node.cost is None
+
+
+def test_model_calls_point_at_their_joined_reply_text(fake_client: Any) -> None:
+    @tool
+    def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return f"{order_id} shipped"
+
+    def call(call_id: str) -> dict[str, Any]:
+        return {"name": "lookup_order", "args": {"order_id": "ORD-1"}, "id": call_id}
+
+    blocks: list[str | dict[str, Any]] = [
+        {"type": "thinking", "thinking": "Check the order.", "signature": "sig"},
+        {"type": "text", "text": "Looking it up. "},
+        {"type": "text", "text": "One moment."},
+    ]
+    model = ToolCallingFakeModel(
+        responses=[
+            AIMessage(content="", tool_calls=[call("c-1")]),
+            AIMessage(content=blocks, tool_calls=[call("c-2")]),
+            AIMessage(content="Shipped."),
+        ]
+    )
+    runner = KitaruGraphRunner.from_agent_factory(
+        create_agent,
+        factory_kwargs={"model": model, "tools": [lookup_order]},
+        agent_id=uuid.uuid4(),
+    )
+
+    runner.invoke({"messages": [{"role": "user", "content": "ORD-1?"}]})
+
+    replies = [
+        None
+        if node.output_text_selector is None
+        else resolve_json_pointer(node.outputs, node.output_text_selector)
+        for node in _model_nodes(fake_client)
+    ]
+    assert replies == [
+        None,
+        (True, "Looking it up. One moment."),
+        (True, "Shipped."),
+    ]
+
+
+async def test_model_call_with_several_generations_has_no_reply_pointer(
+    fake_client: Any,
+) -> None:
+    recorder = await InvocationRecorder.setup(
+        {"input": True},
+        None,
+        agent_id=uuid.uuid4(),
+        agent_version_id=None,
+        session_name=None,
+        batch_size=1,
+        policy=CapturePolicy(),
+    )
+    callback = AsyncKitaruCallback(recorder)
+    root_id = uuid.uuid4()
+    model_id = uuid.uuid4()
+    candidates = [ChatGeneration(message=AIMessage(content=text)) for text in "AB"]
+
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_llm_start(
+        {"name": "model"}, ["prompt"], run_id=model_id, parent_run_id=root_id
+    )
+    await callback.on_llm_end(
+        LLMResult(generations=[candidates]), run_id=model_id, parent_run_id=root_id
+    )
+    await recorder.finalize(result={"done": True})
+
+    [node] = _model_nodes(fake_client)
+    assert node.output_text_selector is None

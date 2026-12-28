@@ -29,15 +29,21 @@ async def handle_evaluators_manage(
             EvaluatorCreateRequest(
                 name=request.name,
                 description=request.description,
+                provider=request.provider,
                 metadata=request.metadata,
-            )
+                connection_schema=request.connection_schema,
+            ),
+            idempotency_key=request.idempotency_key,
         )
     if isinstance(request, EvaluatorUpdate):
         values = request.model_dump(
-            include={"description", "metadata"}, exclude_unset=True
+            include={"description", "metadata", "connection_schema"},
+            exclude_unset=True,
         )
         if request.clear_description:
             values["description"] = None
+        if request.clear_connection_schema:
+            values["connection_schema"] = None
         return await state.client.evaluators.update(
             request.evaluator_id, EvaluatorUpdateRequest.model_validate(values)
         )
@@ -54,6 +60,7 @@ async def handle_evaluators_manage(
             EvaluatorVersionCreateRequest(
                 source=source, display_version=request.display_version
             ),
+            idempotency_key=request.idempotency_key,
         )
     display_version = None if request.clear_display_version else request.display_version
     return await state.client.evaluators.update_version(

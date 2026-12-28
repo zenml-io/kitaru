@@ -42,11 +42,15 @@ class SecretsResource:
         """
         self._client = client
 
-    async def create(self, request: SecretCreateRequest) -> SecretResponse:
+    async def create(
+        self, request: SecretCreateRequest, idempotency_key: str | None = None
+    ) -> SecretResponse:
         """Create a secret.
 
         Args:
             request: Secret create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 409 for a duplicate name.
@@ -56,8 +60,9 @@ class SecretsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/secrets",
+            "/api/v1/secrets",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return SecretResponse.model_validate(response.json())
 
@@ -89,7 +94,7 @@ class SecretsResource:
         """
         response = await self._client.request(
             "GET",
-            f"/v1/secrets/{secret_id}",
+            f"/api/v1/secrets/{secret_id}",
             params={"include_values": include_values},
         )
         if include_values:
@@ -114,7 +119,7 @@ class SecretsResource:
         params = params or SecretListParams()
         response = await self._client.request(
             "GET",
-            "/v1/secrets",
+            "/api/v1/secrets",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[SecretResponse].model_validate(response.json())
@@ -155,7 +160,7 @@ class SecretsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/secrets/{secret_id}",
+            f"/api/v1/secrets/{secret_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return SecretResponse.model_validate(response.json())
@@ -168,6 +173,6 @@ class SecretsResource:
 
         Raises:
             APIError: The request failed, including 404 for a missing
-                secret.
+                secret and 409 when an agent version references it.
         """
-        await self._client.request("DELETE", f"/v1/secrets/{secret_id}")
+        await self._client.request("DELETE", f"/api/v1/secrets/{secret_id}")

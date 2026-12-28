@@ -6,9 +6,11 @@ from typing import Any, cast
 
 import pytest
 
-from kitaru.analytics.source import AnalyticsSource, current_source
+from kitaru.mcp.connection import MCPConnection
 from kitaru.mcp.lifecycle import MCPServerState
+from kitaru.mcp.server import create_server
 from kitaru.mcp.settings import MCPSettings
+from mcp import Client
 
 
 class FakeClient:
@@ -28,6 +30,29 @@ def _get_state(client: FakeClient, **settings: Any) -> MCPServerState:
     )
 
 
+async def test_server_session_opens_and_closes_one_client() -> None:
+    client = FakeClient()
+    opened: list[FakeClient] = []
+
+    def open_client() -> Any:
+        opened.append(client)
+        return client
+
+    connection = MCPConnection("https://example.test", "none", None, None)
+    server = create_server(MCPSettings(), connection, client_factory=open_client)
+    async with Client(server) as session:
+        await session.list_tools()
+        assert opened == [client]
+        assert client.close_count == 0
+    assert client.close_count == 1
+
+
+async def test_server_session_refuses_to_start_without_a_connection() -> None:
+    with pytest.raises(RuntimeError, match="resolved connection is required"):
+        async with Client(create_server(MCPSettings())):
+            pass
+
+
 async def test_close_is_exactly_once() -> None:
     client = FakeClient()
     state = _get_state(client)
@@ -36,7 +61,7 @@ async def test_close_is_exactly_once() -> None:
     assert client.close_count == 1
 
 
-async def test_concurrency_is_bounded_and_source_resets() -> None:
+async def test_concurrency_is_bounded() -> None:
     client = FakeClient()
     state = _get_state(client, max_concurrency=1)
     active = 0
@@ -44,7 +69,6 @@ async def test_concurrency_is_bounded_and_source_resets() -> None:
 
     async def operation() -> str:
         nonlocal active, maximum
-        assert current_source.get() is AnalyticsSource.MCP
         active += 1
         maximum = max(maximum, active)
         await asyncio.sleep(0.02)
@@ -56,10 +80,9 @@ async def test_concurrency_is_bounded_and_source_resets() -> None:
         "ok",
     ]
     assert maximum == 1
-    assert current_source.get() is AnalyticsSource.PYTHON
 
 
-async def test_timeout_and_cancellation_propagate_and_reset_source() -> None:
+async def test_timeout_and_cancellation_propagate() -> None:
     state = _get_state(FakeClient(), handler_timeout=0.01)
 
     async def blocked() -> None:
@@ -67,7 +90,6 @@ async def test_timeout_and_cancellation_propagate_and_reset_source() -> None:
 
     with pytest.raises(TimeoutError):
         await state.execute(blocked)
-    assert current_source.get() is AnalyticsSource.PYTHON
 
     state = _get_state(FakeClient(), handler_timeout=10)
     task = asyncio.create_task(state.execute(blocked))
@@ -75,7 +97,6 @@ async def test_timeout_and_cancellation_propagate_and_reset_source() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert current_source.get() is AnalyticsSource.PYTHON
 
 
 async def test_handler_timeout_includes_concurrency_queue_time() -> None:
@@ -90,4 +111,3 @@ async def test_handler_timeout_includes_concurrency_queue_time() -> None:
             await state.execute(must_not_run)
     finally:
         state.semaphore.release()
-    assert current_source.get() is AnalyticsSource.PYTHON

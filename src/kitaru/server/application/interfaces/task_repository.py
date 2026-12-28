@@ -47,6 +47,10 @@ class TaskRepository(Protocol):
         Args:
             tasks: Tasks to store.
 
+        Raises:
+            DuplicateEvaluationTask: Two of the tasks are evaluator tasks of
+                one job for the same input session and plugin version.
+
         Returns:
             Stored tasks with timestamps set, in the same order.
         """
@@ -162,9 +166,9 @@ class TaskRepository(Protocol):
     ) -> list[Task]:
         """Hand pending tasks matching a scope to a worker, oldest first.
 
-        Rows are locked with ``FOR UPDATE SKIP LOCKED``, so concurrent claims
-        never hand the same task to two workers and never block on each
-        other.
+        Rows are locked with ``FOR UPDATE SKIP LOCKED``, so concurrent
+        claims never hand the same task to two workers and never block on
+        each other.
 
         Args:
             scope: Claim scope narrowing the queue.
@@ -203,6 +207,14 @@ class TaskRepository(Protocol):
 
         Returns:
             Ids of the stale tasks in ascending order.
+        """
+        ...
+
+    async def has_in_flight(self) -> bool:
+        """Report whether any task is claimed or running.
+
+        Returns:
+            Whether at least one task is in flight.
         """
         ...
 
@@ -276,32 +288,5 @@ class TaskRepository(Protocol):
         Returns:
             Plugin version ids of every completed evaluator task scoring the
             session.
-        """
-        ...
-
-    async def get_scored_evaluator_version_ids_many(
-        self, input_session_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, set[uuid.UUID]]:
-        """Read the evaluator versions that already completed against each session.
-
-        Args:
-            input_session_ids: Ids of the scored sessions.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session, keyed by session id, sessions without one omitted.
-        """
-        ...
-
-    async def get_agent_tasks_by_job_ids(
-        self, job_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, Task]:
-        """Bulk-load the agent task of each job, keyed by job id.
-
-        Args:
-            job_ids: Ids of the jobs.
-
-        Returns:
-            Agent tasks keyed by job id, jobs without an agent task omitted.
         """
         ...

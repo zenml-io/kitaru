@@ -19,8 +19,10 @@ import uuid
 from typing import ClassVar
 
 import httpx
+from httpx._utils import get_environment_proxies
 
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+_IDEMPOTENT_METHODS = {"POST"}
 
 
 class RetryTransport(httpx.AsyncBaseTransport):
@@ -48,8 +50,8 @@ class RetryTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """Send a request, retrying transport errors and retryable statuses.
 
-        Requests with a non-replayable body are sent exactly once. The same
-        idempotency key is sent on every attempt.
+        Requests with a non-replayable body are sent exactly once. POST
+        requests carry an idempotency key held stable across attempts.
 
         Args:
             request: Request to send.
@@ -57,7 +59,8 @@ class RetryTransport(httpx.AsyncBaseTransport):
         Returns:
             HTTP response.
         """
-        request.headers.setdefault(IDEMPOTENCY_KEY_HEADER, str(uuid.uuid4()))
+        if request.method in _IDEMPOTENT_METHODS:
+            request.headers.setdefault(IDEMPOTENCY_KEY_HEADER, str(uuid.uuid4()))
         retries = self._retries if self._is_replayable(request) else 0
         attempt = 0
         while True:
@@ -118,6 +121,16 @@ def build_async_client(
     limits = httpx.Limits(
         max_connections=pool_size, max_keepalive_connections=pool_size
     )
+    # Mount the environment proxies explicitly because httpx ignores them
+    # when a custom transport is passed.
+    mounts: dict[str, httpx.AsyncBaseTransport | None] = {
+        pattern: RetryTransport(
+            httpx.AsyncHTTPTransport(limits=limits, proxy=proxy), retries=retries
+        )
+        if proxy
+        else None
+        for pattern, proxy in get_environment_proxies().items()
+    }
     return httpx.AsyncClient(
         base_url=base_url,
         headers=headers,
@@ -125,4 +138,5 @@ def build_async_client(
         transport=RetryTransport(
             httpx.AsyncHTTPTransport(limits=limits), retries=retries
         ),
+        mounts=mounts,
     )

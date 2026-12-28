@@ -20,15 +20,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from conftest import (
-    FakeAccountRepository,
-    FakeApiKeyRepository,
-    FakeControlPlaneClient,
-    FakePasswordHasher,
-    control_plane_settings,
-    create_api_key,
-    lifespan_client,
-)
+from conftest import control_plane_settings, lifespan_client, stub_auth_session
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.control_plane import (
@@ -41,6 +33,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_account_service,
     get_api_key_service,
     get_auth_service,
+    get_auth_session,
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
@@ -49,6 +42,14 @@ from kitaru.server.application.services.account_service import AccountService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
+from kitaru_test_support import (
+    FakeAccountRepository,
+    FakeApiKeyRepository,
+    FakeControlPlaneClient,
+    FakePasswordHasher,
+    FakeServerSettingsRepository,
+    create_api_key,
+)
 
 
 @pytest.fixture
@@ -97,6 +98,7 @@ def build_app(
     control_plane = ControlPlaneAuthenticator(
         client=control_plane_client,
         account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
         server_id=settings.SERVER_ID or uuid.uuid4(),
     )
     auth_service = AuthService(
@@ -107,6 +109,7 @@ def build_app(
         control_plane=control_plane,
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_auth_session] = stub_auth_session
     api_key_service = ApiKeyService(repository=api_key_repository)
     app.dependency_overrides[get_api_key_service] = lambda: api_key_service
     account_service = AccountService(
@@ -162,14 +165,14 @@ async def test_control_plane_login_authenticates_token(
     )
 
     response = await client.post(
-        "/v1/login", headers={"Authorization": "Bearer cp-credential"}
+        "/api/v1/login", headers={"Authorization": "Bearer cp-credential"}
     )
     assert response.status_code == 200
     body = response.json()
     assert body["token_type"] == "bearer"
 
     response = await client.get(
-        "/v1/api-keys",
+        "/api/v1/api-keys",
         headers={"Authorization": f"Bearer {body['access_token']}"},
     )
     assert response.status_code == 200
@@ -179,7 +182,7 @@ async def test_control_plane_login_missing_credential(
     client: httpx.AsyncClient,
 ) -> None:
     """Observe HTTP 401 for control plane login without a bearer credential."""
-    response = await client.post("/v1/login", data={})
+    response = await client.post("/api/v1/login", data={})
     assert response.status_code == 401
     assert response.json() == {"detail": "Missing control plane credential."}
 
@@ -191,7 +194,7 @@ async def test_control_plane_login_rejected_credential(
     control_plane_client.error = ControlPlaneError("Invalid credential.")
 
     response = await client.post(
-        "/v1/login", headers={"Authorization": "Bearer cp-credential"}
+        "/api/v1/login", headers={"Authorization": "Bearer cp-credential"}
     )
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid control plane credential."}
@@ -206,7 +209,7 @@ async def test_control_plane_login_explicit_grant_type(
     authenticate(control_plane_client, settings)
 
     response = await client.post(
-        "/v1/login",
+        "/api/v1/login",
         data={"grant_type": "control-plane"},
         headers={"Authorization": "Bearer cp-credential"},
     )
@@ -216,10 +219,13 @@ async def test_control_plane_login_explicit_grant_type(
 async def test_password_grant_type_rejected(client: httpx.AsyncClient) -> None:
     """Observe HTTP 400 for password login under the control plane scheme."""
     response = await client.post(
-        "/v1/login", data={"username": "alice", "password": "secret"}
+        "/api/v1/login", data={"username": "alice", "password": "secret"}
     )
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported grant type: password"}
+    assert response.json() == {
+        "error": "unsupported_grant_type",
+        "detail": "Unsupported grant type: password",
+    }
 
 
 async def test_local_api_key_rejected(
@@ -234,7 +240,7 @@ async def test_local_api_key_rejected(
     _, key = await create_api_key(api_key_repository, account.id)
 
     response = await client.get(
-        "/v1/api-keys", headers={"Authorization": f"Bearer {key}"}
+        "/api/v1/api-keys", headers={"Authorization": f"Bearer {key}"}
     )
     assert response.status_code == 401
     assert response.json() == {
@@ -259,7 +265,7 @@ async def test_session_token_without_external_id_rejected(
     token = auth_service.issue_token(AuthContext(account=account)).token
 
     response = await client.get(
-        "/v1/api-keys", headers={"Authorization": f"Bearer {token}"}
+        "/api/v1/api-keys", headers={"Authorization": f"Bearer {token}"}
     )
     assert response.status_code == 401
     assert response.json() == {
@@ -278,7 +284,7 @@ async def test_control_plane_api_key_authenticates_directly(
     )
 
     response = await client.get(
-        "/v1/api-keys",
+        "/api/v1/api-keys",
         headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
     )
     assert response.status_code == 200
@@ -289,12 +295,50 @@ async def test_create_account_forbidden(
     control_plane_client: FakeControlPlaneClient,
     settings: APISettings,
 ) -> None:
-    """Observe HTTP 403 when creating an account under the control plane scheme."""
+    """Observe HTTP 403 when creating a user under the control plane scheme."""
     authenticate(control_plane_client, settings)
 
     response = await client.post(
-        "/v1/accounts",
+        "/api/v1/users",
         json={"name": "alice"},
+        headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "This server does not manage its own accounts."
+    }
+
+
+async def test_create_service_account_forbidden(
+    client: httpx.AsyncClient,
+    control_plane_client: FakeControlPlaneClient,
+    settings: APISettings,
+) -> None:
+    """Observe HTTP 403 when creating a service account under control plane."""
+    authenticate(control_plane_client, settings)
+
+    response = await client.post(
+        "/api/v1/service-accounts",
+        json={"name": "svc"},
+        headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "This server does not manage its own accounts."
+    }
+
+
+async def test_update_service_account_forbidden(
+    client: httpx.AsyncClient,
+    control_plane_client: FakeControlPlaneClient,
+    settings: APISettings,
+) -> None:
+    """Observe HTTP 403 when updating a service account under control plane."""
+    authenticate(control_plane_client, settings)
+
+    response = await client.patch(
+        f"/api/v1/service-accounts/{uuid.uuid4()}",
+        json={"metadata": {"theme": "dark"}},
         headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
     )
     assert response.status_code == 403
@@ -308,11 +352,11 @@ async def test_update_account_forbidden(
     control_plane_client: FakeControlPlaneClient,
     settings: APISettings,
 ) -> None:
-    """Observe HTTP 403 when updating an account under the control plane scheme."""
+    """Observe HTTP 403 when updating a user under the control plane scheme."""
     authenticate(control_plane_client, settings)
 
     response = await client.patch(
-        f"/v1/accounts/{uuid.uuid4()}",
+        f"/api/v1/users/{uuid.uuid4()}",
         json={"password": "new", "old_password": "old"},
         headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
     )
@@ -328,7 +372,7 @@ async def test_update_account_is_admin_forbidden(
     authenticate(control_plane_client, settings)
 
     response = await client.patch(
-        f"/v1/accounts/{uuid.uuid4()}",
+        f"/api/v1/users/{uuid.uuid4()}",
         json={"is_admin": True},
         headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
     )
@@ -344,7 +388,7 @@ async def test_list_accounts_allowed(
     authenticate(control_plane_client, settings)
 
     response = await client.get(
-        "/v1/accounts",
+        "/api/v1/accounts",
         headers={"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"},
     )
     assert response.status_code == 200
@@ -378,11 +422,11 @@ async def test_update_own_account_metadata_allowed(
     authenticate(control_plane_client, settings)
     headers = {"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"}
 
-    listed = await client.get("/v1/accounts", headers=headers)
+    listed = await client.get("/api/v1/accounts", headers=headers)
     account_id = listed.json()["items"][0]["id"]
 
     response = await client.patch(
-        f"/v1/accounts/{account_id}",
+        f"/api/v1/users/{account_id}",
         json={"metadata": {"theme": "dark"}},
         headers=headers,
     )

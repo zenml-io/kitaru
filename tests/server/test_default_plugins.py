@@ -14,8 +14,8 @@
 """Tests for default plugin registration."""
 
 import pytest
+from pydantic import BaseModel, SecretStr
 
-from conftest import FakeBlobRepository, FakePluginRepository
 from kitaru.server.api import bootstrap
 from kitaru.server.api.bootstrap import (
     DEFAULT_PLUGIN_DEFINITIONS,
@@ -23,7 +23,29 @@ from kitaru.server.api.bootstrap import (
     register_default_plugins,
 )
 from kitaru.server.domain.names import RESERVED_NAMESPACE
-from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
+from kitaru.server.domain.plugin import (
+    IncompatiblePluginVersion,
+    PackagePluginSource,
+    Plugin,
+    PluginKind,
+    PluginVersion,
+)
+from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
+from kitaru_test_support import FakeBlobRepository, FakePluginRepository
+
+
+class SampleConnection(BaseModel):
+    """Sample connection."""
+
+    TEST_API_KEY: SecretStr
+
+
+class RotatedSampleConnection(BaseModel):
+    """Rotated sample connection."""
+
+    TEST_API_KEY: SecretStr
+    TEST_BASE_URL: str = "https://example.com"
+
 
 DEFINITIONS = (
     DefaultPluginDefinition(
@@ -35,6 +57,7 @@ DEFINITIONS = (
         entrypoint="package.importer:parse",
         requirement="kitaru-langfuse-importer==1.0.0",
         display_version="1.0.0",
+        connection_schema=SampleConnection,
     ),
     DefaultPluginDefinition(
         kind=PluginKind.EVALUATOR,
@@ -46,6 +69,79 @@ DEFINITIONS = (
         display_version="1.0.0",
     ),
 )
+
+
+def test_post_import_analyzer_is_registered_from_plugin_package() -> None:
+    """The default analyzer resolves its independently versioned distribution."""
+    definition = next(
+        item
+        for item in DEFAULT_PLUGIN_DEFINITIONS
+        if item.kind is PluginKind.ANALYZER
+        and item.name == "kitaru/post-import-insights"
+    )
+    assert (
+        definition.entrypoint
+        == "kitaru_post_import_insights.analyzer:analyze_post_import_sessions"
+    )
+    assert definition.requirement == "kitaru-post-import-insights==0.6.0"
+    assert definition.display_version == "0.6.0"
+    assert definition.provider is None
+    assert definition.connection_schema is None
+
+
+def test_openai_post_import_analyzer_has_separate_entrypoint_and_credentials() -> None:
+    """Expose OpenAI generation as a selectable provider-backed analyzer."""
+    definition = next(
+        item
+        for item in DEFAULT_PLUGIN_DEFINITIONS
+        if item.kind is PluginKind.ANALYZER
+        and item.name == "kitaru/openai-post-import-insights"
+    )
+    assert definition.entrypoint == (
+        "kitaru_post_import_insights.analyzer:analyze_openai_post_import_sessions"
+    )
+    assert definition.requirement == "kitaru-post-import-insights[openai]==0.6.0"
+    assert definition.display_version == "0.6.0"
+    assert definition.provider == "openai"
+    assert definition.connection_schema is not None
+    schema = definition.connection_schema.model_json_schema()
+    assert schema["required"] == ["OPENAI_API_KEY"]
+    assert schema["properties"]["OPENAI_API_KEY"]["writeOnly"] is True
+
+
+def test_session_findings_analyzer_shares_the_openai_distribution() -> None:
+    """Expose session findings from the same distribution and OpenAI credentials."""
+    definition = next(
+        item
+        for item in DEFAULT_PLUGIN_DEFINITIONS
+        if item.kind is PluginKind.ANALYZER
+        and item.name == "kitaru/openai-session-findings"
+    )
+    assert definition.entrypoint == (
+        "kitaru_post_import_insights.session_findings:analyze_session_findings"
+    )
+    assert definition.requirement == "kitaru-post-import-insights[openai]==0.6.0"
+    assert definition.provider == "openai"
+    assert definition.connection_schema is not None
+
+
+async def test_register_keeps_both_post_import_analyzers_independent(
+    repository: FakePluginRepository,
+) -> None:
+    """Register both plugins idempotently even though they share a distribution."""
+    await register_default_plugins(repository)
+    await register_default_plugins(repository)
+
+    deterministic = await repository.get_by_name(
+        PluginKind.ANALYZER, "kitaru/post-import-insights"
+    )
+    openai = await repository.get_by_name(
+        PluginKind.ANALYZER, "kitaru/openai-post-import-insights"
+    )
+    assert deterministic.id != openai.id
+    assert deterministic.latest_version == openai.latest_version == 1
+    assert deterministic.connection_schema is None
+    assert openai.connection_schema is not None
 
 
 @pytest.fixture
@@ -127,6 +223,70 @@ async def test_register_creates_new_version_on_version_bump(
         assert plugin.latest_version == expected_version
 
 
+async def test_register_keeps_an_incompatible_version_and_rejects_it(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep version 1 unchanged when a later pin is registered, and reject it."""
+    older = tuple(
+        definition.model_copy(
+            update={
+                "requirement": "kitaru-evaluator==0.1.2",
+                "display_version": "0.1.2",
+            }
+        )
+        if definition.requirement.startswith("kitaru-evaluator==")
+        else definition
+        for definition in DEFAULT_PLUGIN_DEFINITIONS
+    )
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", older)
+    await register_default_plugins(repository)
+    monkeypatch.setattr(
+        bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFAULT_PLUGIN_DEFINITIONS
+    )
+    await register_default_plugins(repository)
+
+    plugin = await repository.get_by_name(PluginKind.EVALUATOR, "kitaru/tool-policy")
+    old = await repository.get_version(plugin.id, 1)
+    latest = await repository.get_version(plugin.id, plugin.latest_version)
+    assert isinstance(old.source, PackagePluginSource)
+    assert old.source.requirement == "kitaru-evaluator==0.1.2"
+    assert old.source.entrypoint == ("kitaru_evaluator.deterministic:tool_policy")
+    current = next(
+        definition
+        for definition in DEFAULT_PLUGIN_DEFINITIONS
+        if definition.name == "kitaru/tool-policy"
+    )
+    assert isinstance(latest.source, PackagePluginSource)
+    assert latest.source == PackagePluginSource(
+        requirement=current.requirement, entrypoint=current.entrypoint
+    )
+    assert plugin.latest_version == 2
+    with pytest.raises(IncompatiblePluginVersion, match=r"currently @2"):
+        check_plugin_version_runnable(plugin, old)
+    check_plugin_version_runnable(plugin, latest)
+
+
+def test_default_definitions_meet_builtin_minimums() -> None:
+    """Keep every shipped built-in pin at or above its compatibility minimum."""
+    for definition in DEFAULT_PLUGIN_DEFINITIONS:
+        plugin = Plugin(
+            owner_id=None,
+            kind=definition.kind,
+            name=definition.name,
+            latest_version=1,
+        )
+        version = PluginVersion(
+            plugin_id=plugin.id,
+            version=1,
+            source=PackagePluginSource(
+                requirement=definition.requirement,
+                entrypoint=definition.entrypoint,
+            ),
+        )
+        check_plugin_version_runnable(plugin, version)
+
+
 def test_default_definitions_have_unique_identities() -> None:
     """Keep every built-in kind and name pair unique."""
     identities = {
@@ -134,3 +294,69 @@ def test_default_definitions_have_unique_identities() -> None:
     }
 
     assert len(identities) == len(DEFAULT_PLUGIN_DEFINITIONS)
+
+
+async def test_register_stores_the_connection_schema(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Store the JSON Schema of a definition's connection model on the plugin."""
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFINITIONS)
+
+    await register_default_plugins(repository)
+
+    importer = await repository.get_by_name(DEFINITIONS[0].kind, DEFINITIONS[0].name)
+    assert importer.connection_schema == SampleConnection.model_json_schema()
+    assert importer.connection_schema is not None
+    key = importer.connection_schema["properties"]["TEST_API_KEY"]
+    assert key["format"] == "password"
+    assert key["writeOnly"] is True
+    evaluator = await repository.get_by_name(DEFINITIONS[1].kind, DEFINITIONS[1].name)
+    assert evaluator.connection_schema is None
+
+
+async def test_register_refreshes_a_changed_connection_schema(
+    repository: FakePluginRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Update the stored schema of an existing plugin when the definition changes."""
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", DEFINITIONS)
+    await register_default_plugins(repository)
+
+    rotated = tuple(
+        definition.model_copy(update={"connection_schema": RotatedSampleConnection})
+        if definition.name == DEFINITIONS[0].name
+        else definition
+        for definition in DEFINITIONS
+    )
+    monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", rotated)
+    await register_default_plugins(repository)
+
+    importer = await repository.get_by_name(DEFINITIONS[0].kind, DEFINITIONS[0].name)
+    assert importer.connection_schema == RotatedSampleConnection.model_json_schema()
+    assert importer.latest_version == 1
+
+
+def test_default_importer_schemas_mark_secrets_write_only() -> None:
+    """Mark every secret property of a built-in connection schema write-only."""
+    for definition in DEFAULT_PLUGIN_DEFINITIONS:
+        if definition.connection_schema is None:
+            continue
+        schema = definition.connection_schema.model_json_schema()
+        secrets = [
+            name for name, prop in schema["properties"].items() if prop.get("writeOnly")
+        ]
+        assert secrets
+        for name in secrets:
+            assert schema["properties"][name]["format"] == "password"
+
+
+def test_mlflow_optional_secrets_are_write_only_on_the_property() -> None:
+    """Mark optional secrets at property level, where clients read secrecy."""
+    schema = bootstrap.MlflowConnection.model_json_schema()
+
+    assert schema["required"] == ["MLFLOW_TRACKING_URI"]
+    for name in ("MLFLOW_TRACKING_TOKEN", "MLFLOW_TRACKING_PASSWORD"):
+        assert schema["properties"][name]["writeOnly"] is True
+        assert schema["properties"][name]["format"] == "password"
+    assert "writeOnly" not in schema["properties"]["MLFLOW_TRACKING_USERNAME"]

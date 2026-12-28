@@ -793,8 +793,14 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("task", schema=None) as batch_op:
         batch_op.create_index(
+            "ix_task_agent_version_id_id",
+            ["agent_version_id", "id"],
+            unique=False,
+            postgresql_where=sa.text("status = 'pending'"),
+        )
+        batch_op.create_index(
             "ix_task_heartbeat_at_claimed_at",
-            [sa.literal_column("coalesce(heartbeat_at, claimed_at)")],  # ty: ignore[invalid-argument-type]
+            [sa.literal_column("coalesce(heartbeat_at, claimed_at)")],  # ty: ignore[invalid-argument-type, unused-ignore-comment]
             unique=False,
             postgresql_where=sa.text("status IN ('claimed', 'running')"),
         )
@@ -811,10 +817,9 @@ def upgrade() -> None:
             "ix_task_job_id_status", ["job_id", "status"], unique=False
         )
         batch_op.create_index(
-            "ix_task_labels",
-            ["labels"],
+            "ix_task_kind_id",
+            ["kind", "id"],
             unique=False,
-            postgresql_using="gin",
             postgresql_where=sa.text("status = 'pending'"),
         )
         batch_op.create_index(
@@ -897,7 +902,6 @@ def upgrade() -> None:
         sa.Column("name", sa.String(length=255), nullable=False),
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column("questions", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("metadata", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
@@ -921,12 +925,8 @@ def upgrade() -> None:
         sa.Column("investigation_id", sa.Uuid(), nullable=False),
         sa.Column("session_id", sa.Uuid(), nullable=False),
         sa.Column("position", sa.Integer(), nullable=False),
-        sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column(
-            "view",
-            postgresql.JSONB(none_as_null=True, astext_type=sa.Text()),
-            nullable=True,
-        ),
+        sa.Column("verdict", sa.String(length=32), nullable=True),
+        sa.Column("questions", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.ForeignKeyConstraint(
             ["investigation_id"],
             ["investigation.id"],
@@ -959,7 +959,7 @@ def upgrade() -> None:
         sa.Column("owner_id", sa.Uuid(), nullable=False),
         sa.Column("session_id", sa.Uuid(), nullable=False),
         sa.Column("investigation_session_id", sa.Uuid(), nullable=True),
-        sa.Column("question_key", sa.String(length=255), nullable=True),
+        sa.Column("question_key", sa.String(length=64), nullable=True),
         sa.Column(
             "selector",
             postgresql.JSONB(none_as_null=True, astext_type=sa.Text()),
@@ -982,11 +982,6 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "investigation_session_id",
-            "question_key",
-            name="uq_annotation_investigation_session_id_question_key",
-        ),
     )
     with op.batch_alter_table("annotation", schema=None) as batch_op:
         batch_op.create_index("ix_annotation_owner_id", ["owner_id"], unique=False)
@@ -1023,9 +1018,7 @@ def downgrade() -> None:
     with op.batch_alter_table("task", schema=None) as batch_op:
         batch_op.drop_index("ix_task_result_session_id")
         batch_op.drop_index(
-            "ix_task_labels",
-            postgresql_using="gin",
-            postgresql_where=sa.text("status = 'pending'"),
+            "ix_task_kind_id", postgresql_where=sa.text("status = 'pending'")
         )
         batch_op.drop_index("ix_task_job_id_status")
         batch_op.drop_index("ix_task_input_session_id")
@@ -1035,6 +1028,10 @@ def downgrade() -> None:
         batch_op.drop_index(
             "ix_task_heartbeat_at_claimed_at",
             postgresql_where=sa.text("status IN ('claimed', 'running')"),
+        )
+        batch_op.drop_index(
+            "ix_task_agent_version_id_id",
+            postgresql_where=sa.text("status = 'pending'"),
         )
 
     op.drop_table("task")

@@ -18,10 +18,22 @@ from datetime import datetime
 
 from pydantic import Field
 
-from kitaru.api_models.v1.worker import WorkerRuntime, WorkerScope
-from kitaru.server.domain.base import DomainModel, ForbiddenError, NotFoundError
+from kitaru.api_models.v1.task import REQUIRES_CREDENTIALS_LABEL, TaskWaitReason
+from kitaru.api_models.v1.worker import (
+    LabelSelector,
+    WorkerClaim,
+    WorkerRuntime,
+    WorkerScope,
+)
+from kitaru.server.domain.base import (
+    DomainModel,
+    ForbiddenError,
+    NotFoundError,
+    UpgradeRequiredError,
+)
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.names import Name
+from kitaru.server.domain.task import AgentTask, Task
 
 
 class WorkerNotFound(NotFoundError):
@@ -44,6 +56,23 @@ class WorkerCredentialRequired(ForbiddenError):
         super().__init__("This operation requires a worker credential")
 
 
+class WorkerClientUnsupported(UpgradeRequiredError):
+    """Raised when a worker registers from a client below the supported version."""
+
+    def __init__(self, client_version: str, last_unsupported_version: str) -> None:
+        """Initialize the error.
+
+        Args:
+            client_version: Version the client reported.
+            last_unsupported_version: Newest version not allowed to register.
+        """
+        super().__init__(
+            f"Registering a worker requires kitaru newer than "
+            f"{last_unsupported_version}, this client reports {client_version}. "
+            "Upgrade the worker"
+        )
+
+
 class WorkerAccessDenied(ForbiddenError):
     """Raised when the caller's credential does not authorize this worker."""
 
@@ -54,6 +83,87 @@ class WorkerAccessDenied(ForbiddenError):
             worker_id: Id of the worker.
         """
         super().__init__(f"Worker {worker_id} is not accessible to this caller")
+
+
+def _claim_matches(claim: WorkerClaim, task: Task) -> bool:
+    """Report whether one claim covers a task.
+
+    Args:
+        claim: Claim from the worker's scope.
+        task: Candidate task.
+
+    Returns:
+        Whether the claim covers the task.
+    """
+    if claim.agent_version_id is not None:
+        return (
+            isinstance(task, AgentTask)
+            and task.agent_version_id == claim.agent_version_id
+        )
+    return task.kind is claim.kind
+
+
+def get_effective_selectors(scope: WorkerScope) -> list[LabelSelector]:
+    """Return the scope's selectors with the credential default applied.
+
+    A scope without a requires-credentials selector claims no task that
+    needs credentials from the worker, so it is read as an empty one.
+
+    Args:
+        scope: Worker scope.
+
+    Returns:
+        Selectors the claim conditions apply.
+    """
+    selectors = list(scope.selectors or [])
+    if all(selector.key != REQUIRES_CREDENTIALS_LABEL for selector in selectors):
+        selectors.append(LabelSelector(key=REQUIRES_CREDENTIALS_LABEL, values=[]))
+    return selectors
+
+
+def get_scope_mismatch(scope: WorkerScope, task: Task) -> TaskWaitReason | None:
+    """Explain the first requirement a worker scope does not meet.
+
+    Args:
+        scope: Worker scope.
+        task: Candidate task.
+
+    Returns:
+        First mismatch, or None when the scope covers the task.
+    """
+    if scope.job_id is not None and task.job_id != scope.job_id:
+        return TaskWaitReason.JOB_MISMATCH
+    if not any(_claim_matches(claim, task) for claim in scope.claims):
+        return TaskWaitReason.CLAIM_MISMATCH
+    for selector in get_effective_selectors(scope):
+        matches = (
+            not selector.required
+            if selector.key not in task.labels
+            else task.labels[selector.key] in selector.values
+        )
+        if not matches:
+            return (
+                TaskWaitReason.CREDENTIAL_MISMATCH
+                if selector.key == REQUIRES_CREDENTIALS_LABEL
+                else TaskWaitReason.SELECTOR_MISMATCH
+            )
+    return None
+
+
+def scope_covers(scope: WorkerScope, task: Task) -> bool:
+    """Report whether a scope claims the task.
+
+    Mirrors the claim conditions of the SQL task repository, so the two
+    must change together.
+
+    Args:
+        scope: Worker scope.
+        task: Candidate task.
+
+    Returns:
+        Whether a worker with the scope would claim the task.
+    """
+    return get_scope_mismatch(scope, task) is None
 
 
 class Worker(DomainModel):
@@ -69,26 +179,6 @@ class Worker(DomainModel):
     created: datetime | None = None
     updated: datetime | None = None
 
-    def refresh(
-        self,
-        scope: WorkerScope,
-        runtime: WorkerRuntime,
-        metadata: dict[str, str],
-        now: datetime,
-    ) -> None:
-        """Replace the reported scope, runtime, and metadata, and stamp last_seen_at.
-
-        Args:
-            scope: New claim scope.
-            runtime: New reported runtime.
-            metadata: New metadata.
-            now: Current time.
-        """
-        self.scope = scope
-        self.runtime = runtime
-        self.metadata = metadata
-        self.last_seen_at = now
-
     def is_live(self, now: datetime, timeout_seconds: int) -> bool:
         """Report whether the worker was seen within the liveness window.
 
@@ -100,3 +190,14 @@ class Worker(DomainModel):
             Whether the worker is considered alive.
         """
         return (now - self.last_seen_at).total_seconds() <= timeout_seconds
+
+    def covers(self, task: Task) -> bool:
+        """Report whether the worker's scope claims the task.
+
+        Args:
+            task: Candidate task.
+
+        Returns:
+            Whether the worker would claim the task.
+        """
+        return scope_covers(self.scope, task)

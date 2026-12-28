@@ -14,36 +14,14 @@
 """Tests for task use cases."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 
-from conftest import (
-    FakeJobRepository,
-    FakeJobSettlementQueue,
-    FakeTaskRepository,
-    JobAndTaskServices,
-    build_job_and_task_services,
-    build_task_actor,
-    build_worker_actor,
-    create_agent,
-    create_agent_task,
-    create_agent_version,
-    create_blob,
-    create_evaluation_task,
-    create_import_task,
-    create_job,
-    create_plugin,
-    create_secret,
-    create_session,
-    create_worker,
-    drain_settlements,
-)
-from kitaru.analytics.events import AnalyticsEvent
-from kitaru.api_models.v1.job import JobStatus
+from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.task import (
     TaskKind,
@@ -52,21 +30,23 @@ from kitaru.api_models.v1.task import (
 )
 from kitaru.api_models.v1.worker import (
     LabelSelector,
+    WorkerClaim,
     WorkerScope,
 )
-from kitaru.server.application.events import EventDispatcher
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.task import TaskFilter, TaskPolicy, TaskUpdate
-from kitaru.server.application.services.server_analytics import ServerAnalytics
-from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import RunSpec
+from kitaru.server.domain.hook import (
+    CopyWorkdirHook,
+    SetupCommandHook,
+    TeardownCommandHook,
+)
 from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
 from kitaru.server.domain.task import (
     AgentTask,
+    IllegalTaskStatusTransition,
     ImportTask,
-    ImportTaskDetails,
-    Task,
     TaskAttemptMismatch,
     TaskResultSessionMissing,
     TaskResultSessionNotCompleted,
@@ -74,6 +54,28 @@ from kitaru.server.domain.task import (
     TaskUpdateRequiresStatus,
 )
 from kitaru.server.domain.worker import WorkerNotFound
+from kitaru_test_support import (
+    JobAndTaskServices,
+    ReplayServices,
+    build_job_and_task_services,
+    build_replay_services,
+    build_task_actor,
+    build_worker_actor,
+    create_agent,
+    create_agent_task,
+    create_agent_version,
+    create_blob,
+    create_evaluation_task,
+    create_import,
+    create_import_task,
+    create_job,
+    create_plugin,
+    create_replay,
+    create_secret,
+    create_session,
+    create_worker,
+    drain_settlements,
+)
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
@@ -84,7 +86,7 @@ def services() -> JobAndTaskServices:
     return build_job_and_task_services()
 
 
-async def _sweep_stale(services: JobAndTaskServices) -> None:
+async def _sweep_stale(services: JobAndTaskServices | ReplayServices) -> None:
     """Run the sweeper's stale rescue over every candidate task."""
     now = datetime.now(UTC)
     for task_id in await services.task_service.list_stale_task_ids(now):
@@ -121,34 +123,37 @@ async def _claimable_import_task(
     job_id: uuid.UUID,
     **overrides: Any,
 ) -> ImportTask:
-    """Store an importer task backed by a real plugin version, so its spec builds."""
+    """Store an importer task backed by an import row, so its spec builds."""
     plugin = await create_plugin(
         services.plugins,
         ACTOR.account.id,
         PluginKind.IMPORTER,
         name=f"imp{uuid.uuid4().hex[:8]}",
     )
-    version = await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
     code_blob = await create_blob(
         services.blobs, ACTOR.account.id, content=uuid.uuid4().bytes
     )
-    version = version.model_copy(
-        update={"source": ScriptPluginSource(blob_id=code_blob.id, entrypoint="run")}
+    version = await services.plugins.create_version(
+        plugin.id,
+        ScriptPluginSource(blob_id=code_blob.id, entrypoint="run"),
+        display_version=None,
     )
-    await services.plugins.update_version(version)
     payload = await create_blob(
         services.blobs, ACTOR.account.id, content=uuid.uuid4().bytes
     )
-    return await create_import_task(
-        services.tasks,
-        job_id,
-        plugin_version_id=version.id,
+    agent = await create_agent(
+        services.agents, ACTOR.account.id, name=f"a{uuid.uuid4().hex[:8]}"
+    )
+    import_ = await create_import(
+        services.imports,
+        ACTOR.account.id,
+        agent.id,
+        job_id=job_id,
+        importer_version_id=version.id,
         payload_blob_id=payload.id,
-        **overrides,
+    )
+    return await create_import_task(
+        services.tasks, job_id, import_id=import_.id, **overrides
     )
 
 
@@ -199,7 +204,9 @@ async def test_claim_scope_kind_filter(services: JobAndTaskServices) -> None:
     await _claimable_agent_task(services, job_id)
     import_task = await _claimable_import_task(services, job_id)
     worker = await create_worker(
-        services.workers, ACTOR.account.id, scope=WorkerScope(kinds=[TaskKind.IMPORTER])
+        services.workers,
+        ACTOR.account.id,
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.IMPORTER)]),
     )
 
     claimed = await services.task_service.claim_tasks(
@@ -217,7 +224,9 @@ async def test_claim_scope_job_pin(services: JobAndTaskServices) -> None:
     pinned = await _claimable_agent_task(services, job_id)
     await _claimable_agent_task(services, other_job_id)
     worker = await create_worker(
-        services.workers, ACTOR.account.id, scope=WorkerScope(job_id=job_id)
+        services.workers,
+        ACTOR.account.id,
+        scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)], job_id=job_id),
     )
 
     claimed = await services.task_service.claim_tasks(
@@ -236,7 +245,8 @@ async def test_claim_scope_required_selector(services: JobAndTaskServices) -> No
         services.workers,
         ACTOR.account.id,
         scope=WorkerScope(
-            selectors=[LabelSelector(key="env", values=["prod"], required=True)]
+            claims=[WorkerClaim(kind=TaskKind.AGENT)],
+            selectors=[LabelSelector(key="env", values=["prod"], required=True)],
         ),
     )
 
@@ -258,7 +268,8 @@ async def test_claim_scope_non_required_selector_matches_unlabeled(
         services.workers,
         ACTOR.account.id,
         scope=WorkerScope(
-            selectors=[LabelSelector(key="env", values=["prod"], required=False)]
+            claims=[WorkerClaim(kind=TaskKind.AGENT)],
+            selectors=[LabelSelector(key="env", values=["prod"], required=False)],
         ),
     )
 
@@ -480,17 +491,56 @@ async def test_sweep_requeue_unlinks_the_result_session(
     )
     stored = await services.tasks.get(task.id)
     assert isinstance(stored, AgentTask)
-    stored.result_session_id = session.id
     stored.claimed_at = datetime.now(UTC) - timedelta(hours=1)
     await services.tasks.update(stored)
 
     await _sweep_stale(services)
 
-    reloaded_task = await services.tasks.get(task.id)
-    assert isinstance(reloaded_task, AgentTask)
-    assert reloaded_task.result_session_id is None
-    reloaded_session = await services.sessions.get(session.id)
+    reloaded_session = await services.sessions.get(session.id, include_payloads=True)
     assert reloaded_session.task_id is None
+
+
+async def test_sweep_requeue_clears_the_replays_result_session() -> None:
+    """Requeuing a stale replay agent task also frees the replay's result session."""
+    services = build_replay_services()
+    job = await create_job(services.jobs, ACTOR.account.id, kind=JobKind.REPLAY)
+    agent = await create_agent(services.agents, ACTOR.account.id)
+    version = await create_agent_version(
+        services.agent_versions,
+        agent_id=agent.id,
+        owner_id=ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh", timeout_seconds=60),
+    )
+    task = await create_agent_task(services.tasks, job.id, agent_version_id=version.id)
+    replay = await create_replay(
+        services.replays,
+        ACTOR.account.id,
+        job_id=job.id,
+        replay_config_id=uuid.uuid4(),
+        baseline_session_id=uuid.uuid4(),
+    )
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+
+    session = await create_session(
+        services.sessions, ACTOR.account.id, agent_id=agent.id, task_id=task.id
+    )
+    replay.link_result_session(session.id)
+    await services.replays.update(replay)
+
+    stored = await services.tasks.get(task.id)
+    assert isinstance(stored, AgentTask)
+    stored.claimed_at = datetime.now(UTC) - timedelta(hours=1)
+    await services.tasks.update(stored)
+
+    await _sweep_stale(services)
+
+    reloaded_session = await services.sessions.get(session.id, include_payloads=True)
+    assert reloaded_session.task_id is None
+    reloaded_replay = await services.replays.get(replay.id)
+    assert reloaded_replay.result_session_id is None
 
 
 async def test_sweep_stale_task_abandons_and_settles() -> None:
@@ -536,6 +586,37 @@ async def test_heartbeat_stamps_owned_reported_tasks(
     assert cancel_ids == []
     stored = await services.tasks.get(task_id)
     assert stored.heartbeat_at is not None
+
+
+async def test_heartbeat_keeps_a_locked_owned_task_running(
+    services: JobAndTaskServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped heartbeat keeps a locked task running while missing tasks stop."""
+    job_id = await _pending_job(services)
+    await _claimable_agent_task(services, job_id)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    claimed = await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+    busy_id = claimed[0].task.id
+    missing_id = uuid.uuid4()
+
+    async def stamp_heartbeats(
+        task_ids: Sequence[uuid.UUID], worker_id: uuid.UUID, now: datetime
+    ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:
+        assert list(task_ids) == [busy_id, missing_id]
+        assert worker_id == worker.id
+        return {}, {busy_id}
+
+    monkeypatch.setattr(services.tasks, "stamp_heartbeats", stamp_heartbeats)
+
+    cancel_ids = await services.task_service.heartbeat_worker(
+        worker.id,
+        [busy_id, missing_id],
+        actor=build_worker_actor(ACTOR.account, worker.id),
+    )
+
+    assert cancel_ids == [missing_id]
 
 
 async def test_heartbeat_returns_cancel_requested_missing_and_reassigned(
@@ -586,10 +667,6 @@ async def test_heartbeat_reports_terminal_tasks(services: JobAndTaskServices) ->
     session = await create_session(
         services.sessions, ACTOR.account.id, agent_id=uuid.uuid4(), task_id=task.id
     )
-    stored = await services.tasks.get(task.id)
-    assert isinstance(stored, AgentTask)
-    stored.result_session_id = session.id
-    await services.tasks.update(stored)
     session.status = SessionStatus.COMPLETED
     await services.sessions.update(session)
     await services.task_service.update_task(
@@ -612,6 +689,20 @@ async def test_update_task_requires_status(services: JobAndTaskServices) -> None
         await services.task_service.update_task(
             task.id,
             TaskUpdate(),
+            actor=build_task_actor(ACTOR.account, task.id, 0, uuid.uuid4()),
+        )
+
+
+async def test_update_task_rejects_skipped_status(
+    services: JobAndTaskServices,
+) -> None:
+    """An update to skipped is rejected, since only the server skips a task."""
+    job_id = await _pending_job(services)
+    task = await create_agent_task(services.tasks, job_id)
+    with pytest.raises(IllegalTaskStatusTransition):
+        await services.task_service.update_task(
+            task.id,
+            TaskUpdate(status=TaskStatus.SKIPPED),
             actor=build_task_actor(ACTOR.account, task.id, 0, uuid.uuid4()),
         )
 
@@ -660,10 +751,6 @@ async def test_agent_completion_requires_a_completed_result_session(
     session = await create_session(
         services.sessions, ACTOR.account.id, agent_id=uuid.uuid4(), task_id=task.id
     )
-    stored = await services.tasks.get(task.id)
-    assert isinstance(stored, AgentTask)
-    stored.result_session_id = session.id
-    await services.tasks.update(stored)
 
     with pytest.raises(TaskResultSessionNotCompleted):
         await services.task_service.update_task(
@@ -779,6 +866,29 @@ async def test_agent_spec_merges_secrets_in_order_with_later_wins(
     assert spec.run_spec.env == {"STATIC": "x"}
 
 
+async def test_agent_spec_carries_run_spec_hooks(
+    services: JobAndTaskServices,
+) -> None:
+    """An agent spec carries the hooks of its version's run spec."""
+    agent = await create_agent(services.agents, ACTOR.account.id)
+    hooks = [
+        CopyWorkdirHook(),
+        SetupCommandHook(command="setup.sh"),
+        TeardownCommandHook(command="teardown.sh", on="always"),
+    ]
+    version = await create_agent_version(
+        services.agent_versions,
+        agent_id=agent.id,
+        owner_id=ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh", hooks=hooks, timeout_seconds=60),
+    )
+
+    job_id = await _pending_job(services)
+    task = await create_agent_task(services.tasks, job_id, agent_version_id=version.id)
+    spec = await services.task_service.get_spec(task.id, actor=ACTOR)
+    assert spec.hooks == hooks
+
+
 async def test_evaluation_spec_uses_the_evaluator_timeout_and_no_run(
     services: JobAndTaskServices,
 ) -> None:
@@ -806,235 +916,5 @@ async def test_evaluation_spec_uses_the_evaluator_timeout_and_no_run(
         spec.timeout_seconds == services.task_service._policy.evaluator_timeout_seconds
     )
     assert spec.run_spec is None
+    assert spec.hooks == []
     assert spec.details.kind.value == "evaluator"
-
-
-async def test_import_spec_carries_the_payload_sha256_and_provider(
-    services: JobAndTaskServices,
-) -> None:
-    """An importer spec carries the payload's sha256 and the plugin's provider."""
-    plugin = await create_plugin(
-        services.plugins,
-        ACTOR.account.id,
-        PluginKind.IMPORTER,
-        name="csv-importer",
-        provider="acme",
-    )
-    version = await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
-    code_blob = await create_blob(services.blobs, ACTOR.account.id, content=b"code")
-    version = version.model_copy(
-        update={"source": ScriptPluginSource(blob_id=code_blob.id, entrypoint="run")}
-    )
-    await services.plugins.update_version(version)
-    payload = await create_blob(
-        services.blobs, ACTOR.account.id, content=b"payload-data"
-    )
-
-    job_id = await _pending_job(services)
-    task = await create_import_task(
-        services.tasks, job_id, plugin_version_id=version.id, payload_blob_id=payload.id
-    )
-    spec = await services.task_service.get_spec(task.id, actor=ACTOR)
-    assert (
-        spec.timeout_seconds == services.task_service._policy.importer_timeout_seconds
-    )
-    assert isinstance(spec.details, ImportTaskDetails)
-    assert spec.details.provider == "acme"
-    assert spec.details.payload.blob_id == payload.id
-    assert spec.details.payload.sha256 == payload.sha256
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the recorder."""
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
-
-
-def _build_transitions(
-    analytics: ServerAnalytics | None,
-) -> tuple[TaskTransitions, FakeTaskRepository, FakeJobRepository]:
-    """Wire a transitions dispatch directly over fresh fake repositories."""
-    tasks = FakeTaskRepository()
-    jobs = FakeJobRepository(tasks=tasks)
-    transitions = TaskTransitions(
-        task_repository=tasks,
-        job_repository=jobs,
-        settlement_queue=FakeJobSettlementQueue(),
-        dispatcher=EventDispatcher(),
-        analytics=analytics,
-    )
-    return transitions, tasks, jobs
-
-
-async def _complete_task(transitions: TaskTransitions, task: Task, result: Any) -> Task:
-    """Drive a pending task through claim, start, and complete via apply_status."""
-    now = datetime.now(UTC)
-    claimed = await transitions.apply_status(
-        task, partial(Task.claim, worker_id=uuid.uuid4(), now=now)
-    )
-    started = await transitions.apply_status(claimed, partial(Task.start, now=now))
-    return await transitions.apply_status(
-        started, partial(Task.complete, result=result, now=now)
-    )
-
-
-async def test_apply_status_importer_terminal_tracks_import_completed() -> None:
-    """Track an import_completed event when an importer task turns terminal."""
-    analytics = _RecordingAnalytics()
-    transitions, tasks, jobs = _build_transitions(analytics)
-    job = await create_job(jobs, ACTOR.account.id)
-    task = await create_import_task(tasks, job.id)
-    await create_agent_task(tasks, job.id)
-
-    completed = await _complete_task(transitions, task, result={"created": 3})
-
-    assert completed.status is TaskStatus.COMPLETED
-    assert len(analytics.tracked) == 1
-    tracked_user_id, tracked_event, tracked_properties = analytics.tracked[0]
-    assert tracked_user_id == ACTOR.account.id
-    assert tracked_event == AnalyticsEvent.IMPORT_COMPLETED
-    assert tracked_properties["status"] == "completed"
-    assert "plugin_version_id" not in tracked_properties
-    assert tracked_properties["session_count"] == 3
-    assert tracked_properties["duration_seconds"] >= 0.0
-
-
-async def test_apply_status_evaluator_terminal_tracks_evaluation_completed() -> None:
-    """Track an evaluation_completed event when an evaluator task turns terminal."""
-    analytics = _RecordingAnalytics()
-    transitions, tasks, jobs = _build_transitions(analytics)
-    job = await create_job(jobs, ACTOR.account.id)
-    task = await create_evaluation_task(tasks, job.id)
-    await create_agent_task(tasks, job.id)
-
-    result = [{"name": "quality", "score": 1.0}]
-    completed = await _complete_task(transitions, task, result=result)
-
-    assert completed.status is TaskStatus.COMPLETED
-    assert len(analytics.tracked) == 1
-    tracked_user_id, tracked_event, tracked_properties = analytics.tracked[0]
-    assert tracked_user_id == ACTOR.account.id
-    assert tracked_event == AnalyticsEvent.EVALUATION_COMPLETED
-    assert tracked_properties["status"] == "completed"
-    assert "plugin_version_id" not in tracked_properties
-    assert "session_count" not in tracked_properties
-
-
-async def test_apply_status_agent_terminal_tracks_nothing() -> None:
-    """Skip tracking when an agent task turns terminal."""
-    analytics = _RecordingAnalytics()
-    transitions, tasks, jobs = _build_transitions(analytics)
-    job = await create_job(jobs, ACTOR.account.id)
-    task = await create_agent_task(tasks, job.id)
-    await create_agent_task(tasks, job.id)
-    now = datetime.now(UTC)
-    claimed = await transitions.apply_status(
-        task, partial(Task.claim, worker_id=uuid.uuid4(), now=now)
-    )
-    started = await transitions.apply_status(claimed, partial(Task.start, now=now))
-    started.link_result_session(uuid.uuid4())
-
-    completed = await transitions.apply_status(
-        started, partial(Task.complete, result=None, now=now)
-    )
-
-    assert completed.status is TaskStatus.COMPLETED
-    assert analytics.tracked == []
-
-
-async def test_advance_job_settlement_tracks_job_completed() -> None:
-    """Track a job_completed event carrying task_count once every task drains."""
-    analytics = _RecordingAnalytics()
-    transitions, tasks, jobs = _build_transitions(analytics)
-    job = await create_job(jobs, ACTOR.account.id)
-    import_task = await create_import_task(tasks, job.id)
-    evaluation_task = await create_evaluation_task(tasks, job.id)
-
-    await _complete_task(transitions, import_task, result={"created": 1})
-    await _complete_task(
-        transitions, evaluation_task, result=[{"name": "quality", "score": 1.0}]
-    )
-    while await transitions.settle_queued_jobs(100):
-        pass
-
-    job_events = [
-        entry for entry in analytics.tracked if entry[1] == AnalyticsEvent.JOB_COMPLETED
-    ]
-    assert len(job_events) == 1
-    tracked_user_id, _, tracked_properties = job_events[0]
-    assert tracked_user_id == ACTOR.account.id
-    assert tracked_properties["kind"] == job.kind.value
-    assert tracked_properties["status"] == "completed"
-    assert tracked_properties["task_count"] == 2
-    assert tracked_properties["task_kinds"] == ["evaluator", "importer"]
-
-
-async def test_second_of_two_sibling_tasks_settles_the_job() -> None:
-    """The job stays unsettled after one sibling completes and settles after the other.
-
-    Each completion only enqueues a settlement check, draining the queue
-    after both complete is what actually settles the job.
-    """
-    transitions, tasks, jobs = _build_transitions(None)
-    job = await create_job(jobs, ACTOR.account.id)
-    first = await create_import_task(tasks, job.id)
-    second = await create_evaluation_task(tasks, job.id)
-
-    await _complete_task(transitions, first, result={"created": 1})
-    assert not (await jobs.get(job.id)).settled
-
-    await _complete_task(
-        transitions, second, result=[{"name": "quality", "score": 1.0}]
-    )
-    while await transitions.settle_queued_jobs(100):
-        pass
-    settled = await jobs.get(job.id)
-    assert settled.status is JobStatus.COMPLETED
-
-
-async def test_apply_status_non_terminal_writes_track_nothing() -> None:
-    """Skip tracking when a transition leaves the task non-terminal."""
-    analytics = _RecordingAnalytics()
-    transitions, tasks, jobs = _build_transitions(analytics)
-    job = await create_job(jobs, ACTOR.account.id)
-    task = await create_import_task(tasks, job.id)
-    now = datetime.now(UTC)
-
-    claimed = await transitions.apply_status(
-        task, partial(Task.claim, worker_id=uuid.uuid4(), now=now)
-    )
-    await transitions.apply_status(claimed, partial(Task.start, now=now))
-
-    assert analytics.tracked == []
-
-
-async def test_apply_status_with_analytics_none_is_safe() -> None:
-    """Drive a task to terminal without an analytics tracker configured."""
-    transitions, tasks, jobs = _build_transitions(None)
-    job = await create_job(jobs, ACTOR.account.id)
-    task = await create_import_task(tasks, job.id)
-
-    completed = await _complete_task(transitions, task, result={"created": 1})
-
-    assert completed.status is TaskStatus.COMPLETED

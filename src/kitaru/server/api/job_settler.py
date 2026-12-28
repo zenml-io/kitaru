@@ -53,7 +53,7 @@ async def settle_once(
         async for session in database.get_async_session():
             try:
                 tracker = get_server_analytics(session, analytics)
-                transitions = get_task_transitions(session, tracker)
+                transitions = get_task_transitions(session, database.engine, tracker)
                 advanced = await transitions.settle_queued_jobs(
                     settings.JOB_SETTLEMENT_BATCH_LIMIT
                 )

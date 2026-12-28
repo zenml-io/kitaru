@@ -28,7 +28,6 @@ from kitaru.api_models.v1.investigation import (
     InvestigationSessionUpdateRequest,
     InvestigationUpdateRequest,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_investigation_service,
@@ -41,25 +40,30 @@ from kitaru.server.adapters.rest.mapping.investigations import (
     investigation_to_response,
     investigation_update_to_command,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.investigation_service import (
     InvestigationService,
 )
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
+@idempotent
 async def create_investigation(
     body: InvestigationCreateRequest,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> InvestigationResponse:
-    """Create an investigation with its questions and linked sessions in one shot.
+    """Create an investigation with its linked sessions in one shot.
 
     Clients observe HTTP 201 on success, 404 when the agent does not exist,
     and 422 when a linked session id repeats, is missing, or belongs to a
-    different agent, or the questions contain a duplicate key.
+    different agent.
 
     Args:
         body: Investigation create request.
@@ -103,7 +107,7 @@ async def list_investigations(
     )
 
 
-@router.get("/{investigation_id}")
+@router.get("/{investigation_id}", responses=error_responses(404))
 async def get_investigation(
     investigation_id: uuid.UUID,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
@@ -126,17 +130,18 @@ async def get_investigation(
     return investigation_to_response(investigation)
 
 
-@router.patch("/{investigation_id}")
+@router.patch("/{investigation_id}", responses=error_responses(404, 409))
 async def update_investigation(
     investigation_id: uuid.UUID,
     body: InvestigationUpdateRequest,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> InvestigationResponse:
-    """Update an investigation's name and description.
+    """Update an investigation's name, description, and status.
 
     Clients observe HTTP 200 on success, 404 when no investigation has this
-    id, and 422 when the update clears the investigation name.
+    id, 409 when the update moves the status backwards, and 422 when the
+    update clears the investigation name or status.
 
     Args:
         investigation_id: Id of the investigation.
@@ -154,7 +159,11 @@ async def update_investigation(
     return investigation_to_response(investigation)
 
 
-@router.delete("/{investigation_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{investigation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404),
+)
 async def delete_investigation(
     investigation_id: uuid.UUID,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
@@ -173,7 +182,7 @@ async def delete_investigation(
     await service.delete_investigation(investigation_id, actor=actor)
 
 
-@router.get("/{investigation_id}/sessions")
+@router.get("/{investigation_id}/sessions", responses=error_responses(404))
 async def list_investigation_sessions(
     investigation_id: uuid.UUID,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
@@ -206,20 +215,21 @@ async def list_investigation_sessions(
     )
 
 
-@router.patch("/{investigation_id}/sessions/{session_id}")
-async def update_investigation_session_status(
+@router.patch(
+    "/{investigation_id}/sessions/{session_id}", responses=error_responses(404)
+)
+async def update_investigation_session_verdict(
     investigation_id: uuid.UUID,
     session_id: uuid.UUID,
     body: InvestigationSessionUpdateRequest,
     service: Annotated[InvestigationService, Depends(get_investigation_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> InvestigationSessionResponse:
-    """Mark a linked session completed or skipped.
+    """Set or clear a linked session's verdict.
 
-    Completes the investigation once no linked session is left pending.
-    Clients observe HTTP 200 on success, 404 when no investigation has this
-    id or no investigation session links this investigation and session, and
-    409 when the linked session is not pending.
+    Clients observe HTTP 200 on success and 404 when no investigation has
+    this id or no investigation session links this investigation and
+    session.
 
     Args:
         investigation_id: Id of the investigation.
@@ -231,7 +241,7 @@ async def update_investigation_session_status(
     Returns:
         Updated investigation session.
     """
-    session = await service.update_investigation_session_status(
-        investigation_id, session_id, body.status, actor=actor
+    session = await service.update_investigation_session_verdict(
+        investigation_id, session_id, body.verdict, actor=actor
     )
     return investigation_session_to_response(session)

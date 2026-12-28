@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from importlib.metadata import version
 from typing import Any, cast
 
@@ -49,7 +50,6 @@ from pydantic_ai.messages import (
     SystemPromptPart,
     TextContent,
     TextPart,
-    ThinkingPart,
     ToolCallPart,
     UploadedFile,
     UserContent,
@@ -61,9 +61,10 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext, ToolDefinition
 
-from kitaru.api_models.v1.replay import ReplayResponse, ToolLookupRequest
+from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
+    HistoryScope,
     LLMConfig,
     PassthroughConfig,
     ReplayOverride,
@@ -87,11 +88,23 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
 )
 from kitaru.api_models.v1.task import AgentTaskDetails
-from kitaru.cache_keys import compute_tool_cache_key
+from kitaru.cache_keys import (
+    compute_tool_cache_key,
+    format_tool_policy_miss_message,
+)
 from kitaru.client import KitaruAPIClient
+
+from .pricing import (
+    CostCalculator,
+    PydanticAIUsageSummary,
+    estimate_catalog_price,
+    normalize_cost,
+)
+from .tool_policy import ToolPolicyError, ToolPolicyMissError, lookup_history_match
 
 ADAPTER_VERSION = version("kitaru-pydantic-ai")
 FRAMEWORK = "pydantic_ai"
+ROOT_EXTERNAL_ID = "root"
 _JSON_ADAPTER = TypeAdapter(Any)
 _USER_CONTENT_TYPES = (
     str,
@@ -104,14 +117,6 @@ _USER_CONTENT_TYPES = (
     UploadedFile,
     CachePoint,
 )
-
-
-class ToolPolicyError(RuntimeError):
-    """Raised when a replay tool policy cannot be applied."""
-
-
-class ToolPolicyMissError(ToolPolicyError):
-    """Raised when a replay tool lookup misses with fail behavior."""
 
 
 def _jsonable(value: Any) -> Any:
@@ -283,17 +288,36 @@ def _system_prompt_selector(value: Any) -> str | None:
     return _part_selector(value, "system-prompt")
 
 
-def _get_response_reasoning(response: ModelResponse) -> str | None:
-    """Extract visible reasoning from a model response."""
-    reasoning = [
-        part.content for part in response.parts if isinstance(part, ThinkingPart)
-    ]
-    return "\n".join(reasoning) or None
+def _reasoning_selectors(value: Any, selector: str = "") -> list[str]:
+    """Select every visible reasoning PydanticAI message part in document order."""
+    matches: list[str] = []
+
+    def _collect(item: Any, path: str) -> None:
+        if isinstance(item, list):
+            for index, child in enumerate(item):
+                _collect(child, _child_selector(path, index))
+            return
+        if not isinstance(item, dict):
+            return
+        if item.get("part_kind") == "thinking":
+            content = item.get("content")
+            if isinstance(content, str) and content.strip():
+                matches.append(_child_selector(path, "content"))
+        for key, child in item.items():
+            _collect(child, _child_selector(path, key))
+
+    _collect(value, selector)
+    return matches
 
 
 def _error_text(error: BaseException) -> str:
     """Return a useful message for an exception, including empty exceptions."""
     return str(error) or type(error).__name__
+
+
+def _mint_external_id() -> str:
+    """Return a synthetic external id for a node with no provider identity."""
+    return str(uuid.uuid4())
 
 
 def _case_matches(case: StaticCase, arguments: dict[str, Any]) -> bool:
@@ -363,8 +387,48 @@ def _token_usage(response: ModelResponse) -> TokenUsage:
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached_input_tokens=usage.cache_read_tokens,
+        cache_write_input_tokens=usage.cache_write_tokens,
         reasoning_tokens=reasoning if isinstance(reasoning, int) else None,
     )
+
+
+def _calculate_cost(
+    response: ModelResponse,
+    model: str,
+    started_at: datetime,
+    calculator: CostCalculator | None,
+    estimate_costs: bool,
+) -> tuple[Decimal | None, dict[str, Any]]:
+    """Calculate model cost without interrupting the wrapped model request."""
+    tokens = _token_usage(response)
+    summary = PydanticAIUsageSummary(
+        model=model,
+        provider=response.provider_name,
+        input_tokens=tokens.input_tokens or 0,
+        output_tokens=tokens.output_tokens or 0,
+        cached_input_tokens=tokens.cached_input_tokens or 0,
+        cache_write_input_tokens=tokens.cache_write_input_tokens or 0,
+        reasoning_tokens=tokens.reasoning_tokens,
+    )
+    source = "user" if calculator is not None else "genai-prices"
+    if calculator is None and not estimate_costs:
+        return None, {"cost": {"status": "disabled"}}
+    try:
+        if calculator is not None:
+            cost = normalize_cost(calculator(summary))
+        else:
+            cost = normalize_cost(estimate_catalog_price(summary, started_at))
+    except Exception as error:
+        return None, {
+            "cost": {
+                "status": "unavailable",
+                "source": source,
+                "error_type": type(error).__name__,
+            }
+        }
+    if cost is None:
+        return None, {"cost": {"status": "unavailable", "source": source}}
+    return cost, {"cost": {"status": "estimated", "source": source}}
 
 
 def _unpaired_native_calls(response: ModelResponse) -> list[dict[str, Any]]:
@@ -401,8 +465,9 @@ class _RunState:
     message_history: list[ModelMessage]
     session_id: uuid.UUID | None = None
     started_at: datetime | None = None
-    next_index: int = 1
-    latest_llm_index: int | None = None
+    latest_llm_external_id: str | None = None
+    history_occurrences: dict[str, int] = field(default_factory=dict)
+    history_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     buffer: list[SessionNodeCreateRequest] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     finished: bool = False
@@ -417,12 +482,15 @@ class _KitaruCapability(AbstractCapability[Any]):
     agent_version_id: uuid.UUID | None
     session_name: str | None
     batch_size: int
+    cost_calculator: CostCalculator | None
+    estimate_costs: bool
+    use_task_inputs_as_prompt: bool
     _state: _RunState | None = field(default=None, repr=False)
 
     @classmethod
     def get_serialization_name(cls) -> None:
         """Exclude this runtime capability from PydanticAI agent specs."""
-        return None
+        return
 
     def get_ordering(self) -> CapabilityOrdering:
         """Record outside other capabilities so their final behavior is observed."""
@@ -447,7 +515,12 @@ class _KitaruCapability(AbstractCapability[Any]):
                 effective_input = spec.details.inputs
             else:
                 effective_input = ctx.prompt
-            prompt_input, message_history = _project_conversation_input(effective_input)
+            if self.use_task_inputs_as_prompt:
+                prompt_input, message_history = _project_conversation_input(
+                    effective_input
+                )
+            else:
+                prompt_input, message_history = ctx.prompt, []
             override = replay.override if replay is not None else None
             if override is not None and override.prompt is not None:
                 prompt_input = override.prompt
@@ -498,8 +571,8 @@ class _KitaruCapability(AbstractCapability[Any]):
                 SessionNodeBatchRequest(
                     nodes=[
                         SessionNodeCreateRequest(
-                            index=0,
-                            parent_index=None,
+                            external_id=ROOT_EXTERNAL_ID,
+                            parent_external_id=None,
                             node_type=NodeType.SPAN,
                             name="run",
                             status=NodeStatus.IN_PROGRESS,
@@ -605,7 +678,7 @@ class _KitaruCapability(AbstractCapability[Any]):
                 model_replaced=replacement is not None,
             )
 
-        node_index = await self._allocate_node()
+        external_id = _mint_external_id()
         started_at = datetime.now(UTC)
         input_payload = _messages_json(effective.messages)
         input_text_selector = _input_text_selector(input_payload)
@@ -616,8 +689,8 @@ class _KitaruCapability(AbstractCapability[Any]):
             try:
                 await self._buffer_node(
                     SessionNodeCreateRequest(
-                        index=node_index,
-                        parent_index=0,
+                        external_id=external_id,
+                        parent_external_id=ROOT_EXTERNAL_ID,
                         node_type=NodeType.LLM_CALL,
                         name="model_request",
                         status=NodeStatus.FAILED,
@@ -639,10 +712,21 @@ class _KitaruCapability(AbstractCapability[Any]):
             raise
 
         unpaired_native_calls = _unpaired_native_calls(response)
+        model_name = response.model_name or _model_identifier(effective)
+        cost, cost_attributes = _calculate_cost(
+            response,
+            model_name,
+            started_at,
+            self.cost_calculator,
+            self.estimate_costs,
+        )
+        attributes: dict[str, Any] = dict(cost_attributes)
+        if unpaired_native_calls:
+            attributes["provider_native_calls"] = unpaired_native_calls
         output_payload = _jsonable(response)
         llm_node = SessionNodeCreateRequest(
-            index=node_index,
-            parent_index=0,
+            external_id=external_id,
+            parent_external_id=ROOT_EXTERNAL_ID,
             node_type=NodeType.LLM_CALL,
             name="model_request",
             status=NodeStatus.COMPLETED,
@@ -651,24 +735,20 @@ class _KitaruCapability(AbstractCapability[Any]):
             input_text_selector=input_text_selector,
             output_text_selector=_output_text_selector(output_payload),
             system_prompt_selector=system_prompt_selector,
-            reasoning=_get_response_reasoning(response),
+            reasoning_selectors=_reasoning_selectors(output_payload),
             inputs=input_payload,
             outputs=output_payload,
             requested_model=requested_model,
-            model=response.model_name or _model_identifier(effective),
+            model=model_name,
             model_provider=response.provider_name,
             tokens=_token_usage(response),
-            cost=None,
+            cost=cost,
             model_params=_jsonable(effective.model_settings),
-            attributes=(
-                {"provider_native_calls": unpaired_native_calls}
-                if unpaired_native_calls
-                else {}
-            ),
+            attributes=attributes,
         )
         await self._buffer_node(llm_node)
-        state.latest_llm_index = node_index
-        unsupported_native = await self._record_native_tools(response, node_index)
+        state.latest_llm_external_id = external_id
+        unsupported_native = await self._record_native_tools(response, external_id)
         if unsupported_native is not None:
             raise unsupported_native
         return response
@@ -685,7 +765,6 @@ class _KitaruCapability(AbstractCapability[Any]):
         """Apply a replay policy around local function-tool execution."""
         del ctx, tool_def
         state = self._require_state()
-        node_index = await self._allocate_node()
         started_at = datetime.now(UTC)
         policy = self._tool_policy(call.tool_name)
         json_args = cast(dict[str, Any], _jsonable(args))
@@ -708,22 +787,54 @@ class _KitaruCapability(AbstractCapability[Any]):
                     )
             elif isinstance(policy, HistoryConfig):
                 assert state.replay is not None
-                cache_key = compute_tool_cache_key(call.tool_name, json_args)
+                cache_key = compute_tool_cache_key(
+                    call.tool_name, json_args, policy.ignore_args
+                )
                 if cache_key is None:
                     result, mocked_policy, failed_result = await self._handle_miss(
                         policy.type, policy.on_miss, call.tool_name, args, handler
                     )
                 else:
-                    response = await state.client.replays.tool_lookup(
-                        state.replay.id,
-                        ToolLookupRequest(
-                            tool_name=call.tool_name,
-                            cache_key=cache_key,
-                        ),
-                    )
-                    if response.found:
-                        result = response.result
+                    if policy.scope is HistoryScope.BASELINE:
+                        # Hold the lock across the lookup so identical parallel
+                        # calls claim successive occurrences; a claim is final
+                        # only once the server matches.
+                        lock = state.history_locks.setdefault(cache_key, asyncio.Lock())
+                        async with lock:
+                            occurrence = state.history_occurrences.get(cache_key, 0)
+                            match = await lookup_history_match(
+                                state.client,
+                                state.replay.id,
+                                call.tool_name,
+                                cache_key,
+                                occurrence,
+                                policy.ignore_args,
+                            )
+                            if match is not None:
+                                state.history_occurrences[cache_key] = occurrence + 1
+                    else:
+                        match = await lookup_history_match(
+                            state.client,
+                            state.replay.id,
+                            call.tool_name,
+                            cache_key,
+                            None,
+                            policy.ignore_args,
+                        )
+                    if match is not None:
                         mocked_policy = policy.type
+                        if match.status is NodeStatus.COMPLETED:
+                            result = match.result
+                        elif match.status is NodeStatus.FAILED:
+                            raise ToolPolicyError(
+                                match.error
+                                or f"Recorded tool call '{call.tool_name}' failed"
+                            )
+                        else:
+                            raise ToolPolicyError(
+                                f"History lookup for tool '{call.tool_name}' returned "
+                                f"unexpected status '{match.status.value}'"
+                            )
                     else:
                         result, mocked_policy, failed_result = await self._handle_miss(
                             policy.type, policy.on_miss, call.tool_name, args, handler
@@ -737,15 +848,18 @@ class _KitaruCapability(AbstractCapability[Any]):
         except BaseException as error:
             try:
                 await self._record_tool(
-                    node_index=node_index,
-                    parent_index=state.latest_llm_index or 0,
+                    parent_external_id=state.latest_llm_external_id or ROOT_EXTERNAL_ID,
                     tool_name=call.tool_name,
                     arguments=json_args,
                     result=None,
                     started_at=started_at,
                     status=NodeStatus.FAILED,
                     error=_error_text(error),
-                    attributes={},
+                    attributes=(
+                        {"mocked": True, "policy": mocked_policy}
+                        if mocked_policy
+                        else {}
+                    ),
                     external_id=call.tool_call_id,
                 )
             except BaseException as recording_error:
@@ -754,8 +868,7 @@ class _KitaruCapability(AbstractCapability[Any]):
 
         attributes = {"mocked": True, "policy": mocked_policy} if mocked_policy else {}
         await self._record_tool(
-            node_index=node_index,
-            parent_index=state.latest_llm_index or 0,
+            parent_external_id=state.latest_llm_external_id or ROOT_EXTERNAL_ID,
             tool_name=call.tool_name,
             arguments=json_args,
             result=result,
@@ -780,10 +893,17 @@ class _KitaruCapability(AbstractCapability[Any]):
         """Apply static/history miss behavior."""
         if on_miss is ToolPolicyOnMiss.PASSTHROUGH:
             return await handler(args), None, False
-        message = f"No {policy_type} result for tool '{tool_name}'"
         if on_miss is ToolPolicyOnMiss.ERROR_RESULT:
-            return {"error": message}, policy_type, True
-        raise ToolPolicyMissError(message)
+            return (
+                {"error": f"No {policy_type} result for tool '{tool_name}'"},
+                policy_type,
+                True,
+            )
+        raise ToolPolicyMissError(
+            format_tool_policy_miss_message(
+                policy_type, tool_name, args, include_arguments=policy_type == "history"
+            )
+        )
 
     def _tool_policy(self, tool_name: str) -> ToolConfig | None:
         """Select a replay policy by exact tool name, then default."""
@@ -794,7 +914,7 @@ class _KitaruCapability(AbstractCapability[Any]):
         return config.tools.get(tool_name, config.default)
 
     async def _record_native_tools(
-        self, response: ModelResponse, parent_index: int
+        self, response: ModelResponse, parent_external_id: str
     ) -> ToolPolicyError | None:
         """Record public provider-native call/return parts truthfully."""
         calls = {
@@ -815,15 +935,13 @@ class _KitaruCapability(AbstractCapability[Any]):
             result = returns.get(call_id)
             if result is None:
                 continue
-            node_index = await self._allocate_node()
             status = (
                 NodeStatus.COMPLETED
                 if result.outcome == "success"
                 else NodeStatus.FAILED
             )
             await self._record_tool(
-                node_index=node_index,
-                parent_index=parent_index,
+                parent_external_id=parent_external_id,
                 tool_name=call.tool_name,
                 arguments=call.args_as_dict(),
                 result=result.content,
@@ -859,8 +977,7 @@ class _KitaruCapability(AbstractCapability[Any]):
     async def _record_tool(
         self,
         *,
-        node_index: int,
-        parent_index: int | None,
+        parent_external_id: str,
         tool_name: str,
         arguments: Any,
         result: Any,
@@ -868,16 +985,15 @@ class _KitaruCapability(AbstractCapability[Any]):
         status: NodeStatus,
         error: str | None,
         attributes: dict[str, Any],
-        external_id: str | None,
+        external_id: str,
     ) -> None:
         """Buffer a terminal tool-call node."""
         input_payload = _jsonable(arguments)
         output_payload = _jsonable(result)
         await self._buffer_node(
             SessionNodeCreateRequest(
-                index=node_index,
-                parent_index=parent_index,
                 external_id=external_id,
+                parent_external_id=parent_external_id,
                 node_type=NodeType.TOOL_CALL,
                 name=tool_name,
                 status=status,
@@ -892,14 +1008,6 @@ class _KitaruCapability(AbstractCapability[Any]):
                 attributes=attributes,
             )
         )
-
-    async def _allocate_node(self) -> int:
-        """Allocate a monotonic node index."""
-        state = self._require_state()
-        async with state.lock:
-            index = state.next_index
-            state.next_index += 1
-        return index
 
     async def _buffer_node(self, node: SessionNodeCreateRequest) -> None:
         """Buffer one node and flush at the configured batch size."""
@@ -935,10 +1043,13 @@ class _KitaruCapability(AbstractCapability[Any]):
         input_payload = _jsonable(state.effective_input)
         output_payload = _jsonable(outputs)
         async with state.lock:
-            state.buffer.append(
+            # The root must precede every buffered child in this flush, so
+            # insert it first rather than appending it after them.
+            state.buffer.insert(
+                0,
                 SessionNodeCreateRequest(
-                    index=0,
-                    parent_index=None,
+                    external_id=ROOT_EXTERNAL_ID,
+                    parent_external_id=None,
                     node_type=NodeType.SPAN,
                     name="run",
                     status=node_status,
@@ -950,7 +1061,7 @@ class _KitaruCapability(AbstractCapability[Any]):
                     inputs=input_payload,
                     outputs=output_payload,
                     attributes={},
-                )
+                ),
             )
             try:
                 await self._flush_locked(state)

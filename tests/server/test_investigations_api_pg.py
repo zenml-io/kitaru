@@ -32,14 +32,14 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
 @pytest.fixture
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to investigate sessions of."""
-    created = (await client.post("/v1/agents", json={"name": "assistant"})).json()
+    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
     return created["id"]
 
 
 async def _create_session(client: httpx.AsyncClient, agent_id: str) -> str:
     """Store a session on the given agent and return its id."""
     response = await client.post(
-        "/v1/sessions",
+        "/api/v1/sessions",
         json={
             "agent_id": agent_id,
             "origin": "recorded",
@@ -51,37 +51,49 @@ async def _create_session(client: httpx.AsyncClient, agent_id: str) -> str:
     return response.json()["id"]
 
 
+def _highlights() -> list[dict[str, object]]:
+    """Build one highlight for a question payload."""
+    return [
+        {
+            "selector": {"node_id": None, "path": None, "span": None},
+            "description": "Retried without backoff.",
+        }
+    ]
+
+
 async def _create_investigation(
     client: httpx.AsyncClient, agent_id: str, session_ids: list[str]
 ) -> dict[str, object]:
-    """Create an investigation with two questions linking the given sessions.
+    """Create an investigation linking the given sessions.
 
-    The first session carries a curated view.
+    The first session carries a question with highlights.
     """
     response = await client.post(
-        "/v1/investigations",
+        "/api/v1/investigations",
         json={
             "agent_id": agent_id,
             "name": "payment-failures",
             "description": "Investigate silent payment failures",
-            "questions": [
-                {"key": "root_cause", "question": "What caused the failure?"},
-                {"key": "retry_ok", "question": "Was retrying the right call?"},
-            ],
             "sessions": [
                 {
                     "session_id": session_ids[0],
-                    "view": {
-                        "summary": "Retry loop without backoff",
-                        "items": [
-                            {
-                                "label": "Retry loop",
-                                "description": ("Retries three times without backoff."),
-                            }
-                        ],
-                    },
+                    "questions": [
+                        {
+                            "key": "cause",
+                            "question": "What caused the failure?",
+                            "highlights": _highlights(),
+                        }
+                    ],
                 },
-                *[{"session_id": session_id} for session_id in session_ids[1:]],
+                *[
+                    {
+                        "session_id": session_id,
+                        "questions": [
+                            {"key": "cause", "question": "What caused the failure?"}
+                        ],
+                    }
+                    for session_id in session_ids[1:]
+                ],
             ],
         },
     )
@@ -99,18 +111,25 @@ async def test_investigation_persists_across_requests(
     assert created["total_sessions"] == 2
     assert created["completed_sessions"] == 0
 
-    response = await client.get(f"/v1/investigations/{created['id']}")
+    response = await client.get(f"/api/v1/investigations/{created['id']}")
     assert response.status_code == 200
     assert response.json() == created
 
     filter_expression = {"field": "agent_id", "op": "eq", "value": agent_id}
     response = await client.get(
-        "/v1/investigations", params={"filter": json.dumps(filter_expression)}
+        "/api/v1/investigations", params={"filter": json.dumps(filter_expression)}
     )
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
     assert [item["id"] for item in body["items"]] == [created["id"]]
+
+    name_filter = {"field": "name", "op": "eq", "value": "payment-failures"}
+    response = await client.get(
+        "/api/v1/investigations", params={"filter": json.dumps(name_filter)}
+    )
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [created["id"]]
 
 
 async def test_update_persists_across_requests(
@@ -121,12 +140,12 @@ async def test_update_persists_across_requests(
     created = await _create_investigation(client, agent_id, session_ids)
 
     response = await client.patch(
-        f"/v1/investigations/{created['id']}",
+        f"/api/v1/investigations/{created['id']}",
         json={"name": "renamed", "description": "updated rationale"},
     )
     assert response.status_code == 200
 
-    response = await client.get(f"/v1/investigations/{created['id']}")
+    response = await client.get(f"/api/v1/investigations/{created['id']}")
     assert response.status_code == 200
     body = response.json()
     assert body["name"] == "renamed"
@@ -137,47 +156,77 @@ async def test_update_persists_across_requests(
 async def test_list_sessions_ordered_by_position(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
-    """List an investigation's sessions in position order, with the curated view."""
+    """List an investigation's sessions in position order, with their questions."""
     session_ids = [await _create_session(client, agent_id) for _ in range(2)]
     created = await _create_investigation(client, agent_id, session_ids)
 
-    response = await client.get(f"/v1/investigations/{created['id']}/sessions")
+    response = await client.get(f"/api/v1/investigations/{created['id']}/sessions")
     assert response.status_code == 200
     body = response.json()
     items = body["items"]
     assert [item["session_id"] for item in items] == session_ids
     assert [item["position"] for item in items] == [0, 1]
-    assert [item["status"] for item in items] == ["pending", "pending"]
-    assert items[0]["view"]["summary"] == "Retry loop without backoff"
-    assert items[1]["view"] is None
+    assert [item["verdict"] for item in items] == [None, None]
+    assert items[0]["questions"][0]["question"] == "What caused the failure?"
+    assert items[0]["questions"][0]["highlights"] == _highlights()
+    assert items[1]["questions"][0]["highlights"] == []
 
 
-async def test_investigation_completes_once_no_session_pending(
+async def test_verdict_update_leaves_questions_untouched(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
-    """Flip the investigation to completed once every linked session settles."""
+    """Leave a session's questions, set at create, untouched by a verdict PATCH."""
+    session_ids = [await _create_session(client, agent_id) for _ in range(1)]
+    created = await _create_investigation(client, agent_id, session_ids)
+
+    response = await client.patch(
+        f"/api/v1/investigations/{created['id']}/sessions/{session_ids[0]}",
+        json={"verdict": "acceptable"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verdict"] == "acceptable"
+    assert body["questions"][0]["highlights"] == _highlights()
+
+    response = await client.get(f"/api/v1/investigations/{created['id']}/sessions")
+    assert response.status_code == 200
+    loaded = response.json()["items"][0]
+    assert loaded["verdict"] == "acceptable"
+    assert loaded["questions"][0]["highlights"] == _highlights()
+
+
+async def test_manual_completion_after_verdicts(
+    client: httpx.AsyncClient, agent_id: str
+) -> None:
+    """Complete the investigation manually after every session got a verdict."""
     session_ids = [await _create_session(client, agent_id) for _ in range(2)]
     created = await _create_investigation(client, agent_id, session_ids)
 
     response = await client.patch(
-        f"/v1/investigations/{created['id']}/sessions/{session_ids[0]}",
-        json={"status": "completed"},
+        f"/api/v1/investigations/{created['id']}/sessions/{session_ids[0]}",
+        json={"verdict": "acceptable"},
     )
     assert response.status_code == 200
-    assert response.json()["status"] == "completed"
-
-    # The investigation stays open while a linked session is still pending.
-    response = await client.get(f"/v1/investigations/{created['id']}")
-    assert response.json()["status"] == "pending"
+    assert response.json()["verdict"] == "acceptable"
 
     response = await client.patch(
-        f"/v1/investigations/{created['id']}/sessions/{session_ids[1]}",
-        json={"status": "skipped"},
+        f"/api/v1/investigations/{created['id']}/sessions/{session_ids[1]}",
+        json={"verdict": "problematic"},
     )
     assert response.status_code == 200
-    assert response.json()["status"] == "skipped"
+    assert response.json()["verdict"] == "problematic"
 
-    response = await client.get(f"/v1/investigations/{created['id']}")
+    # Verdicts alone never complete the investigation.
+    response = await client.get(f"/api/v1/investigations/{created['id']}")
+    assert response.json()["status"] == "pending"
+    assert response.json()["completed_sessions"] == 2
+
+    response = await client.patch(
+        f"/api/v1/investigations/{created['id']}", json={"status": "completed"}
+    )
+    assert response.status_code == 200
+
+    response = await client.get(f"/api/v1/investigations/{created['id']}")
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "completed"
@@ -188,11 +237,10 @@ async def test_investigation_completes_once_no_session_pending(
 async def test_create_investigation_missing_agent(client: httpx.AsyncClient) -> None:
     """Observe HTTP 404 when the agent does not exist."""
     response = await client.post(
-        "/v1/investigations",
+        "/api/v1/investigations",
         json={
             "agent_id": "00000000-0000-0000-0000-000000000000",
             "name": "investigation",
-            "questions": [{"key": "q", "question": "Why?"}],
             "sessions": [],
         },
     )

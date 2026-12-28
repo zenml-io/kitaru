@@ -30,6 +30,7 @@ from kitaru.client.device_grant import DeviceLoginError
 from kitaru.transport import RetryTransport
 
 CONTROL_PLANE_URL = "https://control-plane.example.com"
+WORKSPACE_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 
 
 class FakeControlPlane:
@@ -39,6 +40,8 @@ class FakeControlPlane:
         self,
         pending_polls: int = 0,
         login_error: dict[str, str] | None = None,
+        verification_uri: str = "/devices/verify",
+        workspace_status: str = "available",
     ) -> None:
         """Initialize the stub.
 
@@ -46,9 +49,13 @@ class FakeControlPlane:
             pending_polls: Device code polls answered with
                 ``authorization_pending`` before the confirmation lands.
             login_error: OAuth 2.0 error body every login is refused with.
+            verification_uri: Verification URI the authorization carries.
+            workspace_status: Status returned by the workspace endpoint.
         """
         self.pending_polls = pending_polls
         self.login_error = login_error
+        self.verification_uri = verification_uri
+        self.workspace_status = workspace_status
         self.requests: list[httpx.Request] = []
         self.logins = 0
 
@@ -63,13 +70,26 @@ class FakeControlPlane:
         """
         self.requests.append(request)
         form = dict(httpx.QueryParams(request.content.decode()))
+        if request.url.path == f"/workspaces/{WORKSPACE_ID}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": str(WORKSPACE_ID),
+                    "name": "my-kitaru",
+                    "workspace_type": "kitaru",
+                    "status": self.workspace_status,
+                    "kitaru_service": {
+                        "status": {"server_url": "https://my-kitaru.example.com"}
+                    },
+                },
+            )
         if request.url.path == "/auth/device_authorization":
             return httpx.Response(
                 200,
                 json={
                     "device_code": "cp-device-code",
                     "user_code": "ABCD-EFGH",
-                    "verification_uri": "/devices/verify",
+                    "verification_uri": self.verification_uri,
                     "verification_uri_complete": None,
                     "expires_in": 300,
                     "interval": 0,
@@ -93,6 +113,7 @@ class FakeControlPlane:
                 "access_token": f"cp-token-{self.logins}",
                 "expires_in": 3600,
                 "token_type": "bearer",
+                "device_metadata": {"tenant_id": str(WORKSPACE_ID)},
             },
         )
 
@@ -221,6 +242,40 @@ async def test_device_login_polls_until_the_code_is_confirmed(
     assert uuid.UUID(form["client_id"])
 
 
+async def test_device_login_exposes_the_selected_workspace(
+    credential_store: CredentialStore,
+) -> None:
+    """Return the workspace metadata attached during browser verification."""
+    session = _session(credential_store, FakeControlPlane())
+
+    login = await session.device_login_with_metadata(
+        open_browser=False, prompt=lambda _: None
+    )
+    await session.close()
+
+    assert login.access_token == "cp-token-1"
+    assert login.device_metadata == {"tenant_id": str(WORKSPACE_ID)}
+
+
+async def test_get_workspace_uses_the_control_plane_bearer_token(
+    credential_store: CredentialStore,
+) -> None:
+    """Resolve the selected workspace and its Kitaru server URL."""
+    control_plane = FakeControlPlane()
+    session = _session(credential_store, control_plane)
+
+    workspace = await session.get_workspace(WORKSPACE_ID, "cp-token")
+    await session.close()
+
+    assert workspace.id == WORKSPACE_ID
+    assert workspace.workspace_type == "kitaru"
+    assert workspace.status == "available"
+    assert workspace.server_url == "https://my-kitaru.example.com"
+    request = control_plane.requests[-1]
+    assert request.url.path == f"/workspaces/{WORKSPACE_ID}"
+    assert request.headers["Authorization"] == "Bearer cp-token"
+
+
 async def test_device_login_sends_a_stable_client_id(
     credential_store: CredentialStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,7 +323,26 @@ async def test_relative_verification_uri_is_opened_against_the_control_plane(
     await session.device_login(prompt=lambda _: None)
     await session.close()
 
-    assert opened == [f"{CONTROL_PLANE_URL}/devices/verify"]
+    assert opened == [f"{CONTROL_PLANE_URL}/devices/verify?product=kitaru"]
+
+
+async def test_device_login_adds_the_product_to_the_verification_uri(
+    credential_store: CredentialStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open the verification page with the product query parameter."""
+    opened: list[str] = []
+    monkeypatch.setattr(
+        "kitaru.client.control_plane.webbrowser.open", lambda uri: opened.append(uri)
+    )
+    session = _session(
+        credential_store,
+        FakeControlPlane(verification_uri="https://control.example.com/verify?foo=bar"),
+    )
+
+    await session.device_login(prompt=lambda _: None)
+    await session.close()
+
+    assert opened == ["https://control.example.com/verify?foo=bar&product=kitaru"]
 
 
 async def test_device_login_adds_the_workspace_to_the_verification_uri(
@@ -290,6 +364,8 @@ async def test_device_login_adds_the_workspace_to_the_verification_uri(
     )
     await session.close()
 
-    expected = f"{CONTROL_PLANE_URL}/devices/verify?workspace=workspace-id"
+    expected = (
+        f"{CONTROL_PLANE_URL}/devices/verify?product=kitaru&workspace=workspace-id"
+    )
     assert opened == [expected]
     assert prompted == [expected]

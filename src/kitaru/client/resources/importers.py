@@ -27,6 +27,11 @@ from kitaru.api_models.v1.importer import (
     ImporterVersionResponse,
     ImporterVersionUpdateRequest,
 )
+from kitaru.client.references import (
+    parse_version_reference,
+    resolve_named_resource,
+    resolve_plugin_version,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -44,11 +49,15 @@ class ImportersResource:
         """
         self._client = client
 
-    async def create(self, request: ImporterCreateRequest) -> ImporterResponse:
+    async def create(
+        self, request: ImporterCreateRequest, idempotency_key: str | None = None
+    ) -> ImporterResponse:
         """Create an importer.
 
         Args:
             request: Importer create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 409 for a duplicate name.
@@ -58,8 +67,9 @@ class ImportersResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/importers",
+            "/api/v1/importers",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return ImporterResponse.model_validate(response.json())
 
@@ -76,8 +86,30 @@ class ImportersResource:
         Returns:
             Stored importer.
         """
-        response = await self._client.request("GET", f"/v1/importers/{importer_id}")
+        response = await self._client.request("GET", f"/api/v1/importers/{importer_id}")
         return ImporterResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> ImporterResponse:
+        """Resolve an importer by id or exact name.
+
+        Args:
+            reference: Importer UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No importer matches the UUID or exact name.
+            AmbiguousReferenceError: More than one importer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored importer.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Importer",
+            params_type=ImporterListParams,
+        )
 
     async def list(
         self, params: ImporterListParams | None = None
@@ -96,7 +128,7 @@ class ImportersResource:
         params = params or ImporterListParams()
         response = await self._client.request(
             "GET",
-            "/v1/importers",
+            "/api/v1/importers",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[ImporterResponse].model_validate(response.json())
@@ -136,7 +168,7 @@ class ImportersResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/importers/{importer_id}",
+            f"/api/v1/importers/{importer_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return ImporterResponse.model_validate(response.json())
@@ -151,16 +183,21 @@ class ImportersResource:
             APIError: The request failed, including 404 for a missing
                 importer.
         """
-        await self._client.request("DELETE", f"/v1/importers/{importer_id}")
+        await self._client.request("DELETE", f"/api/v1/importers/{importer_id}")
 
     async def create_version(
-        self, importer_id: uuid.UUID, request: ImporterVersionCreateRequest
+        self,
+        importer_id: uuid.UUID,
+        request: ImporterVersionCreateRequest,
+        idempotency_key: str | None = None,
     ) -> ImporterVersionResponse:
         """Create an importer version.
 
         Args:
             importer_id: Id of the importer.
             request: Importer version create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -171,8 +208,9 @@ class ImportersResource:
         """
         response = await self._client.request(
             "POST",
-            f"/v1/importers/{importer_id}/versions",
+            f"/api/v1/importers/{importer_id}/versions",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return ImporterVersionResponse.model_validate(response.json())
 
@@ -194,7 +232,7 @@ class ImportersResource:
         params = params or ListParams()
         response = await self._client.request(
             "GET",
-            f"/v1/importers/{importer_id}/versions",
+            f"/api/v1/importers/{importer_id}/versions",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[ImporterVersionResponse].model_validate(response.json())
@@ -237,9 +275,31 @@ class ImportersResource:
             Stored importer version.
         """
         response = await self._client.request(
-            "GET", f"/v1/importers/{importer_id}/versions/{version}"
+            "GET", f"/api/v1/importers/{importer_id}/versions/{version}"
         )
         return ImporterVersionResponse.model_validate(response.json())
+
+    async def resolve_version(self, reference: str) -> ImporterVersionResponse:
+        """Resolve an importer version by ``PARENT@VERSION`` or ``PARENT@latest``.
+
+        Args:
+            reference: Version reference where ``PARENT`` is an importer UUID
+                or exact name.
+
+        Raises:
+            ValueError: The reference is malformed.
+            NotFoundError: The importer or version was not found.
+            AmbiguousReferenceError: More than one importer has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored importer version.
+        """
+        parent_reference, requested = parse_version_reference(reference, "Importer")
+        parent = await self.resolve(parent_reference)
+        return await resolve_plugin_version(
+            parent, requested, self.get_version, label="Importer"
+        )
 
     async def update_version(
         self,
@@ -264,7 +324,7 @@ class ImportersResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/importers/{importer_id}/versions/{version}",
+            f"/api/v1/importers/{importer_id}/versions/{version}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return ImporterVersionResponse.model_validate(response.json())

@@ -27,6 +27,11 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionResponse,
     EvaluatorVersionUpdateRequest,
 )
+from kitaru.client.references import (
+    parse_version_reference,
+    resolve_named_resource,
+    resolve_plugin_version,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -44,11 +49,15 @@ class EvaluatorsResource:
         """
         self._client = client
 
-    async def create(self, request: EvaluatorCreateRequest) -> EvaluatorResponse:
+    async def create(
+        self, request: EvaluatorCreateRequest, idempotency_key: str | None = None
+    ) -> EvaluatorResponse:
         """Create an evaluator.
 
         Args:
             request: Evaluator create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 409 for a duplicate name.
@@ -58,8 +67,9 @@ class EvaluatorsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/evaluators",
+            "/api/v1/evaluators",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return EvaluatorResponse.model_validate(response.json())
 
@@ -76,8 +86,33 @@ class EvaluatorsResource:
         Returns:
             Stored evaluator.
         """
-        response = await self._client.request("GET", f"/v1/evaluators/{evaluator_id}")
+        response = await self._client.request(
+            "GET", f"/api/v1/evaluators/{evaluator_id}"
+        )
         return EvaluatorResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> EvaluatorResponse:
+        """Resolve an evaluator by id or exact name.
+
+        Args:
+            reference: Evaluator UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No evaluator matches the UUID or exact name.
+            AmbiguousReferenceError: More than one evaluator has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored evaluator.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Evaluator",
+            params_type=EvaluatorListParams,
+        )
 
     async def list(
         self, params: EvaluatorListParams | None = None
@@ -96,7 +131,7 @@ class EvaluatorsResource:
         params = params or EvaluatorListParams()
         response = await self._client.request(
             "GET",
-            "/v1/evaluators",
+            "/api/v1/evaluators",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[EvaluatorResponse].model_validate(response.json())
@@ -136,7 +171,7 @@ class EvaluatorsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/evaluators/{evaluator_id}",
+            f"/api/v1/evaluators/{evaluator_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return EvaluatorResponse.model_validate(response.json())
@@ -151,16 +186,21 @@ class EvaluatorsResource:
             APIError: The request failed, including 404 for a missing
                 evaluator.
         """
-        await self._client.request("DELETE", f"/v1/evaluators/{evaluator_id}")
+        await self._client.request("DELETE", f"/api/v1/evaluators/{evaluator_id}")
 
     async def create_version(
-        self, evaluator_id: uuid.UUID, request: EvaluatorVersionCreateRequest
+        self,
+        evaluator_id: uuid.UUID,
+        request: EvaluatorVersionCreateRequest,
+        idempotency_key: str | None = None,
     ) -> EvaluatorVersionResponse:
         """Create an evaluator version.
 
         Args:
             evaluator_id: Id of the evaluator.
             request: Evaluator version create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -171,8 +211,9 @@ class EvaluatorsResource:
         """
         response = await self._client.request(
             "POST",
-            f"/v1/evaluators/{evaluator_id}/versions",
+            f"/api/v1/evaluators/{evaluator_id}/versions",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return EvaluatorVersionResponse.model_validate(response.json())
 
@@ -194,7 +235,7 @@ class EvaluatorsResource:
         params = params or ListParams()
         response = await self._client.request(
             "GET",
-            f"/v1/evaluators/{evaluator_id}/versions",
+            f"/api/v1/evaluators/{evaluator_id}/versions",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[EvaluatorVersionResponse].model_validate(response.json())
@@ -237,9 +278,32 @@ class EvaluatorsResource:
             Stored evaluator version.
         """
         response = await self._client.request(
-            "GET", f"/v1/evaluators/{evaluator_id}/versions/{version}"
+            "GET", f"/api/v1/evaluators/{evaluator_id}/versions/{version}"
         )
         return EvaluatorVersionResponse.model_validate(response.json())
+
+    async def resolve_version(self, reference: str) -> EvaluatorVersionResponse:
+        """Resolve an evaluator version by ``PARENT@VERSION`` or ``PARENT@latest``.
+
+        Args:
+            reference: Version reference where ``PARENT`` is an evaluator UUID
+                or exact name.
+
+        Raises:
+            ValueError: The reference is malformed.
+            NotFoundError: The evaluator or version was not found.
+            AmbiguousReferenceError: More than one evaluator has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored evaluator version.
+        """
+        parent_reference, requested = parse_version_reference(reference, "Evaluator")
+        parent = await self.resolve(parent_reference)
+        return await resolve_plugin_version(
+            parent, requested, self.get_version, label="Evaluator"
+        )
 
     async def update_version(
         self,
@@ -264,7 +328,7 @@ class EvaluatorsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/evaluators/{evaluator_id}/versions/{version}",
+            f"/api/v1/evaluators/{evaluator_id}/versions/{version}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return EvaluatorVersionResponse.model_validate(response.json())

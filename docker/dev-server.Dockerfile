@@ -19,7 +19,7 @@ ARG USER_UID
 ARG USER_GID
 ARG INSTALL_DEBUG_TOOLS
 
-FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+FROM python:${PYTHON_VERSION}-slim-trixie AS base
 
 ARG PYTHON_VERSION
 ARG UV_VERSION
@@ -85,7 +85,9 @@ RUN uv sync \
   --no-dev \
   --no-install-project \
   --extra server \
-  --extra otel
+  --extra s3 \
+  --extra otel \
+  --extra modal
 
 FROM pre-builder AS common-runtime
 
@@ -97,7 +99,7 @@ ARG USER_UID
 ARG USER_GID
 ARG INSTALL_DEBUG_TOOLS
 
-COPY --chown=$USERNAME:$USER_GID README.md ./
+COPY --chown=$USERNAME:$USER_GID README.md hatch_build.py ./
 COPY --chown=$USERNAME:$USER_GID src ./src
 
 ENV PYTHONUNBUFFERED=1 \
@@ -108,7 +110,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 # Keep the project editable so a source bind mount is immediately visible to
 # the reload process while retaining installed package metadata.
-RUN uv sync --locked --no-dev --extra server --extra otel && \
+RUN uv sync --locked --no-dev --extra server --extra s3 --extra otel --extra modal && \
   uv pip check && \
   python -c \
     "from kitaru.server.api.main import app; assert callable(app)" && \
@@ -138,7 +140,7 @@ ARG USER_UID
 ARG USER_GID
 ARG INSTALL_DEBUG_TOOLS
 
-COPY --chown=$USERNAME:$USER_GID README.md ./
+COPY --chown=$USERNAME:$USER_GID README.md hatch_build.py ./
 COPY --chown=$USERNAME:$USER_GID src ./src
 
 # Install the repository project non-editably for the production-style image.
@@ -147,7 +149,9 @@ RUN uv sync \
   --no-dev \
   --no-editable \
   --extra server \
-  --extra otel && \
+  --extra s3 \
+  --extra otel \
+  --extra modal && \
   uv pip check && \
   python -c \
     "from kitaru.server.api.main import app; assert callable(app)" && \

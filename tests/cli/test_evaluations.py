@@ -39,7 +39,7 @@ from kitaru.api_models.v1.task import (
     TaskStatus,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import evaluations, registration, session_selection
+from kitaru.cli import evaluations, invocation_context, registration, session_selection
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
@@ -125,7 +125,7 @@ def test_evaluation_list_argv_uses_shared_list_options(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(
@@ -161,7 +161,7 @@ def test_evaluation_get_argv_uses_exact_uuid(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert app_module.main(["evaluation", "get", str(resource.evaluation.id)]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -239,13 +239,34 @@ class StubEvaluationClient:
         self.judge_version = SimpleNamespace(
             id=uuid.uuid4(), evaluator_id=self.judge.id, version=1
         )
+        self.connection = SimpleNamespace(id=uuid.uuid4(), name="model-provider-prod")
         self.job = _job()
         self.requests: list[EvaluationBatchCreateRequest] = []
+        self.create_idempotency_keys: list[str | None] = []
         self.create_error = create_error
         self.evaluators = self._Evaluators(self)
         self.evaluations = self._Evaluations(self)
+        self.connections = self._Connections(self)
         self.selected_sessions = [SimpleNamespace(id=uuid.uuid4())]
         self.sessions = self._Sessions(self)
+        self.info = self._Info()
+
+    class _Info:
+        def __init__(self, evaluation_pair_limit: int | None = 100) -> None:
+            self.evaluation_pair_limit = evaluation_pair_limit
+            self.calls = 0
+
+        async def get(self) -> Any:
+            self.calls += 1
+            return SimpleNamespace(evaluation_pair_limit=self.evaluation_pair_limit)
+
+    class _Connections:
+        def __init__(self, owner: "StubEvaluationClient") -> None:
+            self.owner = owner
+
+        async def list(self, params: Any) -> Any:
+            assert params.size == 2
+            return SimpleNamespace(items=[self.owner.connection], next_cursor=None)
 
     class _Sessions:
         def __init__(self, owner: "StubEvaluationClient") -> None:
@@ -295,8 +316,13 @@ class StubEvaluationClient:
         def __init__(self, owner: "StubEvaluationClient") -> None:
             self.owner = owner
 
-        async def create(self, request: EvaluationBatchCreateRequest) -> JobResponse:
+        async def create(
+            self,
+            request: EvaluationBatchCreateRequest,
+            idempotency_key: str | None = None,
+        ) -> JobResponse:
             self.owner.requests.append(request)
+            self.owner.create_idempotency_keys.append(idempotency_key)
             if self.owner.create_error is not None:
                 raise self.owner.create_error
             return self.owner.job
@@ -313,8 +339,18 @@ async def test_resolve_evaluator_configs_pins_latest_and_returns_identities() ->
     )
 
     assert [config.model_dump(mode="json") for config in configs] == [
-        {"evaluator": "quality", "version": 2, "params": {"threshold": 0.7}},
-        {"evaluator": "judge", "version": 1, "params": {}},
+        {
+            "evaluator": "quality",
+            "version": 2,
+            "params": {"threshold": 0.7},
+            "connection_id": None,
+        },
+        {
+            "evaluator": "judge",
+            "version": 1,
+            "params": {},
+            "connection_id": None,
+        },
     ]
     assert identities == [
         {
@@ -332,6 +368,44 @@ async def test_resolve_evaluator_configs_pins_latest_and_returns_identities() ->
     ]
     assert version_ids == [client.quality_version.id, client.judge_version.id]
     assert all(isinstance(version_id, uuid.UUID) for version_id in version_ids)
+
+
+async def test_resolve_evaluator_configs_carries_a_named_connection() -> None:
+    """A selected evaluator connection resolves into the evaluator config."""
+    client = StubEvaluationClient()
+
+    configs, identities, _ = await registration.resolve_evaluator_configs(
+        client,
+        ["quality@2"],
+        [],
+        ["quality@2=model-provider-prod"],
+    )
+
+    assert configs[0].connection_id == client.connection.id
+    assert identities[0]["connection"] == {
+        "id": str(client.connection.id),
+        "name": "model-provider-prod",
+    }
+
+
+async def test_resolve_evaluator_configs_rejects_malformed_connection_entry() -> None:
+    """A connection entry without EVALUATOR@VERSION=CONNECTION shape fails."""
+    client = StubEvaluationClient()
+
+    with pytest.raises(CLIError, match="must be EVALUATOR@VERSION=CONNECTION"):
+        await registration.resolve_evaluator_configs(
+            client, ["quality@2"], [], ["quality@2"]
+        )
+
+
+async def test_resolve_evaluator_configs_rejects_unselected_connection_token() -> None:
+    """A connection for a token outside the selected evaluators fails."""
+    client = StubEvaluationClient()
+
+    with pytest.raises(CLIError, match="is not a selected evaluator"):
+        await registration.resolve_evaluator_configs(
+            client, ["quality@2"], [], ["judge@1=model-provider-prod"]
+        )
 
 
 @pytest.mark.parametrize(
@@ -446,8 +520,18 @@ async def test_evaluate_sessions_builds_one_exact_cartesian_request(
     request = client.requests[0]
     assert request.input_session_ids == [positional, from_file]
     assert [config.model_dump(mode="json") for config in request.evaluators] == [
-        {"evaluator": "quality", "version": 2, "params": {"threshold": 0.7}},
-        {"evaluator": "judge", "version": 1, "params": {}},
+        {
+            "evaluator": "quality",
+            "version": 2,
+            "params": {"threshold": 0.7},
+            "connection_id": None,
+        },
+        {
+            "evaluator": "judge",
+            "version": 1,
+            "params": {},
+            "connection_id": None,
+        },
     ]
     assert result.event == "created"
     assert result.item["session_ids"] == [str(positional), str(from_file)]
@@ -461,8 +545,8 @@ async def test_evaluate_sessions_builds_one_exact_cartesian_request(
     ]
 
 
-async def test_evaluate_sessions_does_not_enforce_or_batch_pair_cap() -> None:
-    """The CLI discloses a large pair count and submits exactly one request."""
+async def test_evaluate_sessions_splits_requests_above_pair_cap() -> None:
+    """Selections above the server pair cap split into sequential batch jobs."""
     client = StubEvaluationClient()
     session_ids = [str(uuid.uuid4()) for _ in range(101)]
 
@@ -478,8 +562,9 @@ async def test_evaluate_sessions_does_not_enforce_or_batch_pair_cap() -> None:
     )
 
     assert result.item["pair_count"] == 101
-    assert len(client.requests) == 1
-    assert len(client.requests[0].input_session_ids) == 101
+    assert result.item["batch_count"] == 2
+    assert len(client.requests) == 2
+    assert [len(request.input_session_ids) for request in client.requests] == [100, 1]
 
 
 async def test_evaluate_sessions_selects_all_sessions_with_tag() -> None:
@@ -839,7 +924,7 @@ def test_session_evaluate_argv_registers_streaming_created_receipt(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(
@@ -881,7 +966,7 @@ def test_session_evaluate_maps_server_pair_limit_without_batching(
     async def fake_open_client():
         yield client
 
-    monkeypatch.setattr(app_module, "_open_asset_client", fake_open_client)
+    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
 
     assert (
         app_module.main(

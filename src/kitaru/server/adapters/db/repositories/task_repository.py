@@ -16,8 +16,21 @@
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from functools import partial
 
-from sqlalchemy import ColumnElement, Text, and_, func, not_, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    exists,
+    func,
+    not_,
+    or_,
+    select,
+    true,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 
 from kitaru.api_models.v1.task import TaskKind, TaskOnFailure, TaskStatus
@@ -30,24 +43,23 @@ from kitaru.server.adapters.db.orm.task import (
     TERMINAL_STATUS_VALUES,
     TaskORM,
 )
-from kitaru.server.adapters.db.pagination import paginate
+from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import (
     EXCLUSIVE_ROW_LOCK,
     BaseSQLRepository,
+    ConstraintErrors,
 )
 from kitaru.server.application.models.task import TaskFilter, TaskSettlementStats
 from kitaru.server.domain.base import NotFoundError
-from kitaru.server.domain.task import (
-    DuplicateEvaluationTask,
-    Task,
-    TaskNotFound,
-)
+from kitaru.server.domain.task import DuplicateEvaluationTask, Task, TaskNotFound
+from kitaru.server.domain.worker import get_effective_selectors
 
 IN_FLIGHT_STATUS_VALUES = [TaskStatus.CLAIMED.value, TaskStatus.RUNNING.value]
 
 _LAST_SEEN = func.coalesce(TaskORM.heartbeat_at, TaskORM.claimed_at)
 
 TASK_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
+    "id": TaskORM.id,
     "job_id": TaskORM.job_id,
     "kind": TaskORM.kind,
     "status": TaskORM.status,
@@ -55,24 +67,42 @@ TASK_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
 }
 
 
-def _scope_conditions(scope: WorkerScope) -> list[ColumnElement[bool]]:
-    """Build the claim conditions a worker scope narrows the queue by.
+def _claim_terms(scope: WorkerScope) -> list[ColumnElement[bool]]:
+    """Build the claim conditions of a scope, one per bounded index scan.
 
-    An unpinned scope without selectors adds no condition and claims any
-    pending task.
+    A scope claiming everything collapses to one unconditioned term over the
+    whole pending queue.
 
     Args:
         scope: Claim scope stored on the worker row.
 
     Returns:
-        Conditions to AND into the claim query.
+        Conditions, each read by its own bounded index scan.
+    """
+    if scope.claims_everything:
+        return [true()]
+    terms: list[ColumnElement[bool]] = []
+    for claim in scope.claims:
+        if claim.agent_version_id is not None:
+            terms.append(TaskORM.agent_version_id == claim.agent_version_id)
+        else:
+            terms.append(TaskORM.kind == claim.kind.value)
+    return terms
+
+
+def _residual_conditions(scope: WorkerScope) -> list[ColumnElement[bool]]:
+    """Build the claim conditions a worker scope adds beyond its claims.
+
+    Args:
+        scope: Claim scope stored on the worker row.
+
+    Returns:
+        Conditions to AND into every claim term's query.
     """
     conditions: list[ColumnElement[bool]] = []
-    if scope.kinds:
-        conditions.append(TaskORM.kind.in_([kind.value for kind in scope.kinds]))
     if scope.job_id is not None:
         conditions.append(TaskORM.job_id == scope.job_id)
-    for selector in scope.selectors or []:
+    for selector in get_effective_selectors(scope):
         matches_value = TaskORM.labels[selector.key].astext.in_(selector.values)
         if selector.required:
             conditions.append(matches_value)
@@ -81,6 +111,31 @@ def _scope_conditions(scope: WorkerScope) -> list[ColumnElement[bool]]:
                 or_(not_(TaskORM.labels.has_key(selector.key)), matches_value)
             )
     return conditions
+
+
+def _find_repeated_evaluator_pair(
+    rows: Sequence[TaskORM],
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Find the first (job_id, input_session_id, plugin_version_id) rows repeat.
+
+    A row with no input session or plugin version is skipped, since the
+    unique key treats a NULL as distinct from every other value.
+
+    Args:
+        rows: Rows of one insert.
+
+    Returns:
+        First repeated key, None when no two rows share one.
+    """
+    seen: set[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = set()
+    for row in rows:
+        if row.input_session_id is None or row.plugin_version_id is None:
+            continue
+        key = (row.job_id, row.input_session_id, row.plugin_version_id)
+        if key in seen:
+            return key
+        seen.add(key)
+    return None
 
 
 class SQLTaskRepository(BaseSQLRepository[TaskORM]):
@@ -129,14 +184,27 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         Args:
             tasks: Tasks to store.
 
+        Raises:
+            DuplicateEvaluationTask: Two of the tasks are evaluator tasks of
+                one job for the same input session and plugin version.
+
         Returns:
             Stored tasks with timestamps set, in the same order.
         """
         if not tasks:
             return []
         rows = [TaskORM.from_domain(task) for task in tasks]
-        self._session.add_all(rows)
-        await self._flush()
+        pair = _find_repeated_evaluator_pair(rows)
+        # A clash with a stored task leaves no pair in the batch to name, so it
+        # propagates untranslated rather than naming the wrong pair.
+        constraints: ConstraintErrors | None = None
+        if pair is not None:
+            constraints = {
+                TASK_EVALUATOR_PAIR_UNIQUE_CONSTRAINT: partial(
+                    DuplicateEvaluationTask, *pair
+                )
+            }
+        await self._add_all(rows, constraints)
         return [row.to_domain() for row in rows]
 
     async def get(self, task_id: uuid.UUID, exclusive: bool = False) -> Task:
@@ -181,6 +249,8 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             Page of matching tasks and the next cursor.
         """
         statement = select(TaskORM)
+        if task_filter.job_ids is not None:
+            statement = statement.where(TaskORM.job_id.in_(task_filter.job_ids))
         if task_filter.job_id is not None:
             statement = statement.where(TaskORM.job_id == task_filter.job_id)
         if task_filter.stale_before is not None:
@@ -193,7 +263,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 compile_filter_expression(task_filter.expression, TASK_FILTER_BINDINGS)
             )
         rows, next_cursor = await paginate(
-            self._session, statement, task_filter, id_column=TaskORM.id
+            self._session, statement, task_filter, IdOrder(TaskORM.id, task_filter.sort)
         )
         return [row.to_domain() for row in rows], next_cursor
 
@@ -273,6 +343,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 func.count(),
                 func.count().filter(TaskORM.status.not_in(TERMINAL_STATUS_VALUES)),
                 func.count().filter(TaskORM.status == TaskStatus.CANCELED.value),
+                func.count().filter(TaskORM.status == TaskStatus.COMPLETED.value),
                 func.count().filter(counted_failure),
                 func.count().filter(
                     and_(
@@ -295,6 +366,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 total=total,
                 non_terminal=non_terminal,
                 canceled=canceled,
+                successful=successful,
                 counted_failures=counted_failures,
                 abort_failures=abort_failures,
                 first_failure_error=first_failure_error,
@@ -305,6 +377,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 total,
                 non_terminal,
                 canceled,
+                successful,
                 counted_failures,
                 abort_failures,
                 first_failure_error,
@@ -334,6 +407,13 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
     ) -> list[Task]:
         """Hand pending tasks matching a scope to a worker, oldest first.
 
+        A scope claiming everything runs one id-ordered locking scan. Any
+        other scope reads up to ``limit`` candidate ids per claim term
+        through the partial indexes and locks the oldest ``limit`` of the
+        merged candidates in the same statement, re-checking status because
+        the candidate scans run unlocked. Each term is an equality read in
+        id order, so the merge is exactly oldest-first across the scope.
+
         Args:
             scope: Claim scope narrowing the queue.
             worker_id: Worker claiming the tasks.
@@ -343,16 +423,44 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         Returns:
             Claimed tasks carrying their incremented attempt.
         """
-        statement = (
-            select(TaskORM)
-            .where(
-                TaskORM.status == TaskStatus.PENDING.value, *_scope_conditions(scope)
+        terms = _claim_terms(scope)
+        residual = _residual_conditions(scope)
+        if len(terms) == 1:
+            statement = (
+                select(TaskORM)
+                .where(
+                    TaskORM.status == TaskStatus.PENDING.value,
+                    terms[0],
+                    *residual,
+                )
+                .order_by(TaskORM.id.asc())
+                .limit(limit)
+                .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
             )
-            .order_by(TaskORM.id.asc())
-            .limit(limit)
-            .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
-        )
-        rows = (await self._session.scalars(statement)).all()
+            rows = (await self._session.scalars(statement)).all()
+        else:
+            peeks = [
+                select(TaskORM.id)
+                .where(TaskORM.status == TaskStatus.PENDING.value, term, *residual)
+                .order_by(TaskORM.id.asc())
+                .limit(limit)
+                for term in terms
+            ]
+            candidates = union_all(
+                *[select(peek.subquery()) for peek in peeks]
+            ).subquery()
+            oldest = (
+                select(candidates.c.id).order_by(candidates.c.id.asc()).limit(limit)
+            ).scalar_subquery()
+            statement = (
+                select(TaskORM)
+                .where(
+                    TaskORM.id.in_(oldest), TaskORM.status == TaskStatus.PENDING.value
+                )
+                .order_by(TaskORM.id.asc())
+                .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
+            )
+            rows = (await self._session.scalars(statement)).all()
         if not rows:
             return []
         for row in rows:
@@ -406,6 +514,15 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             .limit(limit)
         )
         return list((await self._session.scalars(statement)).all())
+
+    async def has_in_flight(self) -> bool:
+        """Report whether any task is claimed or running.
+
+        Returns:
+            Whether at least one task is in flight.
+        """
+        statement = select(exists().where(TaskORM.status.in_(IN_FLIGHT_STATUS_VALUES)))
+        return bool(await self._session.scalar(statement))
 
     async def stamp_heartbeats(
         self, task_ids: Sequence[uuid.UUID], worker_id: uuid.UUID, now: datetime
@@ -468,9 +585,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         )
         rows = (await self._session.execute(statement)).all()
         await self._session.flush()
-        stamped = {
-            task_id: cancel_requested_at for task_id, cancel_requested_at in rows
-        }
+        stamped: dict[uuid.UUID, datetime | None] = {row[0]: row[1] for row in rows}
         return stamped, candidate_ids - stamped.keys()
 
     async def lock_by_jobs(
@@ -598,47 +713,3 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         )
         rows = (await self._session.scalars(statement)).all()
         return {row for row in rows if row is not None}
-
-    async def get_scored_evaluator_version_ids_many(
-        self, input_session_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, set[uuid.UUID]]:
-        """Read the evaluator versions that already completed against each session.
-
-        Args:
-            input_session_ids: Ids of the scored sessions.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session, keyed by session id, sessions without one omitted.
-        """
-        if not input_session_ids:
-            return {}
-        statement = select(TaskORM.input_session_id, TaskORM.plugin_version_id).where(
-            TaskORM.input_session_id.in_(input_session_ids),
-            TaskORM.status == TaskStatus.COMPLETED.value,
-            TaskORM.plugin_version_id.is_not(None),
-        )
-        rows = (await self._session.execute(statement)).all()
-        scored: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for session_id, plugin_version_id in rows:
-            scored.setdefault(session_id, set()).add(plugin_version_id)
-        return scored
-
-    async def get_agent_tasks_by_job_ids(
-        self, job_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, Task]:
-        """Bulk-load the agent task of each job, keyed by job id.
-
-        Args:
-            job_ids: Ids of the jobs.
-
-        Returns:
-            Agent tasks keyed by job id, jobs without an agent task omitted.
-        """
-        if not job_ids:
-            return {}
-        statement = select(TaskORM).where(
-            TaskORM.job_id.in_(job_ids), TaskORM.kind == TaskKind.AGENT.value
-        )
-        rows = (await self._session.scalars(statement)).all()
-        return {row.job_id: row.to_domain() for row in rows}

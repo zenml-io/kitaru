@@ -28,6 +28,7 @@ from kitaru.api_models.v1.experiment_run import (
     ExperimentRunCreateRequest,
     ExperimentRunResponse,
 )
+from kitaru.client.references import resolve_named_resource
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -45,11 +46,15 @@ class ExperimentsResource:
         """
         self._client = client
 
-    async def create(self, request: ExperimentCreateRequest) -> ExperimentResponse:
+    async def create(
+        self, request: ExperimentCreateRequest, idempotency_key: str | None = None
+    ) -> ExperimentResponse:
         """Create an experiment.
 
         Args:
             request: Experiment create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 when the agent does
@@ -61,8 +66,9 @@ class ExperimentsResource:
         """
         response = await self._client.request(
             "POST",
-            "/v1/experiments",
+            "/api/v1/experiments",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return ExperimentResponse.model_validate(response.json())
 
@@ -79,8 +85,33 @@ class ExperimentsResource:
         Returns:
             Stored experiment.
         """
-        response = await self._client.request("GET", f"/v1/experiments/{experiment_id}")
+        response = await self._client.request(
+            "GET", f"/api/v1/experiments/{experiment_id}"
+        )
         return ExperimentResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> ExperimentResponse:
+        """Resolve an experiment by id or exact name.
+
+        Args:
+            reference: Experiment UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No experiment matches the UUID or exact name.
+            AmbiguousReferenceError: More than one experiment has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored experiment.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Experiment",
+            params_type=ExperimentListParams,
+        )
 
     async def list(
         self, params: ExperimentListParams | None = None
@@ -99,7 +130,7 @@ class ExperimentsResource:
         params = params or ExperimentListParams()
         response = await self._client.request(
             "GET",
-            "/v1/experiments",
+            "/api/v1/experiments",
             params=params.model_dump(mode="json", exclude_unset=True),
         )
         return Page[ExperimentResponse].model_validate(response.json())
@@ -139,7 +170,7 @@ class ExperimentsResource:
         """
         response = await self._client.request(
             "PATCH",
-            f"/v1/experiments/{experiment_id}",
+            f"/api/v1/experiments/{experiment_id}",
             json=request.model_dump(mode="json", exclude_unset=True),
         )
         return ExperimentResponse.model_validate(response.json())
@@ -154,16 +185,21 @@ class ExperimentsResource:
             APIError: The request failed, including 404 for a missing
                 experiment.
         """
-        await self._client.request("DELETE", f"/v1/experiments/{experiment_id}")
+        await self._client.request("DELETE", f"/api/v1/experiments/{experiment_id}")
 
     async def start_run(
-        self, experiment_id: uuid.UUID, request: ExperimentRunCreateRequest
+        self,
+        experiment_id: uuid.UUID,
+        request: ExperimentRunCreateRequest,
+        idempotency_key: str | None = None,
     ) -> ExperimentRunResponse:
         """Start an experiment run, fanning out one replay per cohort version session.
 
         Args:
             experiment_id: Id of the experiment.
             request: Experiment run create request.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -176,7 +212,8 @@ class ExperimentsResource:
         """
         response = await self._client.request(
             "POST",
-            f"/v1/experiments/{experiment_id}/runs",
+            f"/api/v1/experiments/{experiment_id}/runs",
             json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
         )
         return ExperimentRunResponse.model_validate(response.json())

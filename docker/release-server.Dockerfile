@@ -9,6 +9,7 @@ ARG USERNAME=kitaru
 ARG USER_UID=1000
 ARG USER_GID=1000
 ARG KITARU_VERSION=""
+ARG ADDITIONAL_EXTRAS=""
 
 FROM docker.io/astral/uv:${UV_VERSION} AS uv
 
@@ -19,8 +20,9 @@ ARG USERNAME
 ARG USER_UID
 ARG USER_GID
 ARG KITARU_VERSION
+ARG ADDITIONAL_EXTRAS
 
-FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+FROM python:${PYTHON_VERSION}-slim-trixie AS base
 
 ARG PYTHON_VERSION
 ARG UV_VERSION
@@ -29,6 +31,7 @@ ARG USERNAME
 ARG USER_UID
 ARG USER_GID
 ARG KITARU_VERSION
+ARG ADDITIONAL_EXTRAS
 
 RUN groupadd --gid $USER_GID $USERNAME && \
   useradd --uid $USER_UID --gid $USER_GID -m $USERNAME && \
@@ -46,9 +49,11 @@ ARG USERNAME
 ARG USER_UID
 ARG USER_GID
 ARG KITARU_VERSION
+ARG ADDITIONAL_EXTRAS
 
 COPY --from=uv /uv /uvx /bin/
 COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock ./
+COPY --chown=$USERNAME:$USER_GID docker/install-release-wheel.sh ./
 
 ENV UV_COMPILE_BYTECODE=1 \
   UV_LINK_MODE=copy \
@@ -59,21 +64,25 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 USER $USERNAME
 
-# Install the locked server and OpenTelemetry dependencies, then install the
-# matching published Kitaru wheel without resolving its dependencies again.
-# Keep a snapshot of the resulting environment for external inspection.
+# Install the locked server and OpenTelemetry dependencies plus any additional
+# extras, then install the matching published Kitaru wheel without resolving
+# its dependencies again. Keep a snapshot of the resulting environment for
+# external inspection.
 RUN test -n "$KITARU_VERSION" && \
   test "$(uv version --short)" = "$KITARU_VERSION" && \
+  additional_extra_args="" && \
+  for extra in $ADDITIONAL_EXTRAS; do \
+    additional_extra_args="$additional_extra_args --extra $extra"; \
+  done && \
   uv sync \
     --locked \
     --no-dev \
     --no-install-project \
     --extra server \
-    --extra otel && \
-  uv pip install \
-    --no-deps \
-    --only-binary=:all: \
-    "kitaru==$KITARU_VERSION" && \
+    --extra s3 \
+    --extra otel \
+    $additional_extra_args && \
+  sh ./install-release-wheel.sh && \
   uv pip check && \
   python -c \
     "from kitaru.server.api.main import app; assert callable(app)" && \
@@ -88,6 +97,7 @@ ARG USERNAME
 ARG USER_UID
 ARG USER_GID
 ARG KITARU_VERSION
+ARG ADDITIONAL_EXTRAS
 
 # The Python base image includes package-management tools that are unnecessary
 # at runtime. uv is mounted only for this command and is not included in the

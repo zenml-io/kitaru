@@ -26,7 +26,6 @@ from kitaru.api_models.v1.annotation import (
     ManualAnnotationCreateRequest,
 )
 from kitaru.api_models.v1.base import Page
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import authorize, get_annotation_service
 from kitaru.server.adapters.rest.mapping.annotations import (
     annotation_list_params_to_filter,
@@ -35,28 +34,32 @@ from kitaru.server.adapters.rest.mapping.annotations import (
     investigation_answer_create_to_command,
     manual_annotation_create_to_command,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.annotation_service import AnnotationService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 404, 409)
+)
+@idempotent
 async def create_annotation(
     body: AnnotationCreateRequest,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> AnnotationResponse:
-    """Create a manual annotation, or answer an investigation question.
+    """Create a manual annotation, or answer an investigation session.
 
     A body carrying session_id creates a manual annotation. A body carrying
-    investigation_session_id and question_key answers an investigation
-    question, moving a pending investigation to in_progress on its first
-    answer.
+    investigation_session_id answers an investigation session, moving a
+    pending investigation to in_progress on its first answer.
 
     Clients observe HTTP 201 on success, 404 when the session or the
-    investigation session does not exist, and 422 when the question key is
-    unknown or the selector names a node outside the session.
+    investigation session does not exist, and 422 when the selector names a
+    node outside the session.
 
     Args:
         body: Manual annotation or investigation answer create request.
@@ -104,7 +107,7 @@ async def list_annotations(
     )
 
 
-@router.get("/{annotation_id}")
+@router.get("/{annotation_id}", responses=error_responses(404))
 async def get_annotation(
     annotation_id: uuid.UUID,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
@@ -127,7 +130,7 @@ async def get_annotation(
     return annotation_to_response(annotation)
 
 
-@router.patch("/{annotation_id}")
+@router.patch("/{annotation_id}", responses=error_responses(404))
 async def update_annotation(
     annotation_id: uuid.UUID,
     body: AnnotationUpdateRequest,
@@ -153,7 +156,11 @@ async def update_annotation(
     return annotation_to_response(annotation)
 
 
-@router.delete("/{annotation_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{annotation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404),
+)
 async def delete_annotation(
     annotation_id: uuid.UUID,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],

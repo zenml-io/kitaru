@@ -26,7 +26,6 @@ from kitaru.api_models.v1.secret import (
     SecretUpdateRequest,
     SecretWithValuesResponse,
 )
-from kitaru.server.adapters.rest.commit_route import CommitRoute
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     get_secret_service,
@@ -35,13 +34,18 @@ from kitaru.server.adapters.rest.mapping.secrets import (
     secret_list_params_to_filter,
     secret_to_response,
 )
+from kitaru.server.adapters.rest.responses import error_responses
+from kitaru.server.adapters.rest.route import KitaruAPIRoute, idempotent
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.secret_service import SecretService
 
-router = APIRouter(route_class=CommitRoute)
+router = APIRouter(route_class=KitaruAPIRoute)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, responses=error_responses(400, 409)
+)
+@idempotent
 async def create_secret(
     body: SecretCreateRequest,
     service: Annotated[SecretService, Depends(get_secret_service)],
@@ -94,7 +98,7 @@ async def list_secrets(
     )
 
 
-@router.get("/{secret_id}")
+@router.get("/{secret_id}", responses=error_responses(404))
 async def get_secret(
     secret_id: uuid.UUID,
     service: Annotated[SecretService, Depends(get_secret_service)],
@@ -119,7 +123,7 @@ async def get_secret(
     return secret_to_response(secret, include_values=include_values)
 
 
-@router.patch("/{secret_id}")
+@router.patch("/{secret_id}", responses=error_responses(404))
 async def update_secret(
     secret_id: uuid.UUID,
     body: SecretUpdateRequest,
@@ -146,7 +150,11 @@ async def update_secret(
     return secret_to_response(secret)
 
 
-@router.delete("/{secret_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{secret_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+)
 async def delete_secret(
     secret_id: uuid.UUID,
     service: Annotated[SecretService, Depends(get_secret_service)],
@@ -154,8 +162,8 @@ async def delete_secret(
 ) -> None:
     """Delete a secret.
 
-    Clients observe HTTP 204 on success and 404 when no secret has this
-    id.
+    Clients observe HTTP 204 on success, 404 when no secret has this id,
+    and 409 when an agent version references it.
 
     Args:
         secret_id: Id of the secret.
