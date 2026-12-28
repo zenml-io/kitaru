@@ -1,2 +1,2 @@
-- Failed imports now store the fatal abort error from `ImportStats.fatal_error` instead of the first sampled item failure or the importer process exit and stderr tail.
+- Failed imports now store the error that stopped the import, instead of the importer process exit and stderr tail.
 - Jobs no worker claims within the pending timeout now explain that a worker with matching `--claim` and `--selector` flags is missing, using minutes when the timeout divides evenly.

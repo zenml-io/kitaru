@@ -45,7 +45,7 @@ async def record_import_outcome(
 
     A no-op when the terminal task is not an import task or its import row
     is gone. A completed task stamps the import's stats from its result. Any
-    other terminal status stamps diagnostic.fatal_error when the result
+    other terminal status stamps the result's fatal error when the result
     carries it, otherwise the task's error. Evaluator and analysis
     tasks are appended only for a completed import that was not requested to
     cancel and that names evaluators or analyzers, skipping sessions still in
