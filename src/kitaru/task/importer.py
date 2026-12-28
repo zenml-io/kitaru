@@ -26,6 +26,7 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import aclosing
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -86,8 +87,17 @@ __all__ = [
 
 NODE_BATCH_SIZE = 200
 MAX_RATE_LIMIT_RETRIES = 10
+# Leave this much of the task timeout unused so retries stop before the
+# worker kills the process. The worker clock starts before package
+# installation, and the process still needs time to write its result.
+RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 60
+RATE_LIMIT_TIMEOUT_MARGIN_FRACTION = 0.1
 
 T = TypeVar("T")
+
+_RATE_LIMIT_DEADLINE: ContextVar[float | None] = ContextVar(
+    "kitaru_importer_rate_limit_deadline", default=None
+)
 
 _LABEL = "Importer"
 
@@ -246,6 +256,13 @@ async def retry_rate_limited(
 ) -> T:
     """Await a call, sleeping and retrying while it reports a rate limit.
 
+    The first call is never given a deadline. When a rate-limit deadline is
+    set, a wait that would pass it re-raises the rate-limit error without
+    sleeping, and a later attempt is cancelled at the deadline so that same
+    error is raised instead of a timeout. A TimeoutError raised by the call
+    itself still propagates. With no deadline set, retries continue until
+    max_retries is exhausted.
+
     Args:
         call: Factory of the awaitable to run.
         get_retry_after: Seconds to wait when the exception is a rate limit,
@@ -256,15 +273,26 @@ async def retry_rate_limited(
         Result of the call.
     """
     retries = 0
+    last_error: Exception | None = None
     while True:
+        # Only a retry is cut off, so a slow first call keeps running.
+        scope = asyncio.timeout_at(_RATE_LIMIT_DEADLINE.get() if last_error else None)
         try:
-            return await call()
+            async with scope:
+                return await call()
         except Exception as exc:
+            if last_error and scope.expired() and isinstance(exc, TimeoutError):
+                raise last_error from None
             retry_after = get_retry_after(exc)
             if retry_after is None or retries >= max_retries:
                 raise
-            retries += 1
-            await asyncio.sleep(retry_after)
+            deadline = _RATE_LIMIT_DEADLINE.get()
+            now = asyncio.get_running_loop().time()
+            if deadline is not None and now + retry_after > deadline:
+                raise
+            last_error = exc
+        retries += 1
+        await asyncio.sleep(retry_after)
 
 
 async def _advance(iterator: Iterator[T] | AsyncIterator[T]) -> T:
@@ -650,6 +678,13 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     """
     task_uuid = uuid.UUID(task_id)
     spec = await client.tasks.get_spec(task_uuid)
+    timeout_seconds = spec.timeout_seconds
+    margin = min(
+        RATE_LIMIT_TIMEOUT_MARGIN_SECONDS,
+        timeout_seconds * RATE_LIMIT_TIMEOUT_MARGIN_FRACTION,
+    )
+    loop = asyncio.get_running_loop()
+    _RATE_LIMIT_DEADLINE.set(loop.time() + timeout_seconds - margin)
     details = spec.details
     if not isinstance(details, ImportTaskDetails):
         raise SessionImportError(f"Task {task_id} is not an importer task")
