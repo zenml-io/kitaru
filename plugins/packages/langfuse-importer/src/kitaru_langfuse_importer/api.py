@@ -16,6 +16,7 @@
 import asyncio
 import json
 import os
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import datetime
@@ -384,6 +385,8 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
         mapped = _translate_langfuse_error(exc)
         if mapped is exc:
             raise
+        original = str(exc).replace("\x00", "")
+        print(f"{type(exc).__name__}: {original}", file=sys.stderr)
         raise mapped from exc
 
 

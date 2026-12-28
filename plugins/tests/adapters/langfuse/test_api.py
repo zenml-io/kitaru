@@ -402,6 +402,37 @@ async def test_unreachable_host_errors_name_the_configured_host(
         await collect_payloads(fetch({"trace_ids": ["trace"]}))
 
 
+async def test_mapped_errors_keep_original_detail_on_stderr(
+    fake_langfuse, monkeypatch, capsys
+):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    original = "upstream-auth-detail"
+    fake_langfuse.trace_builders = [
+        UnauthorizedError(body={"message": original}, headers={})
+    ]
+    with pytest.raises(SessionImportError) as caught:
+        await collect_payloads(fetch({"trace_ids": ["trace"]}))
+    captured = capsys.readouterr()
+    assert "UnauthorizedError" in captured.err
+    assert original in captured.err
+    assert original not in str(caught.value)
+
+
+async def test_mapped_errors_strip_nul_bytes_from_stderr(
+    fake_langfuse, monkeypatch, capsys
+):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    fake_langfuse.trace_builders = [
+        httpx.ConnectError("Name or service not known\x00hidden")
+    ]
+    with pytest.raises(SessionImportError):
+        await collect_payloads(fetch({"trace_ids": ["trace"]}))
+    captured = capsys.readouterr()
+    assert "ConnectError" in captured.err
+    assert "Name or service not knownhidden" in captured.err
+    assert "\x00" not in captured.err
+
+
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [
