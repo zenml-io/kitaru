@@ -23,6 +23,29 @@ async with KitaruAPIClient() as client:
 
 The client reaches everything, including single-session replay creation and blob upload, which the MCP server deliberately leaves out. The concept pages show it in context: [replay a session](../concepts/replay.md), [build a cohort](../concepts/cohorts.md), [start an experiment run](../concepts/experiments.md).
 
+### Resolve names and `@latest` references
+
+Resource `get()` methods take exact UUIDs to mirror the REST API one to one. When you want to look up resources by name or version reference the same way the CLI does, use `resolve()` and `resolve_version()` on `KitaruAPIClient` resources (or `get_agent()`, `get_agent_version()`, `get_cohort()`, `get_cohort_version()`, and `get_experiment()` on `KitaruClient` / `KitaruSyncClient`):
+
+```python
+from kitaru.client import KitaruAPIClient, KitaruClient
+
+async with KitaruAPIClient() as api:
+    agent = await api.agents.resolve("support-agent")
+    latest_agent = await api.agents.resolve_version("support-agent@latest")
+    cohort_v1 = await api.cohorts.resolve_version("returns-smoke@1")
+    experiment = await api.experiments.resolve("prompt-v2")
+
+async with KitaruClient() as client:
+    run = await client.run_experiment(
+        "prompt-v2",
+        cohort_version_id="returns-smoke@latest",
+        agent_version_id="support-agent@latest",
+    )
+```
+
+`resolve()` accepts a `UUID`, a canonical hyphenated UUID string, or an exact name; `resolve_version()` accepts a version UUID (for agent and cohort versions) or `PARENT@N` / `PARENT@latest`, where `PARENT` is a UUID or exact name. Canonical UUID strings take precedence over names, while non-canonical strings such as 32-character hashes are looked up by exact name. Unknown names or versions raise `ReferenceNotFoundError` (a `NotFoundError` subclass), duplicate exact names raise `AmbiguousReferenceError`, and blank or malformed references raise `InvalidReferenceError` (a `ValueError` subclass).
+
 ### Register an agent from Python
 
 Use the higher-level `KitaruClient` when you want to create an agent and its initial version together:
@@ -139,13 +162,13 @@ Cancellation is a separate explicit call. `jobs.cancel(id)` and `experimentRuns.
 
 ### Hand work to the existing CLI worker
 
-Persist a submitted job ID before starting a worker, then scope the worker to that exact job:
+Persist a submitted job ID before starting a worker, then scope the worker to that exact job (include `--claim agent` when the job runs an agent or replay, because default workers only claim `evaluator`, `importer`, and `analyzer` tasks):
 
 ```bash
-kitaru worker start --job-id "$JOB_ID" --concurrency 1 --timeout 1800
+kitaru worker start --claim agent --claim evaluator --job-id "$JOB_ID" --concurrency 1 --timeout 1800
 ```
 
-An exact-job worker will not claim unrelated work. This is claim filtering, not a global reservation: another already-running broad worker can still claim the job first. On a shared server, stop broad workers or give them an appropriate server-side scope before submitting a workflow that requires a particular runtime or working directory.
+An exact-job worker will not claim unrelated work. This is claim filtering, not a global reservation: default workers ignore `agent` tasks, but another already-running worker started with an unversioned `--claim agent` can still claim the job first. On a shared server, avoid unversioned `--claim agent` workers and pin local agent workers with `--claim agent=<AGENT_VERSION_ID>`.
 
 The canonical TypeScript and Mastra examples keep a local manifest, commit remote IDs before handing them to a worker, and distinguish `awaiting_worker`, failed, and ambiguous recovery states. Those manifests are example workflow code, not automatic behavior in the client.
 

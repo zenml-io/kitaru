@@ -175,6 +175,11 @@ async def tool_lookup(
         Matching recorded tool call, unset on a miss.
     """
     result = await service.tool_lookup(
-        replay_id, body.tool_name, body.cache_key, body.occurrence, actor=actor
+        replay_id,
+        body.tool_name,
+        body.cache_key,
+        body.occurrence,
+        actor=actor,
+        ignored_args=body.ignored_args,
     )
     return tool_lookup_result_to_response(result)

@@ -31,10 +31,14 @@ from typing import Any
 
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.insight import (
-    CategoricalInsightData,
+    BinnedArtifact,
+    CategoricalArtifact,
+    InsightArtifact,
+    InsightFinding,
     InsightListParams,
     InsightResponse,
-    TextInsightData,
+    TableArtifact,
+    TextArtifact,
 )
 from kitaru.cli.output import CLIError, CommandResult
 
@@ -244,33 +248,53 @@ def _strip_unsafe_tags(markup: str) -> str:
 
 
 def _insight_card(insight: InsightResponse, label: str | None) -> str:
-    """Render any insight from its stored data."""
-    data = insight.data
-    if isinstance(data, TextInsightData):
-        body = f'<pre class="md">{_e(data.content)}</pre>'
-    elif isinstance(data, CategoricalInsightData):
+    """Render an insight report and its findings."""
+    summary = f'<p class="muted">{_e(insight.summary)}</p>' if insight.summary else ""
+    findings = "".join(_render_finding(finding) for finding in insight.findings)
+    return (
+        f'<div class="card"><h3>{_e(insight.title)}</h3>{_run_label(label)}'
+        f"{summary}{findings}</div>"
+    )
+
+
+def _render_finding(finding: InsightFinding) -> str:
+    """Render a finding's narrative and ordered artifacts."""
+    summary = f"<p>{_e(finding.summary)}</p>" if finding.summary else ""
+    body = f"<pre>{_e(finding.body)}</pre>" if finding.body else ""
+    artifacts = "".join(_render_artifact(artifact) for artifact in finding.artifacts)
+    return f"<h4>{_e(finding.title)}</h4>{summary}{body}{artifacts}"
+
+
+def _render_artifact(data: InsightArtifact) -> str:
+    """Render text, charts, and tables or show the structured artifact data."""
+    if isinstance(data, TextArtifact):
+        return f'<pre class="md">{_e(data.content)}</pre>'
+    if isinstance(data, CategoricalArtifact):
         unit = f" {_e(data.unit)}" if data.unit else ""
         peak = max(value.value for value in data.values) or 1
-        body = "".join(
+        return "".join(
             f'<div class="bar"><span>{_e(value.label)}</span>'
             f'<i style="width:{value.value / peak * 100:.1f}%"></i>'
             f"<b>{value.value:g}{unit}</b></div>"
             for value in data.values
         )
-    else:
+    if isinstance(data, BinnedArtifact):
         rows = "".join(
             f"<tr><td>{_e(b.lower_bound)}</td><td>{_e(b.upper_bound)}</td>"
             f"<td>{b.count}</td></tr>"
             for b in data.bins
         )
-        body = f"<table><tr><th>From</th><th>To</th><th>Count</th></tr>{rows}</table>"
-    description = (
-        f'<p class="muted">{_e(insight.description)}</p>' if insight.description else ""
-    )
-    return (
-        f'<div class="card"><h3>{_e(insight.title)}</h3>{_run_label(label)}'
-        f"{description}{body}</div>"
-    )
+        return f"<table><tr><th>From</th><th>To</th><th>Count</th></tr>{rows}</table>"
+    if isinstance(data, TableArtifact):
+        header = "".join(f"<th>{_e(column.label)}</th>" for column in data.columns)
+        rows = "".join(
+            "<tr>"
+            + "".join(f"<td>{_e(row.get(column.key))}</td>" for column in data.columns)
+            + "</tr>"
+            for row in data.rows
+        )
+        return f"<table><tr>{header}</tr>{rows}</table>"
+    return f"<pre>{_e(data.model_dump_json(exclude_none=True, indent=2))}</pre>"
 
 
 def _e(value: Any) -> str:

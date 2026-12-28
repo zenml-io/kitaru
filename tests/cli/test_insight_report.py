@@ -56,8 +56,15 @@ def insight(
             "analyzer_params": analyzer_params,
             "name": name,
             "title": name.title(),
-            "description": None,
-            "data": data or {"type": "text", "content": f"{name} content"},
+            "findings": [
+                {
+                    "id": name,
+                    "title": name.title(),
+                    "artifacts": [
+                        data or {"type": "text", "content": f"{name} content"}
+                    ],
+                }
+            ],
             "metadata": metadata or {},
         }
     )
@@ -87,7 +94,11 @@ def analyzer_insight(
 
 CHART = insight(
     "tool-retries",
-    {"type": "categorical", "unit": "calls", "values": [{"label": "a", "value": 2}]},
+    {
+        "type": "categorical",
+        "unit": "calls",
+        "values": [{"label": "a", "value": 2}, {"label": "b", "value": 1}],
+    },
 )
 
 

@@ -28,10 +28,14 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from kitaru.api_models.v1.insight import (
-    CategoricalInsightData,
+    CategoricalArtifact,
     CategoryValue,
+    InsightArtifact,
+    InsightFinding,
     InsightInput,
-    TextInsightData,
+    TableArtifact,
+    TableColumn,
+    TextArtifact,
 )
 from kitaru_model_swap.calls import Collection, RecordedCall, estimate_usage
 from kitaru_model_swap.compare import AGREEING, AGREEMENT_LABELS
@@ -637,19 +641,19 @@ def build_insights(
 def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
     """Build the summary insight and one card per chart."""
     insights = [
-        InsightInput(
+        _build_card(
             name=SUMMARY_INSIGHT_NAME,
             title=(
                 "Model swap estimate" if report["dry_run"] else "Model swap results"
             ),
-            description="What changes if these model calls move to other models.",
-            data=TextInsightData(content=render_markdown(report)),
+            summary="What changes if these model calls move to other models.",
+            artifact=TextArtifact(content=render_markdown(report)),
             metadata={REPORT_METADATA_KEY: report},
         ),
-        InsightInput(
+        _build_card(
             name="model-swap-coverage",
             title="Recorded calls covered",
-            data=CategoricalInsightData(
+            artifact=_build_categories(
                 unit="calls",
                 values=[
                     CategoryValue(label="Sampled", value=report["coverage"]["sampled"]),
@@ -671,10 +675,10 @@ def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
     shapes = report["decision_shapes"]
     if shapes["calls"]:
         insights.append(
-            InsightInput(
+            _build_card(
                 name="model-swap-decision-shapes",
                 title="Calls a decision model could make",
-                data=CategoricalInsightData(
+                artifact=_build_categories(
                     unit="calls",
                     values=[
                         CategoryValue(label=label, value=shapes[shape])
@@ -696,10 +700,10 @@ def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
         else:
             unit = "USD per session"
         insights.append(
-            InsightInput(
+            _build_card(
                 name="model-swap-cost",
                 title="Estimated spend" if report["dry_run"] else "Projected cost",
-                data=CategoricalInsightData(unit=unit, values=cost_values),
+                artifact=_build_categories(unit=unit, values=cost_values),
             )
         )
     if report["dry_run"]:
@@ -709,11 +713,11 @@ def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
         slug = _slug(candidate["name"], slugs)
         if candidate["agreement"]:
             insights.append(
-                InsightInput(
+                _build_card(
                     name=f"model-swap-agreement-{slug}",
                     title=f"Agreement: {candidate['name']}",
-                    description=candidate.get("summary"),
-                    data=CategoricalInsightData(
+                    summary=candidate.get("summary"),
+                    artifact=_build_categories(
                         unit="calls",
                         values=[
                             CategoryValue(label=AGREEMENT_LABELS[label], value=count)
@@ -724,11 +728,11 @@ def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
             )
     if report["candidates"]:
         insights.append(
-            InsightInput(
+            _build_card(
                 name="model-swap-failures",
                 title="Provider failures",
-                description="Failed requests, counted apart from disagreement.",
-                data=CategoricalInsightData(
+                summary="Failed requests, counted apart from disagreement.",
+                artifact=_build_categories(
                     unit="calls",
                     values=[
                         CategoryValue(
@@ -745,6 +749,51 @@ def _build_cards(report: dict[str, Any]) -> list[InsightInput]:
             )
         )
     return insights
+
+
+def _build_card(
+    *,
+    name: str,
+    title: str,
+    artifact: InsightArtifact | list[InsightArtifact],
+    summary: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> InsightInput:
+    """Build an insight report containing one model-swap finding."""
+    return InsightInput(
+        name=name,
+        title=title,
+        summary=summary,
+        findings=[
+            InsightFinding(
+                id=name,
+                title=title,
+                artifacts=artifact if isinstance(artifact, list) else [artifact],
+            )
+        ],
+        metadata=metadata or {},
+    )
+
+
+def _build_categories(
+    *, unit: str, values: list[CategoryValue]
+) -> CategoricalArtifact | list[InsightArtifact]:
+    """Use bars when the values fit, or a table to keep all measured rows."""
+    if 2 <= len(values) <= 8 and len({value.label for value in values}) == len(values):
+        return CategoricalArtifact(unit=unit, values=values)
+    return [
+        TableArtifact(
+            columns=[
+                TableColumn(key="label", label="Category"),
+                TableColumn(key="value", label=unit, format="number"),
+            ],
+            rows=[
+                {"label": value.label, "value": value.value}
+                for value in values[start : start + 50]
+            ],
+        )
+        for start in range(0, len(values), 50)
+    ]
 
 
 def _cost_values(report: dict[str, Any]) -> list[CategoryValue]:

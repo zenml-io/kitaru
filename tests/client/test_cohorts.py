@@ -41,39 +41,8 @@ from kitaru.api_models.v1.tag import (
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError, NotFoundError
-from kitaru.server.adapters.rest.dependencies import (
-    authorize,
-    authorize_with_task,
-    get_agent_service,
-    get_cohort_service,
-    get_cohort_version_service,
-    get_session_service,
-    get_tag_service,
-)
-from kitaru.server.api.app import create_app
-from kitaru.server.api.config import APISettings
-from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.services.agent_service import AgentService
-from kitaru.server.application.services.cohort_service import CohortService
-from kitaru.server.application.services.cohort_version_service import (
-    CohortVersionService,
-)
-from kitaru.server.application.services.session_service import SessionService
-from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.domain.account import Account
-from kitaru_test_support import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeCohortRepository,
-    FakeCohortVersionRepository,
-    FakeImportRepository,
-    FakeReplayRepository,
-    FakeSessionRepository,
-    FakeTagRepository,
-    FakeTaskRepository,
-    build_payload_store,
-    override_idempotency,
-)
+from kitaru_test_support import build_cohort_test_app
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
@@ -81,45 +50,7 @@ ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 @pytest.fixture
 async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     """Provide an API client routed to the app with fake-backed services."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    agent_repository = FakeAgentRepository()
-    session_repository = FakeSessionRepository()
-    cohort_repository = FakeCohortRepository()
-    tag_repository = FakeTagRepository()
-    cohort_version_repository = FakeCohortVersionRepository(
-        cohorts=cohort_repository, sessions=session_repository, tags=tag_repository
-    )
-    app.dependency_overrides[get_agent_service] = lambda: AgentService(
-        repository=agent_repository
-    )
-    app.dependency_overrides[get_session_service] = lambda: SessionService(
-        repository=session_repository,
-        task_repository=FakeTaskRepository(),
-        agent_version_repository=FakeAgentVersionRepository(agent_repository),
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        payload_store=build_payload_store().store,
-    )
-    app.dependency_overrides[get_cohort_service] = lambda: CohortService(
-        repository=cohort_repository, agent_repository=agent_repository
-    )
-    app.dependency_overrides[get_cohort_version_service] = lambda: CohortVersionService(
-        repository=cohort_version_repository,
-        cohort_repository=cohort_repository,
-        session_repository=session_repository,
-    )
-    app.dependency_overrides[get_tag_service] = lambda: TagService(
-        repository=tag_repository
-    )
-    app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
-    app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
-    override_idempotency(app, ACCOUNT)
+    app = build_cohort_test_app(ACCOUNT)
     async with asgi_api_client(app) as client:
         yield client
 

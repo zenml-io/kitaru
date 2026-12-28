@@ -16,14 +16,17 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, lifespan_client
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.db.encryption import AesGcmCipher
+from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
 from kitaru.server.adapters.db.repositories.idempotency_key_repository import (
     SQLIdempotencyKeyRepository,
 )
@@ -269,10 +272,13 @@ async def test_background_sweep_deletes_expired_idempotency_keys() -> None:
     """The sweep loop deletes a key past retention and keeps a fresh one.
 
     The keys are stored directly through the repository against the app's
-    own database, so the test controls their age.
+    own database, and the expired row is backdated so the retention window
+    stays wide enough that the fresh key cannot expire before the assertion.
     """
+    retention_seconds = 3600
     settings = db_settings(
-        TASK_SWEEP_INTERVAL_SECONDS=1, IDEMPOTENCY_KEY_RETENTION_SECONDS=1
+        TASK_SWEEP_INTERVAL_SECONDS=1,
+        IDEMPOTENCY_KEY_RETENTION_SECONDS=retention_seconds,
     )
     cipher = AesGcmCipher(settings.SECRET_ENCRYPTION_KEY)
     async with lifespan_client(settings) as client:
@@ -284,7 +290,8 @@ async def test_background_sweep_deletes_expired_idempotency_keys() -> None:
         )
         try:
             async with session_factory() as session:
-                await SQLIdempotencyKeyRepository(session, cipher).create(
+                repository = SQLIdempotencyKeyRepository(session, cipher)
+                expired = await repository.create(
                     IdempotencyKey(
                         account_id=account_id,
                         key="expired",
@@ -293,20 +300,21 @@ async def test_background_sweep_deletes_expired_idempotency_keys() -> None:
                         path="/api/v1/agents",
                     )
                 )
-                await session.commit()
-
-            # Age the first key past the one-second retention before storing
-            # the second, so the sweep's cutoff only catches the first.
-            await asyncio.sleep(1.5)
-
-            async with session_factory() as session:
-                await SQLIdempotencyKeyRepository(session, cipher).create(
+                await repository.create(
                     IdempotencyKey(
                         account_id=account_id,
                         key="fresh",
                         fingerprint="f" * 64,
                         method="POST",
                         path="/api/v1/agents",
+                    )
+                )
+                await session.execute(
+                    update(IdempotencyKeyORM)
+                    .where(IdempotencyKeyORM.id == expired.id)
+                    .values(
+                        created=datetime.now(UTC)
+                        - timedelta(seconds=retention_seconds * 2)
                     )
                 )
                 await session.commit()

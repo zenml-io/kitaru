@@ -31,6 +31,13 @@ from ..fetch_helpers import collect_payloads
 from .fixtures import PROJECT, FakePhoenix, build_complete_spans, build_span
 
 
+def _parse_aware(value: str) -> datetime:
+    """Parse an ISO timestamp that must carry a timezone."""
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None
+    return parsed
+
+
 async def test_trace_ids_fetches_exactly_those_traces_in_one_batch_call(
     fake_phoenix: FakePhoenix,
 ) -> None:
@@ -132,11 +139,9 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
         # The provider orders by descending database id, not by start time.
         matches = list(reversed(spans))
         if "start_time" in params:
+            start = _parse_aware(params["start_time"])
             matches = [
-                span
-                for span in matches
-                if datetime.fromisoformat(span["start_time"])
-                >= datetime.fromisoformat(params["start_time"])
+                span for span in matches if _parse_aware(span["start_time"]) >= start
             ]
         offset = int(cursor or "0")
         page = matches[offset : offset + int(params["limit"])]

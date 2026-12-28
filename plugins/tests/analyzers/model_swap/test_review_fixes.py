@@ -26,6 +26,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from kitaru.api_models.v1.insight import TableArtifact
 from kitaru.api_models.v1.session_node import (
     NodeStatus,
     NodeType,
@@ -345,9 +346,10 @@ async def test_dry_run_cost_card_is_not_labeled_monthly(
         dry_run=True,
         sessions_per_month=1000,
     )
-    cost = insights["model-swap-cost"].data
+    cost = insights["model-swap-cost"].findings[0].artifacts[0]
 
-    assert getattr(cost, "unit", None) == "USD for the sampled calls"
+    assert isinstance(cost, TableArtifact)
+    assert cost.columns[1].label == "USD for the sampled calls"
 
 
 async def test_a_candidate_named_recorded_does_not_break_the_cost_card(

@@ -6,6 +6,7 @@ import tomllib
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from kitaru.api_models.v1.session_node import NodeType
 from kitaru.task.importer import ImportedSession, flatten_nodes
 from kitaru_langfuse_importer.importer import parse
@@ -22,7 +23,8 @@ from returns_agent.generate_traces import (
     _sanitize_export,
 )
 from returns_agent.store import MockCommerceStore
-from scripts.run_ci_e2e import _get_server_environment
+from scripts.run_ci_e2e import E2E_TEST_TIMEOUT_SECONDS, _get_server_environment
+from tests.test_e2e import WORKER_LIFETIME_TIMEOUT_SECONDS, _assert_worker_running
 
 EXAMPLE_DIR = Path(__file__).parents[1]
 TRACE_PATH = EXAMPLE_DIR / "traces" / "langfuse-traces.jsonl"
@@ -219,6 +221,26 @@ def test_e2e_server_environment_ignores_inherited_kitaru_server(monkeypatch) -> 
     assert environment["KITARU_SERVER_DB_NAME"].startswith("kitaru_example_")
     assert environment["KITARU_SERVER_DB_NAME"] != "production"
     assert environment["KITARU_SERVER_DB_PORT"] == "55433"
+
+
+def test_e2e_worker_timeout_exceeds_ci_runner_timeout() -> None:
+    """Keep the E2E worker alive longer than the outer pytest timeout."""
+    assert WORKER_LIFETIME_TIMEOUT_SECONDS > E2E_TEST_TIMEOUT_SECONDS
+
+
+def test_e2e_worker_liveness_guard_fails_when_worker_exits() -> None:
+    """Fail immediately instead of waiting on evaluation timeouts if the worker exits."""
+
+    class _FakeProcess:
+        def __init__(self, returncode: int | None) -> None:
+            self._returncode = returncode
+
+        def poll(self) -> int | None:
+            return self._returncode
+
+    _assert_worker_running(_FakeProcess(None))
+    with pytest.raises(pytest.fail.Exception, match="code 0"):
+        _assert_worker_running(_FakeProcess(0))
 
 
 def test_example_declares_its_pypi_dependencies() -> None:

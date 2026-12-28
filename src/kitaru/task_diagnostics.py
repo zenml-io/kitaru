@@ -6,6 +6,7 @@
 from kitaru.api_models.v1.task import (
     REQUIRES_CREDENTIALS_LABEL,
     TaskDiagnosticsResponse,
+    TaskKind,
     TaskWaitReason,
 )
 
@@ -50,11 +51,16 @@ def get_task_diagnostic_warnings(diagnostics: TaskDiagnosticsResponse) -> list[s
                     explanations.append(
                         f"worker credential selectors do not include {provider}"
                     )
+        claim = (
+            f"{group.kind.value}={group.agent_version_id}"
+            if group.kind is TaskKind.AGENT and group.agent_version_id is not None
+            else group.kind.value
+        )
         warnings.append(
             f"{group.task_count} {group.kind.value} task(s) pending; "
             "no compatible live worker: "
             + "; ".join(explanations)
-            + f". Start a suitable worker with --claim {group.kind.value} "
+            + f". Start a suitable worker with --claim {claim} "
             "and matching selectors, or restart a worker with the required scope "
             "while preserving its restrictions. "
             "Explicit --claim options replace the defaults. "

@@ -20,6 +20,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from kitaru.api_models.v1.insight import TableArtifact
 from kitaru_model_swap.analyzer import run_model_swap
 from kitaru_model_swap.calls import Collection
 from kitaru_model_swap.decision_plan import (
@@ -384,12 +385,13 @@ async def test_decision_only_runs_summarize_and_chart_the_estimate(
         transport=httpx.MockTransport(always_decides),
     )
     by_name = {insight.name: insight for insight in insights}
-    summary = by_name["model-swap-summary"].data
+    summary = by_name["model-swap-summary"].findings[0].artifacts[0]
 
     assert getattr(summary, "content", "").count("| Candidate |") == 0
     assert "would be asked about 25 calls" in getattr(summary, "content", "")
-    cost = by_name["model-swap-cost"].data
-    assert [v.label for v in getattr(cost, "values", [])] == ["jev"]
+    cost = by_name["model-swap-cost"].findings[0].artifacts[0]
+    assert isinstance(cost, TableArtifact)
+    assert [row["label"] for row in cost.rows] == ["jev"]
 
 
 async def test_decision_requests_run_before_candidates(

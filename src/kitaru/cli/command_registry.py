@@ -271,6 +271,18 @@ def register_command(target: App, spec: CommandSpec) -> Callable[[F], F]:
     return decorator
 
 
+def _get_structured_metavar(parameter_spec: ParameterSpec) -> str | None:
+    """Return a Cyclopts metavar when an option's schema type encodes custom syntax."""
+    if parameter_spec.kind != "option" or "|" in parameter_spec.type:
+        return None
+    repeatable = parameter_spec.type.endswith("[]")
+    base = parameter_spec.type.removesuffix("[]")
+    if not any(marker in base for marker in ("=", "@", ":")):
+        return None
+    metavar = base.upper()
+    return f"{metavar}..." if repeatable else metavar
+
+
 def _add_parameter_help(function: F, spec: CommandSpec) -> None:
     """Attach registered parameter descriptions to Cyclopts annotations."""
     signature = inspect.signature(function)
@@ -293,16 +305,17 @@ def _add_parameter_help(function: F, spec: CommandSpec) -> None:
         if parameter_spec is None:
             continue
         option_names = tuple(parameter_spec.name.split("/"))
+        parameter_kwargs: dict[str, Any] = {"help": parameter_spec.description}
         if (
             parameter_spec.kind == "option"
             and parameter_spec.type != "boolean"
             and len(option_names) > 1
         ):
-            cyclopts_parameter = Parameter(
-                name=option_names, help=parameter_spec.description
-            )
-        else:
-            cyclopts_parameter = Parameter(help=parameter_spec.description)
+            parameter_kwargs["name"] = option_names
+        metavar = _get_structured_metavar(parameter_spec)
+        if metavar is not None:
+            parameter_kwargs["metavar"] = metavar
+        cyclopts_parameter = Parameter(**parameter_kwargs)
         annotation = parameter.annotation
         if annotation is inspect.Parameter.empty:
             annotation = str

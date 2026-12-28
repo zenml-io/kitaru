@@ -26,7 +26,7 @@ import pytest
 from kitaru.api_models.v1.insight import (
     InsightInput,
     InsightResponse,
-    TextInsightData,
+    TextArtifact,
 )
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
 from kitaru.cli.insight_report import render_insight_report
@@ -437,8 +437,8 @@ async def test_best_for_names_a_candidate_per_goal(
     assert best["Best open model"] == "open-copy"
     assert best["Worth a full replay"] == "open-copy + worse"
     assert result["candidates"][1]["open_weights"] is True
-    summary = insights[SUMMARY_INSIGHT_NAME].data
-    assert isinstance(summary, TextInsightData)
+    summary = insights[SUMMARY_INSIGHT_NAME].findings[0].artifacts[0]
+    assert isinstance(summary, TextArtifact)
     assert "Best open model" in summary.content
 
 

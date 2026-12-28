@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 import pytest
 
-from kitaru.api_models.v1.insight import TextInsightData
+from kitaru.api_models.v1.insight import TextArtifact
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
 from kitaru_model_swap import SUMMARY_INSIGHT_NAME
 from kitaru_model_swap.analyzer import run_model_swap
@@ -381,8 +381,8 @@ async def test_the_report_says_the_screen_rules_out_and_replays_decide(
         stub_client, server, candidates=[REFERENCE, CHEAP], max_calls=3
     )
     section = insights[SUMMARY_INSIGHT_NAME].metadata[REPORT_SECTION_KEY]
-    summary = insights[SUMMARY_INSIGHT_NAME].data
+    summary = insights[SUMMARY_INSIGHT_NAME].findings[0].artifacts[0]
 
-    assert isinstance(section, dict) and isinstance(summary, TextInsightData)
+    assert isinstance(section, dict) and isinstance(summary, TextArtifact)
     assert "rules candidates out but does not pick a winner" in str(section["html"])
     assert "Stage 1 of 2" in summary.content
