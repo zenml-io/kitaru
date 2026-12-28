@@ -618,6 +618,29 @@ async def test_handoff_before_failure_without_run_data_records_subagent_call() -
     assert client.closed
 
 
+async def test_checkpoint_pause_fails_closed_and_retains_result(
+    deterministic_agent: Agent[None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native_result = SimpleNamespace(
+        new_items=[],
+        raw_responses=[],
+        final_output=None,
+        interruptions=[],
+        checkpoint_reason="reasoning_deadline_exceeded",
+    )
+    monkeypatch.setattr(Runner, "run", AsyncMock(return_value=native_result))
+
+    with pytest.raises(
+        UnsupportedInterruptionError, match="reasoning_deadline_exceeded"
+    ) as raised:
+        await KitaruRunner(agent_id=uuid.uuid4()).run(deterministic_agent, "hello")
+
+    assert raised.value.result is native_result
+    client = _RunnerFakeClient.instances[0]
+    assert client.sessions.updated[-1].status is SessionStatus.FAILED
+    assert client.closed
+
+
 async def test_native_agents_failure_stays_primary_when_cleanup_also_fails(
     deterministic_agent: Agent[None], monkeypatch: pytest.MonkeyPatch
 ) -> None:

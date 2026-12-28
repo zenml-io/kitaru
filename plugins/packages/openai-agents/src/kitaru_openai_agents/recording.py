@@ -152,14 +152,22 @@ class KitaruRecordingError(RuntimeError):
 
 
 class UnsupportedInterruptionError(RuntimeError):
-    """Reject an OpenAI approval interruption that Kitaru cannot resume."""
+    """Reject an OpenAI interruption or checkpoint that Kitaru cannot resume."""
 
     def __init__(self, result: RunResult) -> None:
         self.result = result
-        super().__init__(
-            "OpenAI approval interruptions are not supported because Kitaru v2 "
-            "cannot persist and resume interrupted runs."
-        )
+        checkpoint_reason = getattr(result, "checkpoint_reason", None)
+        if checkpoint_reason:
+            message = (
+                f"OpenAI checkpoint ({checkpoint_reason}) is not supported because "
+                "Kitaru v2 cannot persist and resume paused runs."
+            )
+        else:
+            message = (
+                "OpenAI approval interruptions are not supported because Kitaru v2 "
+                "cannot persist and resume interrupted runs."
+            )
+        super().__init__(message)
 
 
 @dataclass(frozen=True)

@@ -275,7 +275,7 @@ class KitaruRunner(Generic[TContext]):
                 phase="reconcile",
             ) from error
 
-        if result.interruptions:
+        if result.interruptions or getattr(result, "checkpoint_reason", None):
             error = UnsupportedInterruptionError(result)
             await _finalize_failure_and_close(recorder, error)
             raise error
