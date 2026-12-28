@@ -13,21 +13,29 @@
 #  permissions and limitations under the License.
 """End-to-end worker tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}]}
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    """Provide an HTTP client for the app running its full lifespan once per module."""
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
@@ -36,7 +44,7 @@ async def test_workers_persist_across_requests(client: httpx.AsyncClient) -> Non
     response = await client.post(
         "/api/v1/workers",
         json={
-            "name": "worker-1",
+            "name": _unique("worker"),
             "scope": SCOPE,
             "runtime": RUNTIME,
             "metadata": {"region": "eu"},
@@ -53,16 +61,17 @@ async def test_workers_persist_across_requests(client: httpx.AsyncClient) -> Non
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert body["items"][0] == created
+    assert created in body["items"]
 
 
 async def test_same_name_registers_a_second_worker(client: httpx.AsyncClient) -> None:
     """Persist two workers registered under one name across requests."""
+    name = _unique("worker")
     first = (
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
+                "name": name,
                 "scope": SCOPE,
                 "runtime": RUNTIME,
                 "metadata": {"region": "eu"},
@@ -74,7 +83,7 @@ async def test_same_name_registers_a_second_worker(client: httpx.AsyncClient) ->
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
+                "name": name,
                 "scope": {"claims": [{"kind": "importer"}]},
                 "runtime": {"platform": "docker"},
                 "metadata": {"region": "us"},
@@ -100,7 +109,7 @@ async def test_token_renewal_persists_across_requests(
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
+                "name": _unique("worker"),
                 "scope": SCOPE,
                 "runtime": RUNTIME,
                 "metadata": {},
@@ -122,7 +131,7 @@ async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> Non
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
+                "name": _unique("worker"),
                 "scope": SCOPE,
                 "runtime": RUNTIME,
                 "metadata": {},

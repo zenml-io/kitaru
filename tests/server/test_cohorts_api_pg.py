@@ -13,25 +13,35 @@
 #  permissions and limitations under the License.
 """End-to-end cohort tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to own cohorts."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     return created["id"]
 
 
@@ -42,7 +52,7 @@ async def test_cohorts_persist_across_requests(
     response = await client.post(
         "/api/v1/cohorts",
         json={
-            "name": "smoke-test",
+            "name": _unique("smoke-test"),
             "description": "A cohort",
             "agent_id": agent_id,
             "metadata": {"team": "eval"},
@@ -59,34 +69,36 @@ async def test_cohorts_persist_across_requests(
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert body["items"][0] == created
+    assert created in body["items"]
 
 
 async def test_duplicate_name_conflict(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
     """Translate the database constraint into HTTP 409."""
-    body = {"name": "smoke-test", "agent_id": agent_id}
+    name = _unique("smoke-test")
+    body = {"name": name, "agent_id": agent_id}
     response = await client.post("/api/v1/cohorts", json=body)
     assert response.status_code == 201
     response = await client.post("/api/v1/cohorts", json=body)
     assert response.status_code == 409
-    assert response.json() == {
-        "detail": "Cohort name 'smoke-test' is already registered"
-    }
+    assert response.json() == {"detail": f"Cohort name '{name}' is already registered"}
 
 
 async def test_same_name_different_agent(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
     """Accept the same cohort name under another agent."""
-    other = (await client.post("/api/v1/agents", json={"name": "reviewer"})).json()
+    name = _unique("smoke-test")
+    other = (
+        await client.post("/api/v1/agents", json={"name": _unique("reviewer")})
+    ).json()
     response = await client.post(
-        "/api/v1/cohorts", json={"name": "smoke-test", "agent_id": agent_id}
+        "/api/v1/cohorts", json={"name": name, "agent_id": agent_id}
     )
     assert response.status_code == 201
     response = await client.post(
-        "/api/v1/cohorts", json={"name": "smoke-test", "agent_id": other["id"]}
+        "/api/v1/cohorts", json={"name": name, "agent_id": other["id"]}
     )
     assert response.status_code == 201
 
@@ -97,7 +109,8 @@ async def test_update_persists_across_requests(
     """Persist an update across requests."""
     created = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "smoke-test", "agent_id": agent_id}
+            "/api/v1/cohorts",
+            json={"name": _unique("smoke-test"), "agent_id": agent_id},
         )
     ).json()
     response = await client.patch(
@@ -118,7 +131,8 @@ async def test_delete_persists_across_requests(
     """Persist a deletion across requests."""
     created = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "smoke-test", "agent_id": agent_id}
+            "/api/v1/cohorts",
+            json={"name": _unique("smoke-test"), "agent_id": agent_id},
         )
     ).json()
     response = await client.delete(f"/api/v1/cohorts/{created['id']}")
@@ -134,7 +148,8 @@ async def test_delete_cascades_versions(
     """Cascade a cohort's versions when the cohort is deleted."""
     created = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "smoke-test", "agent_id": agent_id}
+            "/api/v1/cohorts",
+            json={"name": _unique("smoke-test"), "agent_id": agent_id},
         )
     ).json()
     version = (
@@ -153,7 +168,7 @@ async def test_create_cohort_missing_agent(client: httpx.AsyncClient) -> None:
     response = await client.post(
         "/api/v1/cohorts",
         json={
-            "name": "cohort",
+            "name": _unique("cohort"),
             "agent_id": "00000000-0000-0000-0000-000000000000",
         },
     )

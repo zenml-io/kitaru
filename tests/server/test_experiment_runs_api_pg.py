@@ -20,6 +20,7 @@ from typing import NoReturn
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 from kitaru.server.application.models.auth import AuthContext
@@ -27,21 +28,30 @@ from kitaru.server.application.services.experiment_run_service import (
     ExperimentRunService,
 )
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
     """Create an agent version, a two-session cohort version, and an experiment.
 
     Returns:
-        Ids for the experiment, cohort version, and agent version.
+        Ids for the experiment, cohort version, and agent version, plus the
+        evaluator name.
     """
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     version = (
         await client.post(
             f"/api/v1/agents/{agent['id']}/versions",
@@ -54,9 +64,10 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
             files={"file": ("score.py", b"def score(): pass", "text/plain")},
         )
     ).json()
+    evaluator_name = _unique("accuracy")
     evaluator = (
         await client.post(
-            "/api/v1/evaluators", json={"name": "accuracy", "metadata": {}}
+            "/api/v1/evaluators", json={"name": evaluator_name, "metadata": {}}
         )
     ).json()
     await client.post(
@@ -82,7 +93,8 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
         session_ids.append(session["id"])
     cohort = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
+            "/api/v1/cohorts",
+            json={"name": _unique("cohort"), "agent_id": agent["id"]},
         )
     ).json()
     cohort_version = (
@@ -95,9 +107,9 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
         await client.post(
             "/api/v1/experiments",
             json={
-                "name": "exp1",
+                "name": _unique("exp"),
                 "agent_id": agent["id"],
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
             },
         )
     ).json()
@@ -105,6 +117,7 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
         "experiment_id": experiment["id"],
         "cohort_version_id": cohort_version["id"],
         "agent_version_id": version["id"],
+        "evaluator_name": evaluator_name,
     }
 
 
@@ -311,7 +324,7 @@ async def test_experiment_config_update_conflicts_once_it_has_runs(
     )
     response = await client.patch(
         f"/api/v1/experiments/{setup['experiment_id']}",
-        json={"evaluators": [{"evaluator": "accuracy"}]},
+        json={"evaluators": [{"evaluator": setup["evaluator_name"]}]},
     )
     assert response.status_code == 409
 

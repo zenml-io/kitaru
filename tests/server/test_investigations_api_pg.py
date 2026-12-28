@@ -14,25 +14,49 @@
 """End-to-end investigation tests against PostgreSQL."""
 
 import json
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
+from kitaru.server.api.app import create_app
+from kitaru.server.database.service import DatabaseService
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
-        yield client
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as http_client:
+                yield http_client
+    finally:
+        await drop_test_database(settings)
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to investigate sessions of."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     return created["id"]
 
 
@@ -72,7 +96,7 @@ async def _create_investigation(
         "/api/v1/investigations",
         json={
             "agent_id": agent_id,
-            "name": "payment-failures",
+            "name": _unique("payment-failures"),
             "description": "Investigate silent payment failures",
             "sessions": [
                 {
@@ -124,7 +148,7 @@ async def test_investigation_persists_across_requests(
     assert body["next_cursor"] is None
     assert [item["id"] for item in body["items"]] == [created["id"]]
 
-    name_filter = {"field": "name", "op": "eq", "value": "payment-failures"}
+    name_filter = {"field": "name", "op": "eq", "value": created["name"]}
     response = await client.get(
         "/api/v1/investigations", params={"filter": json.dumps(name_filter)}
     )
@@ -138,17 +162,18 @@ async def test_update_persists_across_requests(
     """Persist a name and description update across requests."""
     session_ids = [await _create_session(client, agent_id) for _ in range(2)]
     created = await _create_investigation(client, agent_id, session_ids)
+    renamed = _unique("renamed")
 
     response = await client.patch(
         f"/api/v1/investigations/{created['id']}",
-        json={"name": "renamed", "description": "updated rationale"},
+        json={"name": renamed, "description": "updated rationale"},
     )
     assert response.status_code == 200
 
     response = await client.get(f"/api/v1/investigations/{created['id']}")
     assert response.status_code == 200
     body = response.json()
-    assert body["name"] == "renamed"
+    assert body["name"] == renamed
     assert body["description"] == "updated rationale"
     assert body["updated"] > created["updated"]
 

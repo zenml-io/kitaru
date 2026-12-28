@@ -1,27 +1,46 @@
 """Atomic session ingestion tests against PostgreSQL."""
 
+import json
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.server.adapters.rest.dependencies import (
     get_engine,
     get_payload_store,
     get_session,
     get_session_node_service,
 )
+from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session_node import SessionNodeUpsert
 from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services.session_node_service import SessionNodeService
+from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.session_node import SessionNode
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+
+@dataclass(frozen=True)
+class ServerContext:
+    """Running FastAPI app and HTTP client backed by one PostgreSQL database."""
+
+    client: httpx.AsyncClient
+    app: FastAPI
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
@@ -30,7 +49,7 @@ def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
             "agent_id": agent_id,
             "origin": "imported",
             "status": "completed",
-            "external_id": "source-session",
+            "external_id": _unique("source-session"),
             "imported_from": "langfuse",
             "inputs": "source input" * 20,
             "outputs": "source output" * 20,
@@ -52,17 +71,34 @@ def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
     }
 
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    async with lifespan_client(
-        db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64)
-    ) as client:
-        yield client
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def server() -> AsyncGenerator[ServerContext, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings(
+        PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                yield ServerContext(client=client, app=app)
+    finally:
+        await drop_test_database(settings)
 
 
-async def test_ingest_stores_all_nodes_and_rollups(client: httpx.AsyncClient) -> None:
+async def test_ingest_stores_all_nodes_and_rollups(server: ServerContext) -> None:
     """Accept more than a recording batch and persist offloaded node payloads."""
-    agent = (await client.post("/api/v1/agents", json={"name": "atomic"})).json()
+    client = server.client
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("atomic")})
+    ).json()
     body = _body(agent["id"])
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 201, response.text
@@ -79,10 +115,13 @@ async def test_ingest_stores_all_nodes_and_rollups(client: httpx.AsyncClient) ->
 
 
 async def test_ingest_retry_preserves_successful_duplicate(
-    client: httpx.AsyncClient,
+    server: ServerContext,
 ) -> None:
     """Replay a lost response and keep complete duplicates unchanged."""
-    agent = (await client.post("/api/v1/agents", json={"name": "duplicate"})).json()
+    client = server.client
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("duplicate")})
+    ).json()
     body = _body(agent["id"], 1)
     headers = {IDEMPOTENCY_KEY_HEADER: str(uuid.uuid4())}
     first = await client.post("/api/v1/sessions/ingest", json=body, headers=headers)
@@ -99,44 +138,51 @@ async def test_ingest_retry_preserves_successful_duplicate(
 
 
 async def test_ingest_late_node_failure_rolls_back_before_retry(
+    server: ServerContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Roll back the header and an earlier node batch on a later failure."""
     fail = True
     calls = 0
 
-    def configure(app: FastAPI) -> None:
-        def node_service(
-            session: Annotated[AsyncSession, Depends(get_session)],
-            engine: Annotated[AsyncEngine, Depends(get_engine)],
-            payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
-        ) -> SessionNodeService:
-            service = get_session_node_service(session, engine, payload_store)
-            original_ingest = service.ingest_nodes
+    def node_service(
+        session: Annotated[AsyncSession, Depends(get_session)],
+        engine: Annotated[AsyncEngine, Depends(get_engine)],
+        payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
+    ) -> SessionNodeService:
+        service = get_session_node_service(session, engine, payload_store)
+        original_ingest = service.ingest_nodes
 
-            async def ingest(
-                session_id: uuid.UUID,
-                batch: list[SessionNodeUpsert],
-                actor: AuthContext,
-            ) -> list[SessionNode]:
-                nonlocal calls
-                calls += 1
-                if fail and calls == 2:
-                    raise RuntimeError("injected late node failure")
-                return await original_ingest(session_id, batch, actor=actor)
+        async def ingest(
+            session_id: uuid.UUID,
+            batch: list[SessionNodeUpsert],
+            actor: AuthContext,
+        ) -> list[SessionNode]:
+            nonlocal calls
+            calls += 1
+            if fail and calls == 2:
+                raise RuntimeError("injected late node failure")
+            return await original_ingest(session_id, batch, actor=actor)
 
-            monkeypatch.setattr(service, "ingest_nodes", ingest)
-            return service
+        monkeypatch.setattr(service, "ingest_nodes", ingest)
+        return service
 
-        app.dependency_overrides[get_session_node_service] = node_service
-
-    async with lifespan_client(db_settings(), mutate_app=configure) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "retry"})).json()
+    client = server.client
+    server.app.dependency_overrides[get_session_node_service] = node_service
+    try:
+        agent = (
+            await client.post("/api/v1/agents", json={"name": _unique("retry")})
+        ).json()
         body = _body(agent["id"])
         with pytest.raises(RuntimeError, match="injected late node failure"):
             await client.post("/api/v1/sessions/ingest", json=body)
         assert calls == 2
-        assert (await client.get("/api/v1/sessions")).json()["items"] == []
+        agent_filter = json.dumps(
+            {"field": "agent_id", "op": "eq", "value": agent["id"]}
+        )
+        assert (
+            await client.get("/api/v1/sessions", params={"filter": agent_filter})
+        ).json()["items"] == []
         fail = False
         response = await client.post("/api/v1/sessions/ingest", json=body)
         assert response.status_code == 201, response.text
@@ -144,15 +190,23 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
             await client.get(f"/api/v1/sessions/{response.json()['id']}/full")
         ).json()
         assert len(full["nodes"]) == 601
+    finally:
+        server.app.dependency_overrides.pop(get_session_node_service, None)
 
 
 async def test_ingest_rejects_duplicate_nodes_across_batches(
-    client: httpx.AsyncClient,
+    server: ServerContext,
 ) -> None:
     """Validate node identity across the complete request before creating a session."""
-    agent = (await client.post("/api/v1/agents", json={"name": "invalid"})).json()
+    client = server.client
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("invalid")})
+    ).json()
     body = _body(agent["id"])
     body["nodes"][-1]["external_id"] = body["nodes"][0]["external_id"]
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
-    assert (await client.get("/api/v1/sessions")).json()["items"] == []
+    agent_filter = json.dumps({"field": "agent_id", "op": "eq", "value": agent["id"]})
+    assert (
+        await client.get("/api/v1/sessions", params={"filter": agent_filter})
+    ).json()["items"] == []

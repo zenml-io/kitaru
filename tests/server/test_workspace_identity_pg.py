@@ -21,12 +21,15 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from conftest import (
     control_plane_settings,
+    db_settings,
     drop_test_database,
     pg_session,
     postgres_available,
@@ -53,19 +56,59 @@ from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.account import AccountNotFound
 from kitaru_test_support import FakeControlPlaneClient
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
 )
 USER = ControlPlaneUser(id=uuid.uuid4(), username="alice")
 
 
-@pytest.fixture
-async def settings() -> AsyncGenerator[APISettings, None]:
-    """Provide settings with analytics on for a fresh database servers share."""
+async def _clone_template_database(
+    template_name: str, target_settings: APISettings
+) -> None:
+    """Create a database copied from an already-migrated template database."""
+    database_name = DatabaseService.application_database_name(target_settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create and migrate one empty PostgreSQL template database for the module."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    values = control_plane_settings(use_db=True, ANALYTICS_OPT_IN=True)
-    await DatabaseService.create_db(values)
+    template_settings = db_settings()
+    database = DatabaseService(template_settings)
+    try:
+        await database.create_db_and_tables()
+        await database.cleanup()
+        yield DatabaseService.application_database_name(template_settings)
+    finally:
+        await database.cleanup()
+        await drop_test_database(template_settings)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def settings(migrated_template_db: str) -> AsyncGenerator[APISettings, None]:
+    """Provide settings with analytics on for a fresh database servers share."""
+    values = control_plane_settings(
+        use_db=True,
+        ANALYTICS_OPT_IN=True,
+        SKIP_DB_MIGRATION=True,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    await _clone_template_database(migrated_template_db, values)
     try:
         yield values
     finally:

@@ -13,12 +13,16 @@
 #  permissions and limitations under the License.
 """Token completeness across PostgreSQL-backed ingestion requests."""
 
+import uuid
 from collections.abc import AsyncGenerator, Mapping
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 TOKEN_FIELDS = (
     "input_tokens",
@@ -30,15 +34,19 @@ TOKEN_FIELDS = (
 ZERO_TOKENS = dict.fromkeys(TOKEN_FIELDS, 0)
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    async with lifespan_client(db_settings()) as client:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def session_url(client: httpx.AsyncClient) -> str:
-    agent = await client.post("/api/v1/agents", json={"name": "assistant"})
+    """Create an isolated agent and session for one test."""
+    agent = await client.post(
+        "/api/v1/agents", json={"name": f"assistant-{uuid.uuid4().hex[:8]}"}
+    )
     assert agent.status_code == 201
     session = await client.post(
         "/api/v1/sessions",

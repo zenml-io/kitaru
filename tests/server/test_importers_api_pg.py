@@ -13,25 +13,48 @@
 #  permissions and limitations under the License.
 """End-to-end importer tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
+from kitaru.server.api.app import create_app
+from kitaru.server.database.service import DatabaseService
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
-        yield client
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as http_client:
+                yield http_client
+    finally:
+        await drop_test_database(settings)
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
 async def test_importers_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
     response = await client.post(
-        "/api/v1/importers", json={"name": "langfuse-import", "provider": "langfuse"}
+        "/api/v1/importers",
+        json={"name": _unique("langfuse-import"), "provider": "langfuse"},
     )
     assert response.status_code == 201
     created = response.json()
@@ -43,17 +66,19 @@ async def test_importers_persist_across_requests(client: httpx.AsyncClient) -> N
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
-    response = await client.post("/api/v1/importers", json={"name": "langfuse-import"})
+    name = _unique("langfuse-import")
+    response = await client.post("/api/v1/importers", json={"name": name})
     assert response.status_code == 201
-    response = await client.post("/api/v1/importers", json={"name": "langfuse-import"})
+    response = await client.post("/api/v1/importers", json={"name": name})
     assert response.status_code == 409
 
 
 async def test_evaluator_and_importer_share_a_name(client: httpx.AsyncClient) -> None:
     """Let an evaluator and an importer register the same name."""
-    response = await client.post("/api/v1/importers", json={"name": "shared"})
+    name = _unique("shared")
+    response = await client.post("/api/v1/importers", json={"name": name})
     assert response.status_code == 201
-    response = await client.post("/api/v1/evaluators", json={"name": "shared"})
+    response = await client.post("/api/v1/evaluators", json={"name": name})
     assert response.status_code == 201
 
 
@@ -62,7 +87,9 @@ async def test_version_numbering_persists_across_requests(
 ) -> None:
     """Bump the version number in a real UPDATE ... RETURNING transaction."""
     created = (
-        await client.post("/api/v1/importers", json={"name": "langfuse-import"})
+        await client.post(
+            "/api/v1/importers", json={"name": _unique("langfuse-import")}
+        )
     ).json()
     body = {
         "source": {

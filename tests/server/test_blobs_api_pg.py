@@ -18,21 +18,29 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+def _unique_bytes(prefix: str) -> bytes:
+    return f"{prefix}-{uuid.uuid4().hex}".encode()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    """Provide an HTTP client for the app running its full lifespan once per module."""
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
 async def test_blobs_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
+    content = _unique_bytes("hello")
     response = await client.post(
-        "/api/v1/blobs", files={"file": ("a.txt", b"hello", "text/plain")}
+        "/api/v1/blobs", files={"file": ("a.txt", content, "text/plain")}
     )
     assert response.status_code == 201
     created = response.json()
@@ -43,17 +51,18 @@ async def test_blobs_persist_across_requests(client: httpx.AsyncClient) -> None:
 
     response = await client.get(f"/api/v1/blobs/{created['id']}/content")
     assert response.status_code == 200
-    assert response.content == b"hello"
+    assert response.content == content
 
 
 async def test_dedup_conflict_returns_stored_row(client: httpx.AsyncClient) -> None:
     """Return the stored blob with HTTP 200 on a dedup hit."""
+    content = _unique_bytes("same")
     first = await client.post(
-        "/api/v1/blobs", files={"file": ("a.txt", b"same", "text/plain")}
+        "/api/v1/blobs", files={"file": ("a.txt", content, "text/plain")}
     )
     assert first.status_code == 201
     second = await client.post(
-        "/api/v1/blobs", files={"file": ("b.txt", b"same", "text/plain")}
+        "/api/v1/blobs", files={"file": ("b.txt", content, "text/plain")}
     )
     assert second.status_code == 200
     assert second.json()["id"] == first.json()["id"]
@@ -61,11 +70,12 @@ async def test_dedup_conflict_returns_stored_row(client: httpx.AsyncClient) -> N
 
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist a deletion across requests."""
-    created = (
-        await client.post(
-            "/api/v1/blobs", files={"file": ("a.txt", b"hello", "text/plain")}
-        )
-    ).json()
+    create_response = await client.post(
+        "/api/v1/blobs",
+        files={"file": ("a.txt", _unique_bytes("delete"), "text/plain")},
+    )
+    assert create_response.status_code == 201
+    created = create_response.json()
     response = await client.delete(f"/api/v1/blobs/{created['id']}")
     assert response.status_code == 204
 
@@ -75,11 +85,12 @@ async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> Non
 
 async def test_delete_in_use_conflict(client: httpx.AsyncClient) -> None:
     """Observe HTTP 409 when a script version references the blob."""
-    blob = (
-        await client.post(
-            "/api/v1/blobs", files={"file": ("a.txt", b"hello", "text/plain")}
-        )
-    ).json()
+    blob_response = await client.post(
+        "/api/v1/blobs",
+        files={"file": ("a.txt", _unique_bytes("in-use"), "text/plain")},
+    )
+    assert blob_response.status_code == 201
+    blob = blob_response.json()
     response = await client.post(
         "/api/v1/evaluators", json={"name": f"scorer-{uuid.uuid4().hex[:8]}"}
     )

@@ -18,21 +18,42 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
+from kitaru.server.api.app import create_app
+from kitaru.server.database.service import DatabaseService
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
-        yield client
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as http_client:
+                yield http_client
+    finally:
+        await drop_test_database(settings)
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
 async def test_evaluators_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
     response = await client.post(
-        "/api/v1/evaluators", json={"name": "accuracy", "metadata": {"a": 1}}
+        "/api/v1/evaluators", json={"name": _unique("accuracy"), "metadata": {"a": 1}}
     )
     assert response.status_code == 201
     created = response.json()
@@ -44,9 +65,10 @@ async def test_evaluators_persist_across_requests(client: httpx.AsyncClient) -> 
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
-    response = await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    name = _unique("accuracy")
+    response = await client.post("/api/v1/evaluators", json={"name": name})
     assert response.status_code == 201
-    response = await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+    response = await client.post("/api/v1/evaluators", json={"name": name})
     assert response.status_code == 409
 
 
@@ -55,7 +77,7 @@ async def test_version_numbering_persists_across_requests(
 ) -> None:
     """Bump the version number in a real UPDATE ... RETURNING transaction."""
     created = (
-        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+        await client.post("/api/v1/evaluators", json={"name": _unique("accuracy")})
     ).json()
     body = {
         "source": {
@@ -78,7 +100,7 @@ async def test_version_numbering_persists_across_requests(
 async def test_delete_cascades_versions(client: httpx.AsyncClient) -> None:
     """Cascade a plugin's versions when it is deleted."""
     created = (
-        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+        await client.post("/api/v1/evaluators", json={"name": _unique("accuracy")})
     ).json()
     await client.post(
         f"/api/v1/evaluators/{created['id']}/versions",
@@ -98,10 +120,13 @@ async def test_scoped_evaluator_keeps_agent_id_after_soft_delete(
     client: httpx.AsyncClient,
 ) -> None:
     """Keep a scoped evaluator's agent id when its agent is soft-deleted."""
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     created = (
         await client.post(
-            "/api/v1/evaluators", json={"name": "accuracy", "agent_id": agent["id"]}
+            "/api/v1/evaluators",
+            json={"name": _unique("accuracy"), "agent_id": agent["id"]},
         )
     ).json()
 
@@ -119,7 +144,7 @@ async def test_create_unknown_agent_not_found(client: httpx.AsyncClient) -> None
     """Translate the database constraint into HTTP 404."""
     response = await client.post(
         "/api/v1/evaluators",
-        json={"name": "accuracy", "agent_id": str(uuid.uuid4())},
+        json={"name": _unique("accuracy"), "agent_id": str(uuid.uuid4())},
     )
     assert response.status_code == 404
 
@@ -129,7 +154,7 @@ async def test_get_evaluator_version_out_of_int32_range(
 ) -> None:
     """Observe HTTP 422, not 500, for a version outside PostgreSQL's int32 range."""
     created = (
-        await client.post("/api/v1/evaluators", json={"name": "accuracy"})
+        await client.post("/api/v1/evaluators", json={"name": _unique("accuracy")})
     ).json()
 
     response = await client.get(f"/api/v1/evaluators/{created['id']}/versions/{2**31}")

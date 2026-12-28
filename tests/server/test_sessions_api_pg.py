@@ -16,31 +16,117 @@
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.server.adapters.db.orm.session import SessionORM
 from kitaru.server.adapters.db.orm.session_node import SessionNodeORM
+from kitaru.server.api.app import create_app
 from kitaru.server.database.service import DatabaseService
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
+
+@dataclass(frozen=True)
+class ServerContext:
+    """Running FastAPI app and HTTP client backed by one PostgreSQL database."""
+
+    client: httpx.AsyncClient
+    app: FastAPI
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create one Alembic-migrated template database for this module."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    database = DatabaseService(settings)
+    try:
+        await database.create_db_and_tables()
+    finally:
+        await database.cleanup()
+    try:
+        yield DatabaseService.application_database_name(settings)
+    finally:
+        await drop_test_database(settings)
+
+
+@asynccontextmanager
+async def _cloned_server(
+    template_name: str, **setting_overrides: Any
+) -> AsyncGenerator[ServerContext, None]:
+    """Clone the migrated template database and run the app lifespan."""
+    settings = db_settings(
+        SKIP_DB_MIGRATION=True,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+        **setting_overrides,
+    )
+    database_name = DatabaseService.application_database_name(settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                yield ServerContext(client=client, app=app)
+    finally:
+        await drop_test_database(settings)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def client(
+    migrated_template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
-        yield client
+    async with _cloned_server(migrated_template_db) as server:
+        yield server.client
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def offload_server(
+    migrated_template_db: str,
+) -> AsyncGenerator[ServerContext, None]:
+    """Provide an app server with a low payload offload threshold."""
+    async with _cloned_server(
+        migrated_template_db, PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64
+    ) as server:
+        yield server
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to attach sessions to."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     return created["id"]
 
 
@@ -78,7 +164,7 @@ async def test_sessions_persist_across_requests(
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert body["items"][0] == created
+    assert created in body["items"]
 
 
 async def test_sessions_number_sequentially_per_agent(
@@ -89,7 +175,9 @@ async def test_sessions_number_sequentially_per_agent(
     second = (
         await client.post("/api/v1/sessions", json=_session_body(agent_id))
     ).json()
-    other_agent = (await client.post("/api/v1/agents", json={"name": "other"})).json()
+    other_agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("other")})
+    ).json()
     other = (
         await client.post("/api/v1/sessions", json=_session_body(other_agent["id"]))
     ).json()
@@ -103,7 +191,10 @@ async def test_duplicate_external_id_conflict(
 ) -> None:
     """Translate the database constraint into HTTP 409."""
     body = _session_body(
-        agent_id, origin="imported", imported_from="langsmith", external_id="run-1"
+        agent_id,
+        origin="imported",
+        imported_from="langsmith",
+        external_id=_unique("run"),
     )
     response = await client.post("/api/v1/sessions", json=body)
     assert response.status_code == 201
@@ -115,16 +206,25 @@ async def test_external_id_reuse_after_agent_delete(
     client: httpx.AsyncClient, agent_id: str
 ) -> None:
     """Accept a deleted agent's imported_from and external id pair elsewhere."""
+    external_id = _unique("run")
     body = _session_body(
-        agent_id, origin="imported", imported_from="langsmith", external_id="run-1"
+        agent_id,
+        origin="imported",
+        imported_from="langsmith",
+        external_id=external_id,
     )
     response = await client.post("/api/v1/sessions", json=body)
     assert response.status_code == 201
     response = await client.delete(f"/api/v1/agents/{agent_id}")
     assert response.status_code == 204
-    other = (await client.post("/api/v1/agents", json={"name": "other"})).json()
+    other = (
+        await client.post("/api/v1/agents", json={"name": _unique("other")})
+    ).json()
     body = _session_body(
-        other["id"], origin="imported", imported_from="langsmith", external_id="run-1"
+        other["id"],
+        origin="imported",
+        imported_from="langsmith",
+        external_id=external_id,
     )
     response = await client.post("/api/v1/sessions", json=body)
     assert response.status_code == 201
@@ -187,51 +287,49 @@ async def test_mastra_replay_input_finalization_persists_across_requests(
 
 
 async def test_large_mastra_finalization_uses_payload_offload(
+    offload_server: ServerContext,
     complete_mastra_memory_replay_inputs: dict[str, Any],
 ) -> None:
     """Carry a final replay input above the old 1 MiB adapter gate as one update."""
-    settings = db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64)
-    async with lifespan_client(settings) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-        created = (
-            await client.post(
-                "/api/v1/sessions",
-                json=_session_body(
-                    agent["id"],
-                    framework="mastra",
-                    inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
-                    metadata={"mastra_replay_state": "pending"},
-                ),
-            )
-        ).json()
-        final_inputs = complete_mastra_memory_replay_inputs
-        final_inputs["mastra_memory_replay"]["rawInput"] = {"history": "x" * 1_200_000}
-        response = await client.patch(
-            f"/api/v1/sessions/{created['id']}",
-            json={
-                "status": "completed",
-                "inputs": final_inputs,
-                "metadata": {"mastra_replay_state": "eligible"},
-            },
+    client = offload_server.client
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(
+                agent["id"],
+                framework="mastra",
+                inputs={"mastra_memory_replay": {"version": 3, "complete": False}},
+                metadata={"mastra_replay_state": "pending"},
+            ),
         )
-        assert response.status_code == 200
-        fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
-        assert fetched["inputs"] == final_inputs
+    ).json()
+    final_inputs = complete_mastra_memory_replay_inputs
+    final_inputs["mastra_memory_replay"]["rawInput"] = {"history": "x" * 1_200_000}
+    response = await client.patch(
+        f"/api/v1/sessions/{created['id']}",
+        json={
+            "status": "completed",
+            "inputs": final_inputs,
+            "metadata": {"mastra_replay_state": "eligible"},
+        },
+    )
+    assert response.status_code == 200
+    fetched = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert fetched["inputs"] == final_inputs
 
-        engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-        try:
-            async with engine.connect() as connection:
-                inline, blob_id = (
-                    await connection.execute(
-                        select(SessionORM.inputs, SessionORM.inputs_blob_id).where(
-                            SessionORM.id == uuid.UUID(created["id"])
-                        )
-                    )
-                ).one()
-                assert inline is None
-                assert blob_id is not None
-        finally:
-            await engine.dispose()
+    async with offload_server.app.state.database.engine.connect() as connection:
+        inline, blob_id = (
+            await connection.execute(
+                select(SessionORM.inputs, SessionORM.inputs_blob_id).where(
+                    SessionORM.id == uuid.UUID(created["id"])
+                )
+            )
+        ).one()
+        assert inline is None
+        assert blob_id is not None
 
 
 async def test_delete_persists_across_requests(
@@ -443,95 +541,101 @@ async def test_list_sessions_filters_by_status_filter(
     await client.patch(
         f"/api/v1/sessions/{completed['id']}", json={"status": "completed"}
     )
-    await client.post("/api/v1/sessions", json=_session_body(agent_id))
+    in_progress = (
+        await client.post("/api/v1/sessions", json=_session_body(agent_id))
+    ).json()
 
     filter_expression = {"field": "status", "op": "eq", "value": "completed"}
     response = await client.get(
-        "/api/v1/sessions", params={"filter": json.dumps(filter_expression)}
+        "/api/v1/sessions",
+        params={"filter": json.dumps(filter_expression), "size": 100},
     )
     assert response.status_code == 200
     items = response.json()["items"]
-    assert [item["id"] for item in items] == [completed["id"]]
+    returned_ids = {item["id"] for item in items}
+    assert completed["id"] in returned_ids
+    assert in_progress["id"] not in returned_ids
+    assert all(item["status"] == "completed" for item in items)
 
 
-async def test_large_payload_offload_round_trips_through_the_api() -> None:
+async def test_large_payload_offload_round_trips_through_the_api(
+    offload_server: ServerContext,
+) -> None:
     """Offload a large session and node payload, byte-for-byte in the API."""
-    settings = db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64)
-    async with lifespan_client(settings) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-        large_inputs = {"prompt": "x" * 1000}
-        created = (
-            await client.post(
-                "/api/v1/sessions",
-                json=_session_body(agent["id"], inputs=large_inputs, outputs=None),
+    client = offload_server.client
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
+    large_inputs = {"prompt": "x" * 1000}
+    created = (
+        await client.post(
+            "/api/v1/sessions",
+            json=_session_body(agent["id"], inputs=large_inputs, outputs=None),
+        )
+    ).json()
+    detail = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
+    assert detail == {
+        **created,
+        "input_text_selector": None,
+        "output_text_selector": None,
+        "inputs": large_inputs,
+        "outputs": None,
+    }
+
+    listed = (await client.get("/api/v1/sessions")).json()["items"]
+    assert created in listed
+
+    listed_with_payloads = (
+        await client.get("/api/v1/sessions", params={"include_payloads": "true"})
+    ).json()["items"]
+    matched = next(item for item in listed_with_payloads if item["id"] == created["id"])
+    assert matched["inputs"] == large_inputs
+
+    large_outputs = {"result": "y" * 1000}
+    nodes_response = await client.post(
+        f"/api/v1/sessions/{created['id']}/nodes",
+        json={
+            "nodes": [
+                {
+                    "external_id": "n0",
+                    "node_type": "llm_call",
+                    "name": "call",
+                    "status": "completed",
+                    "inputs": None,
+                    "outputs": large_outputs,
+                    "attributes": None,
+                    "metadata": {},
+                }
+            ]
+        },
+    )
+    assert nodes_response.status_code == 200
+    ingested = nodes_response.json()
+    assert ingested[0]["outputs"] is None
+
+    list_response = await client.get(
+        f"/api/v1/sessions/{created['id']}/nodes",
+        params={"include_payloads": "true"},
+    )
+    assert list_response.json()["items"][0]["outputs"] == large_outputs
+
+    async with offload_server.app.state.database.engine.connect() as connection:
+        session_row = (
+            await connection.execute(
+                select(SessionORM.inputs, SessionORM.inputs_blob_id).where(
+                    SessionORM.id == uuid.UUID(created["id"])
+                )
             )
-        ).json()
-        detail = (await client.get(f"/api/v1/sessions/{created['id']}")).json()
-        assert detail == {
-            **created,
-            "input_text_selector": None,
-            "output_text_selector": None,
-            "inputs": large_inputs,
-            "outputs": None,
-        }
+        ).one()
+        assert session_row.inputs is None
+        assert session_row.inputs_blob_id is not None
 
-        listed = (await client.get("/api/v1/sessions")).json()["items"]
-        assert listed[0] == created
-
-        listed_with_payloads = (
-            await client.get("/api/v1/sessions", params={"include_payloads": "true"})
-        ).json()["items"]
-        assert listed_with_payloads[0]["inputs"] == large_inputs
-
-        large_outputs = {"result": "y" * 1000}
-        nodes_response = await client.post(
-            f"/api/v1/sessions/{created['id']}/nodes",
-            json={
-                "nodes": [
-                    {
-                        "external_id": "n0",
-                        "node_type": "llm_call",
-                        "name": "call",
-                        "status": "completed",
-                        "inputs": None,
-                        "outputs": large_outputs,
-                        "attributes": None,
-                        "metadata": {},
-                    }
-                ]
-            },
-        )
-        assert nodes_response.status_code == 200
-        ingested = nodes_response.json()
-        assert ingested[0]["outputs"] is None
-
-        list_response = await client.get(
-            f"/api/v1/sessions/{created['id']}/nodes",
-            params={"include_payloads": "true"},
-        )
-        assert list_response.json()["items"][0]["outputs"] == large_outputs
-
-        engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-        try:
-            async with engine.connect() as connection:
-                session_row = (
-                    await connection.execute(
-                        select(SessionORM.inputs, SessionORM.inputs_blob_id).where(
-                            SessionORM.id == uuid.UUID(created["id"])
-                        )
-                    )
-                ).one()
-                assert session_row.inputs is None
-                assert session_row.inputs_blob_id is not None
-
-                node_row = (
-                    await connection.execute(
-                        select(
-                            SessionNodeORM.outputs, SessionNodeORM.outputs_blob_id
-                        ).where(SessionNodeORM.id == uuid.UUID(ingested[0]["id"]))
-                    )
-                ).one()
-                assert node_row.outputs is None
-                assert node_row.outputs_blob_id is not None
-        finally:
-            await engine.dispose()
+        node_row = (
+            await connection.execute(
+                select(SessionNodeORM.outputs, SessionNodeORM.outputs_blob_id).where(
+                    SessionNodeORM.id == uuid.UUID(ingested[0]["id"])
+                )
+            )
+        ).one()
+        assert node_row.outputs is None
+        assert node_row.outputs_blob_id is not None

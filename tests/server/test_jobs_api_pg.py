@@ -13,22 +13,30 @@
 #  permissions and limitations under the License.
 """End-to-end job and task lifecycle tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}]}
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 async def _create_runnable_agent_version(client: httpx.AsyncClient) -> tuple[str, str]:
@@ -37,7 +45,9 @@ async def _create_runnable_agent_version(client: httpx.AsyncClient) -> tuple[str
     Returns:
         Agent id and agent version id.
     """
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     version = (
         await client.post(
             f"/api/v1/agents/{agent['id']}/versions",
@@ -64,8 +74,8 @@ async def test_session_run_lifecycle_completes_the_job(
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
-                "scope": SCOPE,
+                "name": _unique("worker"),
+                "scope": {**SCOPE, "job_id": job["id"]},
                 "runtime": RUNTIME,
                 "metadata": {},
             },
@@ -215,8 +225,8 @@ async def test_heartbeat_reports_cancel_requested_tasks(
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
-                "scope": SCOPE,
+                "name": _unique("worker"),
+                "scope": {**SCOPE, "job_id": job["id"]},
                 "runtime": RUNTIME,
                 "metadata": {},
             },

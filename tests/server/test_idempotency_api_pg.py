@@ -14,10 +14,12 @@
 """End-to-end idempotency key tests against PostgreSQL."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -26,25 +28,38 @@ from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
 from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
 
-
-@pytest.fixture
-async def settings() -> APISettings:
-    """Provide settings for a fresh test database."""
-    return db_settings()
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest.fixture(scope="module")
+def settings() -> APISettings:
+    """Provide settings for one module-scoped test database."""
+    return db_settings(
+        DB_POOL_SIZE=16,
+        DB_MAX_OVERFLOW=16,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client(settings: APISettings) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
+    """Provide an HTTP client for the app running its full lifespan once per module."""
     # Under the none auth scheme every request runs as the account
     # bootstrapped at startup, which owns all created resources.
     async with lifespan_client(settings) as client:
         yield client
 
 
-@pytest.fixture
-async def db_engine(settings: APISettings) -> AsyncGenerator[AsyncEngine, None]:
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def db_engine(
+    settings: APISettings, client: httpx.AsyncClient
+) -> AsyncGenerator[AsyncEngine, None]:
     """Provide an engine on the same database the client fixture runs against."""
+    _ = client
     engine = create_async_engine(DatabaseService.generate_database_uri(settings))
     try:
         yield engine
@@ -76,8 +91,10 @@ async def test_replay_of_a_create_yields_one_row_and_the_same_id(
     client: httpx.AsyncClient, db_engine: AsyncEngine
 ) -> None:
     """Replay a create through the real database, storing exactly one row."""
-    headers = {"Idempotency-Key": "create-prod"}
-    body = {"name": "prod"}
+    key = _unique("create-prod")
+    tag_name = _unique("prod")
+    headers = {"Idempotency-Key": key}
+    body = {"name": tag_name}
 
     first = await client.post("/api/v1/tags", json=body, headers=headers)
     assert first.status_code == 201
@@ -88,16 +105,20 @@ async def test_replay_of_a_create_yields_one_row_and_the_same_id(
     assert second.json() == first.json()
 
     listing = await client.get("/api/v1/tags")
-    assert len(listing.json()["items"]) == 1
-    assert await _count_idempotency_keys(db_engine, "create-prod") == 1
+    assert listing.status_code == 200
+    matching = [item for item in listing.json()["items"] if item["name"] == tag_name]
+    assert matching == [first.json()]
+    assert await _count_idempotency_keys(db_engine, key) == 1
 
 
 async def test_concurrent_duplicates_create_exactly_one_resource(
     client: httpx.AsyncClient, db_engine: AsyncEngine
 ) -> None:
     """Fire concurrent identical requests and settle on exactly one resource."""
-    headers = {"Idempotency-Key": "create-concurrent"}
-    body = {"name": "concurrent"}
+    key = _unique("create-concurrent")
+    tag_name = _unique("concurrent")
+    headers = {"Idempotency-Key": key}
+    body = {"name": tag_name}
     concurrency = 5
 
     responses = await asyncio.gather(
@@ -118,29 +139,35 @@ async def test_concurrent_duplicates_create_exactly_one_resource(
     assert replayed.count(False) == 1
 
     listing = await client.get("/api/v1/tags")
-    assert len(listing.json()["items"]) == 1
-    assert await _count_idempotency_keys(db_engine, "create-concurrent") == 1
+    assert listing.status_code == 200
+    matching = [item for item in listing.json()["items"] if item["name"] == tag_name]
+    assert matching == [bodies[0]]
+    assert await _count_idempotency_keys(db_engine, key) == 1
 
 
 async def test_failed_handler_leaves_no_row(
     client: httpx.AsyncClient, db_engine: AsyncEngine
 ) -> None:
     """Roll back the key row alongside a failed handler, so a retry re-executes."""
-    await client.post("/api/v1/tags", json={"name": "prod"})
+    existing_name = _unique("prod")
+    retry_name = _unique("staging")
+    key = _unique("retry-me")
+    setup = await client.post("/api/v1/tags", json={"name": existing_name})
+    assert setup.status_code == 201
 
     failed = await client.post(
         "/api/v1/tags",
-        json={"name": "prod"},
-        headers={"Idempotency-Key": "retry-me"},
+        json={"name": existing_name},
+        headers={"Idempotency-Key": key},
     )
     assert failed.status_code == 409
-    assert await _count_idempotency_keys(db_engine, "retry-me") == 0
+    assert await _count_idempotency_keys(db_engine, key) == 0
 
     retried = await client.post(
         "/api/v1/tags",
-        json={"name": "staging"},
-        headers={"Idempotency-Key": "retry-me"},
+        json={"name": retry_name},
+        headers={"Idempotency-Key": key},
     )
     assert retried.status_code == 201
     assert "Idempotent-Replayed" not in retried.headers
-    assert await _count_idempotency_keys(db_engine, "retry-me") == 1
+    assert await _count_idempotency_keys(db_engine, key) == 1

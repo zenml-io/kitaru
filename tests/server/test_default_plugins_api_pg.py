@@ -13,16 +13,87 @@
 #  permissions and limitations under the License.
 """End-to-end default plugin registration tests against PostgreSQL."""
 
-import pytest
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
-from conftest import db_settings, lifespan_client
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.server.api import bootstrap
+from kitaru.server.api.app import create_app
 from kitaru.server.api.bootstrap import DefaultPluginDefinition
+from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.names import RESERVED_NAMESPACE
 from kitaru.server.domain.plugin import PluginKind
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create one migrated PostgreSQL template database with no registered plugins."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    template_settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    database = DatabaseService(template_settings)
+    try:
+        await database.create_db_and_tables()
+    finally:
+        # PostgreSQL requires zero open connections to copy a template database.
+        await database.cleanup()
+    template_name = DatabaseService.application_database_name(template_settings)
+    try:
+        yield template_name
+    finally:
+        await drop_test_database(template_settings)
+
+
+@asynccontextmanager
+async def _cloned_lifespan_client(
+    template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Boot the FastAPI lifespan on a fast copy of the migrated template database."""
+    settings = db_settings(SKIP_DB_MIGRATION=True, TASK_SWEEP_INTERVAL_SECONDS=0)
+    database_name = DatabaseService.application_database_name(settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_db}"')
+            )
+    finally:
+        await admin_engine.dispose()
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as http_client:
+                yield http_client
+    finally:
+        await drop_test_database(settings)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def default_client(
+    migrated_template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide a shared client booted with the real default plugin catalog."""
+    async with _cloned_lifespan_client(migrated_template_db) as http_client:
+        yield http_client
+
 
 async def test_default_plugins_are_registered_at_startup(
+    migrated_template_db: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """List a catalog-declared default plugin with a null owner after startup."""
@@ -37,7 +108,7 @@ async def test_default_plugins_are_registered_at_startup(
     )
     monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", (definition,))
 
-    async with lifespan_client(db_settings()) as client:
+    async with _cloned_lifespan_client(migrated_template_db) as client:
         evaluators = (await client.get("/api/v1/evaluators")).json()["items"]
 
     matches = [item for item in evaluators if item["name"] == definition.name]
@@ -48,23 +119,24 @@ async def test_default_plugins_are_registered_at_startup(
 @pytest.mark.parametrize(
     "name", ["kitaru/post-import-insights", "kitaru/openai-post-import-insights"]
 )
-async def test_builtin_analyzer_cannot_be_replaced_or_deleted(name: str) -> None:
+async def test_builtin_analyzer_cannot_be_replaced_or_deleted(
+    default_client: httpx.AsyncClient, name: str
+) -> None:
     """Keep the analyzer executed by hosted workers controlled by the server."""
-    async with lifespan_client(db_settings()) as client:
-        analyzers = (await client.get("/api/v1/analyzers")).json()["items"]
-        analyzer = next(item for item in analyzers if item["name"] == name)
-        path = f"/api/v1/analyzers/{analyzer['id']}"
-        original = (await client.get(f"{path}/versions/1")).json()
-        replaced = await client.post(
-            f"{path}/versions",
-            json={
-                "source": {
-                    "type": "package",
-                    "requirement": "other-code==1.0.0",
-                    "entrypoint": "other_code:run",
-                }
-            },
-        )
-        assert replaced.status_code == 403
-        assert (await client.delete(path)).status_code == 403
-        assert (await client.get(f"{path}/versions/1")).json() == original
+    analyzers = (await default_client.get("/api/v1/analyzers")).json()["items"]
+    analyzer = next(item for item in analyzers if item["name"] == name)
+    path = f"/api/v1/analyzers/{analyzer['id']}"
+    original = (await default_client.get(f"{path}/versions/1")).json()
+    replaced = await default_client.post(
+        f"{path}/versions",
+        json={
+            "source": {
+                "type": "package",
+                "requirement": "other-code==1.0.0",
+                "entrypoint": "other_code:run",
+            }
+        },
+    )
+    assert replaced.status_code == 403
+    assert (await default_client.delete(path)).status_code == 403
+    assert (await default_client.get(f"{path}/versions/1")).json() == original

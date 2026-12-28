@@ -14,25 +14,33 @@
 """End-to-end annotation tests against PostgreSQL."""
 
 import json
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to attach sessions to."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post(
+            "/api/v1/agents", json={"name": f"assistant-{uuid.uuid4().hex[:8]}"}
+        )
+    ).json()
     return created["id"]
 
 
@@ -86,7 +94,7 @@ async def _create_investigation_with_link(
             "/api/v1/investigations",
             json={
                 "agent_id": agent_id,
-                "name": "payment-failures",
+                "name": f"payment-failures-{uuid.uuid4().hex[:8]}",
                 "sessions": [
                     {
                         "session_id": session_id,
