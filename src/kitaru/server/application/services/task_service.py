@@ -45,6 +45,7 @@ from kitaru.server.application.services.resource_access import check_task_attemp
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.base import NotFoundError, ValidationError
+from kitaru.server.domain.plugin import IncompatiblePluginVersion
 from kitaru.server.domain.task import (
     AgentTask,
     IllegalTaskStatusTransition,
@@ -211,7 +212,8 @@ class TaskService:
         """Claim pending tasks matching the worker's scope.
 
         A claimed task whose inputs no longer resolve is canceled and left out
-        of the batch.
+        of the batch. A claimed task pinned to a built-in plugin version this
+        server cannot run is failed with that reason and left out of the batch.
 
         Args:
             max_tasks: Maximum number of tasks to claim.
@@ -250,6 +252,14 @@ class TaskService:
                 # other terminal task does.
                 await self._transitions.apply_status(
                     task, partial(Task.cancel, now=now)
+                )
+                continue
+            except IncompatiblePluginVersion as exc:
+                # The stored version stays readable. Fail the task so the
+                # caller sees why it cannot run, and leave it out of the batch.
+                await self._transitions.apply_status(
+                    task,
+                    partial(Task.fail, error=str(exc), result=None, now=now),
                 )
                 continue
             results.append(
@@ -360,6 +370,8 @@ class TaskService:
         Raises:
             TaskAccessDenied: The caller's task token names a different task.
             TaskNotFound: No task has this id.
+            IncompatiblePluginVersion: The task names a built-in plugin
+                version this server cannot run.
 
         Returns:
             Execution spec.

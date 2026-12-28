@@ -83,6 +83,30 @@ def test_uncovered_work_explains_requirements(reason: str) -> None:
         assert "openai" in warning
 
 
+def test_uncovered_agent_task_suggests_version_pinned_claim() -> None:
+    agent_version_id = "01960000-0000-7000-8000-000000000001"
+    diagnostics = TaskDiagnosticsResponse.model_validate(
+        {
+            "live_worker_count": 1,
+            "pending_task_count": 1,
+            "truncated": False,
+            "groups": [
+                {
+                    "kind": "agent",
+                    "agent_version_id": agent_version_id,
+                    "labels": {},
+                    "reasons": ["claim_mismatch"],
+                    "task_count": 1,
+                    "task_ids": [],
+                    "job_ids": [],
+                }
+            ],
+        }
+    )
+    [warning] = get_task_diagnostic_warnings(diagnostics)
+    assert f"--claim agent={agent_version_id}" in warning
+
+
 def test_compatible_pending_work_is_not_misreported_as_missing_worker() -> None:
     diagnostics = TaskDiagnosticsResponse.model_validate(
         {

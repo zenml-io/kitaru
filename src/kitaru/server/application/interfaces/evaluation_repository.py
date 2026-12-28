@@ -147,3 +147,17 @@ class EvaluationRepository(Protocol):
             evaluator name and version.
         """
         ...
+
+    async def list_by_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> list[EvaluationWithEvaluator]:
+        """Load every evaluation of the given sessions, newest first.
+
+        Args:
+            session_ids: Ids of the sessions.
+
+        Returns:
+            Matching evaluations ordered by id descending, each paired with
+            its evaluator name and version.
+        """
+        ...

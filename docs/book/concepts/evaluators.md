@@ -37,7 +37,7 @@ def evaluate(session: SessionView, **params) -> EvaluationResult:
 
 `SessionView` gives you the session and all its nodes with payloads. Return one `EvaluationResult` or a list; each becomes one stored evaluation row. `params` are per-run knobs you pass when you attach the evaluator to a replay or experiment.
 
-Scaffold, exercise, and register it with the CLI:
+Scaffold, check that it loads, and register it with the CLI:
 
 ```bash
 kitaru evaluator scaffold refund-check          # writes refund_check_evaluator.py
@@ -45,6 +45,8 @@ kitaru evaluator test refund_check_evaluator.py --entrypoint evaluate
 kitaru evaluator register refund-check \
   --script refund_check_evaluator.py --entrypoint evaluate
 ```
+
+`kitaru evaluator test` only verifies that the script imports cleanly and matches the callable signature (`invoked: false`); it does not call `evaluate`. After registering, run `kitaru session evaluate <session-id> --evaluator refund-check@1 --wait` on a real session to test your evaluation logic end to end.
 
 Evaluators are versioned like agents: registering again with `kitaru evaluator version register` creates version 2, and every stored evaluation remembers exactly which evaluator version wrote it. An LLM judge follows the same contract by calling a model inside `evaluate`. The walkthrough is in [Write an evaluator](../guides/write-an-evaluator.md).
 
@@ -54,12 +56,12 @@ A suite of evaluators comes **built in**, registered at server startup under the
 
 One evaluation is one named result for one session. The data type is derived from what you set, never declared:
 
-| You set                     | Stored type   | How to read a batch of them    |
-| --------------------------- | ------------- | ------------------------------ |
-| `score=0.87`                | `float`       | numbers average                |
-| `score=True`                | `bool`        | pass rates count               |
-| `value="escalated"`         | `str`         | free text gets read            |
-| `score=0.9, value="polite"` | `categorical` | labels count, transitions diff |
+| You set                     | Stored type   | How to read a batch of them                      |
+| --------------------------- | ------------- | ------------------------------------------------ |
+| `score=0.87`                | `float`       | numbers average                                  |
+| `score=True`                | `bool`        | pass rates count                                 |
+| `value="escalated"`         | `str`         | short discrete labels count; free text gets read |
+| `score=0.9, value="polite"` | `categorical` | labels count, transitions diff                   |
 
 `passed` is an independent optional verdict, based on a threshold you decided in the evaluator rather than something derived from `score`. `explanation` says why, which is the part you read when a regression gate goes red.
 

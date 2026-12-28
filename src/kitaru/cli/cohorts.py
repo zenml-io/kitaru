@@ -28,6 +28,7 @@ from kitaru.api_models.v1.cohort_version import (
     CohortVersionResponse,
     CohortVersionUpdateRequest,
 )
+from kitaru.cli.links import resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import (
     list_params,
@@ -36,10 +37,23 @@ from kitaru.cli.registration import (
     resolve_asset,
     version_list_params,
 )
+from kitaru.cli.registration_receipts import refresh_parent_after_version
 from kitaru.cli.session_selection import (
     get_cohort_version as resolve_cohort_version,
 )
-from kitaru.cli.session_selection import select_session_ids
+from kitaru.cli.session_selection import (
+    parse_session_uuid_file,
+    select_session_ids,
+)
+from kitaru.client.dashboard_urls import get_cohort_url
+
+_INLINE_RETRY_SESSION_LIMIT = 10
+_COHORT_REFRESH_WARNING = (
+    "Cohort creation succeeded, but the cohort could not be refreshed. "
+    "Cohort fields use the earlier snapshot with latest_version advanced "
+    "to at least the confirmed version. Do not retry cohort creation; "
+    "read the cohort to obtain its current state."
+)
 
 
 async def create_cohort(
@@ -97,7 +111,23 @@ async def create_cohort(
         idempotency_key=idempotency_key,
     )
     if selected_session_ids is None:
-        return CommandResult(item=created_cohort.model_dump(mode="json"))
+        links, warnings = await resolve_dashboard_links(
+            client,
+            lambda base: {
+                "dashboard": get_cohort_url(
+                    base, agent_id=created_cohort.agent_id, cohort_id=created_cohort.id
+                )
+            },
+            warning=(
+                "Could not resolve a dashboard link because the server info "
+                "request failed. The cohort was created."
+            ),
+        )
+        return CommandResult(
+            item=created_cohort.model_dump(mode="json"),
+            links=links,
+            warnings=warnings,
+        )
     try:
         version = await client.cohorts.create_version(
             created_cohort.id,
@@ -107,17 +137,12 @@ async def create_cohort(
             ),
         )
     except Exception as error:
-        retry_command = [
-            "kitaru",
-            "cohort",
-            "version",
-            "create",
-            str(created_cohort.id),
-        ]
-        for session_id in selected_session_ids:
-            retry_command.extend(("--add-session", str(session_id)))
-        if display_version is not None:
-            retry_command.extend(("--display-version", display_version))
+        hint = _build_initial_version_retry_hint(
+            created_cohort.id,
+            selected_session_ids,
+            sessions_file=sessions_file if not sessions else None,
+            display_version=display_version,
+        )
         raise CLIError(
             "partial_failure",
             "Created the cohort but could not create its first version.",
@@ -136,15 +161,35 @@ async def create_cohort(
                 ],
                 "cause": str(error),
             },
-            hint=f"The cohort exists. Retry with `{shlex.join(retry_command)}`.",
+            hint=hint,
         ) from error
+    cohort_data, refresh_warnings = await refresh_parent_after_version(
+        client.cohorts,
+        created_cohort,
+        version,
+        warning=_COHORT_REFRESH_WARNING,
+    )
+    links, link_warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=created_cohort.agent_id, cohort_id=created_cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort was created."
+        ),
+    )
     return CommandResult(
         item={
-            "cohort": created_cohort.model_dump(mode="json"),
+            "cohort": cohort_data,
             "version": version.model_dump(mode="json"),
-            "reference": f"{created_cohort.name}@{version.version}",
+            "reference": f"{cohort_data['name']}@{version.version}",
             "session_count": len(selected_session_ids),
-        }
+        },
+        links=links,
+        warnings=[*refresh_warnings, *link_warnings],
     )
 
 
@@ -164,7 +209,23 @@ async def list_cohorts(
 async def get_cohort(client: Any, reference: str) -> CommandResult:
     """Get one cohort by exact UUID or case-sensitive name."""
     cohort = await resolve_asset(client.cohorts, reference, "Cohort")
-    return CommandResult(item=cohort.model_dump(mode="json"))
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort read succeeded."
+        ),
+    )
+    return CommandResult(
+        item=cohort.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def update_cohort(
@@ -196,7 +257,23 @@ async def update_cohort(
 
     cohort = await resolve_asset(client.cohorts, reference, "Cohort")
     updated = await client.cohorts.update(cohort.id, CohortUpdateRequest(**fields))
-    return CommandResult(item=updated.model_dump(mode="json"))
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=updated.agent_id, cohort_id=updated.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort was updated."
+        ),
+    )
+    return CommandResult(
+        item=updated.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def delete_cohort(client: Any, reference: str, *, force: bool) -> CommandResult:
@@ -219,12 +296,24 @@ async def create_cohort_version(
     remove_session_ids: list[uuid.UUID] | None,
     display_version: str | None,
     baseline_id: uuid.UUID | None = None,
+    add_sessions_file: Path | None = None,
+    remove_sessions_file: Path | None = None,
     allow_unchanged: bool = False,
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Create an immutable version from an ordered membership delta."""
     additions = list(add_session_ids or [])
+    if add_sessions_file is not None:
+        additions.extend(
+            parse_session_uuid_file(add_sessions_file, option="--add-sessions-file")
+        )
     removals = list(remove_session_ids or [])
+    if remove_sessions_file is not None:
+        removals.extend(
+            parse_session_uuid_file(
+                remove_sessions_file, option="--remove-sessions-file"
+            )
+        )
     if not additions and not removals and not allow_unchanged:
         raise CLIError(
             "invalid_arguments",
@@ -232,10 +321,22 @@ async def create_cohort_version(
             "--allow-unchanged to copy existing membership.",
         )
     if len(set(additions)) != len(additions):
-        raise CLIError("invalid_arguments", "Each --add-session value must be unique.")
-    if len(set(removals)) != len(removals):
+        option_label = (
+            "--add-sessions-file"
+            if add_sessions_file is not None and not add_session_ids
+            else "--add-session"
+        )
         raise CLIError(
-            "invalid_arguments", "Each --remove-session value must be unique."
+            "invalid_arguments", f"Each {option_label} value must be unique."
+        )
+    if len(set(removals)) != len(removals):
+        option_label = (
+            "--remove-sessions-file"
+            if remove_sessions_file is not None and not remove_session_ids
+            else "--remove-session"
+        )
+        raise CLIError(
+            "invalid_arguments", f"Each {option_label} value must be unique."
         )
     if set(additions) & set(removals):
         raise CLIError(
@@ -265,7 +366,23 @@ async def create_cohort_version(
                 "No sessions were added or removed; the new version copies "
                 f"the membership of baseline {baseline_id}."
             )
-    return CommandResult(item=version.model_dump(mode="json"), warnings=warnings)
+    links, link_warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort version was created."
+        ),
+    )
+    return CommandResult(
+        item=version.model_dump(mode="json"),
+        links=links,
+        warnings=[*warnings, *link_warnings],
+    )
 
 
 async def list_cohort_versions(
@@ -291,8 +408,24 @@ async def get_cohort_version(
 
 async def get_cohort_version_result(client: Any, reference: str) -> CommandResult:
     """Get one exact cohort version."""
-    _, version = await get_cohort_version(client, reference)
-    return CommandResult(item=version.model_dump(mode="json"))
+    cohort, version = await get_cohort_version(client, reference)
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort version read succeeded."
+        ),
+    )
+    return CommandResult(
+        item=version.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def update_cohort_version(
@@ -314,12 +447,28 @@ async def update_cohort_version(
             "Select exactly one of --display-version or --clear-display-version.",
         )
 
-    _, version = await get_cohort_version(client, reference)
+    cohort, version = await get_cohort_version(client, reference)
     request = CohortVersionUpdateRequest(
         display_version=None if clear_display_version else display_version
     )
     updated = await client.cohort_versions.update(version.id, request)
-    return CommandResult(item=updated.model_dump(mode="json"))
+    links, warnings = await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The cohort version was updated."
+        ),
+    )
+    return CommandResult(
+        item=updated.model_dump(mode="json"),
+        links=links,
+        warnings=warnings,
+    )
 
 
 async def delete_cohort_version(
@@ -333,3 +482,38 @@ async def delete_cohort_version(
     _, version = await get_cohort_version(client, reference)
     await client.cohort_versions.delete(version.id)
     return CommandResult(item={"id": str(version.id), "deleted": True})
+
+
+def _build_initial_version_retry_hint(
+    cohort_id: uuid.UUID,
+    selected_session_ids: list[uuid.UUID],
+    *,
+    sessions_file: Path | None,
+    display_version: str | None,
+) -> str:
+    """Build a bounded retry command for a failed initial cohort version."""
+    retry_command = [
+        "kitaru",
+        "cohort",
+        "version",
+        "create",
+        str(cohort_id),
+    ]
+    if sessions_file is not None:
+        retry_command.extend(("--add-sessions-file", str(sessions_file)))
+        if display_version is not None:
+            retry_command.extend(("--display-version", display_version))
+        return f"The cohort exists. Retry with `{shlex.join(retry_command)}`."
+    if len(selected_session_ids) <= _INLINE_RETRY_SESSION_LIMIT:
+        for session_id in selected_session_ids:
+            retry_command.extend(("--add-session", str(session_id)))
+        if display_version is not None:
+            retry_command.extend(("--display-version", display_version))
+        return f"The cohort exists. Retry with `{shlex.join(retry_command)}`."
+    retry_command.extend(("--add-sessions-file", "<sessions-file>"))
+    if display_version is not None:
+        retry_command.extend(("--display-version", display_version))
+    return (
+        "The cohort exists. Save details.selected_session_ids (one UUID per line) "
+        f"and retry with `{shlex.join(retry_command)}`."
+    )

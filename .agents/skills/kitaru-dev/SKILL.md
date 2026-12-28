@@ -102,8 +102,8 @@ Analytics events live in `src/kitaru/analytics/events.py`; source attribution li
 
 ## Pull Requests
 
-Use a clear human-readable title without a `[Codex]` prefix. Include what changed, why it was needed, important implementation decisions, and reviewer focus areas. Link related issues when applicable.
+Use a clear human-readable title without a `[Codex]` prefix. Include what changed, why it was needed, important implementation decisions, and reviewer focus areas. Link related issues when applicable. Request `schustmi` as reviewer by default (request `strickvl` when `schustmi` opens the PR, and request both `schustmi` and `strickvl` when someone else opens it).
 
 Add a `changelog.d/<pr-number>.<section>.md` fragment for user-facing changes instead of editing `CHANGELOG.md`. Any slug works in place of the number while the PR does not exist yet. See `changelog.d/README.md` for the format.
 
-Every PR description should include a `Reviewer Notes` H2 or H3 section that explains the story and risks of the change, plus a concrete `Reproduction` subsection. Keep local hygiene commands as a short note after reproduction rather than using them as a substitute for reviewer guidance.
+Every PR description should include a concise `Reviewer Notes` H2 or H3 section that highlights only what is unusual, risky, or needs special reviewer attention—skip routine narration. Follow it with collapsed `<details>` blocks for `Release context`, `Reproduction`, and `Local checks run`, keeping local hygiene commands secondary to reproduction and surfacing any notable release dependencies or failed/skipped checks in the `<summary>` line or outside the disclosure block.

@@ -143,7 +143,11 @@ class EvaluationBatchCreateRequest(RequestModel):
     """Evaluation batch create request."""
 
     input_session_ids: list[uuid.UUID] = Field(
-        min_length=1, description="Sessions to score, all belonging to one agent."
+        default_factory=list,
+        description="Sessions to score, all belonging to one agent.",
+    )
+    cohort_version_id: uuid.UUID | None = Field(
+        default=None, description="Cohort version whose sessions are scored."
     )
     evaluators: list[EvaluatorConfig] = Field(
         min_length=1, description="Evaluators run against every session."
@@ -166,6 +170,22 @@ class EvaluationBatchCreateRequest(RequestModel):
         if len(set(value)) != len(value):
             raise ValueError("input_session_ids must not contain duplicates")
         return value
+
+    @model_validator(mode="after")
+    def _check_session_source(self) -> Self:
+        """Require exactly one of input_session_ids and cohort_version_id.
+
+        Raises:
+            ValueError: Both or neither are set.
+
+        Returns:
+            The validated request.
+        """
+        if bool(self.input_session_ids) == (self.cohort_version_id is not None):
+            raise ValueError(
+                "Exactly one of input_session_ids and cohort_version_id must be set"
+            )
+        return self
 
 
 class EvaluationListParams(FilterableListParams):

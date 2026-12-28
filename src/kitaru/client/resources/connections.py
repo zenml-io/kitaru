@@ -24,6 +24,7 @@ from kitaru.api_models.v1.connection import (
     ConnectionResponse,
     ConnectionUpdateRequest,
 )
+from kitaru.client.references import resolve_named_resource
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -82,6 +83,29 @@ class ConnectionsResource:
             "GET", f"/api/v1/connections/{connection_id}"
         )
         return ConnectionResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> ConnectionResponse:
+        """Resolve a connection by id or exact name.
+
+        Args:
+            reference: Connection UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No connection matches the UUID or exact name.
+            AmbiguousReferenceError: More than one connection has the exact
+                name.
+            APIError: The request failed.
+
+        Returns:
+            Stored connection without secret values.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Connection",
+            params_type=ConnectionListParams,
+        )
 
     async def list(
         self,

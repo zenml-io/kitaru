@@ -463,7 +463,7 @@ wheels = [
 
 [[package]]
 name = "cyclopts"
-version = "4.25.3"
+version = "5.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -471,9 +471,9 @@ dependencies = [
     { name = "rich" },
     { name = "rich-rst" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/08/a444f3cca86cb27bc256831fc8c42b578390f4087bf6631cccb5334bd9ed/cyclopts-4.25.3.tar.gz", hash = "sha256:7d3a067bc7699a1a65fe2ea0b092a925855bb711a05adc1e65c5b9ba307acea4", size = 202814, upload-time = "2026-09-17T16:25:16.892Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d7/85/8438137cc4f6f0295bbff278a950ac8683b60cf35ed6741ed7987a38fc3a/cyclopts-5.7.0.tar.gz", hash = "sha256:70ae96e386733a271f30991b4d3c92d6d682ec3914e98285851ad57fc75b22c3", size = 260392, upload-time = "2026-12-03T00:36:55.786Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/cc/e879da3d54cf727f90e6d90118e132672c3913338b566740486f8797190d/cyclopts-4.25.3-py3-none-any.whl", hash = "sha256:40e76b3153ea90e885abd8d3a4d8184db5a5eec2fde8540025aae8d72fc973fc", size = 242748, upload-time = "2026-09-17T16:25:15.509Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/13/c236ea2ff92fea82213df0848a6ed88d17f440662a4ba9d7b1a513e8a429/cyclopts-5.7.0-py3-none-any.whl", hash = "sha256:2efa6ab0d40ceaa7a4a0b6e14af82215e963cadc82c8c7c3a8180ac029a1d8de", size = 303289, upload-time = "2026-12-03T00:36:54.068Z" },
 ]
 
 [[package]]
@@ -830,15 +830,15 @@ wheels = [
 
 [[package]]
 name = "kitaru"
-version = "0.27.6"
+version = "0.31.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/99/44/4ce4080e0b3ecadfc694bcef3ac486d3ff5639e7e1dfe55419bfdb5fd705/kitaru-0.27.6.tar.gz", hash = "sha256:bee9f2d41d0a6e9b9097c3432029e1686f9ff18b3daf969471f70ba667bfbbc8", size = 7052247, upload-time = "2026-11-04T11:49:13.539Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/12/f6/fcb70683321ca4be3e823f58f32ef9b4feff94ae0fc097248110a6b857ad/kitaru-0.31.0.tar.gz", hash = "sha256:d0c3a8bc6bb31cb45b130a159eae68ad6741f8ddbf88af08b858138dc442972d", size = 7654464, upload-time = "2026-12-15T15:55:43.914Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/0e/37581603fa7e7a68de6788af7b784cf7340caf4c2308d323e5d73f649830/kitaru-0.27.6-py3-none-any.whl", hash = "sha256:8fd837a3418e0f39404ac5d37db30fe300d06eb0cf1d9c6c9c1f910ba6ae9f7b", size = 3461062, upload-time = "2026-11-04T11:49:11.086Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/19/806b982e97a1cae32f0d46875354f4ec3704cd5c635a2de84745fa7d7843/kitaru-0.31.0-py3-none-any.whl", hash = "sha256:649436466c7ae9f921aef10e09b515cba03e504e1ed960df0f28a7eaf10ef86a", size = 3886809, upload-time = "2026-12-15T15:55:41.492Z" },
 ]
 
 [package.optional-dependencies]
@@ -873,28 +873,28 @@ worker = [
 
 [[package]]
 name = "kitaru-langfuse-importer"
-version = "0.5.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "kitaru" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/01/f2/cea7dcf349af5157e3df5aaf3f9d121f7095295f4d3555a064e0785cadbf/kitaru_langfuse_importer-0.5.0.tar.gz", hash = "sha256:62b33a82275388bfdbd8ef14d818d42913239b06b93557a585693bef990b65be", size = 23904, upload-time = "2026-10-30T09:27:00.205Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/09/5d817af86519a5e24de0550c5b72e9ef370f51f1f1973f030041c0897ebf/kitaru_langfuse_importer-0.6.0.tar.gz", hash = "sha256:7e91697cb6f608814a52dfe3edc6b65c6bbd4f9c9c11c0ac728eabe2d2ff17f7", size = 24252, upload-time = "2026-11-25T15:51:10.522Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/c7/3f5d8a33739699fabc9da89235700d388b19c31036c396bff085ad7c850e/kitaru_langfuse_importer-0.5.0-py3-none-any.whl", hash = "sha256:6d5575f268a285f980c51600bf50fd6c43d9b6c0ff372df292a4de74fd1f3e67", size = 22247, upload-time = "2026-10-30T09:26:58.943Z" },
+    { url = "https://files.pythonhosted.org/packages/42/fc/f8d15a5ed373af74ab260eb1734f19d89fc3c91bb42d7fb44d40fb82eb08/kitaru_langfuse_importer-0.6.0-py3-none-any.whl", hash = "sha256:a38eea10aeaf64b6458901ea02189c54b18edd3d5b5b0aa6398dfedd69c9d697", size = 22498, upload-time = "2026-11-25T15:51:09.419Z" },
 ]
 
 [[package]]
 name = "kitaru-pydantic-ai"
-version = "0.4.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "genai-prices" },
     { name = "kitaru" },
     { name = "pydantic-ai-slim" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/a1/32d6bab3df4ae416cdbf9c717995e5cfe1f403e583e7785dd7c5cc8e1fd9/kitaru_pydantic_ai-0.4.0.tar.gz", hash = "sha256:100689b6d8ee63d0b84930d035430442ca15142b4543b07c10f8a7d2f0dbc2d5", size = 16995, upload-time = "2026-10-30T09:27:04.364Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/8e/052edb8862b9b7c0b263fd4994d9ffc5e43cff01f32cbf7de55f768619a2/kitaru_pydantic_ai-0.6.0.tar.gz", hash = "sha256:5227ce98deb5e57dc80893e28c20ada067d56173e8f2688cf4d852d0e4e28659", size = 17937, upload-time = "2026-12-10T12:40:03.61Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/5b/215498868bcf3d744698c1bcaef490b85f370fff3725b76726fbd2280639/kitaru_pydantic_ai-0.4.0-py3-none-any.whl", hash = "sha256:09dbeba024b267622695b2c6fe59abc396ff8f742d105b9a7b73a38271262c17", size = 15821, upload-time = "2026-10-30T09:27:03.19Z" },
+    { url = "https://files.pythonhosted.org/packages/52/a0/0c050dfec5cc7f9e788a2e95667014edca78b09c1c2c87e69938eb215d6c/kitaru_pydantic_ai-0.6.0-py3-none-any.whl", hash = "sha256:53aa19bbad98c3a079261e756046b710ffc7e4dae2e1e7db8639b34d9be5bc14", size = 17312, upload-time = "2026-12-10T12:40:02.31Z" },
 ]
 
 [package.optional-dependencies]
@@ -921,9 +921,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "kitaru", extras = ["cli", "mcp", "server", "worker"], specifier = ">=0.27.6" },
-    { name = "kitaru-langfuse-importer", specifier = ">=0.5.0" },
-    { name = "kitaru-pydantic-ai", extras = ["openai"], specifier = ">=0.4.0" },
+    { name = "kitaru", extras = ["cli", "mcp", "server", "worker"], specifier = ">=0.31.0" },
+    { name = "kitaru-langfuse-importer", specifier = ">=0.6.0" },
+    { name = "kitaru-pydantic-ai", extras = ["openai"], specifier = ">=0.6.0" },
     { name = "langfuse", specifier = ">=5,<6" },
 ]
 

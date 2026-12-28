@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 
@@ -17,6 +17,9 @@ README_PATH = EXAMPLE_DIR / "README.md"
 TEST_ASSETS_DIR = EXAMPLE_DIR / "tests"
 EVALUATOR_FIXTURE_PATH = TEST_ASSETS_DIR / "canonical_returns_evaluator.py"
 CLI = Path(sys.executable).with_name("kitaru")
+# Exceed run_ci_e2e.py's 600s outer timeout so a slow CI runner cannot
+# self-terminate the worker mid-test; the finally block stops it on exit.
+WORKER_LIFETIME_TIMEOUT_SECONDS = 900
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KITARU_QUICKSTART_E2E") != "1",
@@ -117,6 +120,21 @@ def _wait_for_worker(name: str, process: subprocess.Popen[str]) -> None:
     raise RuntimeError("Worker did not become live within 30 seconds.")
 
 
+class _PollableProcess(Protocol):
+    """Subprocess handle exposing an exit-status poll method."""
+
+    def poll(self) -> int | None:
+        """Return the process exit code once it has exited."""
+        ...
+
+
+def _assert_worker_running(process: _PollableProcess) -> None:
+    """Fail immediately when the background worker has already exited."""
+    returncode = process.poll()
+    if returncode is not None:
+        pytest.fail(f"Background worker exited unexpectedly with code {returncode}.")
+
+
 def test_quickstart_example_completes_import_to_cohorts(tmp_path: Path) -> None:
     """Exercise the provider-free import, evaluation, and cohort workflow."""
     assert CLI.exists()
@@ -142,7 +160,7 @@ def test_quickstart_example_completes_import_to_cohorts(tmp_path: Path) -> None:
                 "--payload-cache-root",
                 str(tmp_path / "payloads"),
                 "--timeout",
-                "300",
+                str(WORKER_LIFETIME_TIMEOUT_SECONDS),
             ],
             cwd=EXAMPLE_DIR,
             env=_subprocess_environment(),
@@ -158,6 +176,7 @@ def test_quickstart_example_completes_import_to_cohorts(tmp_path: Path) -> None:
             assert len(baseline) == 10
             sessions_by_ticket = {_ticket_id(item): item["id"] for item in baseline}
 
+            _assert_worker_running(worker)
             _cli(
                 "session",
                 "evaluate",
@@ -327,6 +346,7 @@ def test_quickstart_example_completes_import_to_cohorts(tmp_path: Path) -> None:
                 "--display-version",
                 "1.0",
             )
+            _assert_worker_running(worker)
             _cli(
                 "session",
                 "evaluate",

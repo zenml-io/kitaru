@@ -8,11 +8,6 @@ on:
         type: choice
         options: ['1', '2']
         default: '1'
-      typescript-tests:
-        description: TypeScript test and coverage execution (benchmark only)
-        type: choice
-        options: [repeated, coverage-once]
-        default: repeated
   push:
     branches: [develop]
   pull_request:
@@ -41,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv sync --frozen --extra server --extra otel --extra mcp
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
         with:
@@ -59,118 +54,6 @@ jobs:
       - run: just changelog-check
       - run: just example-coverage-audit
       - run: just yaml-check
-  typescript:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: password
-        ports: [5433:5432]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-        with:
-          run_install: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
-        with:
-          python-version: '3.12'
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run generate:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - name: Test TypeScript packages with coverage
-        env:
-          TYPESCRIPT_TEST_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.typescript-tests || 'coverage-once' }}
-          POSTGRES_PASSWORD: password
-        run: >-
-          KITARU_TEST_MASTRA_POSTGRES_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:5433/postgres"
-          node scripts/benchmark-typescript-ci.mjs "$TYPESCRIPT_TEST_MODE"
-          "$RUNNER_TEMP/benchmark-typescript"
-      - name: Upload TypeScript benchmark evidence
-        if: always() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: benchmark-typescript
-          path: ${{ runner.temp }}/benchmark-typescript
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-      - run: pnpm run pack:check:built
-      - run: uv sync --frozen --extra server --extra cli --extra worker
-      - name: Test compiled TypeScript adapters through Worker
-        run: uv run pytest -q tests/typescript
-      - run: pnpm --filter @zenml-io/kitaru build
-      - run: pnpm --filter @zenml-io/kitaru-vercel-ai build
-      - name: Validate ticket resolver example
-        working-directory: examples/typescript/vercel_ai_ticket_resolver
-        run: |
-          pnpm build
-          pnpm test
-          pnpm test:evaluator
-          pnpm typecheck
-          pnpm lint
-          pnpm test:e2e
-  typescript-node-24:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [24.0.0, 24.x]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-        with:
-          run_install: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run generate:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - run: pnpm run test:built
-      - run: pnpm run pack:check:built
-  typescript-node-26:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [26.0.0, 26.x]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-        with:
-          run_install: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run generate:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - run: pnpm run test:built
-      - run: pnpm run pack:check:built
   typos:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
@@ -178,7 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888  # v1.52.2
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba  # v1.53.0
   typecheck:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
@@ -186,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
         with:
           just-version: 1.58.0
@@ -198,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv sync --frozen --all-extras
       - name: Run pip-audit (with documented ignore list)
         # Build the flags as an array instead of piping into xargs so an empty
@@ -228,7 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Install current Kitaru build environment
         run: uv sync --frozen --extra server --extra cli --extra worker
       - name: Build current Kitaru and plugin wheels
@@ -259,12 +142,37 @@ jobs:
           uv run --no-sync python -m pytest -q
           tests/test_contract.py
           tests/test_repository_contract.py
+      - name: Prepare offline wheelhouse for quickstart plugins
+        run: |
+          mkdir -p "$RUNNER_TEMP/quickstart-deps"
+          uv run --no-project \
+            --python examples/python/pydantic_ai_ticket_resolver/.venv/bin/python \
+            --with pip \
+            python -m pip download \
+            --quiet \
+            --only-binary=:all: \
+            --find-links plugins/candidate-wheels \
+            --dest "$RUNNER_TEMP/quickstart-deps" \
+            plugins/candidate-wheels/kitaru-*.whl \
+            plugins/candidate-wheels/kitaru_evaluator-*.whl \
+            plugins/candidate-wheels/kitaru_langfuse_importer-*.whl \
+            plugins/candidate-wheels/kitaru_post_import_insights-*.whl
+          rm -f \
+            "$RUNNER_TEMP/quickstart-deps"/kitaru-*.whl \
+            "$RUNNER_TEMP/quickstart-deps"/kitaru_*.whl
+          cat > "$RUNNER_TEMP/uv-offline.toml" <<EOF
+          no-index = true
+          find-links = [
+            "${GITHUB_WORKSPACE}/plugins/candidate-wheels",
+            "${RUNNER_TEMP}/quickstart-deps",
+          ]
+          EOF
       - name: Run quickstart example end to end
         working-directory: examples/python/pydantic_ai_ticket_resolver
         run: uv run --no-sync python scripts/run_ci_e2e.py
         env:
-          UV_FIND_LINKS: ${{ github.workspace }}/plugins/candidate-wheels
-          UV_NO_INDEX: '1'
+          UV_CONFIG_FILE: ${{ runner.temp }}/uv-offline.toml
+          UV_OFFLINE: '1'
           UV_NO_SYNC: '1'
   links:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
@@ -296,7 +204,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
       - name: Validate release units and build plugin matrix
@@ -315,6 +223,11 @@ jobs:
         run: >-
           docker build -f docker/dev-server.Dockerfile --target runtime
           -t kitaru-ci-server .
+      - name: Verify OpenSSL 3.5 in server image
+        run: >-
+          docker run --rm kitaru-ci-server python -c
+          "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO
+          >= (3, 5)"
       - name: Start PostgreSQL
         run: |
           docker network create kitaru-ci
@@ -371,7 +284,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
       - run: uv sync --project plugins --frozen --all-packages
@@ -436,7 +349,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
       - name: Test installed package artifacts
@@ -454,7 +367,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
       - name: Test clean client import
@@ -465,6 +378,11 @@ jobs:
       - name: Test clean CLI wheel and source installations
         run: uv run --no-sync python scripts/smoke_cli_artifacts.py
       - run: uv build --wheel
+      - name: Verify bundled MCP docs index
+        run: |
+          wheel=$(find dist -maxdepth 1 -name '*.whl' -print -quit)
+          test -n "$wheel"
+          uv run --no-project python scripts/build_mcp_docs_index.py --check-wheel "$wheel"
       - name: Test clean base and MCP wheel installations
         run: >-
           KITARU_TEST_WHEEL=dist uv run
@@ -572,7 +490,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
       - run: ${{ matrix.sync-command }}
@@ -618,7 +536,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.14'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2

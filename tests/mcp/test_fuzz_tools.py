@@ -324,13 +324,12 @@ def _import_query_strategy(
             query["since"] = None
         if draw(st.booleans()):
             query["until"] = draw(st.none() | timestamp)
-        if (
-            query.get("since") is not None
-            and query.get("until") is not None
-            and datetime.fromisoformat(query["until"])
-            < datetime.fromisoformat(query["since"])
-        ):
-            query["since"], query["until"] = query["until"], query["since"]
+        if query.get("since") is not None and query.get("until") is not None:
+            since = datetime.fromisoformat(query["since"])
+            until = datetime.fromisoformat(query["until"])
+            assert since.tzinfo is not None and until.tzinfo is not None
+            if until < since:
+                query["since"], query["until"] = query["until"], query["since"]
         return query
 
     return queries()
@@ -380,6 +379,16 @@ def _apply_connection_rules(defs: dict[str, Any]) -> None:
         update["required"] = sorted({*update["required"], "expected_updated"})
 
 
+def _apply_history_rules(defs: dict[str, Any]) -> None:
+    """Draw history configs that pass the rule their schema cannot express.
+
+    `ignore_args` is only valid with the baseline scope, which a JSON schema
+    drawn field by field would ignore, so the fuzzer leaves it out.
+    """
+    if history := defs.get("HistoryConfig"):
+        history["properties"].pop("ignore_args", None)
+
+
 # Other model-only constraints, such as unique memberships and pinned plugin
 # requirements, still use the validation filter. Keep the health check scoped.
 _SCHEMA_SETTINGS = settings(
@@ -405,6 +414,7 @@ def _schema_strategy(name: str) -> st.SearchStrategy[Any]:
                 r"^[^\x00-\x08\x0b\x0c\x0e-\x1f]*$"
             )
     _apply_connection_rules(defs)
+    _apply_history_rules(defs)
     if name == "kitaru_session_import":
         strategy = _session_import_strategy(schema, defs)
     else:

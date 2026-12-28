@@ -428,10 +428,7 @@ def test_invalid_list_values_are_concise_and_option_named(capsys) -> None:
     assert app_module.main(["session", "list", "--filter", "nope"]) == 2
     payload = json.loads(capsys.readouterr().err)
     assert payload["error"]["kind"] == "invalid_arguments"
-    assert (
-        payload["error"]["message"]
-        == "--filter must be a valid JSON filter expression."
-    )
+    assert payload["error"]["message"].startswith("--filter is not valid JSON:")
     assert "errors.pydantic.dev" not in payload["error"]["message"]
 
 
@@ -1706,7 +1703,7 @@ def test_resolve_time_option_relative_duration_resolves_near_now() -> None:
 
     assert resolved is not None
     parsed = datetime.fromisoformat(resolved)
-    assert before <= parsed <= after
+    assert parsed.tzinfo is not None and before <= parsed <= after
 
 
 async def test_session_import_api_query_merges_options_and_uploads_nothing() -> None:

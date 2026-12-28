@@ -29,6 +29,10 @@ from kitaru.api_models.v1.agent_version import (
     AgentVersionResponse,
 )
 from kitaru.api_models.v1.base import Page
+from kitaru.client.references import (
+    resolve_named_resource,
+    resolve_versioned_reference,
+)
 from kitaru.client.resources.pagination import iterate_pages
 
 if TYPE_CHECKING:
@@ -84,6 +88,28 @@ class AgentsResource:
         """
         response = await self._client.request("GET", f"/api/v1/agents/{agent_id}")
         return AgentResponse.model_validate(response.json())
+
+    async def resolve(self, reference: uuid.UUID | str) -> AgentResponse:
+        """Resolve an agent by id or exact name.
+
+        Args:
+            reference: Agent UUID or exact name.
+
+        Raises:
+            ValueError: The string reference is blank.
+            NotFoundError: No agent matches the UUID or exact name.
+            AmbiguousReferenceError: More than one agent has the exact name.
+            APIError: The request failed.
+
+        Returns:
+            Stored agent.
+        """
+        return await resolve_named_resource(
+            self,
+            reference,
+            label="Agent",
+            params_type=AgentListParams,
+        )
 
     async def list(
         self,
@@ -234,3 +260,29 @@ class AgentsResource:
             lambda page_params: self.list_versions(agent_id, page_params),
         ):
             yield item
+
+    async def resolve_version(self, reference: uuid.UUID | str) -> AgentVersionResponse:
+        """Resolve an agent version by version UUID or ``PARENT@VERSION``.
+
+        Args:
+            reference: Agent version UUID, ``PARENT@N``, or ``PARENT@latest``,
+                where ``PARENT`` is an agent UUID or exact name.
+
+        Raises:
+            ValueError: The reference is blank or malformed.
+            NotFoundError: The agent or version was not found.
+            AmbiguousReferenceError: Multiple agents or versions match.
+            APIError: The request failed.
+
+        Returns:
+            Stored agent version.
+        """
+        return await resolve_versioned_reference(
+            reference,
+            label="Agent",
+            get_version=self._client.agent_versions.get,
+            resolve_parent=self.resolve,
+            iter_versions=lambda agent_id: self.iter_versions(
+                agent_id, AgentVersionListParams(size=1000)
+            ),
+        )

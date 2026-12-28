@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kitaru.api_models.v1.filter import FilterOp
+from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.task import (
@@ -453,7 +454,11 @@ async def test_import_creating_no_sessions_records_analysis_skip(
     assert await _evaluator_tasks(services, import_task.job_id) == []
     (analysis_task,) = await _analysis_tasks(services, import_task.job_id)
     assert analysis_task.status is TaskStatus.SKIPPED
-    assert analysis_task.result is None
+    assert analysis_task.result == {
+        "reason": "insufficient_sessions",
+        "eligible_sessions": 0,
+        "min_sessions": 1,
+    }
     job = await services.jobs.get(import_task.job_id)
     assert job.status is JobStatus.COMPLETED
 
@@ -780,6 +785,10 @@ async def test_all_analyzers_skip_without_eligible_sessions(
         analyzer.analyzer_version_id,
         custom.analyzer_version_id,
     }
+    minimum_by_version = {
+        analyzer.analyzer_version_id: 5,
+        custom.analyzer_version_id: 1,
+    }
     for task in analysis_tasks:
         assert task.status is TaskStatus.SKIPPED
         assert task.attempt == 0
@@ -787,7 +796,11 @@ async def test_all_analyzers_skip_without_eligible_sessions(
         assert task.started_at is None
         assert task.ended_at is not None
         assert task.error is None
-        assert task.result is None
+        assert task.result == {
+            "reason": "insufficient_sessions",
+            "eligible_sessions": 0,
+            "min_sessions": minimum_by_version[task.plugin_version_id],
+        }
     await _claim_and_start(services, worker, 0)
     assert (await services.jobs.get(import_task.job_id)).status is JobStatus.COMPLETED
 
@@ -875,7 +888,13 @@ async def test_job_settles_only_after_analysis_tasks_drain(
                 {
                     "name": "summary",
                     "title": "Summary",
-                    "data": {"type": "text", "content": "ok"},
+                    "findings": [
+                        {
+                            "id": "f1",
+                            "title": "Summary",
+                            "artifacts": [{"type": "text", "content": "ok"}],
+                        }
+                    ],
                 }
             ],
         ),
@@ -925,7 +944,11 @@ async def test_builtin_analyzer_minimum_sessions(
     (task,) = await _analysis_tasks(services, import_task.job_id)
     if eligible_count < (minimum or 5):
         assert task.status is TaskStatus.SKIPPED
-        assert task.result is None
+        assert task.result == {
+            "reason": "insufficient_sessions",
+            "eligible_sessions": eligible_count,
+            "min_sessions": minimum or 5,
+        }
         await _claim_and_start(services, worker, 0)
         assert (
             await services.jobs.get(import_task.job_id)
@@ -937,3 +960,81 @@ async def test_builtin_analyzer_minimum_sessions(
         assert (await services.jobs.get(import_task.job_id)).status is JobStatus.RUNNING
         (claimed,) = await _claim_and_start(services, worker, 1)
         assert claimed.id == task.id
+
+
+@pytest.mark.parametrize("start_before_cancel", [True, False])
+async def test_canceled_import_job_completion_records_stats_without_fan_out(
+    services: ReplayServices, start_before_cancel: bool
+) -> None:
+    """Completing an import task after job cancellation skips fan-out."""
+    evaluator = await _evaluator(services, "accuracy")
+    analyzer = await _analyzer(services, "trends")
+    import_, import_task = await _import_with_task(services, [evaluator], [analyzer])
+    await _imported_session(services, import_)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    partial_stats = {"created": 3, "skipped": 2, "failed": 1}
+
+    if start_before_cancel:
+        (task,) = await _claim_and_start(services, worker, 1)
+    else:
+        (claimed_item,) = await services.task_service.claim_tasks(
+            10, actor=build_worker_actor(ACTOR.account, worker.id)
+        )
+        task = claimed_item.task
+
+    canceled_job = await services.job_service.cancel_job(
+        import_task.job_id, actor=ACTOR
+    )
+    assert canceled_job.cancel_requested_at is not None
+    assert (await services.tasks.get(import_task.id)).cancel_requested_at is not None
+
+    if not start_before_cancel:
+        await services.task_service.update_task(
+            task.id,
+            TaskUpdate(status=TaskStatus.RUNNING),
+            actor=build_task_actor(ACTOR.account, task.id, task.attempt, worker.id),
+        )
+    await _finish(
+        services,
+        worker,
+        task,
+        TaskUpdate(status=TaskStatus.COMPLETED, result=partial_stats),
+    )
+
+    stored_import = await services.imports.get(import_.id)
+    assert stored_import.stats == ImportStats(created=3, skipped=2, failed=1)
+    assert stored_import.error is None
+    assert await _evaluator_tasks(services, import_task.job_id) == []
+    assert await _analysis_tasks(services, import_task.job_id) == []
+    assert await services.task_service.list_unpropagated_cancel_job_ids() == []
+    await _claim_and_start(services, worker, 0)
+    job = await services.jobs.get(import_task.job_id)
+    assert job.status is JobStatus.COMPLETED
+    assert job.cancel_requested_at is not None
+
+
+async def test_cancel_after_import_completion_cancels_fanned_out_tasks(
+    services: ReplayServices,
+) -> None:
+    """Canceling after the import completes cancels pending follow-up tasks."""
+    evaluator = await _evaluator(services, "accuracy")
+    analyzer = await _analyzer(services, "trends")
+    import_, import_task = await _import_with_task(services, [evaluator], [analyzer])
+    await _imported_session(services, import_)
+    worker = await create_worker(services.workers, ACTOR.account.id)
+
+    (running,) = await _claim_and_start(services, worker, 1)
+    await _finish(
+        services,
+        worker,
+        running,
+        TaskUpdate(status=TaskStatus.COMPLETED, result=STATS),
+    )
+    await services.job_service.cancel_job(import_task.job_id, actor=ACTOR)
+
+    evaluator_tasks = await _evaluator_tasks(services, import_task.job_id)
+    analysis_tasks = await _analysis_tasks(services, import_task.job_id)
+    assert [task.status for task in evaluator_tasks] == [TaskStatus.CANCELED]
+    assert [task.status for task in analysis_tasks] == [TaskStatus.CANCELED]
+    assert (await services.jobs.get(import_task.job_id)).status is JobStatus.CANCELED
+    await _claim_and_start(services, worker, 0)

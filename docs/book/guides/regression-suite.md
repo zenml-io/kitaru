@@ -84,9 +84,7 @@ experiment = await client.experiments.create(
         agent_id=uuid.UUID(os.environ["KITARU_AGENT_ID"]),
         name="cheaper-model",
         override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
-        tool_policy=ToolPolicy(
-            default=HistoryConfig(scope="cohort_version", on_miss="fail")
-        ),
+        tool_policy=ToolPolicy(default=HistoryConfig(scope="baseline", on_miss="fail")),
         evaluators=[
             EvaluatorConfig(evaluator="refund-check"),
             EvaluatorConfig(evaluator="tone-judge"),
@@ -99,7 +97,7 @@ Both evaluators must already be registered. In this example, `tone-judge` repres
 
 {% hint style="info" %} The OpenAI Agents adapter does not support a `history` default. Keep its default as `passthrough` and add a named `history` override for each direct function tool you want to replay. See the [OpenAI Agents adapter page](../adapters/openai-agents.md). {% endhint %}
 
-To test a code change, omit `override` and register the branch as a new agent version. The experiment run selects that version. The `history` policy with `scope="cohort_version"` can answer tool calls from any recording in the cohort. With `on_miss="fail"`, an unmatched call stops its replay instead of reaching the live tool.
+To test a code change, omit `override` and register the branch as a new agent version. The experiment run selects that version. The `history` policy with `scope="baseline"` answers each replay's tool calls only from its own baseline session, which is the safe default whenever tool answers depend on the conversation. With `on_miss="fail"`, an unmatched call stops its replay instead of reaching the live tool. Use `scope="cohort_version"` only when calls with the same arguments should return the same answer across conversations and you want cross-session fallback; otherwise `cohort_version` returns the newest matching recording from another session in the cohort. See [Tool policies](tool-policies.md).
 
 The CLI form takes the override and tool policy as JSON:
 
@@ -108,7 +106,7 @@ kitaru experiment create cheaper-model \
   --agent support-agent \
   --evaluator refund-check@latest --evaluator tone-judge@latest \
   --override '{"model": {"openai:gpt-5.4": "openai:gpt-5-nano"}}' \
-  --tool-policy '{"default": {"type": "history", "scope": "cohort_version", "on_miss": "fail"}}'
+  --tool-policy '{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}'
 ```
 
 ## 4. Run it and read it
@@ -175,7 +173,7 @@ print(f"baseline: {sum(filter(None, baseline_pass))}/{len(replays)}")
 print(f"fork:     {sum(filter(None, fork_pass))}/{len(replays)}")
 ```
 
-You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-5-nano passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ You can then [replay and inspect](replay-and-overrides.md) each failed session.
+You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-5-nano passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ To keep that write-up attached to the run's **Insights** tab in the dashboard, save it as a structured insight with `kitaru insight create --experiment-run <run-id>` or `client.insights.create(..., experiment_run_id=run.id)` — see [Experiments](../concepts/experiments.md). You can then [replay and inspect](replay-and-overrides.md) each failed session.
 
 ## 5. Gate on it
 
@@ -189,6 +187,6 @@ kitaru experiment run start cheaper-model \
   --baseline-evaluation-mode if_missing --wait --timeout 1800
 ```
 
-`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker with `kitaru worker start`.
+`--wait` blocks until the run settles and exits nonzero if it fails, so the CI job can use the command as a gate. `--output jsonl` streams progress in a machine-readable format. A long-running worker pool can execute the suite, or the CI job can start a worker pinned to the new version with `kitaru worker start --claim agent=<AGENT_VERSION_ID> --claim evaluator`.
 
 A practical setup uses a small cohort for pull requests and a larger traffic sample for scheduled runs. When you find a new failure, add its session to a new cohort version. Future runs will then include that case, although the evaluator still needs to detect the behavior for the CI gate to catch it.

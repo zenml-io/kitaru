@@ -20,6 +20,7 @@ from tests.cli.output_rendering import render_text
 from kitaru.cli.output import (
     CommandResult,
 )
+from kitaru.redaction import redact_data
 
 
 @pytest.mark.parametrize("columns", [80, 160])
@@ -132,3 +133,61 @@ def test_human_evaluation_aggregate_summary_escapes_terminal_controls() -> None:
 
     assert "\x1b[999D" not in stdout
     assert "quality[red]\\u001b[999D" in Text.from_ansi(stdout).plain
+
+
+def test_value_counts_redaction_masks_credentials_and_preserves_counts() -> None:
+    """Credential-like label names keep counts while credential text is masked."""
+    redacted = redact_data(
+        {
+            "value_counts": {
+                "missing_api_key": 2,
+                "KITKEY_firstsecret": 1,
+                "KITKEY_secondsecret": 3,
+                "api_token": "raw-secret-value",
+            }
+        }
+    )
+    assert redacted == {
+        "value_counts": {
+            "missing_api_key": 2,
+            "KITKEY_***": 4,
+            "api_token": "***",
+        }
+    }
+
+    stdout, stderr = render_text(
+        "experiment.run.get",
+        CommandResult(
+            item={
+                "status": "completed",
+                "evaluation_aggregates": [
+                    {
+                        "name": "qa_disposition",
+                        "data_type": "str",
+                        "evaluator_name": "qa-check",
+                        "evaluator_version": 1,
+                        "baseline": {
+                            "count": 6,
+                            "value_counts": {
+                                "missing_api_key": 2,
+                                "KITKEY_firstsecret": 1,
+                                "KITKEY_secondsecret": 3,
+                            },
+                        },
+                        "result": {"count": 0, "value_counts": {}},
+                        "replays": [],
+                    }
+                ],
+            }
+        ),
+        rich=True,
+        columns=160,
+    )
+
+    rendered = " ".join(stdout.split())
+    assert "missing_api_key=2" in rendered
+    assert "KITKEY_***=4" in rendered
+    assert "KITKEY_firstsecret" not in rendered
+    assert "KITKEY_secondsecret" not in rendered
+    assert "missing_api_key=***" not in rendered
+    assert stderr == ""
