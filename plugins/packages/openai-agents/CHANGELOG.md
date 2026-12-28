@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Support OpenAI Agents SDK 0.27 and 0.28.
+- Support OpenAI Agents SDK 0.27 through 0.30.
 
 ## 0.6.0 - 2026-12-10
 
