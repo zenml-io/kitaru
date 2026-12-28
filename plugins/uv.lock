@@ -1556,16 +1556,19 @@ dependencies = [
 
 [package.optional-dependencies]
 adapter = [
+    { name = "httpx" },
     { name = "kitaru" },
     { name = "langfuse" },
 ]
 api = [
+    { name = "httpx" },
     { name = "kitaru" },
     { name = "langfuse" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27,<1" },
     { name = "kitaru", editable = "../" },
     { name = "kitaru", marker = "extra == 'api'", editable = "../" },
     { name = "kitaru-langfuse-importer", extras = ["api"], marker = "extra == 'adapter'", editable = "packages/langfuse-importer" },
