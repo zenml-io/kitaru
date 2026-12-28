@@ -6007,6 +6007,8 @@ export interface components {
              * @description Evaluation name.
              */
             name: string;
+            /** @description Stats over replays that hold an evaluation on both sides. */
+            paired?: components["schemas"]["PairedEvaluationStats"] | null;
             /**
              * Replays
              * @description Evaluation values of the 50 most recent replays, oldest first.
@@ -8854,6 +8856,16 @@ export interface components {
              * @description Cursor for the next page, null on the last page.
              */
             next_cursor: string | null;
+        };
+        /**
+         * PairedEvaluationStats
+         * @description Paired evaluation stats.
+         */
+        PairedEvaluationStats: {
+            /** @description Baseline stats over replays scored on both sides. */
+            baseline: components["schemas"]["EvaluationStats"];
+            /** @description Result stats over replays scored on both sides. */
+            result: components["schemas"]["EvaluationStats"];
         };
         /**
          * PassthroughConfig

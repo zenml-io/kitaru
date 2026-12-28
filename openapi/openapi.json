@@ -3142,6 +3142,17 @@
             "title": "Name",
             "type": "string"
           },
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedEvaluationStats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stats over replays that hold an evaluation on both sides."
+          },
           "replays": {
             "description": "Evaluation values of the 50 most recent replays, oldest first.",
             "items": {
@@ -8696,6 +8707,25 @@
           "next_cursor"
         ],
         "title": "Page[WorkerResponse]",
+        "type": "object"
+      },
+      "PairedEvaluationStats": {
+        "description": "Paired evaluation stats.",
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/EvaluationStats",
+            "description": "Baseline stats over replays scored on both sides."
+          },
+          "result": {
+            "$ref": "#/components/schemas/EvaluationStats",
+            "description": "Result stats over replays scored on both sides."
+          }
+        },
+        "required": [
+          "baseline",
+          "result"
+        ],
+        "title": "PairedEvaluationStats",
         "type": "object"
       },
       "PassthroughConfig": {

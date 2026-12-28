@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { buildDemo } from "./experiment_view_demo.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -95,20 +96,16 @@ const newPage = async (width, height = 900) => {
   return page;
 };
 try {
-  // The demo answers the same operations the server does, so it supplies the host's data.
-  const demoPage = await newPage(760);
-  await demoPage.goto(`${base}/view.html?demo=1`);
-  const fixtures = await demoPage.evaluate(() => {
-    const demo = buildDemo();
-    const id = (n) => demo.runs.find((r) => r.summary.number === n).summary.id;
-    const views = {};
-    for (const [a, b] of [[14, 12], [13, 12], [12, 14], [14, null], [13, null], [12, null]]) {
-      views[`${id(a)}|${b ? id(b) : ""}`] = demo.view(id(a), b ? id(b) : null);
-    }
-    const replays = {};
-    for (const run of demo.runs) for (const r of run.replays) replays[r.id] = demo.replayDetail(r.id);
-    return { views, replays, experiments: { experiments: demo.experiments, truncated: false }, first: `${id(14)}|${id(12)}` };
-  });
+  // The demo fixture generator answers the same operations the server does.
+  const demo = buildDemo();
+  const id = (n) => demo.runs.find((r) => r.summary.number === n).summary.id;
+  const views = {};
+  for (const [a, b] of [[14, 12], [13, 12], [12, 14], [14, null], [13, null], [12, null]]) {
+    views[`${id(a)}|${b ? id(b) : ""}`] = demo.view(id(a), b ? id(b) : null);
+  }
+  const replays = {};
+  for (const run of demo.runs) for (const r of run.replays) replays[r.id] = demo.replayDetail(r.id);
+  const fixtures = { views, replays, experiments: { experiments: demo.experiments, truncated: false }, first: `${id(14)}|${id(12)}` };
 
   const openHost = async (width, setup = {}, height = 900, data = fixtures) => {
     const page = await newPage(width, height);

@@ -15,7 +15,7 @@ from kitaru.api_models.v1.experiment_run import ExperimentRunStatus
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.mcp.models.common import MCPModel, ToolResult
 
-DeltaVerdict = Literal["improved", "regressed", "changed", "unchanged"]
+DeltaVerdict = Literal["improved", "regressed", "changed", "unchanged", "not_compared"]
 
 
 class ExperimentViewRequest(MCPModel):
@@ -277,6 +277,11 @@ class ExperimentViewData(MCPModel):
     )
     compare_run: RunDetail | None = None
     comparison: RunComparison | None = None
+    replays_deferred: bool = Field(
+        default=False,
+        description="Per-replay rows and values were omitted from the initial "
+        "tool result and should be loaded through kitaru_experiment_data.",
+    )
 
 
 class ExperimentListItem(MCPModel):
