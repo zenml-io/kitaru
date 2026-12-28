@@ -15,21 +15,16 @@
 
 import json
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, drop_test_database, postgres_available
-from kitaru.server.api.app import create_app
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.server.application.services.sample_data_seeding import (
     SampleDataSeeder,
     load_sample_data,
 )
-from kitaru.server.database.service import DatabaseService
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -37,52 +32,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def migrated_template_db() -> AsyncGenerator[str, None]:
     """Create one Alembic-migrated template database for this module."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    template_settings = db_settings()
-    await DatabaseService.create_db(template_settings)
-    try:
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            # PostgreSQL requires zero open connections to copy a template database.
-            await database.cleanup()
-        yield DatabaseService.application_database_name(template_settings)
-    finally:
-        await drop_test_database(template_settings)
-
-
-@asynccontextmanager
-async def _cloned_client(template_name: str) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Clone the migrated template database and run the app lifespan."""
-    settings = db_settings(
-        SKIP_DB_MIGRATION=True,
-        TASK_SWEEP_INTERVAL_SECONDS=0,
-    )
-    database_name = DatabaseService.application_database_name(settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
-            )
-    finally:
-        await admin_engine.dispose()
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                yield client
-    finally:
-        await drop_test_database(settings)
+    async with migrated_database_template() as template_name:
+        yield template_name
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -90,8 +41,10 @@ async def client(
     migrated_template_db: str,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide a shared HTTP client backed by one seeded database."""
-    async with _cloned_client(migrated_template_db) as client:
-        yield client
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, http_client):
+        yield http_client
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -107,8 +60,10 @@ async def fresh_client(
     migrated_template_db: str,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client backed by a clean, unseeded database."""
-    async with _cloned_client(migrated_template_db) as client:
-        yield client
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, http_client):
+        yield http_client
 
 
 def _agent_filter(agent_id: str) -> dict[str, str]:

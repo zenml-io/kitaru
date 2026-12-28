@@ -22,12 +22,10 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import APIRouter, Depends
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from conftest import (
-    db_settings,
     drop_test_database,
+    lifespan_client,
     local_settings,
     postgres_available,
 )
@@ -82,68 +80,20 @@ def pg_settings(**overrides: Any) -> APISettings:
     )
 
 
-async def _clone_template_database(
-    template_name: str, target_settings: APISettings
-) -> None:
-    """Create a database copied from an already-migrated template database."""
-    database_name = DatabaseService.application_database_name(target_settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
-            )
-    finally:
-        await admin_engine.dispose()
-
-
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def migrated_template_db() -> AsyncGenerator[str, None]:
-    """Create and migrate one empty PostgreSQL template database for the module."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    template_settings = db_settings()
-    await DatabaseService.create_db(template_settings)
-    try:
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            # PostgreSQL requires zero open connections to copy a template database.
-            await database.cleanup()
-        yield DatabaseService.application_database_name(template_settings)
-    finally:
-        await drop_test_database(template_settings)
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def auth_server(migrated_template_db: str) -> AsyncGenerator[AuthServer, None]:
-    """Boot one app lifespan from the migrated template and cache a JWT header."""
-    settings = pg_settings(SKIP_DB_MIGRATION=True)
-    await _clone_template_database(migrated_template_db, settings)
-    try:
-        app = create_app(settings)
-        app.include_router(_probe_router)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v1/login",
-                    data={"username": "default", "password": "secret"},
-                )
-                assert response.status_code == 200, response.text
-                user_headers = {
-                    "Authorization": f"Bearer {response.json()['access_token']}"
-                }
-                yield AuthServer(client=client, user_headers=user_headers)
-    finally:
-        await drop_test_database(settings)
+async def auth_server() -> AsyncGenerator[AuthServer, None]:
+    """Boot one app lifespan and cache a JWT header."""
+    async with lifespan_client(
+        pg_settings(),
+        mutate_app=lambda app: app.include_router(_probe_router),
+    ) as client:
+        response = await client.post(
+            "/api/v1/login",
+            data={"username": "default", "password": "secret"},
+        )
+        assert response.status_code == 200, response.text
+        user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        yield AuthServer(client=client, user_headers=user_headers)
 
 
 async def test_login_and_api_key_flow(auth_server: AuthServer) -> None:

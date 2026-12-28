@@ -25,9 +25,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from conftest import db_settings, drop_test_database, postgres_available
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
+from conftest import db_settings, lifespan_app
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -46,24 +44,13 @@ class ServerContext:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def server() -> AsyncGenerator[ServerContext, None]:
     """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = db_settings(
         DB_POOL_SIZE=16,
         DB_MAX_OVERFLOW=16,
         TASK_SWEEP_INTERVAL_SECONDS=0,
     )
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                yield ServerContext(client=client, app=app)
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_app(settings) as (app, client):
+        yield ServerContext(client=client, app=app)
 
 
 def _unique(prefix: str) -> str:

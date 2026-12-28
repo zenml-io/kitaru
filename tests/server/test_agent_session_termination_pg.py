@@ -24,15 +24,13 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import db_settings, lifespan_app
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.rest.dependencies import (
     get_server_analytics,
     get_task_service,
 )
-from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
-from kitaru.server.database.service import DatabaseService
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -53,20 +51,9 @@ def _unique(prefix: str) -> str:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def server() -> AsyncGenerator[ServerContext, None]:
     """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                yield ServerContext(client=client, app=app, settings=settings)
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_app(settings) as (app, client):
+        yield ServerContext(client=client, app=app, settings=settings)
 
 
 async def _start_replay(

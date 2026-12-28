@@ -24,7 +24,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import db_settings, lifespan_app
 from kitaru.api_models.v1.insight import InsightFinding, TextArtifact
 from kitaru.api_models.v1.job import JobKind
 from kitaru.server.adapters.db.repositories.agent_version_repository import (
@@ -50,8 +50,6 @@ from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.agent_version import AgentVersion
 from kitaru.server.domain.blob import Blob, BlobStorageBackend
 from kitaru.server.domain.cohort import Cohort
@@ -83,20 +81,9 @@ class ServerContext:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def server() -> AsyncGenerator[ServerContext, None]:
     """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as http_client:
-                yield ServerContext(client=http_client, app=app)
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_app(settings) as (app, http_client):
+        yield ServerContext(client=http_client, app=app)
 
 
 @pytest.fixture

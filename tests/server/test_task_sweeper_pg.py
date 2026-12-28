@@ -26,14 +26,12 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.adapters.rest.dependencies import get_idempotency_key_repository
 from kitaru.server.api import task_sweeper
-from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.idempotency_key import IdempotencyKey
@@ -93,24 +91,6 @@ class SweeperEnv:
         return self.app.state.database
 
 
-async def _clone_template_database(
-    template_name: str, target_settings: APISettings
-) -> None:
-    database_name = DatabaseService.application_database_name(target_settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
-            )
-    finally:
-        await admin_engine.dispose()
-
-
 @dataclass(frozen=True)
 class SweeperRuntime:
     """Module-scoped template database and lifespan launcher with tick tracking."""
@@ -124,77 +104,57 @@ class SweeperRuntime:
         self, **setting_overrides: Any
     ) -> AsyncGenerator[SweeperEnv, None]:
         """Clone a fresh database from the template and boot the app lifespan."""
-        settings = db_settings(**({"SKIP_DB_MIGRATION": True} | setting_overrides))
+        settings = db_settings(**setting_overrides)
         ticks = SweepTickTracker()
-        try:
-            await _clone_template_database(self.template_db, settings)
-            app = create_app(settings)
-            async with app.router.lifespan_context(app):
-                db_key = id(app.state.database)
-                self._register_tracker(db_key, ticks)
-                try:
-                    transport = httpx.ASGITransport(app=app)
-                    async with httpx.AsyncClient(
-                        transport=transport, base_url="http://test"
-                    ) as client:
-                        me = await client.get("/api/v1/accounts/me")
-                        assert me.status_code == 200
-                        yield SweeperEnv(
-                            app=app,
-                            client=client,
-                            settings=settings,
-                            account_id=uuid.UUID(me.json()["id"]),
-                            ticks=ticks,
-                        )
-                finally:
-                    self._unregister_tracker(db_key)
-        finally:
-            await drop_test_database(settings)
+        async with cloned_lifespan_app(self.template_db, settings) as (app, client):
+            db_key = id(app.state.database)
+            self._register_tracker(db_key, ticks)
+            try:
+                me = await client.get("/api/v1/accounts/me")
+                assert me.status_code == 200
+                yield SweeperEnv(
+                    app=app,
+                    client=client,
+                    settings=settings.model_copy(update={"SKIP_DB_MIGRATION": True}),
+                    account_id=uuid.UUID(me.json()["id"]),
+                    ticks=ticks,
+                )
+            finally:
+                self._unregister_tracker(db_key)
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def sweeper_runtime() -> AsyncGenerator[SweeperRuntime, None]:
     """Create one migrated template DB and accelerate sweep loop sleeps."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
+    async with migrated_database_template() as template_db:
+        trackers: dict[int, SweepTickTracker] = {}
+        real_sweep_once = task_sweeper.sweep_once
 
-    trackers: dict[int, SweepTickTracker] = {}
-    real_sweep_once = task_sweeper.sweep_once
-
-    async def tracked_sweep_once(
-        database: DatabaseService,
-        sweep_settings: APISettings,
-        analytics: AnalyticsClient,
-    ) -> None:
-        await real_sweep_once(database, sweep_settings, analytics)
-        tracker = trackers.get(id(database))
-        if tracker is not None:
-            tracker.record_tick()
-
-    patch = pytest.MonkeyPatch()
-    template_settings = db_settings()
-    try:
-        patch.setattr(task_sweeper, "sweep_once", tracked_sweep_once)
-        patch.setattr(task_sweeper, "asyncio", _FastSweepAsyncio)
-
-        await DatabaseService.create_db(template_settings)
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            await database.cleanup()
+        async def tracked_sweep_once(
+            database: DatabaseService,
+            sweep_settings: APISettings,
+            analytics: AnalyticsClient,
+        ) -> None:
+            await real_sweep_once(database, sweep_settings, analytics)
+            tracker = trackers.get(id(database))
+            if tracker is not None:
+                tracker.record_tick()
 
         def unregister_tracker(db_key: int) -> None:
             trackers.pop(db_key, None)
 
-        yield SweeperRuntime(
-            template_db=DatabaseService.application_database_name(template_settings),
-            _register_tracker=trackers.__setitem__,
-            _unregister_tracker=unregister_tracker,
-        )
-    finally:
-        patch.undo()
-        await drop_test_database(template_settings)
+        patch = pytest.MonkeyPatch()
+        try:
+            patch.setattr(task_sweeper, "sweep_once", tracked_sweep_once)
+            patch.setattr(task_sweeper, "asyncio", _FastSweepAsyncio)
+
+            yield SweeperRuntime(
+                template_db=template_db,
+                _register_tracker=trackers.__setitem__,
+                _unregister_tracker=unregister_tracker,
+            )
+        finally:
+            patch.undo()
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")

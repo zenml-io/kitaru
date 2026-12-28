@@ -26,16 +26,14 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.api import task_sweeper
-from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.job import Job
@@ -61,24 +59,6 @@ class PGEnv:
         return self.app.state.database
 
 
-async def _clone_template_database(
-    template_name: str, target_settings: APISettings
-) -> None:
-    database_name = DatabaseService.application_database_name(target_settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
-            )
-    finally:
-        await admin_engine.dispose()
-
-
 @asynccontextmanager
 async def _cloned_pg_env(
     template_name: str, **setting_overrides: Any
@@ -86,7 +66,6 @@ async def _cloned_pg_env(
     settings = db_settings(
         **(
             {
-                "SKIP_DB_MIGRATION": True,
                 "TASK_SWEEP_INTERVAL_SECONDS": 0,
                 "DB_POOL_SIZE": 32,
                 "DB_MAX_OVERFLOW": 20,
@@ -94,42 +73,22 @@ async def _cloned_pg_env(
             | setting_overrides
         )
     )
-    try:
-        await _clone_template_database(template_name, settings)
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                me = await client.get("/api/v1/accounts/me")
-                assert me.status_code == 200
-                yield PGEnv(
-                    app=app,
-                    client=client,
-                    settings=settings,
-                    account_id=uuid.UUID(me.json()["id"]),
-                )
-    finally:
-        await drop_test_database(settings)
+    async with cloned_lifespan_app(template_name, settings) as (app, client):
+        me = await client.get("/api/v1/accounts/me")
+        assert me.status_code == 200
+        yield PGEnv(
+            app=app,
+            client=client,
+            settings=settings.model_copy(update={"SKIP_DB_MIGRATION": True}),
+            account_id=uuid.UUID(me.json()["id"]),
+        )
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def migrated_template_db() -> AsyncGenerator[str, None]:
     """Create one Alembic-migrated template database for cloning per-module DBs."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    template_settings = db_settings()
-    try:
-        await DatabaseService.create_db(template_settings)
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            await database.cleanup()
-        yield DatabaseService.application_database_name(template_settings)
-    finally:
-        await drop_test_database(template_settings)
+    async with migrated_database_template() as template_name:
+        yield template_name
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")

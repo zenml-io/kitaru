@@ -27,7 +27,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from conftest import drop_test_database, local_settings, postgres_available
+from conftest import lifespan_app, local_settings
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.server.api import user_activity as user_activity_api
 from kitaru.server.api.app import create_app
@@ -140,34 +140,24 @@ async def _get_info_activity(client: httpx.AsyncClient) -> datetime | None:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def activity_db() -> AsyncGenerator[ActivityDB, None]:
     """Create and migrate one local-auth PostgreSQL database for the module."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = local_settings(
         use_db=True,
         DEFAULT_ACCOUNT_PASSWORD=_DEFAULT_PASSWORD,
         TASK_SWEEP_INTERVAL_SECONDS=0,
     )
-    try:
-        await DatabaseService.create_db(settings)
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                login = await client.post(
-                    "/api/v1/login",
-                    data={
-                        "username": _DEFAULT_USERNAME,
-                        "password": _DEFAULT_PASSWORD,
-                    },
-                )
-                assert login.status_code == 200, login.text
-                token = login.json()["access_token"]
+    async with lifespan_app(settings) as (app, client):
+        login = await client.post(
+            "/api/v1/login",
+            data={
+                "username": _DEFAULT_USERNAME,
+                "password": _DEFAULT_PASSWORD,
+            },
+        )
+        assert login.status_code == 200, login.text
+        token = login.json()["access_token"]
+        await app.state.user_activity.drain()
         await _reset_last_user_activity(settings)
         yield ActivityDB(settings=settings, token=token)
-    finally:
-        await drop_test_database(settings)
 
 
 async def test_user_requests_advance_activity_while_info_and_health_do_not(

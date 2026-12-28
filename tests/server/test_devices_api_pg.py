@@ -21,9 +21,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from conftest import drop_test_database, local_settings, postgres_available
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
+from conftest import lifespan_client, local_settings
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -44,30 +42,19 @@ class DeviceServer:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def device_server() -> AsyncGenerator[DeviceServer, None]:
     """Boot the app lifespan once and cache one default-account JWT token."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = local_settings(
         use_db=True,
         DEFAULT_ACCOUNT_PASSWORD="secret",
         TASK_SWEEP_INTERVAL_SECONDS=0,
     )
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v1/login",
-                    data={"username": "default", "password": "secret"},
-                )
-                assert response.status_code == 200, response.text
-                token = response.json()["access_token"]
-                yield DeviceServer(client=client, token=token)
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_client(settings) as client:
+        response = await client.post(
+            "/api/v1/login",
+            data={"username": "default", "password": "secret"},
+        )
+        assert response.status_code == 200, response.text
+        token = response.json()["access_token"]
+        yield DeviceServer(client=client, token=token)
 
 
 async def _create_verified_device(server: DeviceServer) -> dict[str, Any]:

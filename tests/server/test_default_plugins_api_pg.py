@@ -14,19 +14,14 @@
 """End-to-end default plugin registration tests against PostgreSQL."""
 
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.server.api import bootstrap
-from kitaru.server.api.app import create_app
 from kitaru.server.api.bootstrap import DefaultPluginDefinition
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.names import RESERVED_NAMESPACE
 from kitaru.server.domain.plugin import PluginKind
 
@@ -36,51 +31,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def migrated_template_db() -> AsyncGenerator[str, None]:
     """Create one migrated PostgreSQL template database with no registered plugins."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    template_settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
-    await DatabaseService.create_db(template_settings)
-    try:
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            # PostgreSQL requires zero open connections to copy a template database.
-            await database.cleanup()
-        yield DatabaseService.application_database_name(template_settings)
-    finally:
-        await drop_test_database(template_settings)
-
-
-@asynccontextmanager
-async def _cloned_lifespan_client(
-    template_db: str,
-) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Boot the FastAPI lifespan on a fast copy of the migrated template database."""
-    settings = db_settings(SKIP_DB_MIGRATION=True, TASK_SWEEP_INTERVAL_SECONDS=0)
-    database_name = DatabaseService.application_database_name(settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_db}"')
-            )
-    finally:
-        await admin_engine.dispose()
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as http_client:
-                yield http_client
-    finally:
-        await drop_test_database(settings)
+    async with migrated_database_template(
+        db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as template_name:
+        yield template_name
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -88,7 +42,9 @@ async def default_client(
     migrated_template_db: str,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide a shared client booted with the real default plugin catalog."""
-    async with _cloned_lifespan_client(migrated_template_db) as http_client:
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, http_client):
         yield http_client
 
 
@@ -108,7 +64,9 @@ async def test_default_plugins_are_registered_at_startup(
     )
     monkeypatch.setattr(bootstrap, "DEFAULT_PLUGIN_DEFINITIONS", (definition,))
 
-    async with _cloned_lifespan_client(migrated_template_db) as client:
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, client):
         evaluators = (await client.get("/api/v1/evaluators")).json()["items"]
 
     matches = [item for item in evaluators if item["name"] == definition.name]

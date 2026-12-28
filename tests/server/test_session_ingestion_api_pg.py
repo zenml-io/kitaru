@@ -2,30 +2,26 @@
 
 import json
 import uuid
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from conftest import db_settings, drop_test_database, postgres_available
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.server.adapters.rest.dependencies import (
     get_engine,
     get_payload_store,
     get_session,
     get_session_node_service,
 )
-from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session_node import SessionNodeUpsert
 from kitaru.server.application.payload_store import PayloadStore
 from kitaru.server.application.services.session_node_service import SessionNodeService
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.session_node import SessionNode
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
 
@@ -67,59 +63,8 @@ def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def migrated_template_db() -> AsyncGenerator[str, None]:
     """Create one Alembic-migrated template database for this module."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    template_settings = db_settings()
-    await DatabaseService.create_db(template_settings)
-    try:
-        database = DatabaseService(template_settings)
-        try:
-            await database.create_db_and_tables()
-        finally:
-            # PostgreSQL requires zero open connections to copy a template database.
-            await database.cleanup()
-        yield DatabaseService.application_database_name(template_settings)
-    finally:
-        await drop_test_database(template_settings)
-
-
-@asynccontextmanager
-async def _cloned_client(
-    template_name: str,
-    mutate_app: Callable[[FastAPI], None] | None = None,
-    **setting_overrides: Any,
-) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Clone the migrated template database and run the app lifespan."""
-    settings = db_settings(
-        SKIP_DB_MIGRATION=True,
-        TASK_SWEEP_INTERVAL_SECONDS=0,
-        **setting_overrides,
-    )
-    database_name = DatabaseService.application_database_name(settings)
-    admin_engine = create_async_engine(
-        DatabaseService.generate_database_uri(settings, use_default_db=True)
-    )
-    try:
-        async with admin_engine.execution_options(
-            isolation_level="AUTOCOMMIT"
-        ).begin() as connection:
-            await connection.execute(
-                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
-            )
-    finally:
-        await admin_engine.dispose()
-    try:
-        app = create_app(settings)
-        if mutate_app is not None:
-            mutate_app(app)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as http_client:
-                yield http_client
-    finally:
-        await drop_test_database(settings)
+    async with migrated_database_template() as template_name:
+        yield template_name
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -127,9 +72,13 @@ async def client(
     migrated_template_db: str,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide a shared HTTP client with a low payload offload threshold."""
-    async with _cloned_client(
-        migrated_template_db, PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64
-    ) as http_client:
+    async with cloned_lifespan_app(
+        migrated_template_db,
+        db_settings(
+            TASK_SWEEP_INTERVAL_SECONDS=0,
+            PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64,
+        ),
+    ) as (_, http_client):
         yield http_client
 
 
@@ -208,7 +157,11 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
 
         app.dependency_overrides[get_session_node_service] = node_service
 
-    async with _cloned_client(migrated_template_db, mutate_app=configure) as client:
+    async with cloned_lifespan_app(
+        migrated_template_db,
+        db_settings(TASK_SWEEP_INTERVAL_SECONDS=0),
+        mutate_app=configure,
+    ) as (_, client):
         agent = (
             await client.post("/api/v1/agents", json={"name": _unique("retry")})
         ).json()

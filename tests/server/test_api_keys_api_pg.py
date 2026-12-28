@@ -20,9 +20,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from conftest import db_settings, drop_test_database, postgres_available
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
+from conftest import db_settings, lifespan_client
 from kitaru.server.domain.api_key import API_KEY_PREFIX
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -37,20 +35,9 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide a module-scoped HTTP client for the app running its full lifespan."""
     # Under the none auth scheme every request runs as the account
     # bootstrapped at startup, which owns all created API keys.
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as async_client:
-                yield async_client
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_client(settings) as async_client:
+        yield async_client
 
 
 async def test_api_keys_persist_across_requests(client: httpx.AsyncClient) -> None:

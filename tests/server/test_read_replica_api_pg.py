@@ -25,10 +25,9 @@ from fastapi import APIRouter, Depends, FastAPI
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.sql import text
 
-from conftest import drop_test_database, local_settings, postgres_available
+from conftest import lifespan_app, local_settings
 from kitaru.server.adapters.rest.dependencies import authorize
 from kitaru.server.adapters.rest.route import KitaruAPIRoute, read_only
-from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.database.service import DatabaseService
@@ -116,31 +115,17 @@ def _read_replica_settings() -> APISettings:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def server() -> AsyncGenerator[ReadReplicaServer, None]:
     """Boot the read-replica app once with probe routes and a cached JWT."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
     settings = _read_replica_settings()
-    await DatabaseService.create_db(settings)
-    try:
-        app = create_app(settings)
-        app.include_router(_probe_router)
-        async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v1/login",
-                    data={"username": "default", "password": "secret"},
-                )
-                assert response.status_code == 200, response.text
-                user_headers = {
-                    "Authorization": f"Bearer {response.json()['access_token']}"
-                }
-                yield ReadReplicaServer(
-                    app=app, client=client, user_headers=user_headers
-                )
-    finally:
-        await drop_test_database(settings)
+    async with lifespan_app(
+        settings, mutate_app=lambda app: app.include_router(_probe_router)
+    ) as (app, client):
+        response = await client.post(
+            "/api/v1/login",
+            data={"username": "default", "password": "secret"},
+        )
+        assert response.status_code == 200, response.text
+        user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        yield ReadReplicaServer(app=app, client=client, user_headers=user_headers)
 
 
 async def test_read_engine_rejects_writes_at_the_database(
