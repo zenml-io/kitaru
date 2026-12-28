@@ -44,3 +44,4 @@ class EphemeralWorkerSpec(FrozenModel):
     server_url: str
     job_id: uuid.UUID
     tags: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, SecretStr] = Field(default_factory=dict)

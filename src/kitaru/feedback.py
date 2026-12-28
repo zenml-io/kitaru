@@ -16,12 +16,19 @@
 import platform
 from collections.abc import Sequence
 from importlib.metadata import version
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from urllib.parse import quote
 
 from kitaru.redaction import redact
 
+FeedbackTarget = Literal["kitaru", "skills"]
+
 ISSUE_URL = "https://github.com/zenml-io/kitaru/issues/new"
+SKILLS_ISSUE_URL = "https://github.com/zenml-io/kitaru-skills/issues/new"
+ISSUE_URLS: dict[FeedbackTarget, str] = {
+    "kitaru": ISSUE_URL,
+    "skills": SKILLS_ISSUE_URL,
+}
 # GitHub rejects issue links much longer than about 8 KB, so stay below that.
 MAX_URL_LENGTH = 7500
 # Titles are never cut, so a cap keeps them from using up the link budget.
@@ -29,6 +36,27 @@ MAX_TITLE_LENGTH = 120
 TRUNCATION_MARKER = "\n\n[cut to fit the issue link]"
 
 Section = tuple[str, str]
+
+
+def parse_feedback_target(value: str) -> FeedbackTarget:
+    """Validate a feedback repository target name.
+
+    Args:
+        value: Target repository key.
+
+    Returns:
+        Validated target key.
+
+    Raises:
+        ValueError: The target name is not recognized.
+    """
+    if value == "kitaru":
+        return "kitaru"
+    if value == "skills":
+        return "skills"
+    raise ValueError(
+        f"Invalid feedback target {value!r}; expected 'kitaru' or 'skills'."
+    )
 
 
 class IssueDraft(NamedTuple):
@@ -40,7 +68,11 @@ class IssueDraft(NamedTuple):
 
 
 def build_issue_draft(
-    title: str, sections: Sequence[tuple[str, str | None]], environment: str
+    title: str,
+    sections: Sequence[tuple[str, str | None]],
+    environment: str,
+    *,
+    issue_url: str = ISSUE_URL,
 ) -> IssueDraft:
     """Build a prefilled issue link that fits GitHub's URL limit.
 
@@ -51,6 +83,7 @@ def build_issue_draft(
         title: Issue title.
         sections: Heading and text pairs; empty texts are left out.
         environment: Version details, always kept whole as the last section.
+        issue_url: Base GitHub new-issue URL.
 
     Returns:
         The issue link, its body, and whether any section text was cut.
@@ -62,10 +95,10 @@ def build_issue_draft(
     # Encoded length adds up per character, so rendering the headings with empty
     # texts measures everything except the texts themselves.
     empty = [(heading, "") for heading, _ in kept]
-    fixed_length = len(_build_url(title, _render_body([*empty, tail])))
+    fixed_length = len(_build_url(title, _render_body([*empty, tail]), issue_url))
     trimmed = _trim_sections(kept, MAX_URL_LENGTH - fixed_length)
     body = _render_body([*trimmed, tail])
-    return IssueDraft(_build_url(title, body), body, trimmed != kept)
+    return IssueDraft(_build_url(title, body, issue_url), body, trimmed != kept)
 
 
 def draft_feedback(
@@ -76,6 +109,7 @@ def draft_feedback(
     expected: str | None = None,
     proposed_fix: str | None = None,
     context: str = "",
+    target: FeedbackTarget = "kitaru",
 ) -> IssueDraft:
     """Draft a feedback issue with the standard sections and version details.
 
@@ -86,6 +120,7 @@ def draft_feedback(
         expected: What the reporter expected instead.
         proposed_fix: The change that would fix it.
         context: Extra environment details appended to the version line.
+        target: Repository to open the issue against (`kitaru` or `skills`).
 
     Returns:
         The issue link, its body, and whether any section text was cut.
@@ -102,6 +137,7 @@ def draft_feedback(
             ("Proposed fix", proposed_fix),
         ],
         f"{environment}, {context}" if context else environment,
+        issue_url=ISSUE_URLS[target],
     )
 
 
@@ -148,5 +184,5 @@ def _render_body(sections: list[Section]) -> str:
     return "\n\n".join(f"### {heading}\n\n{text}" for heading, text in sections)
 
 
-def _build_url(title: str, body: str) -> str:
-    return f"{ISSUE_URL}?title={_encode(title)}&body={_encode(body)}"
+def _build_url(title: str, body: str, issue_url: str = ISSUE_URL) -> str:
+    return f"{issue_url}?title={_encode(title)}&body={_encode(body)}"

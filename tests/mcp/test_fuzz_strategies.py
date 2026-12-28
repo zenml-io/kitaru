@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 from test_fuzz_tools import (
     _apply_connection_rules,
+    _apply_history_rules,
     _bound_free_json,
     _import_query_strategy,
     _require_discriminator_tags,
@@ -113,6 +114,7 @@ def test_sparse_updates_validate_without_model_filter(
     schema = _bound_free_json(_require_discriminator_tags(adapter.json_schema()))
     defs = schema["$defs"]
     _apply_connection_rules(defs)
+    _apply_history_rules(defs)
     request = data.draw(_update_strategy(defs[model], defs))
     adapter.validate_python(request)
     assert Draft202012Validator(adapter.json_schema()).is_valid(request)

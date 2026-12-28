@@ -11,6 +11,10 @@ Open a terminal **in your agent's repository** and run:
 curl -fsSL https://kitaru.ai/install | bash
 ```
 
+{% hint style="info" %}
+**Using a managed workspace (`kitaru login`)?** Your coding agent can connect to the hosted MCP server at `https://mcp.zenml.io/mcp` instead of a local one, with a browser sign-in and no API key. Skip registering the local server with `curl -fsSL https://kitaru.ai/install | bash -s -- --no-mcp` (or `uv run kitaru setup --no-mcp` later), then follow [Set up your coding agent](../agent-native/setup.md).
+{% endhint %}
+
 That one command:
 
 1. Adds `kitaru[cli,mcp,worker]` to the project's environment with `uv add`. The worker that replays your agent has to live next to your agent's dependencies, so this is the environment that matters. uv is installed first if you do not have it; no system Python and no `sudo` are needed.
@@ -210,6 +214,18 @@ npx skills add zenml-io/kitaru-skills
 `kitaru-investigation` is the front door: point your assistant at it and it will walk you from the traces you have to a reviewed cohort, choosing the review batch and stopping at checkpoints you can resume from. The others cover [replay experiments](../adapters/README.md), [building an adapter](../adapters/custom.md), and building an importer.
 
 Pair them with the [MCP server](../agent-native/setup.md) (`kitaru[mcp]`) so the assistant has bounded operations to go with the method. `kitaru` with no arguments tells you whether the skills are installed.
+
+## Anonymous usage analytics
+
+The installer's `kitaru setup` run sends one anonymous event saying that an install finished. It carries two random ids stored in Kitaru's config file, the Kitaru version, the runtime environment (`native`, `docker`, or `kubernetes`), whether this is a new configuration, and whether the install was `project` or `user`. The first id groups the install with later Kitaru usage from the same machine; the second id is the one `kitaru login` presents. It carries no name, email, path, or code. Running `kitaru setup` yourself sends nothing.
+
+The CLI also attaches the first random id to its requests to your Kitaru server, so the server can count usage without identifying you.
+
+To turn both off, set `KITARU_DISABLE_CLIENT_ANALYTICS=1` before running the installer or the CLI (`DO_NOT_TRACK=1` is also respected):
+
+```bash
+curl -fsSL https://kitaru.ai/install | KITARU_DISABLE_CLIENT_ANALYTICS=1 bash
+```
 
 ## Next steps
 

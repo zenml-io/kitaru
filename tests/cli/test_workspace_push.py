@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -40,9 +41,11 @@ from kitaru.api_models.v1.connection import (
     ConnectionUpdateRequest,
 )
 from kitaru.api_models.v1.insight import (
+    EvidenceArtifact,
+    EvidenceRow,
+    InsightFinding,
     InsightInput,
     InsightListParams,
-    TextInsightData,
 )
 from kitaru.api_models.v1.session import (
     SessionListParams,
@@ -135,8 +138,24 @@ async def test_push_copies_records_and_rewrites_insight_references(
 
     [insight] = [insight async for insight in destination.insights.iter()]
     assert insight.agent_id == agent.id
-    assert insight.description == f"Seen in {imported.id}."
-    assert insight.data == TextInsightData(content=f"Start with session {recorded.id}.")
+    assert insight.summary == f"Seen in {imported.id}."
+    [finding] = insight.findings
+    assert finding.body == f"Start with session {recorded.id}."
+    assert finding.contributing_session_ids == [
+        imported.id,
+        recorded.id,
+        seed.in_progress_session_id,
+    ]
+    assert finding.artifacts == [
+        EvidenceArtifact(
+            total_sessions=1,
+            rows=[
+                EvidenceRow(
+                    session_id=imported.id, node_id=nodes["child"].id, signal="retry"
+                )
+            ],
+        )
+    ]
     assert insight.metadata[INSIGHT_NAMESPACE] == {
         "contributing_session_ids": [
             str(imported.id),
@@ -221,9 +240,13 @@ async def test_push_again_copies_only_new_records_and_maps_old_sessions(
             InsightInput(
                 name="follow-up",
                 title="Follow-up",
-                data=TextInsightData(
-                    content=f"{seed.imported_session_id} then {added.id}"
-                ),
+                findings=[
+                    InsightFinding(
+                        id="new-session",
+                        title="New session",
+                        body=f"{seed.imported_session_id} then {added.id}",
+                    )
+                ],
             )
         ],
     )
@@ -244,8 +267,8 @@ async def test_push_again_copies_only_new_records_and_maps_old_sessions(
         async for insight in destination.insights.iter()
         if insight.name == "follow-up"
     ]
-    assert follow_up.data == TextInsightData(
-        content=f"{sessions['trace-42']} then {sessions['trace-43']}"
+    assert follow_up.findings[0].body == (
+        f"{sessions['trace-42']} then {sessions['trace-43']}"
     )
 
 
@@ -530,7 +553,7 @@ async def test_push_resolves_a_session_created_after_the_destination_listing(
         copied=1, already_present=1, skipped=1
     )
     [insight] = [insight async for insight in destination.insights.iter()]
-    assert insight.description == f"Seen in {present.id}."
+    assert insight.summary == f"Seen in {present.id}."
 
 
 async def test_push_matches_versions_by_content_and_appends_the_rest(
@@ -701,3 +724,27 @@ async def test_push_stops_on_a_rejected_credential(
 
     with pytest.raises(AuthenticationError):
         await push(source, destination)
+
+
+async def test_push_skips_experiment_scoped_insights(
+    source: KitaruAPIClient,
+    destination: KitaruAPIClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Experiment-scoped insights are skipped instead of dropping their run link."""
+    await seed_workspace(source)
+    original_iter = source.insights.iter
+
+    async def iter_with_experiment_insight(params: InsightListParams | None = None):
+        async for insight in original_iter(params):
+            yield insight
+            yield insight.model_copy(
+                update={"id": uuid.uuid4(), "experiment_run_id": uuid.uuid4()}
+            )
+
+    monkeypatch.setattr(source.insights, "iter", iter_with_experiment_insight)
+
+    report = await push(source, destination)
+
+    assert report.counts["insights"] == build_counts(copied=1, skipped=1)
+    assert len([i async for i in destination.insights.iter()]) == 1

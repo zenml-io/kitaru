@@ -12,13 +12,6 @@ This directory contains the Kitaru development and release Dockerfiles. The main
 | `release-client.Dockerfile` | Release client | Published PyPI wheel |
 | `release-server.Dockerfile` | Release server | Published PyPI wheel |
 | `release-worker.Dockerfile` | Release worker | Published PyPI wheel |
-| `onboarding-sandbox.Dockerfile` | Onboarding sandbox | Published worker image |
-
-`onboarding-sandbox.Dockerfile` extends the published worker image with Node.js, npm, npx, Git, curl, jq, the `cli` and `mcp` extras, the Pydantic AI adapter with OpenAI support in `/app/.venv`, the Kitaru repository cloned at the release tag to `/opt/kitaru`, and the published Kitaru skills. Releases publish it to the private Amazon ECR registry as `kitaru-onboarding-sandbox` alongside the managed server image.
-
-The adapter is pinned to the version validated for the hosted tour. Install it alongside the exact worker Kitaru version so dependency resolution cannot silently upgrade Kitaru away from the workspace version. Provider credentials are not baked into this image; installing the adapter does not enable funded model inference.
-
-The image bakes in the published `kitaru-skills` release. To refresh that baked copy during a manual build, use `--no-cache` so Docker reruns the remote skill installation. Newly created sandboxes also install the published skills at startup, so a skills-only release does not need an image rebuild; dependency and bundled-example changes do. The frontend selects the ECR tag from the workspace version, and existing Modal sandboxes do not update when an image or skill release is published.
 
 The development and release client, server, and worker builds resolve dependencies from the committed `uv.lock`. The release builds then install the matching published Kitaru wheel without resolving its dependencies again. This keeps container releases reproducible while allowing the Python package and container publishing processes to be recovered or run independently.
 
@@ -89,11 +82,6 @@ docker build -f docker/release-server.Dockerfile --target server \
 docker build -f docker/release-server.Dockerfile --target server \
   --build-arg KITARU_VERSION=<version> --build-arg ADDITIONAL_EXTRAS=modal \
   -t kitaru-pro-server .
-
-# Onboarding sandbox from the published worker image
-docker build -f docker/onboarding-sandbox.Dockerfile --target worker \
-  --build-arg BASE_IMAGE=zenmldocker/kitaru-worker:<version> \
-  -t kitaru-onboarding-sandbox .
 ```
 
 The release server listens on port 8000 and starts the FastAPI application factory with uvicorn. Run it against a PostgreSQL instance with the appropriate `KITARU_SERVER_` environment variables:

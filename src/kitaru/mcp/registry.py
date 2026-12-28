@@ -363,11 +363,14 @@ TOOL_SPECS = (
         minimum_mode=CapabilityMode.READ_ONLY,
         description=_describe(
             """
-        Draft a GitHub issue about a Kitaru bug or confusing tool; send nothing.
+        Draft a GitHub issue about a Kitaru bug, tool, or stale skill; send nothing.
 
-        Use this when a Kitaru tool fails, returns something surprising, or its
-        description misled you. Nothing is sent: show the user `issue_url` so they
-        can review the prefilled issue and submit it themselves. Describe the tool,
+        Use this when a Kitaru tool fails, returns something surprising, its
+        description misled you, or a Kitaru skill disagrees with the installed CLI
+        or MCP schema. Pass `target="skills"` for Kitaru agent skills
+        (`zenml-io/kitaru-skills`); leave `"kitaru"` for Kitaru itself. Nothing is
+        sent: show the user the drafted text and `issue_url` so they can review
+        the prefilled issue and submit it themselves. Describe the tool or skill,
         arguments, and result; leave out session content the user has not agreed
         to share.
         """

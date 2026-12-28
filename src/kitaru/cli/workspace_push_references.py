@@ -18,11 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from kitaru.api_models.v1.insight import (
-    InsightInput,
-    InsightResponse,
-    TextInsightData,
-)
+from kitaru.api_models.v1.insight import InsightInput, InsightResponse
 
 PUSH_METADATA_KEY = "kitaru.push/v1"
 UNKNOWN_REFERENCE_KIND = "unknown"
@@ -121,15 +117,10 @@ def build_pushed_insight(
         for key, item in insight.metadata.items()
         if key != PUSH_METADATA_KEY
     }
-    data = insight.data
-    if isinstance(data, TextInsightData):
-        data = TextInsightData(
-            content=_rewrite_string(data.content, references, unmapped)
-        )
-    title = _rewrite_string(insight.title, references, unmapped)
-    description = insight.description
-    if description is not None:
-        description = _rewrite_string(description, references, unmapped)
+    report = insight.model_dump(
+        mode="json", include=set(InsightInput.model_fields) - {"name", "metadata"}
+    )
+    report = rewrite_references(report, references, unmapped)
     marker: dict[str, Any] = {
         "source_insight_id": str(insight.id),
         "source_server": references.source_url,
@@ -147,12 +138,8 @@ def build_pushed_insight(
         marker["unmapped_references"] = unmapped_references
     metadata[PUSH_METADATA_KEY] = marker
     return (
-        InsightInput(
-            name=insight.name,
-            title=title,
-            description=description,
-            data=data,
-            metadata=metadata,
+        InsightInput.model_validate(
+            {**report, "name": insight.name, "metadata": metadata}
         ),
         unmapped_references,
     )

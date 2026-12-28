@@ -20,7 +20,18 @@ from pydantic import ValidationError
 
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import LabelSelector, WorkerClaim, WorkerScope
-from kitaru.worker.config import DEFAULT_CONCURRENCY, WorkerConfig
+from kitaru.server.domain.task import (
+    AgentTask,
+    AnalysisTask,
+    EvaluationTask,
+    ImportTask,
+)
+from kitaru.server.domain.worker import scope_covers
+from kitaru.worker.config import (
+    DEFAULT_CONCURRENCY,
+    DEFAULT_WORKER_CLAIMS,
+    WorkerConfig,
+)
 from kitaru.worker.worker import default_worker_name
 
 
@@ -30,13 +41,40 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     config = WorkerConfig()
     assert config.id is None
     assert config.name is None
-    assert config.scope == WorkerScope(
-        claims=[WorkerClaim(kind=kind) for kind in TaskKind]
-    )
+    assert config.scope == WorkerScope(claims=list(DEFAULT_WORKER_CLAIMS))
+    assert {claim.kind for claim in config.scope.claims} == {
+        TaskKind.EVALUATOR,
+        TaskKind.IMPORTER,
+        TaskKind.ANALYZER,
+    }
     assert config.concurrency == DEFAULT_CONCURRENCY
     assert config.claim_batch_size is None
     assert config.timeout is None
     assert config.metadata == {}
+
+
+def test_default_scope_excludes_agent_tasks_and_covers_plugin_tasks() -> None:
+    """Default worker claims cover portable plugins without claiming agent replays."""
+    scope = WorkerConfig().scope
+    job_id = uuid.uuid4()
+    agent_task = AgentTask(job_id=job_id, agent_version_id=uuid.uuid4())
+    evaluation_task = EvaluationTask(
+        job_id=job_id,
+        plugin_version_id=uuid.uuid4(),
+        input_session_id=uuid.uuid4(),
+    )
+    import_task = ImportTask(job_id=job_id, import_id=uuid.uuid4())
+    analysis_task = AnalysisTask(
+        job_id=job_id,
+        plugin_version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        import_id=uuid.uuid4(),
+    )
+
+    assert scope_covers(scope, agent_task) is False
+    assert scope_covers(scope, evaluation_task) is True
+    assert scope_covers(scope, import_task) is True
+    assert scope_covers(scope, analysis_task) is True
 
 
 def test_id_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

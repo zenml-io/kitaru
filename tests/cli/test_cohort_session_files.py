@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Cohort session-file options and bounded retry-hint CLI tests."""
 
+import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -21,9 +22,13 @@ from pathlib import Path
 import pytest
 from tests.cli.test_cohorts import StubCohortClient, StubModel
 
+from conftest import asgi_api_client
+from kitaru.api_models.v1.agent import AgentCreateRequest
+from kitaru.api_models.v1.session import SessionCreateRequest, SessionOrigin
 from kitaru.cli import app as app_module
 from kitaru.cli import cohorts, invocation_context
 from kitaru.cli.output import CLIError
+from kitaru_test_support import build_cohort_test_app
 
 
 @pytest.fixture
@@ -209,3 +214,71 @@ def test_public_cohort_version_create_rejects_bad_session_files(
     )
     assert argv_client.cohort_lookups == 0
     assert argv_client.created_versions == []
+
+
+def test_public_cohort_create_with_sessions_file_reports_latest_version_one(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Round-trip cohort creation with --sessions-file returns latest_version 1."""
+    app = build_cohort_test_app()
+
+    async def seed() -> tuple[str, list[uuid.UUID]]:
+        async with asgi_api_client(app) as client:
+            agent = await client.agents.create(AgentCreateRequest(name="my-agent"))
+            session_ids = [
+                (
+                    await client.sessions.create(
+                        SessionCreateRequest(
+                            agent_id=agent.id,
+                            origin=SessionOrigin.RECORDED,
+                            inputs=None,
+                            outputs=None,
+                        )
+                    )
+                ).id
+                for _ in range(2)
+            ]
+            return agent.name, session_ids
+
+    agent_name, session_ids = asyncio.run(seed())
+    sessions_file = tmp_path / "sessions.txt"
+    sessions_file.write_text(
+        "\n".join(str(session_id) for session_id in session_ids) + "\n",
+        encoding="utf-8",
+    )
+
+    @asynccontextmanager
+    async def open_client():
+        async with asgi_api_client(app) as client:
+            yield client
+
+    monkeypatch.setattr(invocation_context, "open_asset_client", open_client)
+
+    assert (
+        app_module.main(
+            [
+                "cohort",
+                "create",
+                "thumbtack-16-pages",
+                "--agent",
+                agent_name,
+                "--sessions-file",
+                str(sessions_file),
+                "--display-version",
+                "v1",
+                "--output",
+                "json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "cohort.create"
+    assert payload["item"]["cohort"]["latest_version"] == 1
+    assert payload["item"]["version"]["version"] == 1
+    assert payload["item"]["version"]["display_version"] == "v1"
+    assert payload["item"]["version"]["session_count"] == 2
+    assert payload["item"]["reference"] == "thumbtack-16-pages@1"
+    assert payload["warnings"] == []

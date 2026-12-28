@@ -34,6 +34,8 @@ def installer(tmp_path):
     binary = bin_dir / "kitaru"
     binary.write_text(
         '#!/bin/bash\nprintf "%s\\n" "$*" >> "$BINARY_CALLS"\n'
+        '[[ " $* " != *" setup "* ]] || '
+        'echo "${KITARU_INSTALL_METHOD:-}" > "$BINARY_CALLS.method"\n'
         '[ "${BROKEN_CLI:-0}" = 0 ] || { echo "fixture startup failed" >&2; exit 7; }\n'
         'if [ "$*" = --version ]; then\n'
         '  echo "${CLI_VERSION_STRING:-fixture}"; exit\nfi\n'
@@ -394,6 +396,33 @@ def test_setup_output_option_is_compatible_with_older_releases(
     )
 
 
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize(
+    "opt_out", [None, "DO_NOT_TRACK", "KITARU_DISABLE_CLIENT_ANALYTICS"]
+)
+def test_setup_run_is_marked_as_install_and_disclosed(
+    installer, tmp_path, quiet, opt_out
+):
+    script, env = installer
+    if opt_out:
+        env[opt_out] = "1"
+    args = ["bash", str(script), "--global", "--no-mcp", "--no-modify-path"]
+    if quiet:
+        args.append("--quiet")
+    result = subprocess.run(
+        args,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(env["BINARY_CALLS"] + ".method").read_text().strip() == "script"
+    assert ("reports this install anonymously" in result.stderr) == (opt_out is None)
+    if opt_out is None:
+        assert "KITARU_DISABLE_CLIENT_ANALYTICS=1" in result.stderr
+
+
 def test_long_help_does_not_hide_output_option(installer, tmp_path):
     script, env = installer
     env.update(HAS_OUTPUT="1", LONG_HELP="1")
@@ -426,3 +455,97 @@ def test_legacy_skill_destinations_avoid_codex_copy(tmp_path):
     )
     assert result.stdout.splitlines() == [str(tmp_path / ".agents" / "skills")]
     assert not (tmp_path / ".codex" / "skills").exists()
+
+
+@pytest.mark.parametrize("ps_name", ["pwsh", "powershell.exe"])
+def test_windows_git_bash_uv_bootstrap_uses_powershell_installer(
+    installer, tmp_path, ps_name
+):
+    _script, env = installer
+    stub_dir = Path(env["PATH"].split(":")[0])
+    uv_stub = stub_dir / "uv"
+    working = tmp_path / "working-uv"
+    working.write_bytes(uv_stub.read_bytes())
+    working.chmod(0o755)
+    uv_stub.unlink()
+
+    # Build a PATH without any host-installed pwsh/powershell so the
+    # powershell.exe fallback case is not shadowed on runners with /usr/bin/pwsh.
+    clean_sys_bin = tmp_path / "sys-bin"
+    clean_sys_bin.mkdir()
+    excluded = {"pwsh", "powershell", "powershell.exe", "uv", "uv.exe"}
+    for sys_dir in ("/usr/bin", "/bin"):
+        sys_path = Path(sys_dir)
+        if not sys_path.is_dir():
+            continue
+        for entry in sys_path.iterdir():
+            if entry.name in excluded:
+                continue
+            target = clean_sys_bin / entry.name
+            if not os.path.lexists(target):
+                target.symlink_to(entry)
+    env["PATH"] = f"{stub_dir}:{clean_sys_bin}"
+
+    uname_stub = stub_dir / "uname"
+    uname_stub.write_text("#!/bin/bash\necho MINGW64_NT-10.0-20348\n")
+    uname_stub.chmod(0o755)
+
+    cygpath_stub = stub_dir / "cygpath"
+    cygpath_stub.write_text(
+        "#!/bin/bash\n"
+        'mode="$1"; value="$2"\n'
+        'if [ "$mode" = "-w" ]; then\n'
+        '  printf "WIN:%s\\n" "$value"\n'
+        "else\n"
+        '  printf "%s\\n" "${value#WIN:}"\n'
+        "fi\n"
+    )
+    cygpath_stub.chmod(0o755)
+
+    curl_stub = stub_dir / "curl"
+    curl_stub.write_text(
+        "#!/bin/bash\n"
+        'url="${@: -1}"\n'
+        'printf "%s\\n" "$url" > "$OBSERVED_URL"\n'
+        'echo "# fake install.ps1"\n'
+    )
+    curl_stub.chmod(0o755)
+
+    ps_stub = stub_dir / ps_name
+    ps_stub.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" > "$OBSERVED_PS_ARGS"\n'
+        'printf "%s\\n%s\\n%s\\n" "$PATH" "$UV_INSTALL_DIR" '
+        '"${UV_NO_MODIFY_PATH:-unset}" > "$OBSERVED_PS_ENV"\n'
+        'dest="${UV_INSTALL_DIR#WIN:}"\n'
+        'mkdir -p "$dest"\n'
+        'cp "$WORKING_UV" "$dest/uv.exe"\n'
+    )
+    ps_stub.chmod(0o755)
+
+    destination = tmp_path / "win-uv-bin"
+    env.update(
+        {
+            "UV_INSTALL_DIR": f"WIN:{destination}",
+            "WORKING_UV": str(working),
+            "OBSERVED_URL": str(tmp_path / "observed-url"),
+            "OBSERVED_PS_ARGS": str(tmp_path / "observed-ps-args"),
+            "OBSERVED_PS_ENV": str(tmp_path / "observed-ps-env"),
+        }
+    )
+
+    result = run_installer(installer, tmp_path, "--global")
+    assert result.returncode == 0, result.stderr
+    assert (
+        Path(env["OBSERVED_URL"]).read_text().strip()
+        == "https://astral.sh/uv/install.ps1"
+    )
+    ps_args = Path(env["OBSERVED_PS_ARGS"]).read_text().strip()
+    assert ps_args.startswith("-NoProfile -ExecutionPolicy Bypass -File WIN:")
+    assert ps_args.endswith("/install.ps1")
+    assert Path(env["OBSERVED_PS_ENV"]).read_text().splitlines() == [
+        env["PATH"],
+        f"WIN:{destination}",
+        "1",
+    ]
+    assert (destination / "uv.exe").is_file()

@@ -29,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
           enable-cache: false
@@ -111,14 +111,13 @@ jobs:
         run: |
           sample_data=src/kitaru/server/application/services/sample_data.json
           gzip -9 -n -c "$sample_data" > "$sample_data.gz"
-      - name: Verify bundled MCP docs index
-        run: uv run --no-project python scripts/build_mcp_docs_index.py --check
       - name: Build Kitaru Python distribution
         run: |
           uv build --out-dir package-dist
           wheel=$(find package-dist -maxdepth 1 -name '*.whl' -print -quit)
           test -n "$wheel"
           uv run --no-project scripts/verify-ui-wheel.py "$wheel"
+          uv run --no-project python scripts/build_mcp_docs_index.py --check-wheel "$wheel"
       - name: Test installed distribution
         run: |
           set -euo pipefail
@@ -282,15 +281,15 @@ jobs:
         run: |
           echo "::warning::Managed image publication failed; continuing with the public release artifacts."
           echo "### Managed image publication failed" >> "$GITHUB_STEP_SUMMARY"
-          echo "The private ECR images are unavailable for this release. Public Docker Hub images and the Helm chart continue publishing." >> "$GITHUB_STEP_SUMMARY"
+          echo "The private ECR image is unavailable for this release. Public Docker Hub images and the Helm chart continue publishing." >> "$GITHUB_STEP_SUMMARY"
       - name: Configure AWS credentials for Helm
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           role-to-assume: arn:aws:iam::715803424590:role/gh-action-role-zenml-helm
           aws-region: us-east-1
       - name: Login to Amazon ECR Public
         id: login-ecr-public
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2.1.7
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783  # v2.2.0
         with:
           mask-password: 'true'
           registry-type: public
@@ -411,7 +410,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.12'
           enable-cache: false
@@ -467,7 +466,9 @@ jobs:
           set -euo pipefail
           branch="automation/kitaru-$VERSION-development"
           # shellcheck disable=SC2016  # Markdown backticks are intentional.
-          printf -v body '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n' "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA"
+          printf -v body \
+            '## Summary\n\n- set the core development version to `%s+dev`\n- update both core lockfile entries and generated OpenAPI version\n\n## Merge order\n\nMerge this PR only after `main` contains release commit `%s`, so `main` remains at the clean `%s` release state.\n\n## Reviewer Notes\n\nConfirm the diff contains only `pyproject.toml`, `uv.lock`, `plugins/uv.lock`, and `openapi/openapi.json`. Verify `main` contains `%s` before marking this draft ready.\n\n<details>\n<summary>Release context</summary>\n\nAutomated post-release development reset for `python/kitaru/v%s`. Leaves `main` at the clean `%s` release commit and resets `develop` to `%s+dev`.\n\n</details>\n\n<details>\n<summary>Reproduction</summary>\n\n```bash\nuv run --no-project --with packaging==26.2 python scripts/release_units.py validate\nuv lock --check\nuv lock --project plugins --check\n```\n\n</details>\n\n<details>\n<summary>Local checks run</summary>\n\n- `uv lock --check`, `uv lock --project plugins --check`, and `git diff --check` ran in the release workflow before pushing this branch.\n\n</details>\n' \
+            "$VERSION" "$RELEASE_SHA" "$VERSION" "$RELEASE_SHA" "$VERSION" "$VERSION" "$VERSION"
           gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base develop \

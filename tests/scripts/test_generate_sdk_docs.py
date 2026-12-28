@@ -234,9 +234,11 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     # Validation helper shared by the two requests carrying the deprecated
     # evaluate_baselines bool.
     "kitaru.api_models.v1.replay": frozenset({"check_baseline_evaluation_fields"}),
-    # Annotated discriminated-union alias; the four concrete configs are the
-    # developer-facing entry points.
-    "kitaru.api_models.v1.replay_config": frozenset({"ToolConfig"}),
+    # Annotated discriminated-union alias and ignore_args validation caps; the
+    # four concrete configs are the developer-facing entry points.
+    "kitaru.api_models.v1.replay_config": frozenset(
+        {"ToolConfig", "MAX_IGNORE_ARGS", "MAX_IGNORE_ARG_LENGTH"}
+    ),
     # PluginSource and its two concrete sources are internal wire models used
     # only by evaluator/analyzer/importer registration, not published.
     "kitaru.api_models.v1.plugin": frozenset(
@@ -244,9 +246,28 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     ),
     # Annotated union aliases; the concrete filter models are published.
     "kitaru.api_models.v1.filter": frozenset({"Filter", "FilterParam"}),
-    # Annotated discriminated-union alias plus the batch size cap.
+    # Annotated discriminated-union alias and Literal type aliases; the concrete
+    # artifact models are published.
+    "kitaru.api_models.v1.insight_artifacts": frozenset(
+        {
+            "InsightArtifact",
+            "Tone",
+            "Severity",
+            "ChangeStatus",
+            "FindingKind",
+            "InsightStatus",
+            "Verdict",
+        }
+    ),
+    # Batch and report size caps.
     "kitaru.api_models.v1.insight": frozenset(
-        {"InsightData", "MAX_INSIGHT_BATCH_SIZE"}
+        {
+            "MAX_INSIGHT_BATCH_SIZE",
+            "MAX_FINDINGS_PER_INSIGHT",
+            "MAX_ARTIFACTS_PER_FINDING",
+            "MAX_SUGGESTED_QUESTIONS",
+            "MAX_CONTRIBUTING_SESSIONS_PER_FINDING",
+        }
     ),
 }
 
@@ -540,7 +561,7 @@ class TestExtractedPublicApi:
     def test_builtin_shadowing_annotation_is_collapsed(self, public_api: dict) -> None:
         credential_store = public_api["modules"]["client"]["classes"]["CredentialStore"]
         returns = credential_store["functions"]["list"]["returns"]
-        assert returns["annotation"] == "list"
+        assert returns["annotation"] == "list[kitaru.client.ServerCredentials]"
 
     def test_no_defining_module_paths_leak_in_annotations(
         self, public_api: dict

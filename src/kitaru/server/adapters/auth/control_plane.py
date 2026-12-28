@@ -27,12 +27,18 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.interfaces.account_repository import (
     AccountRepository,
 )
+from kitaru.server.application.interfaces.server_settings_repository import (
+    ServerSettingsRepository,
+)
 from kitaru.server.application.models.auth import AuthContext
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.analytics_events import (
     build_account_created_properties,
     build_account_traits,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.application.services.server_analytics import (
+    ServerAnalytics,
+)
 from kitaru.server.domain.account import (
     Account,
     AccountNotFound,
@@ -74,6 +80,32 @@ def _get_server_headers(settings: APISettings) -> dict[str, str]:
     return headers
 
 
+class ControlPlaneWorkspace(BaseModel):
+    """Workspace the control plane authorized a user on, with its organization."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    workspace_id: uuid.UUID
+    organization_id: uuid.UUID
+    organization_name: str
+    workspace_name: str
+
+    def to_identity(self) -> WorkspaceIdentity:
+        """Build the workspace identity a server stores.
+
+        Raises:
+            ValidationError: A name is not one the server stores.
+
+        Returns:
+            Organization ID with the organization and workspace names.
+        """
+        return WorkspaceIdentity(
+            organization_id=self.organization_id,
+            organization_name=self.organization_name,
+            workspace_name=self.workspace_name,
+        )
+
+
 class ControlPlaneUser(BaseModel):
     """Control plane API user accepted for server access."""
 
@@ -83,6 +115,15 @@ class ControlPlaneUser(BaseModel):
     username: str | None = None
     email: str | None = None
     is_service_account: bool = False
+
+
+class ControlPlaneAuthorization(BaseModel):
+    """Control plane API user authorized on a workspace."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    user: ControlPlaneUser
+    workspace: ControlPlaneWorkspace
 
 
 class ControlPlaneClient:
@@ -125,31 +166,34 @@ class ControlPlaneClient:
 
     async def authorize_user(
         self, credential: str, server_id: uuid.UUID
-    ) -> ControlPlaneUser:
+    ) -> ControlPlaneAuthorization:
         """Validate a caller credential for direct server access.
 
         Args:
             credential: Bearer token supplied by the caller.
-            server_id: Server instance this API represents.
+            server_id: Workspace this server serves.
 
         Raises:
-            ControlPlaneError: The response does not describe a user.
+            ControlPlaneError: The response does not describe a user and the
+                workspace it is authorized on.
 
         Returns:
-            Control plane user the credential identifies.
+            Control plane user the credential identifies, with the workspace
+            the control plane authorized it on.
         """
-        params: dict[str, str] = {"server_id": str(server_id)}
         payload = await self._request_json(
-            "GET",
-            "/users/authorize_server",
-            token=credential,
-            query=params,
+            "GET", f"/workspaces/{server_id}/authorize", token=credential
         )
         try:
-            return ControlPlaneUser.model_validate(payload)
+            return ControlPlaneAuthorization.model_validate(payload)
         except ValidationError as exc:
+            # Log only where and how it failed, never the values it carried.
+            logger.warning(
+                "Refusing an invalid control plane authorization: %s",
+                [(error["loc"], error["type"]) for error in exc.errors()],
+            )
             raise ControlPlaneError(
-                "Control plane API returned no recognizable user."
+                "Control plane API returned no recognizable authorization."
             ) from exc
 
     async def _request_json(
@@ -237,6 +281,7 @@ class ControlPlaneAuthenticator:
         self,
         client: ControlPlaneClient,
         account_repository: AccountRepository,
+        server_settings_repository: ServerSettingsRepository,
         server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
     ) -> None:
@@ -245,11 +290,14 @@ class ControlPlaneAuthenticator:
         Args:
             client: Control plane API client.
             account_repository: Account repository holding mirrored accounts.
+            server_settings_repository: Repository storing the workspace this
+                server serves.
             server_id: Server instance this API represents.
             analytics: Analytics tracker, None skips tracking.
         """
         self._client = client
         self._account_repository = account_repository
+        self._server_settings_repository = server_settings_repository
         self._server_id = server_id
         self._analytics = analytics
 
@@ -261,13 +309,39 @@ class ControlPlaneAuthenticator:
 
         Raises:
             ControlPlaneError: The credential does not identify a user this
-                server accepts.
+                server accepts, or the control plane authorized it on another
+                workspace.
 
         Returns:
             Request context for the mirrored account.
         """
-        user = await self._client.authorize_user(credential, self._server_id)
-        account = await self._mirror_account(user)
+        authorization = await self._client.authorize_user(credential, self._server_id)
+        workspace = authorization.workspace
+        if workspace.workspace_id != self._server_id:
+            raise ControlPlaneError(
+                f"Control plane API authorized workspace {workspace.workspace_id}, "
+                f"not this server's workspace {self._server_id}."
+            )
+        identity = None
+        try:
+            identity = workspace.to_identity()
+        except ValidationError as exc:
+            logger.warning(
+                "Ignoring an invalid control plane workspace identity: %s",
+                [(error["loc"], error["type"]) for error in exc.errors()],
+            )
+        if identity is not None:
+            stored = await self._server_settings_repository.get_workspace_identity()
+            if stored != identity:
+                await self._server_settings_repository.update_workspace_identity(
+                    identity
+                )
+        account = await self._mirror_account(authorization.user)
+        if self._analytics is not None and identity is not None:
+            # Buffered like the events, so the process names the workspace only
+            # once the auth session commits, and the first events of a new
+            # account already carry it.
+            self._analytics.set_workspace(identity)
         return AuthContext(account=account)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:

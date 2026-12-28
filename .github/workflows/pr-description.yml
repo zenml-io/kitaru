@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/check_pr_description.py
           sparse-checkout-cone-mode: false
-      - name: Check title and Reviewer Notes
+      - name: Check title and description structure
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}

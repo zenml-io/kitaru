@@ -106,6 +106,14 @@ class AnalyticsClient:
         """
         self._context = context
 
+    def update_context(self, values: dict[str, Any]) -> None:
+        """Merge values into the context of outgoing messages.
+
+        Args:
+            values: Values added to the context, replacing the ones it has.
+        """
+        self._context = {**self._context, **values}
+
     @property
     def enabled(self) -> bool:
         """Whether messages are sent.

@@ -4,7 +4,6 @@
 """MCP-local bounded reference resolution."""
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -24,11 +23,20 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorVersionResponse,
 )
 from kitaru.api_models.v1.experiment import ExperimentListParams, ExperimentResponse
-from kitaru.api_models.v1.filter import FilterCondition, FilterOp
+from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.importer import (
     ImporterListParams,
     ImporterResponse,
     ImporterVersionResponse,
+)
+from kitaru.client.exceptions import (
+    AmbiguousReferenceError,
+    InvalidReferenceError,
+    ReferenceNotFoundError,
+)
+from kitaru.client.references import (
+    NamedResource,
+    resolve_named_resource,
 )
 from kitaru.client.resources.agents import AgentsResource
 from kitaru.client.resources.analyzers import AnalyzersResource
@@ -94,6 +102,7 @@ PluginVersionResponse = (
 )
 NamedResponse = ParentResponse | ConnectionResponse
 NamedT = TypeVar("NamedT", bound=NamedResponse)
+ListParamsT = TypeVar("ListParamsT", bound=FilterableListParams)
 
 
 async def resolve_parent(
@@ -120,24 +129,12 @@ async def resolve_connection(
     client: "KitaruAPIClient", reference: str
 ) -> ConnectionResponse:
     """Resolve one connection with one direct get or one bounded list."""
-    normalized = reference.strip()
-    if not normalized:
-        raise ReferenceResolutionError(
-            "invalid_arguments", "Connection reference cannot be blank."
-        )
-    try:
-        item_id = uuid.UUID(normalized)
-    except ValueError:
-        item_id = None
-    if item_id is not None:
-        return await client.connections.get(item_id)
-    page = await client.connections.list(
-        ConnectionListParams(
-            size=2,
-            filter=FilterCondition(field="name", op=FilterOp.EQ, value=normalized),
-        )
+    return await _resolve_named(
+        client.connections,
+        reference,
+        label="Connection",
+        params_type=ConnectionListParams,
     )
-    return _select_named(page.items, "connection", normalized)
 
 
 async def resolve_plugin_version(
@@ -157,57 +154,71 @@ async def resolve_plugin_version(
 async def _resolve_parent_resource(
     resource: ParentResource, kind: ParentKind, reference: str
 ) -> ParentResponse:
-    normalized = reference.strip()
-    if not normalized:
-        raise ReferenceResolutionError(
-            "invalid_arguments", f"{kind.value.title()} reference cannot be blank."
-        )
-    try:
-        item_id = uuid.UUID(normalized)
-    except ValueError:
-        item_id = None
-    if item_id is not None:
-        return await resource.get(item_id)
-
-    name_filter = FilterCondition(field="name", op=FilterOp.EQ, value=normalized)
+    label = kind.value.title()
     if kind is ParentKind.AGENT:
-        page = await cast(AgentsResource, resource).list(
-            AgentListParams(size=2, filter=name_filter)
+        return await _resolve_named(
+            cast(AgentsResource, resource),
+            reference,
+            label=label,
+            params_type=AgentListParams,
         )
-    elif kind is ParentKind.COHORT:
-        page = await cast(CohortsResource, resource).list(
-            CohortListParams(size=2, filter=name_filter)
+    if kind is ParentKind.COHORT:
+        return await _resolve_named(
+            cast(CohortsResource, resource),
+            reference,
+            label=label,
+            params_type=CohortListParams,
         )
-    elif kind is ParentKind.EXPERIMENT:
-        page = await cast(ExperimentsResource, resource).list(
-            ExperimentListParams(size=2, filter=name_filter)
+    if kind is ParentKind.EXPERIMENT:
+        return await _resolve_named(
+            cast(ExperimentsResource, resource),
+            reference,
+            label=label,
+            params_type=ExperimentListParams,
         )
-    elif kind is ParentKind.IMPORTER:
-        page = await cast(ImportersResource, resource).list(
-            ImporterListParams(size=2, filter=name_filter)
+    if kind is ParentKind.IMPORTER:
+        return await _resolve_named(
+            cast(ImportersResource, resource),
+            reference,
+            label=label,
+            params_type=ImporterListParams,
         )
-    elif kind is ParentKind.EVALUATOR:
-        page = await cast(EvaluatorsResource, resource).list(
-            EvaluatorListParams(size=2, filter=name_filter)
+    if kind is ParentKind.EVALUATOR:
+        return await _resolve_named(
+            cast(EvaluatorsResource, resource),
+            reference,
+            label=label,
+            params_type=EvaluatorListParams,
         )
-    else:
-        page = await cast(AnalyzersResource, resource).list(
-            AnalyzerListParams(size=2, filter=name_filter)
-        )
-    return _select_named(page.items, kind.value, normalized)
+    return await _resolve_named(
+        cast(AnalyzersResource, resource),
+        reference,
+        label=label,
+        params_type=AnalyzerListParams,
+    )
 
 
-def _select_named(items: Sequence[NamedT], kind: str, normalized: str) -> NamedT:
-    """Select one exact-name match from a bounded page."""
-    matches = [item for item in items if item.name == normalized]
-    if not matches:
-        raise ReferenceResolutionError(
-            "not_found", f"{kind.title()} {normalized!r} was not found."
+async def _resolve_named(
+    resource: NamedResource[NamedT, ListParamsT],
+    reference: str,
+    *,
+    label: str,
+    params_type: type[ListParamsT],
+) -> NamedT:
+    try:
+        return await resolve_named_resource(
+            resource,
+            reference,
+            label=label,
+            params_type=params_type,
         )
-    if len(matches) > 1:
+    except InvalidReferenceError as error:
+        raise ReferenceResolutionError("invalid_arguments", str(error)) from error
+    except ReferenceNotFoundError as error:
+        raise ReferenceResolutionError("not_found", error.detail) from error
+    except AmbiguousReferenceError as error:
         raise ReferenceResolutionError(
             "conflict",
-            f"More than one {kind} has the exact name {normalized!r}.",
-            details={"ids": [str(item.id) for item in matches[:2]]},
-        )
-    return matches[0]
+            str(error),
+            details={"ids": [str(conflict_id) for conflict_id in error.ids]},
+        ) from error
