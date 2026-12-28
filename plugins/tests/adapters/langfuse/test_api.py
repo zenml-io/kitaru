@@ -344,6 +344,49 @@ async def test_unauthorized_errors_name_the_configured_host(fake_langfuse, monke
     assert "Invalid credentials" not in message
 
 
+def test_configured_host_strips_credentials_query_and_fragment(monkeypatch):
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.setenv(
+        "LANGFUSE_BASE_URL",
+        "https://user:pw@example.com:8443/langfuse?token=secret#frag",
+    )
+    assert api_module._get_configured_host() == "https://example.com:8443/langfuse"
+
+
+def test_configured_host_uses_langfuse_host_when_only_that_is_set(monkeypatch):
+    monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
+    monkeypatch.setenv("LANGFUSE_HOST", "https://self-hosted.example")
+    assert api_module._get_configured_host() == "https://self-hosted.example"
+
+
+def test_configured_host_prefers_base_url_when_both_are_set(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://from-base.example")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://from-host.example")
+    assert api_module._get_configured_host() == "https://from-base.example"
+
+
+def test_configured_host_skips_empty_base_url(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "   ")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://self-hosted.example")
+    assert api_module._get_configured_host() == "https://self-hosted.example"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "cloud.langfuse.com",
+        "user:pw@host",
+        "http://[]",
+    ],
+)
+def test_configured_host_hides_invalid_values(monkeypatch, raw):
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.setenv("LANGFUSE_BASE_URL", raw)
+    host = api_module._get_configured_host()
+    assert host == "the configured host"
+    assert raw not in host
+
+
 async def test_unreachable_host_errors_name_the_configured_host(
     fake_langfuse, monkeypatch
 ):

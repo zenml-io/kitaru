@@ -64,10 +64,27 @@ def _get_retry_after(exc: Exception) -> float | None:
         return _DEFAULT_RETRY_AFTER
 
 
-def _configured_host() -> str:
+def _get_configured_host() -> str:
     """Return the Langfuse host from the connection env, without credentials."""
-    host = os.environ.get("LANGFUSE_BASE_URL", _DEFAULT_HOST).strip()
-    return host or _DEFAULT_HOST
+    raw = next(
+        (
+            value.strip()
+            for value in (
+                os.environ.get("LANGFUSE_BASE_URL", ""),
+                os.environ.get("LANGFUSE_HOST", ""),
+                _DEFAULT_HOST,
+            )
+            if value.strip()
+        ),
+        _DEFAULT_HOST,
+    )
+    try:
+        url = httpx.URL(raw)
+    except httpx.InvalidURL:
+        return "the configured host"
+    if url.scheme not in {"http", "https"} or not url.host:
+        return "the configured host"
+    return str(url.copy_with(username=None, password=None, query=None, fragment=None))
 
 
 _MAX_GENERIC_BODY_CHARS = 200
@@ -124,7 +141,7 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
     """
     if isinstance(exc, SessionImportError):
         return exc
-    host = _configured_host()
+    host = _get_configured_host()
     if isinstance(exc, ApiError) and exc.status_code == 401:
         return SessionImportError(
             f"Langfuse rejected the API keys for {host}. {_AUTH_HELP}"
