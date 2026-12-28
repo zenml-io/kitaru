@@ -124,10 +124,27 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
         return SessionImportError(
             f"Langfuse rejected the API keys for {host}. {_AUTH_HELP}"
         )
-    if _chain_has(exc, (ssl.SSLError,)):
+    if _chain_has(exc, (ssl.SSLCertVerificationError,)):
         return SessionImportError(
             f"Langfuse at {host} presented a TLS certificate that could not be "
             f"verified. Check the host's TLS certificate."
+        )
+    if _chain_has(
+        exc,
+        (
+            httpx.ReadError,
+            httpx.WriteError,
+            httpx.CloseError,
+            httpx.RemoteProtocolError,
+        ),
+    ):
+        return SessionImportError(
+            f"The connection to Langfuse at {host} was interrupted. Try again."
+        )
+    if _chain_has(exc, (ssl.SSLError,)):
+        return SessionImportError(
+            f"Couldn't make a secure connection to Langfuse at {host}. Check "
+            f"whether the host URL should start with https:// or http://."
         )
     if _chain_has(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError)):
         return SessionImportError(
@@ -137,10 +154,6 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
         return SessionImportError(
             f"Langfuse at {host} took too long to respond. Try again, or import "
             f"a shorter time window."
-        )
-    if _chain_has(exc, (httpx.ReadError, httpx.WriteError, httpx.CloseError)):
-        return SessionImportError(
-            f"The connection to Langfuse at {host} was interrupted. Try again."
         )
     if _chain_has(exc, (httpx.UnsupportedProtocol, httpx.InvalidURL)):
         return SessionImportError(

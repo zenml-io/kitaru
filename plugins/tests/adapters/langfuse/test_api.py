@@ -529,6 +529,13 @@ async def test_mapped_errors_strip_nul_bytes_from_stderr(
             ),
         ),
         (
+            httpx.RemoteProtocolError("peer closed connection"),
+            (
+                "The connection to Langfuse at https://cloud.langfuse.com "
+                "was interrupted. Try again."
+            ),
+        ),
+        (
             httpx.UnsupportedProtocol("missing scheme"),
             (
                 "The Langfuse host URL isn't valid. It must start with "
@@ -567,13 +574,49 @@ def test_mapped_langfuse_failures_name_the_host(monkeypatch, exc, expected):
 def test_tls_errors_use_the_certificate_message(monkeypatch):
     monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
     wrapped = httpx.ConnectError("tls failed")
-    wrapped.__context__ = ssl.SSLError("CERTIFICATE_VERIFY_FAILED")
+    wrapped.__context__ = ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")
     mapped = api_module._translate_langfuse_error(wrapped)
     assert str(mapped) == (
         "Langfuse at https://cloud.langfuse.com presented a TLS certificate "
         "that could not be verified. Check the host's TLS certificate."
     )
     assert "host URL" not in str(mapped)
+
+
+def test_certificate_verification_error_uses_the_certificate_message(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    mapped = api_module._translate_langfuse_error(
+        ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")
+    )
+    assert str(mapped) == (
+        "Langfuse at https://cloud.langfuse.com presented a TLS certificate "
+        "that could not be verified. Check the host's TLS certificate."
+    )
+
+
+def test_connect_error_with_plain_ssl_error_asks_about_https(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    wrapped = httpx.ConnectError("tls failed")
+    wrapped.__context__ = ssl.SSLError("WRONG_VERSION_NUMBER")
+    mapped = api_module._translate_langfuse_error(wrapped)
+    assert str(mapped) == (
+        "Couldn't make a secure connection to Langfuse at "
+        "https://cloud.langfuse.com. Check whether the host URL should start "
+        "with https:// or http://."
+    )
+    assert "TLS certificate" not in str(mapped)
+    assert "Couldn't reach" not in str(mapped)
+
+
+def test_read_error_with_ssl_error_uses_the_interrupted_message(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    wrapped = httpx.ReadError("connection dropped")
+    wrapped.__context__ = ssl.SSLError("EOF occurred in violation of protocol")
+    mapped = api_module._translate_langfuse_error(wrapped)
+    assert str(mapped) == (
+        "The connection to Langfuse at https://cloud.langfuse.com was "
+        "interrupted. Try again."
+    )
 
 
 def test_timeouts_in_the_exception_chain_are_classified(monkeypatch):
