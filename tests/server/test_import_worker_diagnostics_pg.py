@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_client, wait_until
 
 
 async def _register_worker(client: httpx.AsyncClient, kind: str) -> str:
@@ -145,8 +145,8 @@ async def test_import_reports_uncovered_analyzer_until_matching_worker_starts() 
         assert analyzer["task"]["id"] == analysis["task_ids"][0]
         await _complete_task(client, analyzer, [])
 
-        response = await client.get(f"/api/v1/jobs/{job_id}")
-        assert response.json()["status"] == "completed"
+        job = await wait_until(client, f"/api/v1/jobs/{job_id}", "status", "completed")
+        assert job["status"] == "completed"
         response = await client.get(
             "/api/v1/tasks/diagnostics", params={"job_id": job_id}
         )

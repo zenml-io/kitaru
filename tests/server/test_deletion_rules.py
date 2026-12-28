@@ -29,6 +29,7 @@ EXPECTED_ONDELETE: dict[tuple[str, str], str | None] = {
     ("agent", "owner_id"): None,
     ("blob", "owner_id"): None,
     ("job", "owner_id"): None,
+    ("job_settlement_check", "job_id"): "CASCADE",
     ("plugin", "owner_id"): None,
     ("plugin", "agent_id"): "SET NULL",
     ("replay_config", "owner_id"): None,
