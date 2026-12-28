@@ -26,6 +26,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.analytics.client import AnalyticsClient
@@ -39,8 +40,19 @@ from kitaru.server.domain.idempotency_key import IdempotencyKey
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-_FAST_SWEEP_INTERVAL_SECONDS: Any = 0.02
-_TICK_TRACKERS: dict[int, "SweepTickTracker"] = {}
+_FAST_SWEEP_INTERVAL_SECONDS = 0.02
+
+
+class _FastSweepAsyncio:
+    """Proxy asyncio for task_sweeper so the real sweep loop sleeps briefly."""
+
+    CancelledError = asyncio.CancelledError
+    create_task = staticmethod(asyncio.create_task)
+
+    @staticmethod
+    async def sleep(delay: float) -> None:
+        assert delay > 0, f"expected positive sweep interval, got {delay!r}"
+        await asyncio.sleep(min(delay, _FAST_SWEEP_INTERVAL_SECONDS))
 
 
 class SweepTickTracker:
@@ -81,41 +93,72 @@ class SweeperEnv:
         return self.app.state.database
 
 
-@asynccontextmanager
-async def _start_sweeper_app(
-    settings: APISettings,
-) -> AsyncGenerator[SweeperEnv, None]:
-    """Run the real app lifespan and attach a per-database sweep tick tracker."""
-    ticks = SweepTickTracker()
-    app = create_app(settings)
-    async with app.router.lifespan_context(app):
-        db_key = id(app.state.database)
-        _TICK_TRACKERS[db_key] = ticks
+async def _clone_template_database(
+    template_name: str, target_settings: APISettings
+) -> None:
+    database_name = DatabaseService.application_database_name(target_settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+
+
+@dataclass(frozen=True)
+class SweeperRuntime:
+    """Module-scoped template database and lifespan launcher with tick tracking."""
+
+    template_db: str
+    _register_tracker: Callable[[int, SweepTickTracker], None]
+    _unregister_tracker: Callable[[int], None]
+
+    @asynccontextmanager
+    async def start_cloned_app(
+        self, **setting_overrides: Any
+    ) -> AsyncGenerator[SweeperEnv, None]:
+        """Clone a fresh database from the template and boot the app lifespan."""
+        settings = db_settings(**({"SKIP_DB_MIGRATION": True} | setting_overrides))
+        ticks = SweepTickTracker()
         try:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                me = await client.get("/api/v1/accounts/me")
-                assert me.status_code == 200
-                yield SweeperEnv(
-                    app=app,
-                    client=client,
-                    settings=settings,
-                    account_id=uuid.UUID(me.json()["id"]),
-                    ticks=ticks,
-                )
+            await _clone_template_database(self.template_db, settings)
+            app = create_app(settings)
+            async with app.router.lifespan_context(app):
+                db_key = id(app.state.database)
+                self._register_tracker(db_key, ticks)
+                try:
+                    transport = httpx.ASGITransport(app=app)
+                    async with httpx.AsyncClient(
+                        transport=transport, base_url="http://test"
+                    ) as client:
+                        me = await client.get("/api/v1/accounts/me")
+                        assert me.status_code == 200
+                        yield SweeperEnv(
+                            app=app,
+                            client=client,
+                            settings=settings,
+                            account_id=uuid.UUID(me.json()["id"]),
+                            ticks=ticks,
+                        )
+                finally:
+                    self._unregister_tracker(db_key)
         finally:
-            _TICK_TRACKERS.pop(db_key, None)
+            await drop_test_database(settings)
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def migrated_db_settings() -> AsyncGenerator[APISettings, None]:
-    """Create and migrate one PostgreSQL database and speed up the sweep loop."""
+async def sweeper_runtime() -> AsyncGenerator[SweeperRuntime, None]:
+    """Create one migrated template DB and accelerate sweep loop sleeps."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
 
-    real_run_sweep_loop = task_sweeper._run_sweep_loop
+    trackers: dict[int, SweepTickTracker] = {}
     real_sweep_once = task_sweeper.sweep_once
 
     async def tracked_sweep_once(
@@ -124,62 +167,56 @@ async def migrated_db_settings() -> AsyncGenerator[APISettings, None]:
         analytics: AnalyticsClient,
     ) -> None:
         await real_sweep_once(database, sweep_settings, analytics)
-        tracker = _TICK_TRACKERS.get(id(database))
+        tracker = trackers.get(id(database))
         if tracker is not None:
             tracker.record_tick()
 
-    async def fast_run_sweep_loop(
-        database: DatabaseService,
-        sweep_settings: APISettings,
-        analytics: AnalyticsClient,
-        _interval_seconds: int,
-    ) -> None:
-        await real_run_sweep_loop(
-            database,
-            sweep_settings,
-            analytics,
-            _FAST_SWEEP_INTERVAL_SECONDS,
-        )
-
     patch = pytest.MonkeyPatch()
-    patch.setattr(task_sweeper, "sweep_once", tracked_sweep_once)
-    patch.setattr(task_sweeper, "_run_sweep_loop", fast_run_sweep_loop)
+    template_settings = db_settings()
+    try:
+        patch.setattr(task_sweeper, "sweep_once", tracked_sweep_once)
+        patch.setattr(task_sweeper, "asyncio", _FastSweepAsyncio)
 
-    settings = db_settings(
+        await DatabaseService.create_db(template_settings)
+        database = DatabaseService(template_settings)
+        try:
+            await database.create_db_and_tables()
+        finally:
+            await database.cleanup()
+
+        def unregister_tracker(db_key: int) -> None:
+            trackers.pop(db_key, None)
+
+        yield SweeperRuntime(
+            template_db=DatabaseService.application_database_name(template_settings),
+            _register_tracker=trackers.__setitem__,
+            _unregister_tracker=unregister_tracker,
+        )
+    finally:
+        patch.undo()
+        await drop_test_database(template_settings)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def sweeper_env(
+    sweeper_runtime: SweeperRuntime,
+) -> AsyncGenerator[SweeperEnv, None]:
+    """Run one app with the real background sweeper enabled on a shared cloned DB."""
+    async with sweeper_runtime.start_cloned_app(
         TASK_SWEEP_INTERVAL_SECONDS=1,
         TASK_RETRY_LIMIT=1,
         TASK_HEARTBEAT_TIMEOUT_SECONDS=60,
         JOB_PENDING_TIMEOUT_SECONDS=3600,
         IDEMPOTENCY_KEY_RETENTION_SECONDS=3600,
-    )
-    await DatabaseService.create_db(settings)
-    database = DatabaseService(settings)
-    try:
-        await database.create_db_and_tables()
-    finally:
-        await database.cleanup()
-    try:
-        yield settings
-    finally:
-        patch.undo()
-        await drop_test_database(settings)
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def sweeper_env(
-    migrated_db_settings: APISettings,
-) -> AsyncGenerator[SweeperEnv, None]:
-    """Run one app with the real background sweeper enabled on the shared DB."""
-    settings = migrated_db_settings.model_copy(update={"SKIP_DB_MIGRATION": True})
-    async with _start_sweeper_app(settings) as env:
+    ) as env:
         yield env
 
 
-def _uid(prefix: str) -> str:
+def _make_uid(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
-def _auth(token: str) -> dict[str, str]:
+def _build_auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -195,7 +232,7 @@ async def _wait_until(
 
 
 async def _create_agent_and_version(client: httpx.AsyncClient) -> tuple[str, str]:
-    agent = await client.post("/api/v1/agents", json={"name": _uid("agent")})
+    agent = await client.post("/api/v1/agents", json={"name": _make_uid("agent")})
     assert agent.status_code == 201, agent.text
     agent_id = agent.json()["id"]
     version = await client.post(
@@ -228,7 +265,7 @@ async def _register_and_claim(
     worker = await client.post(
         "/api/v1/workers",
         json={
-            "name": _uid("worker"),
+            "name": _make_uid("worker"),
             "scope": {"claims": [{"kind": kind.value}], "job_id": job_id},
             "runtime": {"platform": "bare"},
         },
@@ -238,7 +275,7 @@ async def _register_and_claim(
     claim = await client.post(
         "/api/v1/tasks/claim",
         json={"max_tasks": 10},
-        headers=_auth(token),
+        headers=_build_auth_headers(token),
     )
     assert claim.status_code == 200, claim.text
     return claim.json()["tasks"]
@@ -259,36 +296,33 @@ async def _backdate_task_claimed_at(
         await db_session.commit()
 
 
-async def _insert_idempotency_key(
+async def _insert_idempotency_keys(
     database: DatabaseService,
     settings: APISettings,
     account_id: uuid.UUID,
-    key: str,
-    *,
-    age_seconds: int | None = None,
-) -> uuid.UUID:
+    entries: list[tuple[str, int | None]],
+) -> None:
+    """Insert and optionally backdate idempotency keys in a single transaction."""
     async for db_session in database.get_async_session():
         repo = get_idempotency_key_repository(db_session, settings)
-        stored = await repo.create(
-            IdempotencyKey(
-                account_id=account_id,
-                key=key,
-                fingerprint="a" * 64,
-                method="POST",
-                path="/api/v1/session-runs",
-                response_status=201,
-                response_body=b"{}",
-                response_content_type="application/json",
+        now = datetime.now(UTC)
+        for key, age_seconds in entries:
+            stored = await repo.create(
+                IdempotencyKey(
+                    account_id=account_id,
+                    key=key,
+                    fingerprint="f" * 64,
+                    method="POST",
+                    path="/api/v1/agents",
+                )
             )
-        )
-        if age_seconds is not None:
-            backdated = datetime.now(UTC) - timedelta(seconds=age_seconds)
-            await db_session.execute(
-                text("UPDATE idempotency_key SET created = :ts WHERE id = :id"),
-                {"ts": backdated, "id": stored.id},
-            )
+            if age_seconds is not None:
+                await db_session.execute(
+                    text("UPDATE idempotency_key SET created = :ts WHERE id = :id"),
+                    {"ts": now - timedelta(seconds=age_seconds), "id": stored.id},
+                )
         await db_session.commit()
-        return stored.id
+        return
     raise AssertionError("Database session did not yield")
 
 
@@ -307,6 +341,11 @@ async def _get_idempotency_key(
 async def test_background_sweep_abandons_stale_claimed_task_and_settles_job(
     sweeper_env: SweeperEnv,
 ) -> None:
+    """A worker that stops reporting has its task abandoned by the sweep loop alone.
+
+    No claim or heartbeat request runs after the initial claim, so only the
+    lifespan background sweeper can advance the task and settle the job.
+    """
     client = sweeper_env.client
     _, version_id = await _create_agent_and_version(client)
     job_id, task_id = await _create_session_run(client, version_id)
@@ -336,16 +375,17 @@ async def test_background_sweep_abandons_stale_claimed_task_and_settles_job(
 
 
 async def test_background_sweep_cancels_unclaimed_pending_job_past_timeout(
-    migrated_db_settings: APISettings,
+    sweeper_runtime: SweeperRuntime,
 ) -> None:
-    timeout_settings = migrated_db_settings.model_copy(
-        update={
-            "SKIP_DB_MIGRATION": True,
-            "TASK_SWEEP_INTERVAL_SECONDS": 1,
-            "JOB_PENDING_TIMEOUT_SECONDS": 1,
-        }
-    )
-    async with _start_sweeper_app(timeout_settings) as env:
+    """An unclaimed pending job past the timeout is canceled by the sweep loop alone.
+
+    Runs on its own template-cloned database so the 1s pending timeout cannot
+    cancel pending jobs created by other tests in this module.
+    """
+    async with sweeper_runtime.start_cloned_app(
+        TASK_SWEEP_INTERVAL_SECONDS=1,
+        JOB_PENDING_TIMEOUT_SECONDS=1,
+    ) as env:
         client = env.client
         _, version_id = await _create_agent_and_version(client)
         job_id, _ = await _create_session_run(client, version_id)
@@ -379,6 +419,7 @@ async def test_background_sweep_cancels_unclaimed_pending_job_past_timeout(
 async def test_background_sweep_leaves_fresh_pending_job_untouched(
     sweeper_env: SweeperEnv,
 ) -> None:
+    """A job created well within the timeout stays pending across a sweep tick."""
     client = sweeper_env.client
     _, version_id = await _create_agent_and_version(client)
     job_id, _ = await _create_session_run(client, version_id)
@@ -393,6 +434,11 @@ async def test_background_sweep_leaves_fresh_pending_job_untouched(
 async def test_background_sweep_reaches_replay_settlement_subscribers(
     sweeper_env: SweeperEnv,
 ) -> None:
+    """Settling a replay's job via the sweep still dispatches to replay subscribers.
+
+    Proves the background tick wires the same event-dispatcher composition as
+    request paths instead of running the task transition without subscribers.
+    """
     client = sweeper_env.client
     agent_id, version_id = await _create_agent_and_version(client)
 
@@ -425,7 +471,7 @@ async def test_background_sweep_reaches_replay_settlement_subscribers(
 
     evaluator_resp = await client.post(
         "/api/v1/evaluators",
-        json={"name": _uid("eval")},
+        json={"name": _make_uid("eval")},
     )
     assert evaluator_resp.status_code == 201, evaluator_resp.text
     evaluator_id = evaluator_resp.json()["id"]
@@ -477,22 +523,21 @@ async def test_background_sweep_reaches_replay_settlement_subscribers(
 async def test_background_sweep_deletes_expired_idempotency_keys_and_retains_fresh(
     sweeper_env: SweeperEnv,
 ) -> None:
-    retention = sweeper_env.settings.IDEMPOTENCY_KEY_RETENTION_SECONDS
-    expired_key = _uid("expired-key")
-    fresh_key = _uid("fresh-key")
+    """The sweep loop deletes keys past retention while keeping fresh ones.
 
-    await _insert_idempotency_key(
+    Both keys commit in one transaction so the sweeper cannot delete the
+    backdated key before the fresh key exists, and the retention window stays
+    wide enough that the fresh key cannot expire before the assertion.
+    """
+    retention = sweeper_env.settings.IDEMPOTENCY_KEY_RETENTION_SECONDS
+    expired_key = _make_uid("expired-key")
+    fresh_key = _make_uid("fresh-key")
+
+    await _insert_idempotency_keys(
         sweeper_env.database,
         sweeper_env.settings,
         sweeper_env.account_id,
-        expired_key,
-        age_seconds=2 * retention,
-    )
-    await _insert_idempotency_key(
-        sweeper_env.database,
-        sweeper_env.settings,
-        sweeper_env.account_id,
-        fresh_key,
+        [(expired_key, 2 * retention), (fresh_key, None)],
     )
 
     async def expired_key_deleted() -> bool:
@@ -518,6 +563,7 @@ async def test_background_sweep_deletes_expired_idempotency_keys_and_retains_fre
 async def test_sweep_once_drains_multiple_batches_of_expired_idempotency_keys(
     sweeper_env: SweeperEnv,
 ) -> None:
+    """One sweep_once tick drains every expired idempotency key across batches."""
     batch_settings = sweeper_env.settings.model_copy(
         update={
             "TASK_SWEEP_INTERVAL_SECONDS": 0,
@@ -525,17 +571,15 @@ async def test_sweep_once_drains_multiple_batches_of_expired_idempotency_keys(
             "IDEMPOTENCY_KEY_RETENTION_SECONDS": 0,
         }
     )
-    keys = [_uid(f"batch-key-{index}") for index in range(12)]
-    for key in keys:
-        # Backdate slightly (< module retention of 3600s, > 0s batch retention)
-        # so the background sweeper leaves them alone and sweep_once deletes all.
-        await _insert_idempotency_key(
-            sweeper_env.database,
-            batch_settings,
-            sweeper_env.account_id,
-            key,
-            age_seconds=5,
-        )
+    keys = [_make_uid(f"batch-key-{index}") for index in range(12)]
+    # Backdate slightly (< module retention of 3600s, > 0s batch retention)
+    # so the background sweeper leaves them alone and sweep_once deletes all.
+    await _insert_idempotency_keys(
+        sweeper_env.database,
+        batch_settings,
+        sweeper_env.account_id,
+        [(key, 5) for key in keys],
+    )
 
     await task_sweeper.sweep_once(
         sweeper_env.database,

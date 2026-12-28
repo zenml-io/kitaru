@@ -470,48 +470,58 @@ async def test_experiment_run_insights_filter_and_cascade_delete(
     )
     assert [item["id"] for item in by_experiment.json()["items"]] == [linked["id"]]
 
+    agent_clause = {"field": "agent_id", "op": "eq", "value": agent["id"]}
+
     not_experiment = await client.get(
         "/api/v1/insights",
         params={
-            "size": 100,
             "filter": json.dumps(
                 {
-                    "not": {
-                        "field": "experiment_id",
-                        "op": "eq",
-                        "value": str(experiment.id),
-                    }
+                    "and": [
+                        agent_clause,
+                        {
+                            "not": {
+                                "field": "experiment_id",
+                                "op": "eq",
+                                "value": str(experiment.id),
+                            }
+                        },
+                    ]
                 }
-            ),
+            )
         },
     )
-    not_experiment_ids = {item["id"] for item in not_experiment.json()["items"]}
-    assert plain_ids <= not_experiment_ids
-    assert linked["id"] not in not_experiment_ids
+    assert {item["id"] for item in not_experiment.json()["items"]} == plain_ids
 
     non_experiment = await client.get(
         "/api/v1/insights",
         params={
-            "size": 100,
-            "filter": json.dumps({"field": "experiment_run_id", "op": "is_null"}),
+            "filter": json.dumps(
+                {
+                    "and": [
+                        agent_clause,
+                        {"field": "experiment_run_id", "op": "is_null"},
+                    ]
+                }
+            )
         },
     )
-    non_experiment_ids = {item["id"] for item in non_experiment.json()["items"]}
-    assert plain_ids <= non_experiment_ids
-    assert linked["id"] not in non_experiment_ids
+    assert {item["id"] for item in non_experiment.json()["items"]} == plain_ids
 
     only_experiment = await client.get(
         "/api/v1/insights",
         params={
-            "size": 100,
             "filter": json.dumps(
-                {"not": {"field": "experiment_run_id", "op": "is_null"}}
-            ),
+                {
+                    "and": [
+                        agent_clause,
+                        {"not": {"field": "experiment_run_id", "op": "is_null"}},
+                    ]
+                }
+            )
         },
     )
-    only_experiment_ids = {item["id"] for item in only_experiment.json()["items"]}
-    assert linked["id"] in only_experiment_ids
-    assert plain_ids.isdisjoint(only_experiment_ids)
+    assert [item["id"] for item in only_experiment.json()["items"]] == [linked["id"]]
 
     deleted = await client.delete(f"/api/v1/experiment-runs/{run.id}")
     assert deleted.status_code == 204

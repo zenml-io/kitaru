@@ -54,16 +54,18 @@ async def migrated_template_db() -> AsyncGenerator[str, None]:
     """Create one Alembic-migrated template database for this module."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    settings = db_settings()
-    database = DatabaseService(settings)
+    template_settings = db_settings()
+    await DatabaseService.create_db(template_settings)
     try:
-        await database.create_db_and_tables()
+        database = DatabaseService(template_settings)
+        try:
+            await database.create_db_and_tables()
+        finally:
+            # PostgreSQL requires zero open connections to copy a template database.
+            await database.cleanup()
+        yield DatabaseService.application_database_name(template_settings)
     finally:
-        await database.cleanup()
-    try:
-        yield DatabaseService.application_database_name(settings)
-    finally:
-        await drop_test_database(settings)
+        await drop_test_database(template_settings)
 
 
 @asynccontextmanager
@@ -160,11 +162,16 @@ async def test_sessions_persist_across_requests(
         "outputs": None,
     }
 
-    response = await client.get("/api/v1/sessions")
+    response = await client.get(
+        "/api/v1/sessions",
+        params={
+            "filter": json.dumps({"field": "agent_id", "op": "eq", "value": agent_id})
+        },
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert created in body["items"]
+    assert body["items"] == [created]
 
 
 async def test_sessions_number_sequentially_per_agent(
@@ -541,21 +548,21 @@ async def test_list_sessions_filters_by_status_filter(
     await client.patch(
         f"/api/v1/sessions/{completed['id']}", json={"status": "completed"}
     )
-    in_progress = (
-        await client.post("/api/v1/sessions", json=_session_body(agent_id))
-    ).json()
+    await client.post("/api/v1/sessions", json=_session_body(agent_id))
 
-    filter_expression = {"field": "status", "op": "eq", "value": "completed"}
+    filter_expression = {
+        "and": [
+            {"field": "agent_id", "op": "eq", "value": agent_id},
+            {"field": "status", "op": "eq", "value": "completed"},
+        ]
+    }
     response = await client.get(
         "/api/v1/sessions",
-        params={"filter": json.dumps(filter_expression), "size": 100},
+        params={"filter": json.dumps(filter_expression)},
     )
     assert response.status_code == 200
     items = response.json()["items"]
-    returned_ids = {item["id"] for item in items}
-    assert completed["id"] in returned_ids
-    assert in_progress["id"] not in returned_ids
-    assert all(item["status"] == "completed" for item in items)
+    assert [item["id"] for item in items] == [completed["id"]]
 
 
 async def test_large_payload_offload_round_trips_through_the_api(

@@ -16,6 +16,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.analytics.client import AnalyticsClient
@@ -41,10 +43,12 @@ from kitaru.server.domain.task import EvaluationTask
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
+RACERS = 10
+
 
 @dataclass(frozen=True)
 class PGEnv:
-    """Shared PostgreSQL app, HTTP client, settings, and default account id."""
+    """Running PostgreSQL app, HTTP client, settings, and default account id."""
 
     app: FastAPI
     client: httpx.AsyncClient
@@ -57,18 +61,41 @@ class PGEnv:
         return self.app.state.database
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def pg_env() -> AsyncGenerator[PGEnv, None]:
-    """Boot one migrated PostgreSQL app shared by all tests in this module."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    settings = db_settings(
-        TASK_SWEEP_INTERVAL_SECONDS=0,
-        DB_POOL_SIZE=32,
-        DB_MAX_OVERFLOW=20,
+async def _clone_template_database(
+    template_name: str, target_settings: APISettings
+) -> None:
+    database_name = DatabaseService.application_database_name(target_settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(target_settings, use_default_db=True)
     )
-    await DatabaseService.create_db(settings)
     try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+
+
+@asynccontextmanager
+async def _cloned_pg_env(
+    template_name: str, **setting_overrides: Any
+) -> AsyncGenerator[PGEnv, None]:
+    settings = db_settings(
+        **(
+            {
+                "SKIP_DB_MIGRATION": True,
+                "TASK_SWEEP_INTERVAL_SECONDS": 0,
+                "DB_POOL_SIZE": 32,
+                "DB_MAX_OVERFLOW": 20,
+            }
+            | setting_overrides
+        )
+    )
+    try:
+        await _clone_template_database(template_name, settings)
         app = create_app(settings)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -87,11 +114,36 @@ async def pg_env() -> AsyncGenerator[PGEnv, None]:
         await drop_test_database(settings)
 
 
-def _uid(prefix: str) -> str:
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create one Alembic-migrated template database for cloning per-module DBs."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    template_settings = db_settings()
+    try:
+        await DatabaseService.create_db(template_settings)
+        database = DatabaseService(template_settings)
+        try:
+            await database.create_db_and_tables()
+        finally:
+            await database.cleanup()
+        yield DatabaseService.application_database_name(template_settings)
+    finally:
+        await drop_test_database(template_settings)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def pg_env(migrated_template_db: str) -> AsyncGenerator[PGEnv, None]:
+    """Boot one migrated PostgreSQL app shared by sequential tests in this module."""
+    async with _cloned_pg_env(migrated_template_db) as env:
+        yield env
+
+
+def _make_uid(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
-def _auth(token: str) -> dict[str, str]:
+def _build_auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -110,7 +162,7 @@ async def _upload_blob(
 
 
 async def _create_agent_and_version(client: httpx.AsyncClient) -> tuple[str, str]:
-    agent = await client.post("/api/v1/agents", json={"name": _uid("agent")})
+    agent = await client.post("/api/v1/agents", json={"name": _make_uid("agent")})
     assert agent.status_code == 201, agent.text
     agent_id = agent.json()["id"]
     version = await client.post(
@@ -148,7 +200,7 @@ async def _create_importer_with_version(
     )
     importer = await client.post(
         "/api/v1/importers",
-        json={"name": _uid("importer")},
+        json={"name": _make_uid("importer")},
     )
     assert importer.status_code == 201, importer.text
     importer_id = importer.json()["id"]
@@ -176,7 +228,7 @@ async def _create_import_job(
         importer_id, importer_name, _ = await _create_importer_with_version(client)
     else:
         importer_id = ""
-    agent = await client.post("/api/v1/agents", json={"name": _uid("imp-agent")})
+    agent = await client.post("/api/v1/agents", json={"name": _make_uid("imp-agent")})
     assert agent.status_code == 201, agent.text
     agent_id = agent.json()["id"]
     payload_blob_id = await _upload_blob(
@@ -214,6 +266,12 @@ async def _create_import_job(
 async def _create_raw_evaluator_job(
     env: PGEnv,
 ) -> tuple[str, str, str, str, str]:
+    """Insert a job and one standalone EvaluationTask directly into PostgreSQL.
+
+    API routes only create evaluator tasks through the replay pipeline, which
+    pins the input session as a replay baseline and blocks deleting it. Direct
+    insertion isolates the task's session foreign key from that restriction.
+    """
     client = env.client
     agent_id, version_id = await _create_agent_and_version(client)
     session_resp = await client.post(
@@ -238,7 +296,7 @@ async def _create_raw_evaluator_job(
     )
     evaluator = await client.post(
         "/api/v1/evaluators",
-        json={"name": _uid("eval")},
+        json={"name": _make_uid("eval")},
     )
     assert evaluator.status_code == 201, evaluator.text
     evaluator_id = evaluator.json()["id"]
@@ -283,7 +341,7 @@ async def _register_worker(
     resp = await client.post(
         "/api/v1/workers",
         json={
-            "name": _uid(f"worker-{kind.value}"),
+            "name": _make_uid(f"worker-{kind.value}"),
             "scope": scope,
             "runtime": {"platform": "bare"},
         },
@@ -299,13 +357,18 @@ async def _claim_tasks(
     resp = await client.post(
         "/api/v1/tasks/claim",
         json={"max_tasks": max_tasks},
-        headers=_auth(worker_token),
+        headers=_build_auth_headers(worker_token),
     )
     assert resp.status_code == 200, resp.text
     return resp.json()["tasks"]
 
 
 async def _hard_delete_agent(database: DatabaseService, agent_id: str) -> None:
+    """Delete an agent row directly so PostgreSQL cascades its import rows.
+
+    The API route soft-deletes agents and leaves the row intact, so a direct
+    SQL delete is needed to exercise the foreign-key cascade on imports.
+    """
     async for db_session in database.get_async_session():
         await db_session.execute(
             text("DELETE FROM agent WHERE id = :agent_id"),
@@ -326,6 +389,7 @@ async def _count_rows(
 async def test_deleting_agent_version_before_claim_cancels_on_claim(
     pg_env: PGEnv,
 ) -> None:
+    """Keep the task after deleting an agent version; cancel and settle on claim."""
     client = pg_env.client
     _, version_id = await _create_agent_and_version(client)
     job_id, task_id = await _create_session_run(client, version_id)
@@ -359,6 +423,7 @@ async def test_deleting_agent_version_before_claim_cancels_on_claim(
 async def test_deleting_payload_blob_of_pending_import_is_refused(
     pg_env: PGEnv,
 ) -> None:
+    """Refuse deleting a pending import's payload blob so the task stays claimable."""
     client = pg_env.client
     created = await _create_import_job(client)
     blob_id = created["payload_blob_id"]
@@ -382,7 +447,8 @@ async def test_deleting_payload_blob_of_pending_import_is_refused(
     assert claimed[0]["task"]["status"] == "claimed"
 
     spec_resp = await client.get(
-        f"/api/v1/tasks/{task_id}/spec", headers=_auth(claimed[0]["token"])
+        f"/api/v1/tasks/{task_id}/spec",
+        headers=_build_auth_headers(claimed[0]["token"]),
     )
     assert spec_resp.status_code == 200
 
@@ -390,6 +456,7 @@ async def test_deleting_payload_blob_of_pending_import_is_refused(
 async def test_deleting_importer_plugin_before_claim_cancels_on_claim(
     pg_env: PGEnv,
 ) -> None:
+    """Keep the task after deleting an importer plugin; cancel and settle on claim."""
     client = pg_env.client
     created = await _create_import_job(client)
     importer_id = created["importer_id"]
@@ -422,6 +489,7 @@ async def test_deleting_importer_plugin_before_claim_cancels_on_claim(
 async def test_hard_deleting_agent_cascading_import_before_claim(
     pg_env: PGEnv,
 ) -> None:
+    """Keep the task after cascading the import row; cancel and settle on claim."""
     client = pg_env.client
     created = await _create_import_job(client)
     agent_id = created["agent_id"]
@@ -462,6 +530,13 @@ async def test_hard_deleting_agent_cascading_import_before_claim(
 async def test_deleting_input_session_of_standalone_evaluator_task_before_claim(
     pg_env: PGEnv,
 ) -> None:
+    """Deleting a scored session keeps a standalone evaluator task and its pending job.
+
+    Inserting the task directly bypasses the replay pipeline's baseline-session
+    delete guard so the task's own session foreign key can be exercised. Because
+    evaluator specs do not resolve the input session at claim time, the task
+    remains pending until a worker runs it.
+    """
     client = pg_env.client
     _, _, session_id, job_id, task_id = await _create_raw_evaluator_job(pg_env)
 
@@ -483,6 +558,11 @@ async def test_deleting_input_session_of_standalone_evaluator_task_before_claim(
 async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
     pg_env: PGEnv,
 ) -> None:
+    """A worker keeps reporting on a running task whose input vanished mid-flight.
+
+    The task outlives its input row, so heartbeats and status transitions keep
+    working without 5xx responses while resolving the vanished spec returns 404.
+    """
     client = pg_env.client
     created = await _create_import_job(client)
     importer_id = created["importer_id"]
@@ -501,7 +581,7 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
     running = await client.patch(
         f"/api/v1/tasks/{task_id}",
         json={"status": "running"},
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert running.status_code == 200
 
@@ -519,7 +599,7 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
     heartbeat = await client.post(
         f"/api/v1/workers/{worker_id}/heartbeat",
         json={"task_ids": [task_id]},
-        headers=_auth(worker_token),
+        headers=_build_auth_headers(worker_token),
     )
     assert heartbeat.status_code == 200
     assert heartbeat.json()["cancel_task_ids"] == []
@@ -527,14 +607,14 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
     dup_running = await client.patch(
         f"/api/v1/tasks/{task_id}",
         json={"status": "running"},
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert dup_running.status_code == 409
 
     completed = await client.patch(
         f"/api/v1/tasks/{task_id}",
         json={"status": "completed", "result": {"ok": True}},
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert completed.status_code == 200
 
@@ -542,17 +622,17 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
         follow_up = await client.patch(
             f"/api/v1/tasks/{task_id}",
             json={"status": status_value},
-            headers=_auth(task_token),
+            headers=_build_auth_headers(task_token),
         )
         assert follow_up.status_code < 500
 
     task_with_token = await client.get(
-        f"/api/v1/tasks/{task_id}", headers=_auth(task_token)
+        f"/api/v1/tasks/{task_id}", headers=_build_auth_headers(task_token)
     )
     assert task_with_token.status_code == 200
 
     spec_after = await client.get(
-        f"/api/v1/tasks/{task_id}/spec", headers=_auth(task_token)
+        f"/api/v1/tasks/{task_id}/spec", headers=_build_auth_headers(task_token)
     )
     assert spec_after.status_code == 404
 
@@ -560,6 +640,12 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx(
 async def test_completing_evaluator_task_after_input_session_deleted_mid_flight(
     pg_env: PGEnv,
 ) -> None:
+    """Completing an evaluator task whose input session vanished records no evaluations.
+
+    The raw EvaluationTask bypasses the replay baseline guard so the session can
+    be deleted mid-flight; completion must commit without hitting a missing
+    session foreign key.
+    """
     client = pg_env.client
     _, _, session_id, job_id, task_id = await _create_raw_evaluator_job(pg_env)
 
@@ -571,7 +657,7 @@ async def test_completing_evaluator_task_after_input_session_deleted_mid_flight(
     running = await client.patch(
         f"/api/v1/tasks/{task_id}",
         json={"status": "running"},
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert running.status_code == 200
 
@@ -584,7 +670,7 @@ async def test_completing_evaluator_task_after_input_session_deleted_mid_flight(
             "status": "completed",
             "result": [{"name": "accuracy", "score": 0.9}],
         },
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert completed.status_code == 200
     assert completed.json()["status"] == "completed"
@@ -600,6 +686,12 @@ async def test_completing_evaluator_task_after_input_session_deleted_mid_flight(
 async def test_completing_evaluator_task_after_evaluator_deleted_mid_flight(
     pg_env: PGEnv,
 ) -> None:
+    """Completing an evaluator task whose evaluator vanished settles the job cleanly.
+
+    Deleting the evaluator cascades its version away, so completion skips
+    inserting evaluation rows rather than failing with a 500 and stranding the
+    running task.
+    """
     client = pg_env.client
     evaluator_id, _, session_id, job_id, task_id = await _create_raw_evaluator_job(
         pg_env
@@ -613,7 +705,7 @@ async def test_completing_evaluator_task_after_evaluator_deleted_mid_flight(
     running = await client.patch(
         f"/api/v1/tasks/{task_id}",
         json={"status": "running"},
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert running.status_code == 200
 
@@ -626,7 +718,7 @@ async def test_completing_evaluator_task_after_evaluator_deleted_mid_flight(
             "status": "completed",
             "result": [{"name": "accuracy", "score": 0.9}],
         },
-        headers=_auth(task_token),
+        headers=_build_auth_headers(task_token),
     )
     assert completed.status_code == 200
     assert completed.json()["status"] == "completed"
@@ -644,150 +736,180 @@ async def test_completing_evaluator_task_after_evaluator_deleted_mid_flight(
 
 
 async def test_job_with_vanished_input_settles_on_claim_not_on_sweep(
-    pg_env: PGEnv,
+    migrated_template_db: str,
 ) -> None:
-    client = pg_env.client
-    _, version_id = await _create_agent_and_version(client)
-    job_id, task_id = await _create_session_run(client, version_id)
+    """A job whose task lost its input settles on claim, not on sweep ticks.
 
-    deleted = await client.delete(f"/api/v1/agent-versions/{version_id}")
-    assert deleted.status_code == 204
+    Canceling unresolvable queued tasks belongs to claim rather than the
+    sweeper, so the job stays pending across repeated sweeps and only becomes
+    canceled and deletable once a worker attempts to claim it. Runs on a
+    dedicated cloned DB so the 1s heartbeat-timeout sweep cannot touch other
+    tests' tasks.
+    """
+    async with _cloned_pg_env(migrated_template_db) as env:
+        client = env.client
+        _, version_id = await _create_agent_and_version(client)
+        job_id, task_id = await _create_session_run(client, version_id)
 
-    sweep_settings = pg_env.settings.model_copy(
-        update={"TASK_HEARTBEAT_TIMEOUT_SECONDS": 1}
-    )
-    analytics = AnalyticsClient(enabled=False)
-    for _ in range(3):
-        await task_sweeper.sweep_once(pg_env.database, sweep_settings, analytics)
+        deleted = await client.delete(f"/api/v1/agent-versions/{version_id}")
+        assert deleted.status_code == 204
 
-    job_still_pending = await client.get(f"/api/v1/jobs/{job_id}")
-    assert job_still_pending.status_code == 200
-    assert job_still_pending.json()["status"] == "pending"
+        sweep_settings = env.settings.model_copy(
+            update={"TASK_HEARTBEAT_TIMEOUT_SECONDS": 1}
+        )
+        analytics = AnalyticsClient(enabled=False)
+        for _ in range(3):
+            await task_sweeper.sweep_once(env.database, sweep_settings, analytics)
 
-    delete_before_claim = await client.delete(f"/api/v1/jobs/{job_id}")
-    assert delete_before_claim.status_code == 409
+        job_still_pending = await client.get(f"/api/v1/jobs/{job_id}")
+        assert job_still_pending.status_code == 200
+        assert job_still_pending.json()["status"] == "pending"
 
-    _, worker_token = await _register_worker(client, TaskKind.AGENT, job_id=job_id)
-    claimed = await _claim_tasks(client, worker_token)
-    assert claimed == []
+        delete_before_claim = await client.delete(f"/api/v1/jobs/{job_id}")
+        assert delete_before_claim.status_code == 409
 
-    task_after = await client.get(f"/api/v1/tasks/{task_id}")
-    assert task_after.status_code == 200
-    assert task_after.json()["status"] == "canceled"
+        _, worker_token = await _register_worker(client, TaskKind.AGENT, job_id=job_id)
+        claimed = await _claim_tasks(client, worker_token)
+        assert claimed == []
 
-    job_after = await client.get(f"/api/v1/jobs/{job_id}")
-    assert job_after.status_code == 200
-    assert job_after.json()["status"] == "canceled"
-    assert job_after.json()["ended_at"] is not None
+        task_after = await client.get(f"/api/v1/tasks/{task_id}")
+        assert task_after.status_code == 200
+        assert task_after.json()["status"] == "canceled"
 
-    delete_after_claim = await client.delete(f"/api/v1/jobs/{job_id}")
-    assert delete_after_claim.status_code == 204
+        job_after = await client.get(f"/api/v1/jobs/{job_id}")
+        assert job_after.status_code == 200
+        assert job_after.json()["status"] == "canceled"
+        assert job_after.json()["ended_at"] is not None
+
+        delete_after_claim = await client.delete(f"/api/v1/jobs/{job_id}")
+        assert delete_after_claim.status_code == 204
 
 
 async def test_parallel_blob_deletes_and_agent_cascades_race_worker_calls(
-    pg_env: PGEnv,
+    migrated_template_db: str,
 ) -> None:
-    client = pg_env.client
-    _, importer_name, _ = await _create_importer_with_version(client)
-    jobs_data = [
-        await _create_import_job(client, importer_name=importer_name) for _ in range(10)
-    ]
+    """Race duplicate blob deletes and agent cascades against unscoped worker traffic.
 
-    worker_id, worker_token = await _register_worker(client, TaskKind.IMPORTER)
-    claimed = await _claim_tasks(client, worker_token, max_tasks=100)
-    tokens_by_task = {item["task"]["id"]: item["token"] for item in claimed}
-    expected_task_ids = [item["task_id"] for item in jobs_data]
-    assert set(expected_task_ids) <= set(tokens_by_task)
-
-    blob_delete_coros = [
-        client.delete(f"/api/v1/blobs/{item['payload_blob_id']}")
-        for item in jobs_data
-        for _ in range(2)
-    ]
-    heartbeat_coro = client.post(
-        f"/api/v1/workers/{worker_id}/heartbeat",
-        json={"task_ids": expected_task_ids},
-        headers=_auth(worker_token),
-    )
-    patch_coros = [
-        client.patch(
-            f"/api/v1/tasks/{task_id}",
-            json={"status": "running"},
-            headers=_auth(tokens_by_task[task_id]),
-        )
-        for task_id in expected_task_ids
-    ]
-    sql_delete_coros = [
-        _hard_delete_agent(pg_env.database, item["agent_id"]) for item in jobs_data
-    ]
-
-    blob_responses, heartbeat_response, patch_responses, _ = await asyncio.gather(
-        asyncio.gather(*blob_delete_coros),
-        heartbeat_coro,
-        asyncio.gather(*patch_coros),
-        asyncio.gather(*sql_delete_coros),
-    )
-
-    for index in range(0, len(blob_responses), 2):
-        pair_statuses = [
-            blob_responses[index].status_code,
-            blob_responses[index + 1].status_code,
+    Runs on a dedicated cloned DB so the unscoped importer worker claims
+    exactly the RACERS tasks created here without stealing or seeing rows from
+    other tests.
+    """
+    async with _cloned_pg_env(
+        migrated_template_db, DB_POOL_SIZE=80, DB_MAX_OVERFLOW=40
+    ) as env:
+        client = env.client
+        _, importer_name, _ = await _create_importer_with_version(client)
+        jobs_data = [
+            await _create_import_job(client, importer_name=importer_name)
+            for _ in range(RACERS)
         ]
-        assert all(code < 500 for code in pair_statuses)
-        assert set(pair_statuses) <= {204, 404, 409}
 
-    assert heartbeat_response.status_code == 200
+        worker_id, worker_token = await _register_worker(client, TaskKind.IMPORTER)
+        entries = await _claim_tasks(client, worker_token, max_tasks=RACERS * 2)
+        assert len(entries) == RACERS, entries
+        task_ids = [entry["task"]["id"] for entry in entries]
+        task_tokens = [entry["token"] for entry in entries]
 
-    for patch_resp in patch_responses:
-        assert patch_resp.status_code < 500
-        assert patch_resp.status_code in {200, 404}
+        async with asyncio.TaskGroup() as group:
+            blob_tasks = [
+                group.create_task(
+                    client.delete(f"/api/v1/blobs/{item['payload_blob_id']}")
+                )
+                for item in jobs_data
+                for _ in range(2)
+            ]
+            heartbeat_task = group.create_task(
+                client.post(
+                    f"/api/v1/workers/{worker_id}/heartbeat",
+                    json={"task_ids": task_ids},
+                    headers=_build_auth_headers(worker_token),
+                )
+            )
+            patch_tasks = [
+                group.create_task(
+                    client.patch(
+                        f"/api/v1/tasks/{task_id}",
+                        json={"status": "running"},
+                        headers=_build_auth_headers(task_token),
+                    )
+                )
+                for task_id, task_token in zip(task_ids, task_tokens, strict=True)
+            ]
+            for item in jobs_data:
+                group.create_task(_hard_delete_agent(env.database, item["agent_id"]))
 
-    for task_id in expected_task_ids:
-        read_resp = await client.get(f"/api/v1/tasks/{task_id}")
-        assert read_resp.status_code == 200
+        blob_responses = [task.result() for task in blob_tasks]
+        heartbeat_response = heartbeat_task.result()
+        patch_responses = [task.result() for task in patch_tasks]
+
+        for index in range(0, len(blob_responses), 2):
+            pair_statuses = [
+                blob_responses[index].status_code,
+                blob_responses[index + 1].status_code,
+            ]
+            assert all(code < 500 for code in pair_statuses)
+            assert set(pair_statuses) <= {204, 404, 409}
+
+        assert heartbeat_response.status_code == 200
+
+        for patch_resp in patch_responses:
+            assert patch_resp.status_code < 500
+            assert patch_resp.status_code in {200, 404}
+
+        for task_id in task_ids:
+            read_resp = await client.get(f"/api/v1/tasks/{task_id}")
+            assert read_resp.status_code == 200
 
 
 async def test_sweeper_tolerates_stale_task_whose_import_is_deleted_concurrently(
-    pg_env: PGEnv,
+    migrated_template_db: str,
 ) -> None:
-    client = pg_env.client
-    created = await _create_import_job(client)
-    agent_id = created["agent_id"]
-    job_id = created["job_id"]
-    task_id = created["task_id"]
+    """Concurrent sweeps tolerate a stale task whose import cascades away mid-sweep.
 
-    _, worker_token = await _register_worker(client, TaskKind.IMPORTER, job_id=job_id)
-    claimed = await _claim_tasks(client, worker_token)
-    assert len(claimed) == 1
+    Runs on a dedicated cloned DB so the 1s heartbeat-timeout sweeps cannot
+    affect tasks belonging to other tests.
+    """
+    async with _cloned_pg_env(migrated_template_db) as env:
+        client = env.client
+        created = await _create_import_job(client)
+        agent_id = created["agent_id"]
+        job_id = created["job_id"]
+        task_id = created["task_id"]
 
-    stale_time = datetime.now(UTC) - timedelta(seconds=120)
-    async for db_session in pg_env.database.get_async_session():
-        await db_session.execute(
-            text(
-                "UPDATE task SET claimed_at = :ts, heartbeat_at = NULL "
-                "WHERE id = :task_id"
-            ),
-            {"ts": stale_time, "task_id": uuid.UUID(task_id)},
+        _, worker_token = await _register_worker(
+            client, TaskKind.IMPORTER, job_id=job_id
         )
-        await db_session.commit()
+        claimed = await _claim_tasks(client, worker_token)
+        assert len(claimed) == 1
 
-    sweep_settings = pg_env.settings.model_copy(
-        update={
-            "TASK_HEARTBEAT_TIMEOUT_SECONDS": 1,
-            "TASK_RETRY_LIMIT": 1,
-        }
-    )
-    analytics = AnalyticsClient(enabled=False)
+        stale_time = datetime.now(UTC) - timedelta(seconds=120)
+        async for db_session in env.database.get_async_session():
+            await db_session.execute(
+                text(
+                    "UPDATE task SET claimed_at = :ts, heartbeat_at = NULL "
+                    "WHERE id = :task_id"
+                ),
+                {"ts": stale_time, "task_id": uuid.UUID(task_id)},
+            )
+            await db_session.commit()
 
-    await asyncio.gather(
-        _hard_delete_agent(pg_env.database, agent_id),
-        task_sweeper.sweep_once(pg_env.database, sweep_settings, analytics),
-        task_sweeper.sweep_once(pg_env.database, sweep_settings, analytics),
-        task_sweeper.sweep_once(pg_env.database, sweep_settings, analytics),
-    )
+        sweep_settings = env.settings.model_copy(
+            update={
+                "TASK_HEARTBEAT_TIMEOUT_SECONDS": 1,
+                "TASK_RETRY_LIMIT": 1,
+            }
+        )
+        analytics = AnalyticsClient(enabled=False)
 
-    task_resp = await client.get(f"/api/v1/tasks/{task_id}")
-    assert task_resp.status_code == 200
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_hard_delete_agent(env.database, agent_id))
+            for _ in range(3):
+                group.create_task(
+                    task_sweeper.sweep_once(env.database, sweep_settings, analytics)
+                )
 
-    me_resp = await client.get("/api/v1/accounts/me")
-    assert me_resp.status_code == 200
+        task_resp = await client.get(f"/api/v1/tasks/{task_id}")
+        assert task_resp.status_code == 200
+
+        me_resp = await client.get("/api/v1/accounts/me")
+        assert me_resp.status_code == 200

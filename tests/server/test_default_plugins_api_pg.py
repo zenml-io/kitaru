@@ -39,15 +39,15 @@ async def migrated_template_db() -> AsyncGenerator[str, None]:
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     template_settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
-    database = DatabaseService(template_settings)
+    await DatabaseService.create_db(template_settings)
     try:
-        await database.create_db_and_tables()
-    finally:
-        # PostgreSQL requires zero open connections to copy a template database.
-        await database.cleanup()
-    template_name = DatabaseService.application_database_name(template_settings)
-    try:
-        yield template_name
+        database = DatabaseService(template_settings)
+        try:
+            await database.create_db_and_tables()
+        finally:
+            # PostgreSQL requires zero open connections to copy a template database.
+            await database.cleanup()
+        yield DatabaseService.application_database_name(template_settings)
     finally:
         await drop_test_database(template_settings)
 

@@ -23,7 +23,7 @@ Tests point at `localhost:5433` (override with `KITARU_TEST_DB_HOST` and `KITARU
 
 Set `KITARU_TEST_REQUIRE_POSTGRES=1` to fail before collection if PostgreSQL is unavailable. CI enables this for both Python 3.14 base jobs; local runs and the other Python versions keep optional database skips.
 
-Repository sessions copy a session-scoped empty schema into each unique database instead of recreating every table for every test. The template has no open connections while it is copied and is dropped at session teardown. API lifespan and historical migration tests still initialize their own databases. CI stores the disposable PostgreSQL data directory in memory; it retains the normal PostgreSQL transaction and durability settings.
+Repository sessions copy a session-scoped empty schema into each unique database instead of recreating every table for every test. The template has no open connections while it is copied and is dropped at session teardown. End-to-end `*_pg.py` modules may share a module-scoped migrated database or clone a module-scoped migrated template (`SKIP_DB_MIGRATION=True`) across isolated UUID-named tests, while historical migration tests, destructive tests, and at least one restart test run Alembic migrations directly. CI stores the disposable PostgreSQL data directory in memory; it retains the normal PostgreSQL transaction and durability settings.
 
 ## CI test distribution
 

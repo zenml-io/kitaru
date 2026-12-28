@@ -237,13 +237,22 @@ async def test_replay_pipeline_completes_through_the_api(
         await client.get(
             "/api/v1/replays",
             params={
-                "filter": json.dumps({"field": "result_session_id", "op": "is_null"})
+                "filter": json.dumps(
+                    {
+                        "and": [
+                            {
+                                "field": "baseline_session_id",
+                                "op": "in",
+                                "value": [baseline_id, other_baseline["id"]],
+                            },
+                            {"field": "result_session_id", "op": "is_null"},
+                        ]
+                    }
+                )
             },
         )
     ).json()["items"]
-    pending_ids = {item["id"] for item in pending}
-    assert unfinished["id"] in pending_ids
-    assert replay["id"] not in pending_ids
+    assert [item["id"] for item in pending] == [unfinished["id"]]
 
     claimed = (
         await client.post(

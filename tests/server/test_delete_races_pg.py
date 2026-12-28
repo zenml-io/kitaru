@@ -62,7 +62,9 @@ def _unique(prefix: str) -> str:
 async def _race_delete(
     client: httpx.AsyncClient, url: str, racers: int = _RACERS
 ) -> list[int]:
-    responses = await asyncio.gather(*(client.delete(url) for _ in range(racers)))
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(client.delete(url)) for _ in range(racers)]
+    responses = [task.result() for task in tasks]
     statuses = [response.status_code for response in responses]
     for response in responses:
         assert response.status_code < 500, response.text
@@ -157,7 +159,6 @@ async def _create_standalone_replay(client: httpx.AsyncClient) -> dict[str, Any]
             "baseline_session_id": session_id,
             "agent_version_id": version_id,
             "evaluators": [{"evaluator": evaluator_name}],
-            "baseline_evaluation_mode": "none",
         },
     )
     assert response.status_code == 201, response.text
@@ -210,6 +211,7 @@ async def _create_experiment_and_run(client: httpx.AsyncClient) -> tuple[str, st
 async def test_concurrent_delete_standalone_replay(
     pg_client: httpx.AsyncClient,
 ) -> None:
+    """Elect one 204 winner when racing deletes of one standalone replay."""
     replay = await _create_standalone_replay(pg_client)
     replay_id = replay["id"]
     await _race_delete(pg_client, f"/api/v1/replays/{replay_id}")
@@ -217,6 +219,7 @@ async def test_concurrent_delete_standalone_replay(
 
 
 async def test_concurrent_delete_session(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one session elect exactly one 204 winner."""
     agent_id = await _create_agent(pg_client)
     session_id = await _create_session(pg_client, agent_id)
     await _race_delete(pg_client, f"/api/v1/sessions/{session_id}")
@@ -224,6 +227,7 @@ async def test_concurrent_delete_session(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_experiment(pg_client: httpx.AsyncClient) -> None:
+    """Elect one 204 winner when racing deletes of an experiment with a run."""
     experiment_id, _ = await _create_experiment_and_run(pg_client)
     await _race_delete(pg_client, f"/api/v1/experiments/{experiment_id}")
     assert (
@@ -232,7 +236,13 @@ async def test_concurrent_delete_experiment(pg_client: httpx.AsyncClient) -> Non
 
 
 async def test_concurrent_delete_experiment_run(pg_client: httpx.AsyncClient) -> None:
+    """Elect one 204 winner when racing deletes of a run with backing jobs."""
     _, run_id = await _create_experiment_and_run(pg_client)
+    jobs_resp = await pg_client.get(f"/api/v1/experiment-runs/{run_id}/jobs")
+    assert jobs_resp.status_code == 200, jobs_resp.text
+    job_ids = [item["id"] for item in jobs_resp.json()["items"]]
+    assert job_ids
+
     await _race_delete(pg_client, f"/api/v1/experiment-runs/{run_id}")
     assert (await pg_client.get(f"/api/v1/experiment-runs/{run_id}")).status_code == 404
 
@@ -240,27 +250,36 @@ async def test_concurrent_delete_experiment_run(pg_client: httpx.AsyncClient) ->
 async def test_concurrent_delete_settled_canceled_job(
     pg_client: httpx.AsyncClient,
 ) -> None:
+    """Elect one 204 winner when racing deletes of a settled canceled job."""
     replay = await _create_standalone_replay(pg_client)
     job_id = replay["job_id"]
     assert job_id is not None
 
     cancel_resp = await pg_client.post(f"/api/v1/jobs/{job_id}/cancel")
     assert cancel_resp.status_code == 200, cancel_resp.text
-    assert cancel_resp.json()["status"] == "canceled"
+
+    job_resp = await pg_client.get(f"/api/v1/jobs/{job_id}")
+    assert job_resp.status_code == 200, job_resp.text
+    job = job_resp.json()
+    assert job["status"] == "canceled", job
+    assert job["ended_at"] is not None, job
 
     await _race_delete(pg_client, f"/api/v1/jobs/{job_id}")
     assert (await pg_client.get(f"/api/v1/jobs/{job_id}")).status_code == 404
 
 
 async def test_concurrent_delete_agent(pg_client: httpx.AsyncClient) -> None:
+    """Elect one 204 winner when racing deletes of an agent with a version."""
     agent_id = await _create_agent(pg_client)
+    await _create_agent_version(pg_client, agent_id)
     await _race_delete(pg_client, f"/api/v1/agents/{agent_id}")
     assert (await pg_client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
 
 
 async def test_concurrent_delete_agent_version(pg_client: httpx.AsyncClient) -> None:
+    """Elect one 204 winner when racing deletes of a runnable agent version."""
     agent_id = await _create_agent(pg_client)
-    version_id = await _create_agent_version(pg_client, agent_id, runnable=False)
+    version_id = await _create_agent_version(pg_client, agent_id)
     await _race_delete(pg_client, f"/api/v1/agent-versions/{version_id}")
     assert (
         await pg_client.get(f"/api/v1/agent-versions/{version_id}")
@@ -268,6 +287,7 @@ async def test_concurrent_delete_agent_version(pg_client: httpx.AsyncClient) -> 
 
 
 async def test_concurrent_delete_cohort(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one cohort elect exactly one 204 winner."""
     agent_id = await _create_agent(pg_client)
     cohort_resp = await pg_client.post(
         "/api/v1/cohorts",
@@ -281,6 +301,7 @@ async def test_concurrent_delete_cohort(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_cohort_version(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one cohort version elect exactly one 204 winner."""
     agent_id = await _create_agent(pg_client)
     session_id = await _create_session(pg_client, agent_id)
     cohort_resp = await pg_client.post(
@@ -304,6 +325,7 @@ async def test_concurrent_delete_cohort_version(pg_client: httpx.AsyncClient) ->
 
 
 async def test_concurrent_delete_secret(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one secret elect exactly one 204 winner."""
     secret_resp = await pg_client.post(
         "/api/v1/secrets",
         json={"name": _unique("secret"), "values": {"KEY": "val"}},
@@ -316,6 +338,7 @@ async def test_concurrent_delete_secret(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_investigation(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one investigation elect exactly one 204 winner."""
     agent_id = await _create_agent(pg_client)
     session_id = await _create_session(pg_client, agent_id)
     inv_resp = await pg_client.post(
@@ -339,6 +362,7 @@ async def test_concurrent_delete_investigation(pg_client: httpx.AsyncClient) -> 
 
 
 async def test_concurrent_delete_tag(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one tag elect exactly one 204 winner."""
     tag_resp = await pg_client.post("/api/v1/tags", json={"name": _unique("tag")})
     assert tag_resp.status_code == 201, tag_resp.text
     tag_id = tag_resp.json()["id"]
@@ -351,6 +375,7 @@ async def test_concurrent_delete_tag(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_tag_link(pg_client: httpx.AsyncClient) -> None:
+    """Elect one 204 winner on tag-link deletes while keeping the tag intact."""
     agent_id = await _create_agent(pg_client)
     session_id = await _create_session(pg_client, agent_id)
     tag_resp = await pg_client.post("/api/v1/tags", json={"name": _unique("tag")})
@@ -371,12 +396,14 @@ async def test_concurrent_delete_tag_link(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_unattached_blob(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one unattached blob elect exactly one 204 winner."""
     blob_id = await _upload_blob(pg_client, f"unattached-{uuid.uuid4().hex}".encode())
     await _race_delete(pg_client, f"/api/v1/blobs/{blob_id}")
     assert (await pg_client.get(f"/api/v1/blobs/{blob_id}")).status_code == 404
 
 
 async def test_concurrent_delete_evaluator(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one evaluator plugin elect exactly one 204 winner."""
     eval_resp = await pg_client.post(
         "/api/v1/evaluators", json={"name": _unique("eval")}
     )
@@ -390,6 +417,7 @@ async def test_concurrent_delete_evaluator(pg_client: httpx.AsyncClient) -> None
 
 
 async def test_concurrent_delete_api_key(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one API key elect exactly one 204 winner."""
     key_resp = await pg_client.post("/api/v1/api-keys", json={"name": _unique("key")})
     assert key_resp.status_code == 201, key_resp.text
     key_id = key_resp.json()["id"]
@@ -399,6 +427,7 @@ async def test_concurrent_delete_api_key(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_worker(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one worker elect exactly one 204 winner."""
     worker_resp = await pg_client.post(
         "/api/v1/workers",
         json={
@@ -415,6 +444,7 @@ async def test_concurrent_delete_worker(pg_client: httpx.AsyncClient) -> None:
 
 
 async def test_concurrent_delete_annotation(pg_client: httpx.AsyncClient) -> None:
+    """Prove concurrent deletes of one annotation elect exactly one 204 winner."""
     agent_id = await _create_agent(pg_client)
     session_id = await _create_session(pg_client, agent_id, status="in_progress")
     nodes_resp = await pg_client.post(
@@ -454,23 +484,35 @@ async def test_concurrent_delete_annotation(pg_client: httpx.AsyncClient) -> Non
 async def test_session_evaluation_merge_races_session_delete(
     pg_client: httpx.AsyncClient,
 ) -> None:
+    """Race manual evaluation merges against a session delete without 5xx.
+
+    The evaluation insert references the session, so a delete landing mid-merge
+    must surface as a clean 404 rather than an unmapped foreign-key 500. Running
+    30 rounds keeps that narrow race window from hiding behind a lucky schedule.
+    """
     agent_id = await _create_agent(pg_client)
 
-    for _round in range(20):
+    for _round in range(30):
         session_id = await _create_session(pg_client, agent_id, status="completed")
-        delete_coro = pg_client.delete(f"/api/v1/sessions/{session_id}")
-        eval_coros = [
-            pg_client.post(
-                f"/api/v1/sessions/{session_id}/evaluations",
-                json={"evaluations": [{"name": f"metric_{idx}", "score": 0.75}]},
+        async with asyncio.TaskGroup() as group:
+            delete_task = group.create_task(
+                pg_client.delete(f"/api/v1/sessions/{session_id}")
             )
-            for idx in range(_RACERS)
-        ]
-        results = await asyncio.gather(delete_coro, *eval_coros)
-        delete_resp = results[0]
-        eval_resps = results[1:]
+            eval_tasks = [
+                group.create_task(
+                    pg_client.post(
+                        f"/api/v1/sessions/{session_id}/evaluations",
+                        json={
+                            "evaluations": [{"name": f"metric_{idx}", "score": 0.75}]
+                        },
+                    )
+                )
+                for idx in range(_RACERS)
+            ]
 
+        delete_resp = delete_task.result()
         assert delete_resp.status_code == 204, delete_resp.text
-        for response in eval_resps:
+        for eval_task in eval_tasks:
+            response = eval_task.result()
             assert response.status_code < 500, response.text
             assert response.status_code in {200, 404}

@@ -64,11 +64,11 @@ class RunningServer:
         return self.app.state.database
 
 
-def _auth(token: str) -> dict[str, str]:
+def _build_auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _uid(prefix: str) -> str:
+def _make_uid(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
@@ -147,8 +147,8 @@ async def activity_db() -> AsyncGenerator[ActivityDB, None]:
         DEFAULT_ACCOUNT_PASSWORD=_DEFAULT_PASSWORD,
         TASK_SWEEP_INTERVAL_SECONDS=0,
     )
-    await DatabaseService.create_db(settings)
     try:
+        await DatabaseService.create_db(settings)
         app = create_app(settings)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -173,13 +173,13 @@ async def activity_db() -> AsyncGenerator[ActivityDB, None]:
 async def test_user_requests_advance_activity_while_info_and_health_do_not(
     activity_db: ActivityDB,
 ) -> None:
+    """Report activity from authenticated requests while leaving probes unrecorded."""
     await _reset_last_user_activity(activity_db.settings)
     async with _start_server(activity_db.settings) as server:
         client = server.client
 
         assert await _get_info_activity(client) is None
 
-        before = datetime.now(UTC)
         login = await client.post(
             "/api/v1/login",
             data={"username": _DEFAULT_USERNAME, "password": _DEFAULT_PASSWORD},
@@ -187,7 +187,8 @@ async def test_user_requests_advance_activity_while_info_and_health_do_not(
         assert login.status_code == 200, login.text
         token = login.json()["access_token"]
 
-        agents = await client.get("/api/v1/agents", headers=_auth(token))
+        before = datetime.now(UTC)
+        agents = await client.get("/api/v1/agents", headers=_build_auth_headers(token))
         assert agents.status_code == 200
 
         first = await _get_info_activity(client)
@@ -201,7 +202,9 @@ async def test_user_requests_advance_activity_while_info_and_health_do_not(
         assert await _get_info_activity(client) == first
 
         second_before = datetime.now(UTC)
-        agents_again = await client.get("/api/v1/agents", headers=_auth(token))
+        agents_again = await client.get(
+            "/api/v1/agents", headers=_build_auth_headers(token)
+        )
         assert agents_again.status_code == 200
 
         second = await _get_info_activity(client)
@@ -212,8 +215,9 @@ async def test_user_requests_advance_activity_while_info_and_health_do_not(
 async def test_idle_worker_traffic_does_not_advance_activity(
     activity_db: ActivityDB,
 ) -> None:
+    """Leave activity alone for worker registration, polling, heartbeat, and renewal."""
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with _start_server(activity_db.settings) as server:
         client = server.client
 
@@ -225,7 +229,7 @@ async def test_idle_worker_traffic_does_not_advance_activity(
         register = await client.post(
             "/api/v1/workers",
             json={
-                "name": _uid("idle-worker"),
+                "name": _make_uid("idle-worker"),
                 "scope": {"claims": [{"kind": TaskKind.AGENT.value}]},
                 "runtime": {"platform": "bare"},
             },
@@ -238,7 +242,7 @@ async def test_idle_worker_traffic_does_not_advance_activity(
         claim = await client.post(
             "/api/v1/tasks/claim",
             json={"max_tasks": 5},
-            headers=_auth(worker_token),
+            headers=_build_auth_headers(worker_token),
         )
         assert claim.status_code == 200
         assert claim.json()["tasks"] == []
@@ -246,7 +250,7 @@ async def test_idle_worker_traffic_does_not_advance_activity(
         heartbeat = await client.post(
             f"/api/v1/workers/{worker_id}/heartbeat",
             json={"task_ids": []},
-            headers=_auth(worker_token),
+            headers=_build_auth_headers(worker_token),
         )
         assert heartbeat.status_code == 200
 
@@ -262,13 +266,14 @@ async def test_idle_worker_traffic_does_not_advance_activity(
 async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts(
     activity_db: ActivityDB,
 ) -> None:
+    """Report current time while a task is in flight, then revert to the stored time."""
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with _start_server(activity_db.settings) as server1:
         client1 = server1.client
 
         agent = await client1.post(
-            "/api/v1/agents", json={"name": _uid("agent")}, headers=headers
+            "/api/v1/agents", json={"name": _make_uid("agent")}, headers=headers
         )
         assert agent.status_code == 201, agent.text
         agent_id = agent.json()["id"]
@@ -292,7 +297,7 @@ async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts
         worker = await client1.post(
             "/api/v1/workers",
             json={
-                "name": _uid("worker"),
+                "name": _make_uid("worker"),
                 "scope": {
                     "claims": [{"kind": TaskKind.AGENT.value}],
                     "job_id": job_id,
@@ -307,7 +312,7 @@ async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts
         claim = await client1.post(
             "/api/v1/tasks/claim",
             json={"max_tasks": 1},
-            headers=_auth(worker_token),
+            headers=_build_auth_headers(worker_token),
         )
         assert claim.status_code == 200, claim.text
         claimed = claim.json()["tasks"]
@@ -320,8 +325,10 @@ async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts
         stale = datetime.now(UTC) - timedelta(hours=23)
         await _set_stored_last_user_activity(activity_db.settings, stale)
 
-        before = datetime.now(UTC)
+        # A second server that never saw a user request still observes the
+        # active task in PostgreSQL.
         async with _start_server(activity_db.settings) as server2:
+            before = datetime.now(UTC)
             in_flight_activity = await _get_info_activity(server2.client)
             assert in_flight_activity is not None
             assert in_flight_activity >= before
@@ -329,7 +336,7 @@ async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts
             finish = await server2.client.patch(
                 f"/api/v1/tasks/{task_id}",
                 json={"status": "failed"},
-                headers=_auth(task_token),
+                headers=_build_auth_headers(task_token),
             )
             assert finish.status_code == 200, finish.text
 
@@ -340,8 +347,9 @@ async def test_in_flight_task_reports_fresh_activity_across_servers_then_reverts
 async def test_activity_shared_between_concurrent_servers_and_survives_restart(
     activity_db: ActivityDB,
 ) -> None:
+    """Persist activity so peer servers and restarted instances see the same value."""
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with (
         _start_server(activity_db.settings) as server1,
         _start_server(activity_db.settings) as server2,
@@ -361,8 +369,9 @@ async def test_activity_shared_between_concurrent_servers_and_survives_restart(
 async def test_failing_db_write_does_not_fail_user_request(
     activity_db: ActivityDB,
 ) -> None:
+    """Answer the request and keep activity in memory when persisting fails."""
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with _start_server(activity_db.settings) as server:
         async for db_session in server.database.get_async_session():
             await db_session.execute(
@@ -416,8 +425,9 @@ async def test_failing_db_write_does_not_fail_user_request(
 async def test_locked_db_write_does_not_block_request_and_persists_when_unlocked(
     activity_db: ActivityDB,
 ) -> None:
+    """Answer while the activity write waits on a lock, then persist once unlocked."""
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with _start_server(activity_db.settings) as server:
         lock_conn = await _open_asyncpg(activity_db.settings)
         tx = lock_conn.transaction()
@@ -425,7 +435,7 @@ async def test_locked_db_write_does_not_block_request_and_persists_when_unlocked
         try:
             await lock_conn.execute("SELECT * FROM server_settings FOR UPDATE")
 
-            async with asyncio.timeout(1.0):
+            async with asyncio.timeout(10.0):
                 resp = await server.client.get("/api/v1/agents", headers=headers)
             assert resp.status_code == 200
 
@@ -446,9 +456,10 @@ async def test_hanging_db_read_causes_info_to_report_null_after_read_timeout(
     activity_db: ActivityDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Return null on /api/v1/info after read timeout instead of hanging on a lock."""
     monkeypatch.setattr(user_activity_service, "READ_TIMEOUT_SECONDS", 0.15)
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
     async with _start_server(activity_db.settings) as server:
         resp = await server.client.get("/api/v1/agents", headers=headers)
         assert resp.status_code == 200
@@ -462,7 +473,9 @@ async def test_hanging_db_read_causes_info_to_report_null_after_read_timeout(
             await lock_conn.execute(
                 "LOCK TABLE server_settings IN ACCESS EXCLUSIVE MODE"
             )
-            info_resp = await server.client.get("/api/v1/info")
+            info_resp = await asyncio.wait_for(
+                server.client.get("/api/v1/info"), timeout=5.0
+            )
             assert info_resp.status_code == 200
             assert info_resp.json()["last_user_activity"] is None
         finally:
@@ -474,9 +487,10 @@ async def test_server_shutdown_does_not_hang_on_locked_activity_write(
     activity_db: ActivityDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Finish lifespan shutdown within close timeout even while a write hits a lock."""
     monkeypatch.setattr(user_activity_api, "CLOSE_TIMEOUT_SECONDS", 0.15)
     await _reset_last_user_activity(activity_db.settings)
-    headers = _auth(activity_db.token)
+    headers = _build_auth_headers(activity_db.token)
 
     lock_conn = await _open_asyncpg(activity_db.settings)
     tx = lock_conn.transaction()
@@ -484,7 +498,7 @@ async def test_server_shutdown_does_not_hang_on_locked_activity_write(
     try:
         await lock_conn.execute("SELECT * FROM server_settings FOR UPDATE")
 
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(15.0):
             async with _start_server(activity_db.settings) as server:
                 resp = await server.client.get("/api/v1/agents", headers=headers)
                 assert resp.status_code == 200

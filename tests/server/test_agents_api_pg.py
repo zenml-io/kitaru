@@ -122,6 +122,7 @@ async def _create_script_evaluator(
 
 
 async def test_agents_persist_across_requests(server: ServerContext) -> None:
+    """Prove per-request commit makes a created agent readable in later requests."""
     client = server.client
     created = await _create_agent(client, description="initial")
 
@@ -129,7 +130,7 @@ async def test_agents_persist_across_requests(server: ServerContext) -> None:
     assert fetched_resp.status_code == 200, fetched_resp.text
     assert fetched_resp.json() == created
 
-    list_resp = await client.get("/api/v1/agents")
+    list_resp = await client.get("/api/v1/agents", params={"size": "100"})
     assert list_resp.status_code == 200, list_resp.text
     page = list_resp.json()
     assert page["next_cursor"] is None
@@ -137,6 +138,7 @@ async def test_agents_persist_across_requests(server: ServerContext) -> None:
 
 
 async def test_duplicate_active_agent_name_returns_409(server: ServerContext) -> None:
+    """Prove the unique active agent name constraint translates into HTTP 409."""
     client = server.client
     name = _unique("dup-agent")
     await _create_agent(client, name=name)
@@ -147,6 +149,7 @@ async def test_duplicate_active_agent_name_returns_409(server: ServerContext) ->
 
 
 async def test_deleted_agent_name_can_be_reused(server: ServerContext) -> None:
+    """Prove soft-deleting an agent frees its name for a new active agent."""
     client = server.client
     name = _unique("reusable-agent")
     first = await _create_agent(client, name=name)
@@ -161,6 +164,7 @@ async def test_deleted_agent_name_can_be_reused(server: ServerContext) -> None:
 
 
 async def test_agent_update_persists_across_requests(server: ServerContext) -> None:
+    """Prove agent updates commit and advance the updated timestamp across requests."""
     client = server.client
     created = await _create_agent(client, description="before")
 
@@ -179,6 +183,7 @@ async def test_agent_update_persists_across_requests(server: ServerContext) -> N
 
 
 async def test_agent_delete_persists_across_requests(server: ServerContext) -> None:
+    """Prove deleting an agent commits and hides it from subsequent reads."""
     client = server.client
     created = await _create_agent(client)
 
@@ -192,6 +197,7 @@ async def test_agent_delete_persists_across_requests(server: ServerContext) -> N
 async def test_create_version_persists_and_updates_latest_version(
     server: ServerContext,
 ) -> None:
+    """Prove creating a version persists it and advances latest_version."""
     client = server.client
     agent = await _create_agent(client)
 
@@ -213,6 +219,7 @@ async def test_create_version_persists_and_updates_latest_version(
 
 
 async def test_sequential_version_numbering(server: ServerContext) -> None:
+    """Prove versions created across requests receive consecutive numbers per agent."""
     client = server.client
     agent = await _create_agent(client)
 
@@ -225,6 +232,7 @@ async def test_sequential_version_numbering(server: ServerContext) -> None:
 
 
 async def test_version_run_spec_secret_ids_round_trip(server: ServerContext) -> None:
+    """Prove run_spec secret_ids referencing real secrets round-trip intact."""
     client = server.client
     agent = await _create_agent(client)
 
@@ -258,6 +266,7 @@ async def test_version_run_spec_secret_ids_round_trip(server: ServerContext) -> 
 
 
 async def test_deleting_agent_retains_its_versions(server: ServerContext) -> None:
+    """Prove soft-deleting an agent leaves its versions readable by id."""
     client = server.client
     agent = await _create_agent(client)
     version_resp = await client.post(
@@ -276,14 +285,17 @@ async def test_deleting_agent_retains_its_versions(server: ServerContext) -> Non
 
 
 async def test_deleting_missing_agent_returns_404(server: ServerContext) -> None:
+    """Prove deleting a nonexistent agent id returns HTTP 404."""
     response = await server.client.delete(f"/api/v1/agents/{uuid.uuid4()}")
     assert response.status_code == 404
 
 
-async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
-    server: ServerContext,
-) -> None:
-    client = server.client
+async def _setup_agent_subtree(client: httpx.AsyncClient) -> dict[str, Any]:
+    """Create an agent with a full dependent subtree and a global evaluator.
+
+    Returns:
+        Resource ids and names needed to drive deletion and aftermath checks.
+    """
     agent = await _create_agent(client, description="full subtree")
     agent_id = agent["id"]
 
@@ -404,7 +416,7 @@ async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
             "name": _unique("inv"),
             "sessions": [
                 {
-                    "session_id": session_ids[0],
+                    "session_id": session_ids[1],
                     "questions": [{"key": "q1", "question": "OK?"}],
                 }
             ],
@@ -413,7 +425,9 @@ async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
     assert inv_resp.status_code == 201, inv_resp.text
     investigation_id = inv_resp.json()["id"]
 
-    _, evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+    # Keep the evaluator global (agent_id=None) so post-delete child creation
+    # tests fail because the agent is deleted, not because the evaluator went away.
+    _, evaluator_name = await _create_script_evaluator(client, agent_id=None)
     exp_resp = await client.post(
         "/api/v1/experiments",
         json={
@@ -469,58 +483,102 @@ async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
         },
     )
     assert import_resp.status_code == 201, import_resp.text
-    import_id = import_resp.json()["id"]
+    import_ = import_resp.json()
+    assert import_["agent_id"] == agent_id
+
+    tasks_resp = await client.get(f"/api/v1/jobs/{import_['job_id']}/tasks")
+    assert tasks_resp.status_code == 200, tasks_resp.text
+    tasks = tasks_resp.json()["items"]
+    assert tasks
+    assert tasks[0]["import_id"] == import_["id"]
+
+    return {
+        "agent_id": agent_id,
+        "version_ids": [v1_id, v2_id],
+        "session_ids": session_ids,
+        "secret_id": secret_id,
+        "session_tag_id": session_tag_id,
+        "version_tag_id": version_tag_id,
+        "cohort_id": cohort_id,
+        "investigation_id": investigation_id,
+        "experiment_id": experiment_id,
+        "evaluator_name": evaluator_name,
+        "task_id": tasks[0]["id"],
+    }
+
+
+async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
+    server: ServerContext,
+) -> None:
+    """Hide only the agent on soft delete while keeping its subtree and DB rows."""
+    client = server.client
+    setup = await _setup_agent_subtree(client)
+    agent_id = setup["agent_id"]
 
     delete_resp = await client.delete(f"/api/v1/agents/{agent_id}")
     assert delete_resp.status_code == 204, delete_resp.text
 
     assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
-    for session_id in session_ids:
+    for session_id in setup["session_ids"]:
         assert (await client.get(f"/api/v1/sessions/{session_id}")).status_code == 200
-    assert (await client.get(f"/api/v1/agent-versions/{v1_id}")).status_code == 200
-    assert (await client.get(f"/api/v1/agent-versions/{v2_id}")).status_code == 200
-    assert (await client.get(f"/api/v1/cohorts/{cohort_id}")).status_code == 200
+    for version_id in setup["version_ids"]:
+        assert (
+            await client.get(f"/api/v1/agent-versions/{version_id}")
+        ).status_code == 200
     assert (
-        await client.get(f"/api/v1/investigations/{investigation_id}")
+        await client.get(f"/api/v1/cohorts/{setup['cohort_id']}")
     ).status_code == 200
-    assert (await client.get(f"/api/v1/experiments/{experiment_id}")).status_code == 200
-    assert (await client.get(f"/api/v1/secrets/{secret_id}")).status_code == 200
+    assert (
+        await client.get(f"/api/v1/investigations/{setup['investigation_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/experiments/{setup['experiment_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/secrets/{setup['secret_id']}")
+    ).status_code == 200
 
     tags_resp = await client.get("/api/v1/tags", params={"size": 100})
     assert tags_resp.status_code == 200, tags_resp.text
     tag_ids = {item["id"] for item in tags_resp.json()["items"]}
-    assert {session_tag_id, version_tag_id} <= tag_ids
+    assert {setup["session_tag_id"], setup["version_tag_id"]} <= tag_ids
 
     unlink_sess = await client.delete(
-        f"/api/v1/tags/{session_tag_id}/links/session/{session_ids[0]}"
+        f"/api/v1/tags/{setup['session_tag_id']}/links/session/{setup['session_ids'][0]}"
     )
     unlink_ver = await client.delete(
-        f"/api/v1/tags/{version_tag_id}/links/agent_version/{v1_id}"
+        f"/api/v1/tags/{setup['version_tag_id']}/links/agent_version/"
+        f"{setup['version_ids'][0]}"
     )
     assert unlink_sess.status_code == 204, unlink_sess.text
     assert unlink_ver.status_code == 204, unlink_ver.text
 
     async for db_session in server.app.state.database.get_async_session():
-        deleted_at = await db_session.scalar(
-            text("SELECT deleted_at FROM agent WHERE id = :agent_id"),
-            {"agent_id": uuid.UUID(agent_id)},
-        )
-        assert deleted_at is not None
+        agent_row = (
+            await db_session.execute(
+                text("SELECT deleted_at FROM agent WHERE id = :agent_id"),
+                {"agent_id": uuid.UUID(agent_id)},
+            )
+        ).one_or_none()
+        assert agent_row is not None
+        assert agent_row.deleted_at is not None
 
-        import_task_count = await db_session.scalar(
-            text("SELECT count(*) FROM task WHERE import_id = :import_id"),
-            {"import_id": uuid.UUID(import_id)},
-        )
-        assert import_task_count == 1
+        task_row = (
+            await db_session.execute(
+                text("SELECT id FROM task WHERE id = :task_id"),
+                {"task_id": uuid.UUID(setup["task_id"])},
+            )
+        ).one_or_none()
+        assert task_row is not None
 
 
 async def test_creating_child_resources_under_deleted_agent_returns_404(
     server: ServerContext,
 ) -> None:
+    """Prove creating any child resource under a soft-deleted agent returns HTTP 404."""
     client = server.client
-    agent = await _create_agent(client)
-    agent_id = agent["id"]
-    _, evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+    setup = await _setup_agent_subtree(client)
+    agent_id = setup["agent_id"]
 
     delete_resp = await client.delete(f"/api/v1/agents/{agent_id}")
     assert delete_resp.status_code == 204, delete_resp.text
@@ -551,7 +609,7 @@ async def test_creating_child_resources_under_deleted_agent_returns_404(
         json={
             "name": _unique("exp"),
             "agent_id": agent_id,
-            "evaluators": [{"evaluator": evaluator_name}],
+            "evaluators": [{"evaluator": setup["evaluator_name"]}],
         },
     )
     assert experiment_resp.status_code == 404
@@ -566,15 +624,17 @@ async def test_creating_child_resources_under_deleted_agent_returns_404(
 async def test_concurrent_deletes_of_one_agent_hide_it_cleanly(
     server: ServerContext,
 ) -> None:
+    """Prove racing two deletes of one agent returns 204/404 and hides the agent."""
     client = server.client
     agent = await _create_agent(client)
     agent_id = agent["id"]
 
-    responses = await asyncio.gather(
-        client.delete(f"/api/v1/agents/{agent_id}"),
-        client.delete(f"/api/v1/agents/{agent_id}"),
-    )
-    statuses = [response.status_code for response in responses]
+    async with asyncio.TaskGroup() as group:
+        tasks = [
+            group.create_task(client.delete(f"/api/v1/agents/{agent_id}")),
+            group.create_task(client.delete(f"/api/v1/agents/{agent_id}")),
+        ]
+    statuses = [task.result().status_code for task in tasks]
     assert all(status in {204, 404} for status in statuses), statuses
     assert 204 in statuses
 
@@ -584,30 +644,33 @@ async def test_concurrent_deletes_of_one_agent_hide_it_cleanly(
 async def test_concurrent_session_creates_racing_agent_delete_never_5xx(
     server: ServerContext,
 ) -> None:
+    """Race session creates against an agent delete without server errors."""
     client = server.client
     agent = await _create_agent(client)
     agent_id = agent["id"]
 
-    delete_coro = client.delete(f"/api/v1/agents/{agent_id}")
-    create_coros = [
-        client.post(
-            "/api/v1/sessions",
-            json={
-                "agent_id": agent_id,
-                "origin": "recorded",
-                "status": "completed",
-                "inputs": {"i": idx},
-                "outputs": {"ok": True},
-            },
-        )
-        for idx in range(4)
-    ]
-    results = await asyncio.gather(delete_coro, *create_coros)
-    delete_resp = results[0]
-    create_resps = results[1:]
+    async with asyncio.TaskGroup() as group:
+        delete_task = group.create_task(client.delete(f"/api/v1/agents/{agent_id}"))
+        create_tasks = [
+            group.create_task(
+                client.post(
+                    "/api/v1/sessions",
+                    json={
+                        "agent_id": agent_id,
+                        "origin": "recorded",
+                        "status": "completed",
+                        "inputs": {"i": idx},
+                        "outputs": {"ok": True},
+                    },
+                )
+            )
+            for idx in range(4)
+        ]
 
+    delete_resp = delete_task.result()
     assert delete_resp.status_code == 204, delete_resp.text
-    for response in create_resps:
+    for task in create_tasks:
+        response = task.result()
         assert response.status_code < 500, response.text
         assert response.status_code in {201, 404}
 
@@ -615,38 +678,16 @@ async def test_concurrent_session_creates_racing_agent_delete_never_5xx(
 async def test_deleting_agent_retains_standalone_replays(
     server: ServerContext,
 ) -> None:
+    """Keep a standalone replay and its job readable after deleting the agent."""
     client = server.client
-    agent = await _create_agent(client)
-    agent_id = agent["id"]
+    setup = await _setup_agent_subtree(client)
+    agent_id = setup["agent_id"]
 
-    version_resp = await client.post(
-        f"/api/v1/agents/{agent_id}/versions",
-        json={"run_spec": {"command": "echo ok"}},
-    )
-    assert version_resp.status_code == 201, version_resp.text
-    version_id = version_resp.json()["id"]
-
-    session_resp = await client.post(
-        "/api/v1/sessions",
-        json={
-            "agent_id": agent_id,
-            "agent_version_id": version_id,
-            "origin": "recorded",
-            "status": "completed",
-            "inputs": {"prompt": "hi"},
-            "outputs": {"answer": "ok"},
-        },
-    )
-    assert session_resp.status_code == 201, session_resp.text
-    session_id = session_resp.json()["id"]
-
-    _, evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
     replay_resp = await client.post(
         "/api/v1/replays",
         json={
-            "baseline_session_id": session_id,
-            "agent_version_id": version_id,
-            "evaluators": [{"evaluator": evaluator_name}],
+            "baseline_session_id": setup["session_ids"][2],
+            "evaluators": [{"evaluator": setup["evaluator_name"]}],
             "baseline_evaluation_mode": "none",
         },
     )
@@ -660,7 +701,7 @@ async def test_deleting_agent_retains_standalone_replays(
     assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
     assert (await client.get(f"/api/v1/jobs/{job_id}")).status_code == 200
 
-    replays_resp = await client.get("/api/v1/replays", params={"size": 100})
+    replays_resp = await client.get("/api/v1/replays", params={"size": "100"})
     assert replays_resp.status_code == 200, replays_resp.text
     replay_job_ids = {item["job_id"] for item in replays_resp.json()["items"]}
     assert job_id in replay_job_ids
