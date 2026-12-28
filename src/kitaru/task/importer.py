@@ -675,13 +675,14 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         if len(failures) < MAX_IMPORT_FAILURES:
             failures.append(failure)
 
-    def _stats() -> ImportStats:
+    def _stats(fatal_error: str | None = None) -> ImportStats:
         return ImportStats(
             created=created,
             skipped=skipped,
             failed=failed,
             failures=failures,
             limit_reached=limit_reached,
+            fatal_error=fatal_error,
         )
 
     try:
@@ -733,7 +734,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     break
     except SessionImportError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
-        write_task_result(_stats())
+        write_task_result(_stats(fatal_error=str(exc)))
         raise
 
     write_task_result(_stats())

@@ -20,26 +20,30 @@ from test_import_pipeline import (
     _import_with_task,
 )
 
+from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES
 from kitaru.api_models.v1.task import TaskStatus
 from kitaru.server.application.models.task import TaskUpdate
 from kitaru_test_support import build_replay_services, create_worker
 
+_PROCESS_TAIL = (
+    "Importer process exited with code 1.\n\n"
+    "stderr tail:\nDownloading kitaru…\n"
+    "Fetcher raised an error: UnauthorizedError: …"
+)
+_FATAL_ERROR = (
+    "Langfuse rejected the API keys for https://cloud.langfuse.com. "
+    "Check that the public and secret key come from the same project."
+)
+_ITEM_ERROR = "line 1 failed to parse"
 
-async def test_failed_import_prefers_diagnostic_failure_text() -> None:
-    """A failed import stores the diagnostic failure over the process-exit tail."""
+
+async def _fail_import(
+    result: dict[str, object] | None,
+) -> tuple[str | None, str | None]:
+    """Fail one import task and return the stored import and task errors."""
     services = build_replay_services()
     import_, _import_task = await _import_with_task(services, [])
     worker = await create_worker(services.workers, ACTOR.account.id)
-    clear_message = (
-        "Langfuse rejected the API keys for https://cloud.langfuse.com. "
-        "Check that the public and secret key come from the same project."
-    )
-    process_tail = (
-        "Importer process exited with code 1.\n\n"
-        "stderr tail:\nDownloading kitaru…\n"
-        "Fetcher raised an error: UnauthorizedError: …"
-    )
-
     (running,) = await _claim_and_start(services, worker, 1)
     await _finish(
         services,
@@ -47,21 +51,65 @@ async def test_failed_import_prefers_diagnostic_failure_text() -> None:
         running,
         TaskUpdate(
             status=TaskStatus.FAILED,
-            error=process_tail,
-            result={
-                "created": 0,
-                "skipped": 0,
-                "failed": 1,
-                "failures": [
-                    {"line": 1, "external_id": None, "error": clear_message},
-                ],
-                "limit_reached": False,
-            },
+            error=_PROCESS_TAIL,
+            result=result,
         ),
     )
-
     stored = await services.imports.get(import_.id)
-    assert stored.stats is None
-    assert stored.error == clear_message
     task = await services.tasks.get(running.id)
-    assert task.error == process_tail
+    return stored.error, task.error
+
+
+async def test_failed_import_prefers_fatal_error_over_item_failures() -> None:
+    """A failed import stores the fatal abort error, not an earlier item failure."""
+    stored_error, task_error = await _fail_import(
+        {
+            "created": 0,
+            "skipped": 0,
+            "failed": 2,
+            "failures": [
+                {"line": 1, "external_id": "bad-1", "error": _ITEM_ERROR},
+                {"line": 2, "external_id": None, "error": _FATAL_ERROR},
+            ],
+            "limit_reached": False,
+            "fatal_error": _FATAL_ERROR,
+        }
+    )
+    assert stored_error == _FATAL_ERROR
+    assert task_error == _PROCESS_TAIL
+
+
+async def test_failed_import_keeps_fatal_error_when_failure_sample_is_full() -> None:
+    """A full failure sample still stores the fatal abort error on the import."""
+    stored_error, task_error = await _fail_import(
+        {
+            "created": 0,
+            "skipped": 0,
+            "failed": MAX_IMPORT_FAILURES + 1,
+            "failures": [
+                {"line": index + 1, "external_id": None, "error": f"item {index}"}
+                for index in range(MAX_IMPORT_FAILURES)
+            ],
+            "limit_reached": False,
+            "fatal_error": _FATAL_ERROR,
+        }
+    )
+    assert stored_error == _FATAL_ERROR
+    assert task_error == _PROCESS_TAIL
+
+
+async def test_failed_import_without_fatal_error_uses_task_error() -> None:
+    """A failed import with item failures but no fatal_error uses the task error."""
+    stored_error, task_error = await _fail_import(
+        {
+            "created": 0,
+            "skipped": 0,
+            "failed": 1,
+            "failures": [
+                {"line": 1, "external_id": None, "error": _ITEM_ERROR},
+            ],
+            "limit_reached": False,
+        }
+    )
+    assert stored_error == _PROCESS_TAIL
+    assert task_error == _PROCESS_TAIL
