@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Support PydanticAI 2.67 through 2.83 in addition to the existing 2.14 through 2.66 minor lines, and allow genai-prices 0.2 through 0.4; PydanticAI 2.68 and later require genai-prices 0.2.4 or later.
+- Support PydanticAI 2.67 through 2.84 in addition to the existing 2.14 through 2.66 minor lines, and allow genai-prices 0.2 through 0.4; PydanticAI 2.68 and later require at least genai-prices 0.2.3, rising to 0.4.0 for PydanticAI 2.83 and later. Newer genai-prices releases carry updated model prices, so the same call can record a different cost after upgrading; compare costs only between sessions recorded with the same genai-prices version.
 
 ## 0.6.0 - 2026-12-10
 
