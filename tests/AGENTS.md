@@ -23,7 +23,7 @@ Tests point at `localhost:5433` (override with `KITARU_TEST_DB_HOST` and `KITARU
 
 Set `KITARU_TEST_REQUIRE_POSTGRES=1` to fail before collection if PostgreSQL is unavailable. CI enables this for both Python 3.14 base jobs; local runs and the other Python versions keep optional database skips.
 
-Repository sessions copy a session-scoped empty schema into each unique database instead of recreating every table for every test. The template has no open connections while it is copied and is dropped at session teardown. End-to-end `*_pg.py` modules may share a module-scoped migrated database or clone a module-scoped migrated template (`SKIP_DB_MIGRATION=True`) across isolated UUID-named tests, while historical migration tests, destructive tests, and at least one restart test run Alembic migrations directly. CI stores the disposable PostgreSQL data directory in memory; it retains the normal PostgreSQL transaction and durability settings.
+Repository sessions copy a session-scoped empty schema into each unique database instead of recreating every table for every test. The template has no open connections while it is copied and is dropped at session teardown. End-to-end `*_pg.py` modules may share a module-scoped migrated database (`lifespan_client` / `lifespan_app`) or clone a module-scoped migrated template (`migrated_database_template` / `cloned_database` / `cloned_lifespan_app`, setting `SKIP_DB_MIGRATION=True`) across isolated UUID-named tests, while historical migration tests, destructive tests, and at least one restart test run Alembic migrations directly. CI stores the disposable PostgreSQL data directory in memory; it retains the normal PostgreSQL transaction and durability settings.
 
 ## CI test distribution
 
@@ -47,7 +47,7 @@ Known bugs are pinned with `@pytest.mark.xfail(raises=..., reason="<issue>")` ex
 
 Mark generated-input MCP tests with `mcp_fuzz`. PR CI runs those properties on Python 3.14 only; fixed MCP regression tests continue on every supported Python version. Nightly MCP boundary and redaction jobs run separately on Python 3.12, retaining 2,000 examples per property. `just fuzz-mcp` runs their combined selection locally; `just fuzz-mcp-boundary` and `just fuzz-mcp-redaction` reproduce each job. The recipes print test names and durations. The nightly workflow runs each MCP job with four pytest workers and `--maxschedchunk=1` through `PYTEST_ADDOPTS`, because serial runs exceed the process limit and xdist's default batch size otherwise assigns almost all slow MCP tests to one worker ahead of the fast CLI redaction tests; local recipe runs stay serial. Do not add `faulthandler_timeout`: its watchdog stack dump segfaulted the nightly MCP jobs. Nightly processes stop before the job deadline so logs and saved examples can be uploaded; a separate reporting job includes failed and cancelled matrix jobs. Cancelling the entire workflow or losing a runner can still prevent diagnostics and reporting.
 
-The CI and nightly profiles omit Hypothesis's explanation phase only for the known-failing invalid-input MCP property. They still generate and shrink examples; the local development profile retains explanation.
+All profiles (`dev`, `ci`, and `nightly`) omit Hypothesis's explanation phase only for the known-failing invalid-input MCP property (`test_schema_invalid_request_never_raises`), while retaining generation, shrinking, and strict `xfail` exception matching.
 
 ## API fuzzing
 
