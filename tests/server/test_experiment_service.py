@@ -22,6 +22,7 @@ from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.replay_config import HistoryScope, ToolPolicyOnMiss
+from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.experiment import (
@@ -29,26 +30,38 @@ from kitaru.server.application.models.experiment import (
     ExperimentFilter,
     ExperimentUpdate,
 )
+from kitaru.server.application.models.experiment_run import ExperimentRunCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.application.services.experiment_service import ExperimentService
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
+from kitaru.server.domain.agent_version import RunSpec
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.experiment import (
     DuplicateExperimentName,
+    Experiment,
     ExperimentFrozen,
     ExperimentNotFound,
 )
 from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.job import Job
-from kitaru.server.domain.plugin import PackagePluginSource, PluginKind, PluginNotFound
+from kitaru.server.domain.plugin import (
+    EvaluatorConfig,
+    IncompatiblePluginVersion,
+    PackagePluginSource,
+    PluginKind,
+    PluginNotFound,
+    PluginVersion,
+)
 from kitaru.server.domain.replay_config import (
     HistoryConfig,
     PassthroughConfig,
+    ReplayConfig,
     ReplayConfigNotFound,
     ReplayOverride,
     ToolPolicy,
+    default_tool_policy,
 )
 from kitaru.server.domain.tag import Tag, TagLink
 from kitaru.server.filtering import FilterCondition
@@ -58,9 +71,13 @@ from kitaru_test_support import (
     ReplayServices,
     build_replay_services,
     create_agent,
+    create_agent_version,
+    create_cohort,
+    create_cohort_version,
     create_experiment_run,
     create_plugin,
     create_replay,
+    create_session,
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
@@ -862,3 +879,116 @@ async def test_create_experiment_without_analytics_tracker(
     )
     experiment, _ = await service.create_experiment(command, actor=ACTOR)
     assert experiment.owner_id == ACTOR.account.id
+
+
+_TOOL_POLICY = "kitaru_evaluator.deterministic:tool_policy"
+
+
+async def _stored_tool_policy_run(
+    services: ReplayServices,
+    plugin_repository: FakePluginRepository,
+    *,
+    version: int,
+) -> tuple[uuid.UUID, ExperimentRunCreate]:
+    """Store an experiment whose saved evaluator is one tool-policy pin.
+
+    The config is written through the repository. Creating it through the
+    service would reject the old pin before ``start_run`` can see it.
+
+    Args:
+        services: Fake-backed services.
+        plugin_repository: Fake plugin repository.
+        version: Saved tool-policy version, 1 for ``0.1.2`` and 2 for ``0.3.1``.
+
+    Returns:
+        Experiment id and the run command for its cohort and agent version.
+    """
+    agent = await create_agent(services.agents, ACTOR.account.id)
+    agent_version = await create_agent_version(
+        services.agent_versions,
+        agent_id=agent.id,
+        owner_id=ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh"),
+    )
+    plugin = await create_plugin(
+        plugin_repository, None, PluginKind.EVALUATOR, name="kitaru/tool-policy"
+    )
+    pins = ("kitaru-evaluator==0.1.2", "kitaru-evaluator==0.3.1")
+    stored: list[PluginVersion] = []
+    for requirement in pins:
+        stored.append(
+            await plugin_repository.create_version(
+                plugin.id,
+                PackagePluginSource(requirement=requirement, entrypoint=_TOOL_POLICY),
+                display_version=requirement.split("==", 1)[1],
+            )
+        )
+    selected = stored[version - 1]
+    config = await services.experiments.create_replay_config(
+        ReplayConfig(
+            owner_id=ACTOR.account.id,
+            tool_policy=default_tool_policy(),
+            evaluators=[
+                EvaluatorConfig(
+                    evaluator="kitaru/tool-policy",
+                    version=selected.version,
+                    evaluator_version_id=selected.id,
+                )
+            ],
+        )
+    )
+    experiment = await services.experiments.create(
+        Experiment(
+            owner_id=ACTOR.account.id,
+            name="exp1",
+            agent_id=agent.id,
+            replay_config_id=config.id,
+        )
+    )
+    session = await create_session(
+        services.sessions,
+        ACTOR.account.id,
+        agent_id=agent.id,
+        status=SessionStatus.COMPLETED,
+        inputs={"q": "hi"},
+    )
+    cohort = await create_cohort(services.cohorts, ACTOR.account.id, agent.id)
+    cohort_version = await create_cohort_version(
+        services.cohort_versions, ACTOR.account.id, cohort.id, [session.id]
+    )
+    return experiment.id, ExperimentRunCreate(
+        cohort_version_id=cohort_version.id, agent_version_id=agent_version.id
+    )
+
+
+async def test_start_run_rejects_a_stored_incompatible_evaluator(
+    services: ReplayServices,
+    service: ExperimentService,
+    plugin_repository: FakePluginRepository,
+) -> None:
+    """Reject a saved built-in pin before creating a run, replay, job, or task."""
+    experiment_id, command = await _stored_tool_policy_run(
+        services, plugin_repository, version=1
+    )
+    with pytest.raises(IncompatiblePluginVersion, match="kitaru/tool-policy@1"):
+        await service.start_run(experiment_id, command, actor=ACTOR)
+    assert services.experiment_runs._runs == {}
+    assert services.replays._replays == {}
+    assert services.jobs._jobs == {}
+    assert services.tasks._tasks == {}
+
+
+async def test_start_run_accepts_a_stored_compatible_evaluator(
+    services: ReplayServices,
+    service: ExperimentService,
+    plugin_repository: FakePluginRepository,
+) -> None:
+    """Start a run when the saved built-in pin can run on this server."""
+    experiment_id, command = await _stored_tool_policy_run(
+        services, plugin_repository, version=2
+    )
+    run, counts = await service.start_run(experiment_id, command, actor=ACTOR)
+    assert run.experiment_id == experiment_id
+    assert run.number == 1
+    assert counts.total == 1
+    assert counts.pending == 1

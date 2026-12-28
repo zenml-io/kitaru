@@ -22,7 +22,7 @@ import pytest
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.cli import app as app_module
 from kitaru.cli import invocation_context
-from kitaru.cli.filters import parse_filter_option
+from kitaru.cli.filters import and_filters, parse_filter_option
 from kitaru.cli.output import CLIError
 
 
@@ -185,3 +185,20 @@ def test_cli_filter_errors_report_nested_operator_without_masking(
         "eq, ne, lt, le, gt, ge, in, is_null, startswith, endswith, contains"
         in (error["message"])
     )
+
+
+def test_and_filters_unwraps_single_operand_and_flattens_top_level_and() -> None:
+    """and_filters skips None, unwraps one operand, and avoids nested AND wrappers."""
+    status = FilterCondition(field="status", op=FilterOp.EQ, value="running")
+    tag = FilterCondition(field="tag", op=FilterOp.EQ, value="nightly")
+    experiment = FilterCondition(
+        field="experiment_id", op=FilterOp.EQ, value=str(uuid.uuid4())
+    )
+
+    assert and_filters(None, None) is None
+    assert and_filters(None, status) == status
+
+    existing_and = AndFilter.model_validate({"and": [status, tag]})
+    combined = and_filters(existing_and, experiment)
+    assert isinstance(combined, AndFilter)
+    assert combined.and_ == [status, tag, experiment]

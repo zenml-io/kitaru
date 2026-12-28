@@ -28,6 +28,7 @@ from kitaru.analytics.environment import get_environment
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.analytics.source import current_event_context
 from kitaru.api_models.v1.info import AuthScheme
+from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.domain.account import Account
 
 _BUFFER_KEY = "kitaru_analytics_buffer"
@@ -107,10 +108,11 @@ _BufferedMessage = _BufferedTrack | _BufferedIdentify | _BufferedAlias
 
 @dataclass
 class _AnalyticsBuffer:
-    """Messages queued on a session until it commits."""
+    """Messages and a workspace queued on a session until it commits."""
 
     client: AnalyticsClient
     messages: list[_BufferedMessage] = field(default_factory=list)
+    workspace: WorkspaceIdentity | None = None
 
 
 class ServerAnalytics:
@@ -183,6 +185,16 @@ class ServerAnalytics:
             _BufferedAlias(user_id=user_id, previous_id=previous_id)
         )
 
+    def set_workspace(self, workspace: WorkspaceIdentity) -> None:
+        """Buffer the workspace every message names once the session commits.
+
+        Args:
+            workspace: Workspace identity the control plane reported.
+        """
+        if not self._client.enabled:
+            return
+        self._get_buffer().workspace = workspace
+
     def _get_buffer(self) -> _AnalyticsBuffer:
         """Get the session's buffer, creating it on first use.
 
@@ -197,7 +209,7 @@ class ServerAnalytics:
 
 
 def flush_analytics_buffer(session: Session) -> None:
-    """Deliver every message buffered on a committed session.
+    """Name the buffered workspace, then deliver every buffered message.
 
     Args:
         session: Sync session underlying a committed AsyncSession.
@@ -205,6 +217,8 @@ def flush_analytics_buffer(session: Session) -> None:
     buffer: _AnalyticsBuffer | None = session.info.pop(_BUFFER_KEY, None)
     if buffer is None:
         return
+    if buffer.workspace is not None:
+        buffer.client.update_context(buffer.workspace.model_dump())
     for message in buffer.messages:
         if isinstance(message, _BufferedTrack):
             buffer.client.track(message.user_id, message.event, message.properties)
@@ -215,7 +229,7 @@ def flush_analytics_buffer(session: Session) -> None:
 
 
 def discard_analytics_buffer(session: Session) -> None:
-    """Discard every message buffered on a rolled back session.
+    """Discard the workspace and every message buffered on a rolled back session.
 
     Args:
         session: Sync session underlying a rolled back AsyncSession.

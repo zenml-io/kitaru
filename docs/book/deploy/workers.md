@@ -26,7 +26,7 @@ kitaru worker start
 | --- | --- | --- |
 | `KITARU_WORKER_NAME` | hostname-pid | Label shown in worker listings. Every start registers a new worker, names need not be unique. |
 | `KITARU_WORKER_CONCURRENCY` | 10 | Tasks run in parallel |
-| `KITARU_WORKER_SCOPE__CLAIMS` | all | JSON list of claims, such as `{"kind":"agent"}` or `{"kind":"agent","agent_version_id":"<UUID>"}` |
+| `KITARU_WORKER_SCOPE__CLAIMS` | `evaluator`, `importer`, `analyzer` | JSON list of claims, such as `{"kind":"agent"}` or `{"kind":"agent","agent_version_id":"<UUID>"}`. `agent` tasks are opt-in by default. |
 | `KITARU_WORKER_SCOPE__SELECTORS` | none | JSON label selectors (e.g. limit to one agent version's environment, or name the providers whose [credentials](../guides/provider-connections.md) the environment holds) |
 | `KITARU_WORKER_SCOPE__JOB_ID` | none | Claim one job's tasks, drain, exit |
 | `KITARU_WORKER_TIMEOUT` | none | Wall-clock lifetime; unset runs until stopped |
@@ -38,26 +38,30 @@ The worker retains the API key for registration and worker-token renewal. Each t
 
 ## Fleet patterns
 
-**One general worker per agent environment.** The simplest useful fleet: each environment that can run an agent gets a worker with no scope, and utility work (imports, evaluations, analyses) rides along.
-
-**Split agent execution from plugin execution.** Agent replays need your application environment; evaluations, imports, and analyses don't. A scoped pair keeps them independent:
+**Split agent execution from plugin execution (the default model).** Agent replays need your application environment; evaluations, imports, and analyses do not. Bare `kitaru worker start` runs plugin work out of the box, and agent environments opt in explicitly:
 
 ```bash
-# in the agent's environment
-kitaru worker start --claim agent=<AGENT_VERSION_ID>
+# anywhere cheap: claims evaluator, importer, and analyzer by default
+kitaru worker start --concurrency 8
 
-# anywhere cheap
-kitaru worker start --claim evaluator --claim importer --claim analyzer --concurrency 8
+# in the agent's environment: claims only this version's replays
+kitaru worker start --claim agent=<AGENT_VERSION_ID>
 ```
 
 The versioned `agent` claim matches the agent version attached to each agent task, so a worker only claims replays its environment can actually run.
 
-The `analyzer` claim lets this utility worker run [post-import insights](../guides/post-import-insights.md). Without an analyzer-capable worker, an import's analysis task stays queued after parsing finishes.
+**Shared workspaces and team development.** Because `agent` is excluded from default claims, teammates running bare `kitaru worker start` for imports, insights, and evaluations will never claim each other's local replays. When running local replays against a shared server, pin the worker with `--claim agent=<AGENT_VERSION_ID>` (and avoid leaving an unversioned `--claim agent` worker running on a developer laptop).
 
-**One-shot workers in CI.** Pin a worker to the job you just created and it drains the job (appended evaluator tasks included), then exits:
+**One general worker in an isolated agent environment.** In a single-agent container or dedicated sandbox where one worker should handle both replays and plugin tasks, opt into `agent` alongside the plugin kinds:
 
 ```bash
-kitaru worker start --job-id "$JOB_ID" --timeout 1800
+kitaru worker start --claim agent --claim evaluator --claim importer --claim analyzer
+```
+
+**One-shot workers in CI.** Pin a worker to the job you just created with the claims that job needs, and it drains the job (appended evaluator tasks included), then exits:
+
+```bash
+kitaru worker start --claim agent --claim evaluator --job-id "$JOB_ID" --timeout 1800
 ```
 
 This is the pattern for [CI regression gates](../guides/regression-suite.md): the runner that starts the experiment also executes it, using the PR's own checkout as the agent environment.

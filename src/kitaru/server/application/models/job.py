@@ -51,6 +51,7 @@ class EvaluationBatchCreate(FrozenModel):
     """Evaluation batch create command."""
 
     input_session_ids: list[uuid.UUID]
+    cohort_version_id: uuid.UUID | None = None
     evaluators: list[EvaluatorConfigInput]
 
 

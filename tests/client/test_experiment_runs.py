@@ -330,6 +330,61 @@ async def test_get_evaluation_aggregates(
     ]
 
 
+async def test_get_evaluation_aggregates_str_value_counts(
+    api_client: KitaruAPIClient,
+    agent_id: uuid.UUID,
+    experiment_id: uuid.UUID,
+    run_request: ExperimentRunCreateRequest,
+    services: ReplayServices,
+) -> None:
+    """Round-trip string evaluation value counts through the SDK."""
+    run = await api_client.experiments.start_run(experiment_id, run_request)
+    replay = (await services.replays.list_by_experiment_run(run.id))[0]
+    config = await services.experiments.get_replay_config(replay.replay_config_id)
+    evaluator_version_id = config.evaluators[0].evaluator_version_id
+    result = await create_session(
+        services.sessions,
+        ACCOUNT.id,
+        agent_id=agent_id,
+        agent_version_id=run_request.agent_version_id,
+        status=SessionStatus.COMPLETED,
+    )
+    replay.link_result_session(result.id)
+    await services.replays.update(replay)
+    await services.evaluations.create_task_evaluations(
+        [
+            Evaluation(
+                owner_id=ACCOUNT.id,
+                evaluator_version_id=evaluator_version_id,
+                session_id=replay.baseline_session_id,
+                name="qa_disposition",
+                data_type=EvaluationDataType.STR,
+                value="legal_fail",
+                passed=False,
+            ),
+            Evaluation(
+                owner_id=ACCOUNT.id,
+                evaluator_version_id=evaluator_version_id,
+                session_id=result.id,
+                name="qa_disposition",
+                data_type=EvaluationDataType.STR,
+                value="strict_pass",
+                passed=True,
+            ),
+        ],
+        replay_id=replay.id,
+    )
+
+    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(run.id)
+
+    assert len(aggregates) == 1
+    assert aggregates[0].data_type is EvaluationDataType.STR
+    assert aggregates[0].baseline.value_counts == {"legal_fail": 1}
+    assert aggregates[0].baseline.pass_rate == 0.0
+    assert aggregates[0].result.value_counts == {"strict_pass": 1}
+    assert aggregates[0].result.pass_rate == 1.0
+
+
 async def test_get_evaluation_aggregates_empty(
     api_client: KitaruAPIClient,
     experiment_id: uuid.UUID,

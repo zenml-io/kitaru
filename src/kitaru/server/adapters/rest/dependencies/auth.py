@@ -38,11 +38,14 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
 from kitaru.server.adapters.db.repositories.device_repository import (
     SQLDeviceRepository,
 )
+from kitaru.server.adapters.db.repositories.server_settings_repository import (
+    SQLServerSettingsRepository,
+)
 from kitaru.server.adapters.rest.dependencies.request import (
     get_app_settings,
+    get_auth_server_analytics,
     get_auth_session,
     get_engine,
-    get_server_analytics,
     get_session,
 )
 from kitaru.server.adapters.rest.request_state import request_uses_read_engine
@@ -123,7 +126,7 @@ def get_auth_service(
     request: Request,
     auth_session: Annotated[AsyncSession, Depends(get_auth_session)],
     engine: Annotated[AsyncEngine, Depends(get_engine)],
-    analytics: Annotated[ServerAnalytics, Depends(get_server_analytics)],
+    analytics: Annotated[ServerAnalytics, Depends(get_auth_server_analytics)],
 ) -> AuthService:
     """Return an authentication service for the current request.
 
@@ -135,7 +138,7 @@ def get_auth_service(
         request: Incoming request.
         auth_session: Database session the auth path writes through.
         engine: Application database engine.
-        analytics: Analytics tracker for the current request.
+        analytics: Analytics tracker for the auth path of the request.
 
     Returns:
         Authentication service bound to the SQL repositories.
@@ -151,6 +154,7 @@ def get_auth_service(
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,
+            server_settings_repository=SQLServerSettingsRepository(auth_session),
             server_id=settings.SERVER_ID,
             analytics=analytics,
         )

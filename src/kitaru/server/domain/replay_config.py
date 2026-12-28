@@ -15,9 +15,9 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.replay_config import (
     HistoryScope,
@@ -89,6 +89,29 @@ class HistoryConfig(FrozenModel):
     type: Literal["history"] = "history"
     scope: HistoryScope
     on_miss: ToolPolicyOnMiss
+    ignore_args: tuple[str, ...] = ()
+
+    @field_validator("ignore_args", mode="after")
+    @classmethod
+    def _normalize_ignore_args(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Reject empty names and remove duplicates while preserving order."""
+        if any(not arg for arg in value):
+            raise ValueError("ignore_args entries must be non-empty")
+        return tuple(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def _validate_ignore_args_scope(self) -> Self:
+        """Require the baseline history scope when ignore_args is set.
+
+        Raises:
+            ValueError: ignore_args is set on a non-baseline scope.
+
+        Returns:
+            The validated config.
+        """
+        if self.ignore_args and self.scope is not HistoryScope.BASELINE:
+            raise ValueError("ignore_args requires the baseline history scope")
+        return self
 
 
 class StaticConfig(FrozenModel):

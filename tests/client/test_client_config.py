@@ -24,6 +24,7 @@ from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.auth import RenewingTokenAuth, StaticTokenAuth
 from kitaru.client.client import KitaruClient
 from kitaru.client.config import (
+    ENV_CLIENT_ANALYTICS_DEBUG,
     ENV_CLIENT_ID,
     ENV_CONFIG_DIR,
     ENV_DISABLE_CLIENT_ANALYTICS,
@@ -32,6 +33,7 @@ from kitaru.client.config import (
     get_analytics_id,
     get_client_id,
     get_server_url,
+    is_client_analytics_debug_enabled,
     load_config,
     set_server_url,
 )
@@ -241,3 +243,14 @@ def test_analytics_id_is_omitted_when_the_write_fails(
     monkeypatch.setattr("kitaru.client.config.save_config", fail_save)
 
     assert get_analytics_id() is None
+
+
+def test_client_analytics_debug_defaults_false_and_reads_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read KITARU_CLIENT_ANALYTICS_DEBUG as a boolean flag."""
+    assert is_client_analytics_debug_enabled() is False
+
+    monkeypatch.setenv(ENV_CLIENT_ANALYTICS_DEBUG, "true")
+
+    assert is_client_analytics_debug_enabled() is True

@@ -6,6 +6,7 @@ import {
   ROOT_NODE_EXTERNAL_ID,
   resolveCost,
   type SecretKeyClassifier,
+  withDeadline,
 } from "@zenml-io/kitaru/adapter";
 import { decodeMemoryValue, encodeMemoryValue } from "./memory-snapshot.js";
 import { getModelTokens } from "./model-usage.js";
@@ -445,21 +446,17 @@ export function createProcessorDecisions(options: ProcessorDecisionOptions) {
     validatePinned,
     async finish(waitMs = 1000): Promise<void> {
       if (finished) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
+        const outcome = await withDeadline(
           (async () => {
             while (pending.size > 0) await Promise.all(pending);
           })(),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(() => {
-              incomplete("diagnostic writes did not finish in time");
-              resolve();
-            }, waitMs);
-          }),
-        ]);
+          waitMs,
+        );
+        if (outcome.timedOut) {
+          incomplete("diagnostic writes did not finish in time");
+        }
       } finally {
-        if (timer) clearTimeout(timer);
         finished = true;
       }
     },

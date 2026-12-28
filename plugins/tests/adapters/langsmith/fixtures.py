@@ -13,17 +13,18 @@
 #  permissions and limitations under the License.
 """Shared LangSmith SDK fakes for the LangSmith adapter."""
 
+import asyncio
 import re
-import threading
-import time
 import uuid
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal, cast
 
 import pytest
-from langsmith.schemas import Run
+from langsmith.types.run import Run
+from langsmith.types.run_type import RunType
 
 import kitaru_langsmith_importer.adapter as adapter_module
 import kitaru_langsmith_importer.api as api_module
@@ -40,21 +41,29 @@ def build_run(
     trace_id: str,
     *,
     parent_run_id: str | None = None,
+    parent_run_ids: list[str] | None = None,
     name: str = "kitaru-run",
     run_type: str = "chain",
+    status: Literal["SUCCESS", "ERROR", "PENDING"] = "SUCCESS",
     start_time: datetime = datetime(2026, 7, 24, 10, 0, tzinfo=UTC),
     end_time: datetime | None = datetime(2026, 7, 24, 10, 1, tzinfo=UTC),
     **extra: Any,
 ) -> Run:
-    """Build one LangSmith run."""
+    """Build one LangSmith v2 run."""
+    resolved_parents = (
+        parent_run_ids
+        if parent_run_ids is not None
+        else ([parent_run_id] if parent_run_id else [])
+    )
     return Run(
-        id=uuid.UUID(run_id),
-        trace_id=uuid.UUID(trace_id),
-        parent_run_id=uuid.UUID(parent_run_id) if parent_run_id else None,
-        session_id=uuid.UUID(PROJECT_ID),
+        id=run_id,
+        trace_id=trace_id,
+        parent_run_ids=resolved_parents,
+        is_root=not resolved_parents,
+        project_id=PROJECT_ID,
         name=name,
-        run_type=run_type,
-        status="success",
+        run_type=cast(RunType, run_type.upper()),
+        status=status,
         start_time=start_time,
         end_time=end_time,
         inputs={"messages": [{"role": "user", "content": "Weather?"}]},
@@ -130,6 +139,8 @@ def seed_range_runs(fake: "FakeLangSmith", roots: list[Run]) -> None:
             one second later.
     """
     for root in roots:
+        assert root.start_time is not None
+        assert root.trace_id is not None
         fake.range_runs.append(root)
         fake.range_runs.append(
             build_child_run(
@@ -145,91 +156,150 @@ class FakeRunTree:
         self.client = client
 
 
-class FakeLangSmithClient:
-    """LangSmith client fake routing run listings to the scripted runs."""
+class _FakeRunsResource:
+    """Fake LangSmith v2 runs resource routing async queries to scripted runs."""
 
     def __init__(self, fake: "FakeLangSmith") -> None:
         self._fake = fake
 
-    def flush(self) -> None:
-        self._fake.events.append("flush")
-
-    def list_runs(
+    def query(
         self,
         *,
+        project_ids: list[str] | None = None,
         trace_id: str | None = None,
-        project_name: str | None = None,
         is_root: bool | None = None,
-        start_time: datetime | None = None,
+        min_start_time: datetime | None = None,
+        max_start_time: datetime | None = None,
         filter: str | None = None,
-    ) -> Iterator[Run]:
+        selects: list[str] | None = None,
+    ) -> AsyncIterator[Run]:
+        assert selects is not None and "ID" in selects, "selects must include ID"
+        assert project_ids == [PROJECT_ID], f"unexpected project_ids {project_ids!r}"
+        return self._iter_query(
+            project_ids=project_ids,
+            trace_id=trace_id,
+            is_root=is_root,
+            min_start_time=min_start_time,
+            max_start_time=max_start_time,
+            filter=filter,
+            selects=selects,
+        )
+
+    async def _iter_query(
+        self,
+        *,
+        project_ids: list[str],
+        trace_id: str | None,
+        is_root: bool | None,
+        min_start_time: datetime | None,
+        max_start_time: datetime | None,
+        filter: str | None,
+        selects: list[str],
+    ) -> AsyncIterator[Run]:
         if trace_id is not None:
-            with self._fake.lock:
-                self._fake.in_flight += 1
-                self._fake.peak_in_flight = max(
-                    self._fake.peak_in_flight, self._fake.in_flight
-                )
-                delay = (
-                    self._fake.fetch_delays.pop(0) if self._fake.fetch_delays else 0.0
-                )
+            self._fake.in_flight += 1
+            self._fake.peak_in_flight = max(
+                self._fake.peak_in_flight, self._fake.in_flight
+            )
+            delay = self._fake.fetch_delays.pop(0) if self._fake.fetch_delays else 0.0
             try:
                 if delay:
-                    time.sleep(delay)
-                with self._fake.lock:
-                    if self._fake.raise_once is not None:
-                        error = self._fake.raise_once
-                        self._fake.raise_once = None
-                        raise error
-                    self._fake.requested.append(trace_id)
-                    self._fake.events.append("poll")
-                    assert self._fake.runs_builders, "unexpected run listing poll"
-                    builder = self._fake.runs_builders.pop(0)
-                return iter(builder(trace_id))
+                    await asyncio.sleep(delay)
+                if self._fake.raise_once is not None:
+                    error = self._fake.raise_once
+                    self._fake.raise_once = None
+                    raise error
+                self._fake.requested.append(trace_id)
+                self._fake.trace_calls.append(
+                    {
+                        "project_ids": project_ids,
+                        "trace_id": trace_id,
+                        "min_start_time": min_start_time,
+                        "selects": selects,
+                    }
+                )
+                self._fake.events.append("poll")
+                assert self._fake.runs_builders, "unexpected run query poll"
+                builder = self._fake.runs_builders.pop(0)
+                for run in builder(trace_id):
+                    yield run
             finally:
-                with self._fake.lock:
-                    self._fake.in_flight -= 1
+                self._fake.in_flight -= 1
+            return
+
         if is_root:
             self._fake.root_listing_calls.append(
                 {
-                    "project_name": project_name,
+                    "project_ids": project_ids,
                     "is_root": is_root,
-                    "start_time": start_time,
+                    "min_start_time": min_start_time,
+                    "max_start_time": max_start_time,
                     "filter": filter,
+                    "selects": selects,
                 }
             )
             assert self._fake.root_run_listings, "unexpected root run listing"
-            return iter(self._fake.root_run_listings.pop(0))
-        assert start_time is not None and filter is not None
+            for run in self._fake.root_run_listings.pop(0):
+                yield run
+            return
+
+        assert min_start_time is not None and filter is not None
         match = _RANGE_FILTER_RE.fullmatch(filter)
         assert match is not None, f"unexpected range filter {filter!r}"
         until = datetime.fromisoformat(match["until"])
-        with self._fake.lock:
-            self._fake.range_in_flight += 1
-            self._fake.range_peak_in_flight = max(
-                self._fake.range_peak_in_flight, self._fake.range_in_flight
-            )
-            delay = self._fake.range_delays.pop(0) if self._fake.range_delays else 0.0
+        self._fake.range_in_flight += 1
+        self._fake.range_peak_in_flight = max(
+            self._fake.range_peak_in_flight, self._fake.range_in_flight
+        )
+        delay = self._fake.range_delays.pop(0) if self._fake.range_delays else 0.0
         try:
             if delay:
-                time.sleep(delay)
-            with self._fake.lock:
-                self._fake.range_calls.append(
-                    {
-                        "project_name": project_name,
-                        "start_time": start_time,
-                        "filter": filter,
-                    }
-                )
-            return iter(
-                [
-                    run
-                    for run in self._fake.range_runs
-                    if start_time <= run.start_time < until
-                ]
+                await asyncio.sleep(delay)
+            self._fake.range_calls.append(
+                {
+                    "project_ids": project_ids,
+                    "min_start_time": min_start_time,
+                    "max_start_time": max_start_time,
+                    "filter": filter,
+                    "selects": selects,
+                }
             )
+            for run in self._fake.range_runs:
+                if (
+                    run.start_time is not None
+                    and min_start_time <= run.start_time < until
+                ):
+                    yield run
         finally:
-            with self._fake.lock:
-                self._fake.range_in_flight -= 1
+            self._fake.range_in_flight -= 1
+
+
+class FakeLangSmithClient:
+    """LangSmith client fake routing v2 run queries and project lookups."""
+
+    def __init__(self, fake: "FakeLangSmith") -> None:
+        self._fake = fake
+        self.runs = _FakeRunsResource(fake)
+
+    def flush(self) -> None:
+        self._fake.events.append("flush")
+
+    async def aread_project(
+        self,
+        *,
+        project_id: str | None = None,
+        project_name: str | None = None,
+        include_stats: bool = False,
+    ) -> SimpleNamespace:
+        del include_stats
+        if self._fake.raise_project_once is not None:
+            error = self._fake.raise_project_once
+            self._fake.raise_project_once = None
+            raise error
+        self._fake.project_lookup_calls.append(
+            {"project_id": project_id, "project_name": project_name}
+        )
+        return SimpleNamespace(id=uuid.UUID(PROJECT_ID), name=project_name)
 
 
 class FakeLangSmith:
@@ -238,8 +308,10 @@ class FakeLangSmith:
     def __init__(self) -> None:
         self.runs_builders: list[RunsBuilder] = []
         self.requested: list[str] = []
+        self.trace_calls: list[dict[str, Any]] = []
         self.events: list[str] = []
         self.pinned_run_ids: list[uuid.UUID] = []
+        self.project_lookup_calls: list[dict[str, Any]] = []
         self.root_run_listings: list[list[Run]] = []
         self.root_listing_calls: list[dict[str, Any]] = []
         self.range_runs: list[Run] = []
@@ -252,7 +324,7 @@ class FakeLangSmith:
         self.in_flight = 0
         self.peak_in_flight = 0
         self.raise_once: Exception | None = None
-        self.lock = threading.Lock()
+        self.raise_project_once: Exception | None = None
         self.client = FakeLangSmithClient(self)
 
     @contextmanager
@@ -289,6 +361,9 @@ def fake_langsmith(monkeypatch: pytest.MonkeyPatch) -> FakeLangSmith:
     monkeypatch.setattr(adapter_module, "tracing_context", fake.tracing_context)
     monkeypatch.setattr(adapter_module, "trace", fake.trace)
     monkeypatch.setattr(adapter_module, "get_cached_client", fake.get_cached_client)
+    monkeypatch.setattr(
+        api_module, "get_tracer_project", lambda: fake.default_project_name
+    )
     return fake
 
 

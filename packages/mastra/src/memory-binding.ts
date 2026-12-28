@@ -5,6 +5,7 @@ import {
   boundMastraReplayEvidence,
   type MastraReplayEvidence,
   type SecretKeyClassifier,
+  withDeadline,
 } from "@zenml-io/kitaru/adapter";
 import { MEMORY_MUTATIONS } from "./memory-mutations.js";
 import {
@@ -1446,19 +1447,12 @@ export function createMemoryCaptureBinding(
         await settling;
         return true;
       }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const settled = await Promise.race([
-          settling.then(() => true),
-          new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), settleWaitMs);
-          }),
-        ]);
-        if (!settled) joinAbandoned = true;
-        return settled;
-      } finally {
-        if (timer) clearTimeout(timer);
+      const outcome = await withDeadline(settling, settleWaitMs);
+      if (outcome.timedOut) {
+        joinAbandoned = true;
+        return false;
       }
+      return true;
     },
     verifyEligibility,
     async beginFinalization() {

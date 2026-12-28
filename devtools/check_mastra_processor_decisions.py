@@ -41,6 +41,8 @@ from kitaru.api_models.v1.replay_config import ReplayOverride
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import SessionNodeListParams
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
+from kitaru.api_models.v1.task import TaskKind
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.worker import Worker, WorkerConfig
 
@@ -119,6 +121,9 @@ async def check(output: Path) -> None:
         worker = Worker(
             WorkerConfig(
                 name=f"decision-proof-{uuid.uuid4().hex[:8]}",
+                scope=WorkerScope(
+                    claims=[WorkerClaim(kind=kind) for kind in TaskKind],
+                ),
                 concurrency=1,
                 poll_interval=0.1,
                 heartbeat_interval=0.5,

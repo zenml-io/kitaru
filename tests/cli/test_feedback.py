@@ -10,6 +10,7 @@ from kitaru.cli import app as app_module
 from kitaru.cli import diagnostics
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
+from kitaru.feedback import SKILLS_ISSUE_URL
 
 
 def test_feedback_prints_a_prefilled_issue_link(capsys) -> None:
@@ -48,6 +49,49 @@ def test_feedback_prints_a_prefilled_issue_link(capsys) -> None:
 def test_feedback_rejects_an_empty_or_oversized_title(capsys, title: str) -> None:
     exit_code = app_module.main(
         ["feedback", "--output", "json", "--title", title, "--problem", "It broke."]
+    )
+
+    assert exit_code == 2
+    assert json.loads(capsys.readouterr().err)["error"]["kind"] == "invalid_arguments"
+
+
+def test_feedback_routes_skills_target_to_kitaru_skills(capsys) -> None:
+    exit_code = app_module.main(
+        [
+            "feedback",
+            "--output",
+            "json",
+            "--target",
+            "skills",
+            "--title",
+            "kitaru-insights uses stale flag",
+            "--problem",
+            "The skill passed a flag missing from kitaru schema.",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    parts = urlsplit(payload["links"]["issue"])
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == SKILLS_ISSUE_URL
+    query = parse_qs(parts.query)
+    assert query["title"] == ["CLI feedback: kitaru-insights uses stale flag"]
+    assert query["body"] == [payload["item"]["body"]]
+
+
+def test_feedback_rejects_an_unknown_target(capsys) -> None:
+    exit_code = app_module.main(
+        [
+            "feedback",
+            "--output",
+            "json",
+            "--target",
+            "unknown",
+            "--title",
+            "bad target test",
+            "--problem",
+            "Should reject invalid target values.",
+        ]
     )
 
     assert exit_code == 2

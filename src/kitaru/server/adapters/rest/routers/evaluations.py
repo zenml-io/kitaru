@@ -27,9 +27,11 @@ from kitaru.api_models.v1.evaluation import (
 from kitaru.api_models.v1.job import JobResponse
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
+    get_ephemeral_worker_starter,
     get_evaluation_service,
     get_job_service,
 )
+from kitaru.server.adapters.rest.ephemeral_workers import EphemeralWorkerStarter
 from kitaru.server.adapters.rest.mapping.evaluations import (
     evaluation_batch_create_to_command,
     evaluation_list_params_to_filter,
@@ -52,17 +54,20 @@ router = APIRouter(route_class=KitaruAPIRoute)
 async def create_evaluations(
     body: EvaluationBatchCreateRequest,
     service: Annotated[JobService, Depends(get_job_service)],
+    starter: Annotated[EphemeralWorkerStarter, Depends(get_ephemeral_worker_starter)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> JobResponse:
     """Score every input session with every evaluator, as one job.
 
-    Clients observe HTTP 201 on success, 404 when an evaluator or version
-    does not exist, 409 when an input session is not finished, and 422 when
-    the pair count exceeds the cap or an input session does not exist.
+    Clients observe HTTP 201 on success, 404 when an evaluator, version, or
+    cohort version does not exist, 409 when an input session is not
+    finished, and 422 when the pair count exceeds the cap, an input session
+    does not exist, or the cohort version has no sessions.
 
     Args:
         body: Evaluation batch create request.
         service: Job service.
+        starter: Ephemeral worker starter.
         actor: Caller context.
 
     Returns:
@@ -70,6 +75,8 @@ async def create_evaluations(
     """
     command = evaluation_batch_create_to_command(body)
     job = await service.create_evaluations(command, actor=actor)
+    if not job.settled:
+        await starter.start(job.id, trusted=False, actor=actor)
     return job_to_response(job)
 
 

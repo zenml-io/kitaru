@@ -188,10 +188,10 @@ kitaru agent version register support-agent \
   --env KITARU_AGENT_ID="$KITARU_AGENT_ID"
 ```
 
-Start a worker with access to the compiled program, its Node dependencies, model credentials, and any systems used by passthrough tools. Model credentials can instead be attached to the version as a [secret](../deploy/secrets.md) with `--secret-id`, so they do not need to live in every worker's environment:
+Start a worker with access to the compiled program, its Node dependencies, model credentials, and any systems used by passthrough tools. Default workers exclude `agent` tasks, so opt in with `--claim agent=<AGENT_VERSION_ID>` (plus `--claim evaluator` if no evaluator worker is running). Model credentials can instead be attached to the version as a [secret](../deploy/secrets.md) with `--secret-id`, so they do not need to live in every worker's environment:
 
 ```bash
-kitaru worker start
+kitaru worker start --claim agent=<AGENT_VERSION_ID> --claim evaluator
 ```
 
 The program should call the wrapped `generateText` function normally. It does not need a replay branch. See [Workers](../concepts/workers.md) for the task lifecycle and [Replay](../concepts/replay.md) for creating and running a replay.

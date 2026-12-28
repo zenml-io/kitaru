@@ -28,6 +28,7 @@ INVENTORY_PATH = REPO_ROOT / "release" / "release-units.toml"
 
 EXPECTED_UNITS = {
     "kitaru": "kitaru",
+    "atif-importer": "kitaru-atif-importer",
     "braintrust-importer": "kitaru-braintrust-importer",
     "claude-agent-sdk": "kitaru-claude-agent-sdk",
     "elevenlabs-importer": "kitaru-elevenlabs-importer",
@@ -147,14 +148,14 @@ def test_inventory_describes_core_and_plugin_distributions() -> None:
 def test_default_requirements_are_derived_from_release_units() -> None:
     inventory = load_inventory()
     assert set(default_requirements(inventory).values()) == {
-        "kitaru-post-import-insights==0.5.0",
+        "kitaru-post-import-insights==0.6.0",
         "kitaru-braintrust-importer==0.5.0",
-        "kitaru-evaluator==0.3.0",
+        "kitaru-evaluator==0.3.1",
         "kitaru-jsonl-importer==0.2.0",
         "kitaru-langfuse-importer==0.6.0",
-        "kitaru-langsmith-importer==0.5.0",
+        "kitaru-langsmith-importer==0.6.1",
         "kitaru-mlflow-importer==0.2.0",
-        "kitaru-logfire-importer==0.5.0",
+        "kitaru-logfire-importer==0.5.1",
         "kitaru-phoenix-importer==0.5.0",
     }
 
@@ -632,7 +633,7 @@ def test_plugin_matrix_is_generated_from_the_plugin_units_in_three_shards() -> N
 
     shards = matrix["include"]
     assert [shard["shard"] for shard in shards] == ["1/3", "2/3", "3/3"]
-    assert [len(shard["package_paths"].splitlines()) for shard in shards] == [6, 6, 6]
+    assert [len(shard["package_paths"].splitlines()) for shard in shards] == [7, 6, 6]
     assert [
         package_path
         for shard in shards
@@ -898,7 +899,7 @@ def _run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
     [
         (["list"], "SLUG\tDISTRIBUTION\tVERSION\tDEFAULT\tTAG"),
         (["resolve", "--unit", "kitaru"], "python/kitaru/v"),
-        (["validate"], "Validated 19 release units."),
+        (["validate"], "Validated 20 release units."),
         (
             [
                 "propose-core-version",

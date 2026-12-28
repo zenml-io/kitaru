@@ -14,15 +14,24 @@
 """Replay configuration API models, shared by experiments, replays, and evaluations."""
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import (
     DiscriminatedRequestModel,
     JsonValue,
+    PlainStr,
     RequestModel,
 )
+
+MAX_IGNORE_ARGS = 64
+MAX_IGNORE_ARG_LENGTH = 256
+
+
+def _is_empty_ignore_args(value: list[str]) -> bool:
+    """Return whether ``ignore_args`` is empty and should be omitted on the wire."""
+    return not value
 
 
 class HistoryScope(StrEnum):
@@ -87,6 +96,32 @@ class HistoryConfig(DiscriminatedRequestModel):
     on_miss: ToolPolicyOnMiss = Field(
         description="Behavior when no recorded call matches."
     )
+    ignore_args: list[
+        Annotated[PlainStr, Field(min_length=1, max_length=MAX_IGNORE_ARG_LENGTH)]
+    ] = Field(
+        default_factory=list,
+        max_length=MAX_IGNORE_ARGS,
+        exclude_if=_is_empty_ignore_args,
+        description="Top-level argument names left out of history matching, "
+        "for arguments the model words freely that do not change the tool's "
+        "result. Baseline scope only.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_ignore_args(self) -> Self:
+        """Require baseline scope and deduplicate ignored argument names.
+
+        Raises:
+            ValueError: ignore_args is set on a non-baseline scope.
+
+        Returns:
+            The validated config.
+        """
+        if self.ignore_args:
+            if self.scope is not HistoryScope.BASELINE:
+                raise ValueError("ignore_args requires the baseline history scope")
+            self.ignore_args = list(dict.fromkeys(self.ignore_args))
+        return self
 
 
 class StaticConfig(DiscriminatedRequestModel):

@@ -27,8 +27,10 @@ from kitaru.api_models.v1.connection import (
     ConnectionCreateRequest,
 )
 from kitaru.api_models.v1.insight import (
+    EvidenceArtifact,
+    EvidenceRow,
+    InsightFinding,
     InsightInput,
-    TextInsightData,
 )
 from kitaru.api_models.v1.session import (
     SessionCreateRequest,
@@ -80,6 +82,8 @@ from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
     FakeConnectionRepository,
+    FakeExperimentRepository,
+    FakeExperimentRunRepository,
     FakeImportRepository,
     FakeInsightRepository,
     FakeReplayRepository,
@@ -144,6 +148,8 @@ def build_workspace_client() -> KitaruAPIClient:
         task_repository=FakeTaskRepository(),
         payload_store=payload_store,
     )
+    experiment_repository = FakeExperimentRepository()
+    experiment_run_repository = FakeExperimentRunRepository()
     services: dict[Any, Any] = {
         get_agent_service: AgentService(repository=agents),
         get_agent_version_service: AgentVersionService(repository=agent_versions),
@@ -154,7 +160,12 @@ def build_workspace_client() -> KitaruAPIClient:
         get_session_service: session_service,
         get_session_node_service: node_service,
         get_insight_service: InsightService(
-            repository=FakeInsightRepository(), agent_repository=agents
+            repository=FakeInsightRepository(
+                experiment_run_repository=experiment_run_repository
+            ),
+            agent_repository=agents,
+            experiment_run_repository=experiment_run_repository,
+            experiment_repository=experiment_repository,
         ),
     }
     for dependency, service in services.items():
@@ -286,8 +297,31 @@ async def seed_workspace(source: KitaruAPIClient) -> Seed:
             InsightInput(
                 name="tool-retries",
                 title="Tool retries",
-                description=f"Seen in {imported.id}.",
-                data=TextInsightData(content=f"Start with session {recorded.id}."),
+                summary=f"Seen in {imported.id}.",
+                findings=[
+                    InsightFinding(
+                        id="retry",
+                        title="Retries",
+                        body=f"Start with session {recorded.id}.",
+                        contributing_session_ids=[
+                            imported.id,
+                            recorded.id,
+                            in_progress.id,
+                        ],
+                        artifacts=[
+                            EvidenceArtifact(
+                                total_sessions=1,
+                                rows=[
+                                    EvidenceRow(
+                                        session_id=imported.id,
+                                        node_id=child.id,
+                                        signal="retry",
+                                    )
+                                ],
+                            )
+                        ],
+                    )
+                ],
                 metadata={
                     INSIGHT_NAMESPACE: {
                         "contributing_session_ids": [

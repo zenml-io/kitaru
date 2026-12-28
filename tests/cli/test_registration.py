@@ -897,3 +897,36 @@ async def test_plugin_config_resolution_rejects_tokens_for_the_same_version(
 
     assert raised.value.kind == "invalid_arguments"
     assert f"resolved to the same {kind} version" in raised.value.message
+
+
+async def test_cli_agent_latest_preserves_assigned_counter_after_deletion() -> None:
+    """Keep CLI @latest pinned to latest_version so updates never hit an older one."""
+    parent = StubModel("asset", latest_version=3)
+    client = StubClient()
+    client.agents.items = [parent]
+    client.agents.versions = [StubModel("v1", version=1), StubModel("v2", version=2)]
+
+    with pytest.raises(CLIError, match="has no version 3") as missing:
+        await get_agent_version(client, "asset@latest")
+
+    assert missing.value.kind == "not_found"
+
+
+async def test_cli_resolve_asset_propagates_response_validation_and_http_404() -> None:
+    """Upstream JSON errors and HTTP 404s are not relabeled as local errors."""
+    import json as json_module
+
+    from kitaru.client.exceptions import NotFoundError
+
+    class BrokenResource:
+        async def get(self, _item_id: uuid.UUID) -> Any:
+            raise NotFoundError(404, "server 404")
+
+        async def list(self, _params: Any) -> Any:
+            json_module.loads("<html>bad gateway</html>")
+
+    with pytest.raises(NotFoundError, match="server 404"):
+        await resolve_asset(BrokenResource(), str(uuid.uuid4()), "Agent")
+
+    with pytest.raises(json_module.JSONDecodeError):
+        await resolve_asset(BrokenResource(), "asset", "Agent")

@@ -15,7 +15,7 @@ icon: cloud-arrow-up
 | Agent versions | By content: display version, description, capabilities, and run spec | A destination version is reused only when its content matches, and a new version is created otherwise. Secrets named in a run spec are dropped from the copy and ignored when matching. |
 | Provider connections | By name and provider | Copied without their secret values. A destination connection of the same name for another provider fails that connection. |
 | Sessions with their nodes | By `imported_from` and `external_id` within the agent, or by the source session id | Sessions still `in_progress` and replay result sessions are skipped. |
-| Insights | By the source insight id recorded in the copy's metadata | References to sessions, nodes, and agents are rewritten. |
+| Insights | By the source insight id recorded in the copy's metadata | References to sessions, nodes, and agents are rewritten. Insights linked to an experiment run are skipped. |
 
 Cohorts, evaluators, evaluations, investigations, annotations, experiments, replays, tags, importers, and analyzers are not copied. Recreate the ones you need on the destination.
 
@@ -126,7 +126,7 @@ Sessions get new ids and new session numbers on the destination. A session that 
 
 ## Insights and their references
 
-An insight points at the sessions and nodes behind it, in its metadata and inside its investigation prompt. A push rewrites every source session, node, and agent id it copied to the id of the destination record, and replaces the source server URL with the destination URL.
+An insight can point at the sessions and nodes behind it in its findings, metadata, and investigation prompts. A push rewrites every source session, node, and agent id it copied to the id of the destination record, and replaces the source server URL with the destination URL.
 
 Some references have no destination record: the import that created the sessions, the analyzer version that wrote the insight, and any session the push skipped. Those ids are left as they are and listed under `unmapped_references` in the copy's `kitaru.push/v1` metadata, next to the source insight id. The command result repeats them and adds a warning, so a reference that leads nowhere on the destination is never silent.
 
