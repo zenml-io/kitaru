@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import ssl
 from contextlib import aclosing
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -448,7 +449,7 @@ async def test_mapped_errors_strip_nul_bytes_from_stderr(
             (
                 "Langfuse at https://cloud.langfuse.com returned 404. Use the "
                 "base URL only, e.g. https://cloud.langfuse.com, without /api "
-                "or a project path."
+                "or a project path. Self-hosted Langfuse must be 4.59.0 or later."
             ),
         ),
         (
@@ -475,7 +476,7 @@ async def test_mapped_errors_strip_nul_bytes_from_stderr(
         ),
         (
             ApiError(status_code=422, body={"message": "validation failed"}),
-            "Langfuse returned an error (422): validation failed.",
+            "Langfuse at https://cloud.langfuse.com returned an error (422).",
         ),
         (
             ApiError(
@@ -489,7 +490,56 @@ async def test_mapped_errors_strip_nul_bytes_from_stderr(
             (
                 "Langfuse at https://cloud.langfuse.com returned 404. Use the "
                 "base URL only, e.g. https://cloud.langfuse.com, without /api "
-                "or a project path."
+                "or a project path. Self-hosted Langfuse must be 4.59.0 or later."
+            ),
+        ),
+        (
+            httpx.ConnectTimeout("connect timed out"),
+            (
+                "Couldn't reach Langfuse at https://cloud.langfuse.com. "
+                "Check the host URL in the connection."
+            ),
+        ),
+        (
+            httpx.ProxyError("proxy failed"),
+            (
+                "Couldn't reach Langfuse at https://cloud.langfuse.com. "
+                "Check the host URL in the connection."
+            ),
+        ),
+        (
+            httpx.ReadError("connection reset"),
+            (
+                "The connection to Langfuse at https://cloud.langfuse.com "
+                "was interrupted. Try again."
+            ),
+        ),
+        (
+            httpx.WriteError("broken pipe"),
+            (
+                "The connection to Langfuse at https://cloud.langfuse.com "
+                "was interrupted. Try again."
+            ),
+        ),
+        (
+            httpx.CloseError("close failed"),
+            (
+                "The connection to Langfuse at https://cloud.langfuse.com "
+                "was interrupted. Try again."
+            ),
+        ),
+        (
+            httpx.UnsupportedProtocol("missing scheme"),
+            (
+                "The Langfuse host URL isn't valid. It must start with "
+                "https:// or http://."
+            ),
+        ),
+        (
+            httpx.InvalidURL("Invalid IPv6 address"),
+            (
+                "The Langfuse host URL isn't valid. It must start with "
+                "https:// or http://."
             ),
         ),
         (
@@ -512,6 +562,40 @@ def test_mapped_langfuse_failures_name_the_host(monkeypatch, exc, expected):
     assert str(mapped) == expected
     assert "<!DOCTYPE" not in str(mapped)
     assert "<html" not in str(mapped).lower()
+
+
+def test_tls_errors_use_the_certificate_message(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    wrapped = httpx.ConnectError("tls failed")
+    wrapped.__context__ = ssl.SSLError("CERTIFICATE_VERIFY_FAILED")
+    mapped = api_module._translate_langfuse_error(wrapped)
+    assert str(mapped) == (
+        "Langfuse at https://cloud.langfuse.com presented a TLS certificate "
+        "that could not be verified. Check the host's TLS certificate."
+    )
+    assert "host URL" not in str(mapped)
+
+
+def test_timeouts_in_the_exception_chain_are_classified(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    wrapped = RuntimeError("request failed")
+    wrapped.__cause__ = httpx.ReadTimeout("timed out")
+    mapped = api_module._translate_langfuse_error(wrapped)
+    assert str(mapped) == (
+        "Langfuse at https://cloud.langfuse.com took too long to respond. "
+        "Try again, or import a shorter time window."
+    )
+
+
+def test_error_chain_walk_stops_on_cycles(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    outer = RuntimeError("outer")
+    inner = httpx.ReadTimeout("timed out")
+    outer.__cause__ = inner
+    inner.__context__ = outer
+    mapped = api_module._translate_langfuse_error(outer)
+    assert isinstance(mapped, SessionImportError)
+    assert "took too long to respond" in str(mapped)
 
 
 async def test_exhausted_rate_limits_use_the_clear_message(fake_langfuse, monkeypatch):

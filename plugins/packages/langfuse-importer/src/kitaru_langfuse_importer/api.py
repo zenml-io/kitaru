@@ -16,6 +16,7 @@
 import asyncio
 import json
 import os
+import ssl
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
@@ -88,57 +89,33 @@ def _get_configured_host() -> str:
     return str(url.copy_with(username=None, password=None, query=None, fragment=None))
 
 
-_MAX_GENERIC_BODY_CHARS = 200
+def _iter_exception_chain(exc: BaseException) -> list[BaseException]:
+    """Return the exception, its causes, and its contexts without cycling."""
+    seen: set[int] = set()
+    pending = [exc]
+    chain: list[BaseException] = []
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        chain.append(current)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return chain
 
 
-def _api_error_body_message(body: Any) -> str | None:
-    """Return a short body message safe to store on an import error.
-
-    HTML pages and long payloads are dropped so the import error stays a
-    one-line diagnostic rather than an HTML document or response dump.
-    """
-    if isinstance(body, dict):
-        message = body.get("message")
-        if isinstance(message, str) and message.strip():
-            text = message.strip()
-        else:
-            error = body.get("error")
-            if isinstance(error, str) and error.strip():
-                text = error.strip()
-            else:
-                return None
-    elif isinstance(body, str) and body.strip():
-        text = body.strip()
-    else:
-        return None
-    lowered = text[:200].lower()
-    if "<html" in lowered or "<!doctype" in lowered:
-        return None
-    if len(text) > _MAX_GENERIC_BODY_CHARS:
-        return None
-    return text
-
-
-def _is_unreachable(exc: BaseException) -> bool:
-    """Return whether the failure is a host reachability problem."""
-    if isinstance(
-        exc,
-        (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.NetworkError,
-            httpx.ProxyError,
-        ),
-    ):
-        return True
-    cause = exc.__cause__
-    return cause is not None and _is_unreachable(cause)
+def _chain_has(exc: BaseException, types: tuple[type[BaseException], ...]) -> bool:
+    """Return whether the exception chain contains any of the given types."""
+    return any(isinstance(item, types) for item in _iter_exception_chain(exc))
 
 
 def _translate_langfuse_error(exc: Exception) -> Exception:
     """Map known Langfuse failures to short SessionImportError messages.
 
-    Unmapped exceptions are returned unchanged so call_fetcher can wrap them.
+    Unmapped exceptions are returned unchanged.
     """
     if isinstance(exc, SessionImportError):
         return exc
@@ -147,15 +124,27 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
         return SessionImportError(
             f"Langfuse rejected the API keys for {host}. {_AUTH_HELP}"
         )
-    if _is_unreachable(exc):
+    if _chain_has(exc, (ssl.SSLError,)):
+        return SessionImportError(
+            f"Langfuse at {host} presented a TLS certificate that could not be "
+            f"verified. Check the host's TLS certificate."
+        )
+    if _chain_has(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError)):
         return SessionImportError(
             f"Couldn't reach Langfuse at {host}. Check the host URL in the connection."
         )
-    # ConnectTimeout is already treated as unreachable above.
-    if isinstance(exc, httpx.TimeoutException):
+    if _chain_has(exc, (httpx.TimeoutException,)):
         return SessionImportError(
             f"Langfuse at {host} took too long to respond. Try again, or import "
             f"a shorter time window."
+        )
+    if _chain_has(exc, (httpx.ReadError, httpx.WriteError, httpx.CloseError)):
+        return SessionImportError(
+            f"The connection to Langfuse at {host} was interrupted. Try again."
+        )
+    if _chain_has(exc, (httpx.UnsupportedProtocol, httpx.InvalidURL)):
+        return SessionImportError(
+            "The Langfuse host URL isn't valid. It must start with https:// or http://."
         )
     if isinstance(exc, ApiError):
         if exc.status_code == 403:
@@ -166,7 +155,8 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
         if exc.status_code == 404:
             return SessionImportError(
                 f"Langfuse at {host} returned 404. Use the base URL only, e.g. "
-                f"https://cloud.langfuse.com, without /api or a project path."
+                f"https://cloud.langfuse.com, without /api or a project path. "
+                f"Self-hosted Langfuse must be 4.59.0 or later."
             )
         if exc.status_code == 429:
             return SessionImportError(
@@ -179,12 +169,7 @@ def _translate_langfuse_error(exc: Exception) -> Exception:
                 f"Try again in a few minutes."
             )
         status = "unknown" if exc.status_code is None else str(exc.status_code)
-        message = _api_error_body_message(exc.body)
-        if message is None:
-            return SessionImportError(
-                f"Langfuse at {host} returned an error ({status})."
-            )
-        return SessionImportError(f"Langfuse returned an error ({status}): {message}.")
+        return SessionImportError(f"Langfuse at {host} returned an error ({status}).")
     return exc
 
 
