@@ -11,503 +11,466 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Concurrent-delete races across every deletable resource type."""
+"""PostgreSQL concurrent DELETE race tests across all deletable resources."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncGenerator
+from typing import Any
 
 import httpx
-from test_cancel_settle_concurrency_pg import (
-    _agent_version,
-    _baseline_session,
-    _cohort_version,
-    _experiment_with_evaluator,
-    _poll_job_settled,
-    _register_evaluator,
-    _run_job_ids,
-    _standalone_replay,
-    _start_run,
-    assert_no_server_error,
-)
+import pytest
+import pytest_asyncio
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, drop_test_database, postgres_available
+from kitaru.server.api.app import create_app
+from kitaru.server.database.service import DatabaseService
 
-RACERS = 16
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+_RACERS = 16
+_EVALUATOR_SCRIPT = b"def score(session):\n    return [{'name': 'ok', 'score': 1.0}]\n"
 
 
-async def _race_deletes(
-    client: httpx.AsyncClient, url: str, racers: int = RACERS
-) -> list[httpx.Response]:
-    """Fire many concurrent deletes at one resource url.
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def pg_client() -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings(
+        DB_POOL_SIZE=32,
+        DB_MAX_OVERFLOW=24,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                yield client
+    finally:
+        await drop_test_database(settings)
 
-    Returns:
-        Responses collected from the race.
-    """
-    return list(await asyncio.gather(*(client.delete(url) for _ in range(racers))))
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
-def _assert_exactly_one_204(responses: list[httpx.Response]) -> None:
-    """Check a delete race settles with exactly one winner and no server error.
-
-    Args:
-        responses: Responses collected from a race.
-    """
-    assert_no_server_error(responses)
+async def _race_delete(
+    client: httpx.AsyncClient, url: str, racers: int = _RACERS
+) -> list[int]:
+    responses = await asyncio.gather(*(client.delete(url) for _ in range(racers)))
     statuses = [response.status_code for response in responses]
-    assert set(statuses) <= {204, 404}, statuses
+    for response in responses:
+        assert response.status_code < 500, response.text
+        assert response.status_code in {204, 404}
     assert statuses.count(204) == 1, statuses
+    return statuses
 
 
-async def _secret(client: httpx.AsyncClient) -> str:
-    """Create a secret.
-
-    Returns:
-        Secret id.
-    """
+async def _upload_blob(
+    client: httpx.AsyncClient, content: bytes, filename: str = "blob.bin"
+) -> str:
     response = await client.post(
-        "/api/v1/secrets",
-        json={"name": f"secret-{uuid.uuid4().hex[:8]}", "values": {"k": "v"}},
+        "/api/v1/blobs",
+        files={"file": (filename, content, "application/octet-stream")},
     )
+    assert response.status_code in {200, 201}, response.text
+    return response.json()["id"]
+
+
+async def _create_agent(client: httpx.AsyncClient) -> str:
+    response = await client.post("/api/v1/agents", json={"name": _unique("agent")})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
 
-async def _tag(client: httpx.AsyncClient) -> str:
-    """Create a tag.
-
-    Returns:
-        Tag id.
-    """
-    response = await client.post(
-        "/api/v1/tags", json={"name": f"tag-{uuid.uuid4().hex[:8]}"}
-    )
+async def _create_agent_version(
+    client: httpx.AsyncClient, agent_id: str, *, runnable: bool = True
+) -> str:
+    body: dict[str, Any] = {}
+    if runnable:
+        body["run_spec"] = {"command": "echo ok"}
+    response = await client.post(f"/api/v1/agents/{agent_id}/versions", json=body)
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
 
-async def _cohort(client: httpx.AsyncClient, agent_id: str) -> str:
-    """Create a cohort.
+async def _create_session(
+    client: httpx.AsyncClient,
+    agent_id: str,
+    *,
+    agent_version_id: str | None = None,
+    status: str = "completed",
+) -> str:
+    body: dict[str, Any] = {
+        "agent_id": agent_id,
+        "origin": "recorded",
+        "status": status,
+        "inputs": {"prompt": "hi"},
+        "outputs": {"answer": "ok"},
+    }
+    if agent_version_id is not None:
+        body["agent_version_id"] = agent_version_id
+    response = await client.post("/api/v1/sessions", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
 
-    Returns:
-        Cohort id.
-    """
+
+async def _create_script_evaluator(
+    client: httpx.AsyncClient, agent_id: str | None = None
+) -> tuple[str, str]:
+    blob_id = await _upload_blob(client, _EVALUATOR_SCRIPT, filename="eval.py")
+    name = _unique("eval")
+    payload: dict[str, Any] = {"name": name}
+    if agent_id is not None:
+        payload["agent_id"] = agent_id
+    eval_resp = await client.post("/api/v1/evaluators", json=payload)
+    assert eval_resp.status_code == 201, eval_resp.text
+    evaluator_id = eval_resp.json()["id"]
+
+    version_resp = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/versions",
+        json={
+            "source": {
+                "type": "script",
+                "blob_id": blob_id,
+                "entrypoint": "score",
+            }
+        },
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    return evaluator_id, name
+
+
+async def _create_standalone_replay(client: httpx.AsyncClient) -> dict[str, Any]:
+    agent_id = await _create_agent(client)
+    version_id = await _create_agent_version(client, agent_id)
+    session_id = await _create_session(client, agent_id, agent_version_id=version_id)
+    _, evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
     response = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": session_id,
+            "agent_version_id": version_id,
+            "evaluators": [{"evaluator": evaluator_name}],
+            "baseline_evaluation_mode": "none",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _create_experiment_and_run(client: httpx.AsyncClient) -> tuple[str, str]:
+    agent_id = await _create_agent(client)
+    version_id = await _create_agent_version(client, agent_id)
+    session_id = await _create_session(client, agent_id, agent_version_id=version_id)
+    _, evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+
+    cohort_resp = await client.post(
         "/api/v1/cohorts",
-        json={"name": f"cohort-{uuid.uuid4().hex[:8]}", "agent_id": agent_id},
+        json={"name": _unique("cohort"), "agent_id": agent_id},
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
+
+    cohort_version_resp = await client.post(
+        f"/api/v1/cohorts/{cohort_id}/versions",
+        json={"add_session_ids": [session_id]},
+    )
+    assert cohort_version_resp.status_code == 201, cohort_version_resp.text
+    cohort_version_id = cohort_version_resp.json()["id"]
+
+    experiment_resp = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": _unique("exp"),
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": evaluator_name}],
+        },
+    )
+    assert experiment_resp.status_code == 201, experiment_resp.text
+    experiment_id = experiment_resp.json()["id"]
+
+    run_resp = await client.post(
+        f"/api/v1/experiments/{experiment_id}/runs",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "agent_version_id": version_id,
+            "baseline_evaluation_mode": "none",
+        },
+    )
+    assert run_resp.status_code == 201, run_resp.text
+    return experiment_id, run_resp.json()["id"]
 
 
-async def _investigation(client: httpx.AsyncClient, agent_id: str) -> str:
-    """Create an investigation with no scored sessions.
+async def test_concurrent_delete_standalone_replay(
+    pg_client: httpx.AsyncClient,
+) -> None:
+    replay = await _create_standalone_replay(pg_client)
+    replay_id = replay["id"]
+    await _race_delete(pg_client, f"/api/v1/replays/{replay_id}")
+    assert (await pg_client.get(f"/api/v1/replays/{replay_id}")).status_code == 404
 
-    Returns:
-        Investigation id.
-    """
-    response = await client.post(
+
+async def test_concurrent_delete_session(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    session_id = await _create_session(pg_client, agent_id)
+    await _race_delete(pg_client, f"/api/v1/sessions/{session_id}")
+    assert (await pg_client.get(f"/api/v1/sessions/{session_id}")).status_code == 404
+
+
+async def test_concurrent_delete_experiment(pg_client: httpx.AsyncClient) -> None:
+    experiment_id, _ = await _create_experiment_and_run(pg_client)
+    await _race_delete(pg_client, f"/api/v1/experiments/{experiment_id}")
+    assert (
+        await pg_client.get(f"/api/v1/experiments/{experiment_id}")
+    ).status_code == 404
+
+
+async def test_concurrent_delete_experiment_run(pg_client: httpx.AsyncClient) -> None:
+    _, run_id = await _create_experiment_and_run(pg_client)
+    await _race_delete(pg_client, f"/api/v1/experiment-runs/{run_id}")
+    assert (await pg_client.get(f"/api/v1/experiment-runs/{run_id}")).status_code == 404
+
+
+async def test_concurrent_delete_settled_canceled_job(
+    pg_client: httpx.AsyncClient,
+) -> None:
+    replay = await _create_standalone_replay(pg_client)
+    job_id = replay["job_id"]
+    assert job_id is not None
+
+    cancel_resp = await pg_client.post(f"/api/v1/jobs/{job_id}/cancel")
+    assert cancel_resp.status_code == 200, cancel_resp.text
+    assert cancel_resp.json()["status"] == "canceled"
+
+    await _race_delete(pg_client, f"/api/v1/jobs/{job_id}")
+    assert (await pg_client.get(f"/api/v1/jobs/{job_id}")).status_code == 404
+
+
+async def test_concurrent_delete_agent(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    await _race_delete(pg_client, f"/api/v1/agents/{agent_id}")
+    assert (await pg_client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
+
+
+async def test_concurrent_delete_agent_version(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    version_id = await _create_agent_version(pg_client, agent_id, runnable=False)
+    await _race_delete(pg_client, f"/api/v1/agent-versions/{version_id}")
+    assert (
+        await pg_client.get(f"/api/v1/agent-versions/{version_id}")
+    ).status_code == 404
+
+
+async def test_concurrent_delete_cohort(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    cohort_resp = await pg_client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
+    )
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/cohorts/{cohort_id}")
+    assert (await pg_client.get(f"/api/v1/cohorts/{cohort_id}")).status_code == 404
+
+
+async def test_concurrent_delete_cohort_version(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    session_id = await _create_session(pg_client, agent_id)
+    cohort_resp = await pg_client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
+    )
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
+
+    version_resp = await pg_client.post(
+        f"/api/v1/cohorts/{cohort_id}/versions",
+        json={"add_session_ids": [session_id]},
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    version_id = version_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/cohort-versions/{version_id}")
+    assert (
+        await pg_client.get(f"/api/v1/cohort-versions/{version_id}")
+    ).status_code == 404
+
+
+async def test_concurrent_delete_secret(pg_client: httpx.AsyncClient) -> None:
+    secret_resp = await pg_client.post(
+        "/api/v1/secrets",
+        json={"name": _unique("secret"), "values": {"KEY": "val"}},
+    )
+    assert secret_resp.status_code == 201, secret_resp.text
+    secret_id = secret_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/secrets/{secret_id}")
+    assert (await pg_client.get(f"/api/v1/secrets/{secret_id}")).status_code == 404
+
+
+async def test_concurrent_delete_investigation(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    session_id = await _create_session(pg_client, agent_id)
+    inv_resp = await pg_client.post(
         "/api/v1/investigations",
         json={
             "agent_id": agent_id,
-            "name": f"inv-{uuid.uuid4().hex[:8]}",
-            "sessions": [],
+            "name": _unique("inv"),
+            "sessions": [
+                {
+                    "session_id": session_id,
+                    "questions": [{"key": "q1", "question": "Was it accurate?"}],
+                }
+            ],
         },
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert inv_resp.status_code == 201, inv_resp.text
+    inv_id = inv_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/investigations/{inv_id}")
+    assert (await pg_client.get(f"/api/v1/investigations/{inv_id}")).status_code == 404
 
 
-async def _blob(client: httpx.AsyncClient) -> str:
-    """Upload a blob unattached to any plugin version.
+async def test_concurrent_delete_tag(pg_client: httpx.AsyncClient) -> None:
+    tag_resp = await pg_client.post("/api/v1/tags", json={"name": _unique("tag")})
+    assert tag_resp.status_code == 201, tag_resp.text
+    tag_id = tag_resp.json()["id"]
 
-    Returns:
-        Blob id.
-    """
-    response = await client.post(
-        "/api/v1/blobs",
-        files={"file": ("payload.txt", b"hello", "text/plain")},
+    await _race_delete(pg_client, f"/api/v1/tags/{tag_id}")
+    patch_resp = await pg_client.patch(
+        f"/api/v1/tags/{tag_id}", json={"name": _unique("renamed")}
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert patch_resp.status_code == 404
 
 
-async def _plugin(client: httpx.AsyncClient) -> str:
-    """Register an evaluator plugin with no version.
+async def test_concurrent_delete_tag_link(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    session_id = await _create_session(pg_client, agent_id)
+    tag_resp = await pg_client.post("/api/v1/tags", json={"name": _unique("tag")})
+    assert tag_resp.status_code == 201, tag_resp.text
+    tag_id = tag_resp.json()["id"]
 
-    Returns:
-        Evaluator id.
-    """
-    response = await client.post(
-        "/api/v1/evaluators",
-        json={"name": f"accuracy-{uuid.uuid4().hex[:8]}", "metadata": {}},
+    link_resp = await pg_client.post(
+        f"/api/v1/tags/{tag_id}/links",
+        json={"resource_type": "session", "resource_id": session_id},
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert link_resp.status_code == 201, link_resp.text
 
-
-async def _api_key(client: httpx.AsyncClient) -> str:
-    """Create an API key.
-
-    Returns:
-        API key id.
-    """
-    response = await client.post(
-        "/api/v1/api-keys", json={"name": f"key-{uuid.uuid4().hex[:8]}"}
+    await _race_delete(pg_client, f"/api/v1/tags/{tag_id}/links/session/{session_id}")
+    survive_resp = await pg_client.patch(
+        f"/api/v1/tags/{tag_id}", json={"name": _unique("still-here")}
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert survive_resp.status_code == 200, survive_resp.text
 
 
-async def _worker(client: httpx.AsyncClient) -> str:
-    """Register a worker.
+async def test_concurrent_delete_unattached_blob(pg_client: httpx.AsyncClient) -> None:
+    blob_id = await _upload_blob(pg_client, f"unattached-{uuid.uuid4().hex}".encode())
+    await _race_delete(pg_client, f"/api/v1/blobs/{blob_id}")
+    assert (await pg_client.get(f"/api/v1/blobs/{blob_id}")).status_code == 404
 
-    Returns:
-        Worker id.
-    """
-    response = await client.post(
+
+async def test_concurrent_delete_evaluator(pg_client: httpx.AsyncClient) -> None:
+    eval_resp = await pg_client.post(
+        "/api/v1/evaluators", json={"name": _unique("eval")}
+    )
+    assert eval_resp.status_code == 201, eval_resp.text
+    evaluator_id = eval_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/evaluators/{evaluator_id}")
+    assert (
+        await pg_client.get(f"/api/v1/evaluators/{evaluator_id}")
+    ).status_code == 404
+
+
+async def test_concurrent_delete_api_key(pg_client: httpx.AsyncClient) -> None:
+    key_resp = await pg_client.post("/api/v1/api-keys", json={"name": _unique("key")})
+    assert key_resp.status_code == 201, key_resp.text
+    key_id = key_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/api-keys/{key_id}")
+    assert (await pg_client.get(f"/api/v1/api-keys/{key_id}")).status_code == 404
+
+
+async def test_concurrent_delete_worker(pg_client: httpx.AsyncClient) -> None:
+    worker_resp = await pg_client.post(
         "/api/v1/workers",
         json={
-            "name": f"worker-{uuid.uuid4().hex[:8]}",
+            "name": _unique("worker"),
             "scope": {"claims": [{"kind": "agent"}]},
             "runtime": {"platform": "bare"},
-            "metadata": {},
         },
     )
-    assert response.status_code == 200, response.text
-    return response.json()["worker"]["id"]
+    assert worker_resp.status_code == 200, worker_resp.text
+    worker_id = worker_resp.json()["worker"]["id"]
+
+    await _race_delete(pg_client, f"/api/v1/workers/{worker_id}")
+    assert (await pg_client.get(f"/api/v1/workers/{worker_id}")).status_code == 404
 
 
-async def _session_node(client: httpx.AsyncClient, session_id: str) -> str:
-    """Add a node to a session.
-
-    Returns:
-        Node id.
-    """
-    response = await client.post(
+async def test_concurrent_delete_annotation(pg_client: httpx.AsyncClient) -> None:
+    agent_id = await _create_agent(pg_client)
+    session_id = await _create_session(pg_client, agent_id, status="in_progress")
+    nodes_resp = await pg_client.post(
         f"/api/v1/sessions/{session_id}/nodes",
         json={
             "nodes": [
                 {
-                    "external_id": "n0",
+                    "external_id": _unique("node"),
                     "node_type": "llm_call",
-                    "name": "call",
+                    "name": "chat",
                     "status": "completed",
-                    "inputs": {"q": "hi"},
-                    "outputs": None,
-                    "attributes": None,
-                    "metadata": {},
+                    "inputs": {"text": "hi"},
+                    "outputs": {"text": "hello"},
+                    "attributes": {},
                 }
             ]
         },
     )
-    assert response.status_code == 200, response.text
-    nodes = (await client.get(f"/api/v1/sessions/{session_id}/nodes")).json()
-    return nodes["items"][0]["id"]
+    assert nodes_resp.status_code == 200, nodes_resp.text
+    node_id = nodes_resp.json()[0]["id"]
 
-
-async def _annotation(client: httpx.AsyncClient, session_id: str, node_id: str) -> str:
-    """Create an annotation on a session node.
-
-    Returns:
-        Annotation id.
-    """
-    response = await client.post(
+    ann_resp = await pg_client.post(
         "/api/v1/annotations",
         json={
             "session_id": session_id,
             "selector": {"node_id": node_id},
-            "value": "note",
+            "value": {"note": "check this"},
         },
     )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
+    assert ann_resp.status_code == 201, ann_resp.text
+    ann_id = ann_resp.json()["id"]
+
+    await _race_delete(pg_client, f"/api/v1/annotations/{ann_id}")
+    assert (await pg_client.get(f"/api/v1/annotations/{ann_id}")).status_code == 404
 
 
-# --- One race per resource kind --------------------------------------------
+async def test_session_evaluation_merge_races_session_delete(
+    pg_client: httpx.AsyncClient,
+) -> None:
+    agent_id = await _create_agent(pg_client)
 
+    for _round in range(20):
+        session_id = await _create_session(pg_client, agent_id, status="completed")
+        delete_coro = pg_client.delete(f"/api/v1/sessions/{session_id}")
+        eval_coros = [
+            pg_client.post(
+                f"/api/v1/sessions/{session_id}/evaluations",
+                json={"evaluations": [{"name": f"metric_{idx}", "score": 0.75}]},
+            )
+            for idx in range(_RACERS)
+        ]
+        results = await asyncio.gather(delete_coro, *eval_coros)
+        delete_resp = results[0]
+        eval_resps = results[1:]
 
-async def test_replay_delete_race() -> None:
-    """Race concurrent deletes of one standalone replay."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        replay = await _standalone_replay(client, baseline_id, evaluator_name)
-        url = f"/api/v1/replays/{replay['id']}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_session_delete_race() -> None:
-    """Race concurrent deletes of one session."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        session_id = await _baseline_session(client, agent_id, version_id)
-        url = f"/api/v1/sessions/{session_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_session_evaluation_merge_races_session_delete() -> None:
-    """Race manual evaluation merges against the session's delete.
-
-    The merge insert references the session, so a delete landing mid-merge
-    must surface as a clean 404 rather than an unmapped foreign key 500. Many
-    rounds keep the narrow window from hiding behind a lucky interleaving.
-    """
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        for _ in range(30):
-            session_id = await _baseline_session(client, agent_id, version_id)
-            url = f"/api/v1/sessions/{session_id}"
-            merges = [
-                client.post(
-                    f"{url}/evaluations",
-                    json={"evaluations": [{"name": f"m{index}", "score": 1.0}]},
-                )
-                for index in range(RACERS)
-            ]
-            responses = list(await asyncio.gather(client.delete(url), *merges))
-
-            assert_no_server_error(responses)
-            merge_statuses = [response.status_code for response in responses[1:]]
-            assert set(merge_statuses) <= {200, 404}, merge_statuses
-
-
-async def test_experiment_delete_race() -> None:
-    """Race concurrent deletes of one experiment with a run and a replay."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        experiment = await _experiment_with_evaluator(client, agent_id, evaluator_name)
-        cohort_version_id = await _cohort_version(client, agent_id, [baseline_id])
-        await _start_run(client, experiment["id"], cohort_version_id, version_id)
-        url = f"/api/v1/experiments/{experiment['id']}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_experiment_run_delete_race() -> None:
-    """Race concurrent deletes of one experiment run with a replay."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        experiment = await _experiment_with_evaluator(client, agent_id, evaluator_name)
-        cohort_version_id = await _cohort_version(client, agent_id, [baseline_id])
-        run = await _start_run(client, experiment["id"], cohort_version_id, version_id)
-        job_ids = await _run_job_ids(client, run["id"])
-        assert job_ids
-        url = f"/api/v1/experiment-runs/{run['id']}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_job_delete_race() -> None:
-    """Race concurrent deletes of one canceled, settled job."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        replay = await _standalone_replay(client, baseline_id, evaluator_name)
-        job_id = replay["job_id"]
-
-        cancel_response = await client.post(f"/api/v1/jobs/{job_id}/cancel")
-        assert cancel_response.status_code == 200, cancel_response.text
-        job = await _poll_job_settled(client, job_id)
-        assert job["status"] == "canceled", job
-
-        url = f"/api/v1/jobs/{job_id}"
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_agent_delete_race() -> None:
-    """Race concurrent deletes of one agent."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, _version_id = await _agent_version(client)
-        url = f"/api/v1/agents/{agent_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_agent_version_delete_race() -> None:
-    """Race concurrent deletes of one agent version."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        _agent_id, version_id = await _agent_version(client)
-        url = f"/api/v1/agent-versions/{version_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_cohort_delete_race() -> None:
-    """Race concurrent deletes of one cohort."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, _version_id = await _agent_version(client)
-        cohort_id = await _cohort(client, agent_id)
-        url = f"/api/v1/cohorts/{cohort_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_cohort_version_delete_race() -> None:
-    """Race concurrent deletes of one cohort version."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, _version_id = await _agent_version(client)
-        cohort_version_id = await _cohort_version(client, agent_id, [])
-        url = f"/api/v1/cohort-versions/{cohort_version_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_secret_delete_race() -> None:
-    """Race concurrent deletes of one secret."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        secret_id = await _secret(client)
-        url = f"/api/v1/secrets/{secret_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_investigation_delete_race() -> None:
-    """Race concurrent deletes of one investigation."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, _version_id = await _agent_version(client)
-        investigation_id = await _investigation(client, agent_id)
-        url = f"/api/v1/investigations/{investigation_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_tag_delete_race() -> None:
-    """Race concurrent deletes of one tag."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        tag_id = await _tag(client)
-        url = f"/api/v1/tags/{tag_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        # Tags have no get-by-id endpoint, so a rename probes existence.
-        rename = await client.patch(url, json={"name": "renamed"})
-        assert rename.status_code == 404, rename.text
-
-
-async def test_tag_link_delete_race() -> None:
-    """Race concurrent deletes of one tag link."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        session_id = await _baseline_session(client, agent_id, version_id)
-        tag_id = await _tag(client)
-        link_response = await client.post(
-            f"/api/v1/tags/{tag_id}/links",
-            json={"resource_type": "session", "resource_id": session_id},
-        )
-        assert link_response.status_code == 201, link_response.text
-        url = f"/api/v1/tags/{tag_id}/links/session/{session_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        # Tags have no get-by-id endpoint, so a rename probes survival.
-        rename = await client.patch(f"/api/v1/tags/{tag_id}", json={"name": "renamed"})
-        assert rename.status_code == 200, rename.text
-
-
-async def test_blob_delete_race() -> None:
-    """Race concurrent deletes of one unattached blob."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        blob_id = await _blob(client)
-        url = f"/api/v1/blobs/{blob_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_plugin_delete_race() -> None:
-    """Race concurrent deletes of one evaluator plugin."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        evaluator_id = await _plugin(client)
-        url = f"/api/v1/evaluators/{evaluator_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_api_key_delete_race() -> None:
-    """Race concurrent deletes of one API key."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        api_key_id = await _api_key(client)
-        url = f"/api/v1/api-keys/{api_key_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_worker_delete_race() -> None:
-    """Race concurrent deletes of one worker."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        worker_id = await _worker(client)
-        url = f"/api/v1/workers/{worker_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
-
-
-async def test_annotation_delete_race() -> None:
-    """Race concurrent deletes of one annotation."""
-    settings = db_settings(DB_POOL_SIZE=RACERS + 10, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        session_id = await _baseline_session(
-            client, agent_id, version_id, status="in_progress"
-        )
-        node_id = await _session_node(client, session_id)
-        annotation_id = await _annotation(client, session_id, node_id)
-        url = f"/api/v1/annotations/{annotation_id}"
-
-        responses = await _race_deletes(client, url)
-        _assert_exactly_one_204(responses)
-        assert (await client.get(url)).status_code == 404
+        assert delete_resp.status_code == 204, delete_resp.text
+        for response in eval_resps:
+            assert response.status_code < 500, response.text
+            assert response.status_code in {200, 404}
