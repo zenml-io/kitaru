@@ -156,7 +156,7 @@ async def test_background_sweep_cancels_an_unclaimed_pending_job() -> None:
         )
         assert job_after["error"] == (
             "No worker picked up this job within 1 second. Check that a worker "
-            "is running with the right --claim flags."
+            "is running with matching --claim and --selector flags."
         )
 
         tasks_after = (await client.get(f"/api/v1/jobs/{job['id']}/tasks")).json()

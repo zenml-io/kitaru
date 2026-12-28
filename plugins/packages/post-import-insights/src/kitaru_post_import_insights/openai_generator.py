@@ -43,8 +43,9 @@ def get_openai_credential(api_key: str | None = None) -> str:
     credential = api_key or os.environ.get("OPENAI_API_KEY")
     if not credential or not credential.strip():
         raise MissingOpenAICredential(
-            "Insights need an OpenAI key. Set OPENAI_API_KEY and run the "
-            "analysis again."
+            "Insights need an OpenAI key. Set OPENAI_API_KEY in your OpenAI "
+            "connection or the worker's environment, then run the analysis "
+            "again."
         )
     return credential
 

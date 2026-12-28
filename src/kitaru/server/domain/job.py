@@ -97,7 +97,7 @@ def pending_timeout_error(timeout_seconds: int) -> str:
         waited = f"{timeout_seconds} {unit}"
     return (
         f"No worker picked up this job within {waited}. Check that a worker "
-        f"is running with the right --claim flags."
+        f"is running with matching --claim and --selector flags."
     )
 
 

@@ -427,7 +427,7 @@ def test_pending_timeout_error_uses_minutes_when_even(
     """Unclaimed-job timeouts name minutes when the wait divides evenly."""
     assert pending_timeout_error(timeout_seconds) == (
         f"No worker picked up this job within {waited}. Check that a worker "
-        f"is running with the right --claim flags."
+        f"is running with matching --claim and --selector flags."
     )
 
 
