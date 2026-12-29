@@ -3,13 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 // Shared primitives ---------------------------------------------------------
 
 type Tone =
-  | "default"
-  | "accent"
-  | "muted"
-  | "warn"
-  | "success"
-  | "danger"
-  | "info";
+  "default" | "accent" | "muted" | "warn" | "success" | "danger" | "info";
 
 const toneBorder = (tone: Tone) => {
   switch (tone) {

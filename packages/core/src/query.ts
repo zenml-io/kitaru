@@ -1,9 +1,6 @@
 export type QueryPrimitive = string | number | boolean;
 export type QueryValue =
-  | QueryPrimitive
-  | readonly QueryPrimitive[]
-  | null
-  | undefined;
+  QueryPrimitive | readonly QueryPrimitive[] | null | undefined;
 export type QueryParameters = Readonly<Record<string, QueryValue>>;
 
 export function encodeQuery(parameters?: QueryParameters): string {
