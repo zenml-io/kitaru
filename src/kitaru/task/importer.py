@@ -384,7 +384,9 @@ async def call_fetcher(
 
     Raises:
         SessionImportError: The fetcher raised while starting or advancing,
-            or yielded an item that is not bytes.
+            or yielded an item that is not bytes. A SessionImportError raised
+            by the fetcher is re-raised unchanged so user-facing messages stay
+            intact.
 
     Yields:
         Fetched payloads.
@@ -392,6 +394,8 @@ async def call_fetcher(
     try:
         result = fetcher(query)
         iterator = result if isinstance(result, AsyncIterator) else iter(result)
+    except SessionImportError:
+        raise
     except Exception as exc:
         raise SessionImportError(
             f"Fetcher raised an error: {type(exc).__name__}: {exc}"
@@ -402,6 +406,8 @@ async def call_fetcher(
                 payload = await _advance(iterator)
             except StopAsyncIteration:
                 return
+            except SessionImportError:
+                raise
             except Exception as exc:
                 raise SessionImportError(
                     f"Fetcher raised an error: {type(exc).__name__}: {exc}"
@@ -722,13 +728,14 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         if len(failures) < MAX_IMPORT_FAILURES:
             failures.append(failure)
 
-    def _stats() -> ImportStats:
+    def _stats(fatal_error: str | None = None) -> ImportStats:
         return ImportStats(
             created=created,
             skipped=skipped,
             failed=failed,
             failures=failures,
             limit_reached=limit_reached,
+            fatal_error=fatal_error,
         )
 
     try:
@@ -780,7 +787,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     break
     except SessionImportError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
-        write_task_result(_stats())
+        write_task_result(_stats(fatal_error=str(exc)))
         raise
 
     write_task_result(_stats())
