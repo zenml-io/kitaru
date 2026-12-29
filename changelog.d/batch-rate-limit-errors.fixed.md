@@ -1,2 +1,2 @@
-- API imports that fetch batches concurrently now report a failed batch's error shortly before the task times out, even when an earlier batch is still running.
-- API imports now wait 60 seconds before retrying when a provider reports an invalid rate-limit wait time.
+- API imports that fetch batches with async requests now report a failed batch's error shortly before the task times out, even when an earlier batch is still running.
+- The shared rate-limit retry helper now waits 60 seconds when it gets a NaN, infinite, or negative wait time.

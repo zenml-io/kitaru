@@ -352,14 +352,14 @@ async def test_later_failure_after_the_deadline_is_raised_immediately() -> None:
     head, later = _Batch("head"), _Batch("later")
     error = ValueError("late failure")
     _set_deadline_in(-1)
-    consumer = _start_consumer([head, later])
-    await later.started.wait()
-    await _settle()
-    assert not consumer.done()
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer([head, later])
+        await later.started.wait()
+        await _settle()
+        assert not consumer.done()
 
-    await later.fail(error)
-    with pytest.raises(ValueError) as raised:
-        async with asyncio.timeout(_GUARD_SECONDS):
+        await later.fail(error)
+        with pytest.raises(ValueError) as raised:
             await consumer
     assert raised.value is error
     assert head.canceled
@@ -377,14 +377,14 @@ async def test_head_is_yielded_before_a_later_error(
     if deadline_in is not None:
         _set_deadline_in(deadline_in)
     results: list[str] = []
-    consumer = _start_consumer([head, later], results)
-    await later.started.wait()
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer([head, later], results)
+        await later.started.wait()
 
-    await later.fail(error)
-    assert not consumer.done()
-    await head.finish()
-    with pytest.raises(RateLimitError) as raised:
-        async with asyncio.timeout(_GUARD_SECONDS):
+        await later.fail(error)
+        assert not consumer.done()
+        await head.finish()
+        with pytest.raises(RateLimitError) as raised:
             await consumer
     assert raised.value is error
     assert results == ["head"]
@@ -396,17 +396,17 @@ async def test_results_stay_in_order_after_the_deadline(deadline_in: float) -> N
     batches = [_Batch(str(index)) for index in range(4)]
     _set_deadline_in(deadline_in)
     results: list[str] = []
-    consumer = _start_consumer(batches, results)
-    await batches[2].started.wait()
-    await asyncio.sleep(0.05)
-
-    await batches[2].finish()
-    await batches[1].finish()
-    assert results == []
-    assert not consumer.done()
-    await batches[0].finish()
-    await batches[3].finish()
     async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer(batches, results)
+        await batches[2].started.wait()
+        await asyncio.sleep(0.05)
+
+        await batches[2].finish()
+        await batches[1].finish()
+        assert results == []
+        assert not consumer.done()
+        await batches[0].finish()
+        await batches[3].finish()
         await consumer
     assert results == ["0", "1", "2", "3"]
 
@@ -421,13 +421,14 @@ async def test_canceling_a_waiting_consumer_cancels_every_batch(
     batches = [_Batch(str(index)) for index in range(3)]
     if deadline_in is not None:
         _set_deadline_in(deadline_in)
-    consumer = _start_consumer(batches)
-    await batches[2].started.wait()
-    await _settle()
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer(batches)
+        await batches[2].started.wait()
+        await _settle()
 
-    consumer.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await consumer
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
     assert all(batch.canceled for batch in batches)
 
 
@@ -442,11 +443,12 @@ async def test_closing_the_stream_cancels_every_batch(
     if deadline_in is not None:
         _set_deadline_in(deadline_in)
     stream = stream_bounded([batch.run() for batch in batches], concurrency=3)
-    await batches[0].finish()
-    assert await anext(stream) == "0"
-    await batches[2].started.wait()
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await batches[0].finish()
+        assert await anext(stream) == "0"
+        await batches[2].started.wait()
 
-    await stream.aclose()
+        await stream.aclose()
     assert all(batch.canceled for batch in batches[1:])
 
 
