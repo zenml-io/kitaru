@@ -81,7 +81,7 @@ describe("Vercel returns resolver", () => {
               fixture_version: "returns-v1",
               policy_mode: "baseline",
               provider_call: false,
-              requested_model: "openai/gpt-5-nano",
+              requested_model: "openai/gpt-6-luna",
               served_model: "kitaru-returns-scripted-fixture",
               synthetic_usage: true,
             },
