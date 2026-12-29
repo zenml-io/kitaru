@@ -250,7 +250,11 @@ async def test_get_calibration_withholds_validation_mistakes(split: str) -> None
         {"agreement": "match"},
     ]
     splits = [
-        {"split": name, "summary": {"matches": 6}, "root_causes": [{"title": "x"}]}
+        {
+            "split": name,
+            "summary": {"matches": 6, "label_counts": [{"expected": "late"}]},
+            "root_causes": [{"title": "x"}],
+        }
         for name in ("train", "validation")
     ]
 
@@ -283,7 +287,8 @@ async def test_get_calibration_withholds_validation_mistakes(split: str) -> None
     train, validation = calibration["splits"]
     assert train["root_causes"] == [{"title": "x"}]
     assert validation["root_causes"] == []
-    assert validation["summary"] == {"matches": 6}
+    assert train["summary"]["label_counts"] == [{"expected": "late"}]
+    assert validation["summary"] == {"matches": 6, "label_counts": []}
 
 
 def test_get_calibration_rejects_the_test_set() -> None:

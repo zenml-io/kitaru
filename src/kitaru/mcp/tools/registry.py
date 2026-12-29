@@ -3,7 +3,7 @@
 #  Licensed under the Apache License, Version 2.0 (the "License");
 """Bounded registry-read handler."""
 
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from pydantic import JsonValue
 
@@ -207,24 +207,6 @@ def _withhold_test_results(calibration: dict[str, JsonValue]) -> None:
     calibration["test_results_withheld"] = True
 
 
-def _withhold_validation_mistakes(
-    calibration: dict[str, Any], split: ExpectationSplit
-) -> dict[str, Any]:
-    """Leave out which validation labels a version got wrong, and their causes.
-
-    Args:
-        calibration: Dumped calibration.
-        split: The set its rows cover.
-
-    Returns:
-        The calibration with its counts.
-    """
-    for entry in calibration.get("splits", []):
-        if entry.get("split") == "validation" and "root_causes" in entry:
-            entry["root_causes"] = []
-    return withhold_validation_mistakes(calibration, split)
-
-
 async def _get_calibration(
     state: MCPServerState, request: RegistryGetCalibrationRequest
 ) -> CalibrationRead:
@@ -247,7 +229,7 @@ async def _get_calibration(
     # pick the one that fits it, which voids the test agreement.
     _withhold_test_results(dumped)
     return CalibrationRead(
-        calibration=_withhold_validation_mistakes(
+        calibration=withhold_validation_mistakes(
             dumped, ExpectationSplit(request.split)
         )
     )
@@ -315,7 +297,7 @@ async def _get_calibration_run(
         )
     ).model_dump(mode="json")
     _withhold_test_results(calibration)
-    calibration = _withhold_validation_mistakes(calibration, run.split)
+    calibration = withhold_validation_mistakes(calibration, run.split)
     changes = await resource.list_calibration_run_label_changes(
         evaluator.id, request.run_id
     )

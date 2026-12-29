@@ -229,10 +229,7 @@ def get_split_calibration(
         else None,
         "difference": current.difference,
         "labels_needed": current.labels_needed,
-        # Which causes the validation mistakes have would tell what they are.
-        "root_causes": []
-        if split is ExpectationSplit.VALIDATION
-        else [cause.model_dump(mode="json") for cause in current.root_causes],
+        "root_causes": [cause.model_dump(mode="json") for cause in current.root_causes],
         "unassigned_disagreements": current.unassigned_disagreements,
         "versions": [
             {
@@ -565,21 +562,22 @@ async def calibrate_local(
             timeout=timeout,
             module="kitaru.cli.calibration_runner",
         )
-    summary = withhold_validation_mistakes(
-        summarize_local_calibration(expectations, outcome["sessions"]), split
-    )
+    summary = summarize_local_calibration(expectations, outcome["sessions"])
     return CommandResult(
-        item={
-            "evaluator_id": str(evaluator.id),
-            "script": str(script),
-            "entrypoint": entrypoint,
-            "split": split.value,
-            **summary,
-            "compared_version": compare_to,
-            "compared_summary": compared_summary,
-            "stdout": outcome.get("stdout", ""),
-            "stderr": outcome.get("stderr", ""),
-        },
+        item=withhold_validation_mistakes(
+            {
+                "evaluator_id": str(evaluator.id),
+                "script": str(script),
+                "entrypoint": entrypoint,
+                "split": split.value,
+                **summary,
+                "compared_version": compare_to,
+                "compared_summary": compared_summary,
+                "stdout": outcome.get("stdout", ""),
+                "stderr": outcome.get("stderr", ""),
+            },
+            split,
+        ),
         warnings=[
             "This command executed local code in a child process; it is not a sandbox."
         ],

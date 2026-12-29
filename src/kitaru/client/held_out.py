@@ -29,6 +29,10 @@ VALIDATION_MISTAKES_IN_UI_ONLY = (
 )
 
 
+# Per answer or per cause, so with few labels each they name the wrong ones.
+_MISTAKE_SUMMARIES = frozenset({"label_counts", "label_metrics", "root_causes"})
+
+
 def withhold_validation_mistakes(
     calibration: dict[str, Any], split: ExpectationSplit
 ) -> dict[str, Any]:
@@ -39,12 +43,20 @@ def withhold_validation_mistakes(
         split: The set the rows cover.
 
     Returns:
-        The calibration, unchanged for any set but validation. Otherwise only the
-        rows without a result stay, without what the compared version returned.
+        The calibration. Validation summaries come without what they say per
+        answer or root cause. Validation rows are only those without a result,
+        without what the compared version returned.
     """
-    if split is not ExpectationSplit.VALIDATION:
-        return calibration
-    return calibration | {
+    held_out = split is ExpectationSplit.VALIDATION
+    item = {
+        key: value
+        if key == "rows"
+        else _drop_mistake_summaries({key: value}, held_out)[key]
+        for key, value in calibration.items()
+    }
+    if not held_out:
+        return item
+    return item | {
         "rows": [
             {
                 key: None if key.startswith("compared_") else value
@@ -54,4 +66,20 @@ def withhold_validation_mistakes(
             if row.get("agreement") is None
         ],
         "validation_mistakes_withheld": VALIDATION_MISTAKES_IN_UI_ONLY,
+    }
+
+
+def _drop_mistake_summaries(value: Any, held_out: bool) -> Any:
+    """Empty the mistake summaries of every validation entry in a dumped value."""
+    if isinstance(value, list):
+        return [_drop_mistake_summaries(item, held_out) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if "split" in value:
+        held_out = value["split"] == ExpectationSplit.VALIDATION.value
+    return {
+        key: []
+        if held_out and key in _MISTAKE_SUMMARIES
+        else _drop_mistake_summaries(item, held_out)
+        for key, item in value.items()
     }
