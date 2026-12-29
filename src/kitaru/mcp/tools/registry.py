@@ -3,7 +3,7 @@
 #  Licensed under the Apache License, Version 2.0 (the "License");
 """Bounded registry-read handler."""
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import JsonValue
 
@@ -25,6 +25,7 @@ from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.tag import TagListParams
 from kitaru.api_models.v1.worker import WorkerListParams
+from kitaru.client.held_out import VALIDATION_MISTAKES_IN_UI_ONLY, drop_compared_rows
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
@@ -201,12 +202,30 @@ def _withhold_test_results(calibration: dict[str, JsonValue]) -> None:
     calibration["test_results_withheld"] = True
 
 
+def _withhold_validation_mistakes(
+    calibration: dict[str, Any], split: ExpectationSplit
+) -> None:
+    """Drop which validation labels a version got wrong, keeping the counts.
+
+    Args:
+        calibration: Dumped calibration, changed in place.
+        split: The set its rows cover.
+    """
+    for entry in calibration.get("splits", []):
+        if entry.get("split") == "validation" and "root_causes" in entry:
+            entry["root_causes"] = []
+    if split is ExpectationSplit.VALIDATION:
+        calibration["rows"] = drop_compared_rows(calibration["rows"])
+        calibration["validation_mistakes_withheld"] = VALIDATION_MISTAKES_IN_UI_ONLY
+
+
 async def _get_calibration(
     state: MCPServerState, request: RegistryGetCalibrationRequest
 ) -> CalibrationRead:
     """Read one train or validation calibration of an evaluator version.
 
-    Summaries of the test set are withheld.
+    Summaries of the test set are withheld, and so are the validation labels
+    the version got wrong.
     """
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
@@ -221,6 +240,7 @@ async def _get_calibration(
     # An agent that sees how its versions score on the held-out test set can
     # pick the one that fits it, which voids the test agreement.
     _withhold_test_results(dumped)
+    _withhold_validation_mistakes(dumped, ExpectationSplit(request.split))
     return CalibrationRead(calibration=dumped)
 
 
@@ -286,6 +306,7 @@ async def _get_calibration_run(
         )
     ).model_dump(mode="json")
     _withhold_test_results(calibration)
+    _withhold_validation_mistakes(calibration, run.split)
     changes = await resource.list_calibration_run_label_changes(
         evaluator.id, request.run_id
     )
