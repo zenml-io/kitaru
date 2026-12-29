@@ -249,20 +249,28 @@ async def stream_bounded(
             if not pending:
                 return
             head = pending[0]
-            deadline = _RATE_LIMIT_DEADLINE.get()
-            loop = asyncio.get_running_loop()
-            timeout = None if deadline is None else max(deadline - loop.time(), 0)
-            # Hold later errors until the deadline, since the head can still
-            # finish and its result can be saved before then.
-            await asyncio.wait({head}, timeout=timeout)
-            while not head.done():
-                for task in pending:
-                    if task.done():
-                        task.result()
-                await asyncio.wait(
-                    [task for task in pending if not task.done()],
-                    return_when=asyncio.FIRST_COMPLETED,
+            # Skip asyncio.wait when there is nothing to wait for. It yields
+            # to the event loop, which would start a newly queued task before
+            # an already known error is raised.
+            if not head.done():
+                deadline = _RATE_LIMIT_DEADLINE.get()
+                timeout = (
+                    None
+                    if deadline is None
+                    else max(deadline - asyncio.get_running_loop().time(), 0)
                 )
+                # Hold later errors until the deadline, since the head can
+                # still finish and its result can be saved before then.
+                if timeout is None or timeout > 0:
+                    await asyncio.wait({head}, timeout=timeout)
+                while not head.done():
+                    for task in pending:
+                        if task.done():
+                            task.result()
+                    await asyncio.wait(
+                        [task for task in pending if not task.done()],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
             pending.popleft()
             yield head.result()
     finally:

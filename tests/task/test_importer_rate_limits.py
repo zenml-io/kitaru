@@ -450,6 +450,39 @@ async def test_closing_the_stream_cancels_every_batch(
     assert all(batch.canceled for batch in batches[1:])
 
 
+async def test_failed_head_does_not_start_a_new_batch() -> None:
+    """An already failed head raises before a newly queued batch starts."""
+    a, b, c = _Batch("a"), _Batch("b"), _Batch("c")
+    error = ValueError("b failed")
+    stream = stream_bounded([a.run(), b.run(), c.run()], concurrency=2)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await a.finish()
+        assert await anext(stream) == "a"
+        await b.fail(error)
+        with pytest.raises(ValueError) as raised:
+            await anext(stream)
+    assert raised.value is error
+    assert not c.started.is_set()
+
+
+async def test_later_failure_past_the_deadline_does_not_start_a_new_batch() -> None:
+    """Past the deadline, a known later failure starts no new batch."""
+    a, b, c, d = _Batch("a"), _Batch("b"), _Batch("c"), _Batch("d")
+    error = ValueError("c failed")
+    _set_deadline_in(60)
+    stream = stream_bounded([a.run(), b.run(), c.run(), d.run()], concurrency=3)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await a.finish()
+        assert await anext(stream) == "a"
+        await c.fail(error)
+        _set_deadline_in(-1)
+        with pytest.raises(ValueError) as raised:
+            await anext(stream)
+    assert raised.value is error
+    assert not d.started.is_set()
+    assert b.canceled
+
+
 _TIMEOUT_SECONDS = 200
 _MARGIN_SECONDS = 15
 _NOW = 1_800_000_000.0
