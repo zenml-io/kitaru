@@ -13,8 +13,7 @@ export const LIMITS = Object.freeze({
   textChars: 6000,
 });
 export type Message =
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string };
+  { role: "user"; content: string } | { role: "assistant"; content: string };
 export type Limits = { [Key in keyof typeof LIMITS]: number };
 export interface TargetConfig {
   model: string;
