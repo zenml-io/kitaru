@@ -31,8 +31,6 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task import importer
 from kitaru.task.importer import (
-    RATE_LIMIT_TIMEOUT_MARGIN_FRACTION,
-    RATE_LIMIT_TIMEOUT_MARGIN_SECONDS,
     SessionImportError,
     retry_rate_limited,
     run,
@@ -62,8 +60,9 @@ def _rate_limit_error(retry_after: float = 0.01, label: str = "429") -> RateLimi
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limit_deadline() -> Iterator[None]:
-    """Clear the module deadline around each test."""
+def _reset_rate_limit_deadline(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Clear the module and environment deadlines around each test."""
+    monkeypatch.delenv("KITARU_TASK_DEADLINE", raising=False)
     token = importer._RATE_LIMIT_DEADLINE.set(None)
     try:
         yield
@@ -218,16 +217,40 @@ async def test_deadline_applies_to_calls_started_through_stream_bounded() -> Non
     assert asyncio.get_running_loop().time() - started < 0.25
 
 
-async def test_run_sets_the_deadline_from_timeout_seconds(
-    monkeypatch: pytest.MonkeyPatch,
+_TIMEOUT_SECONDS = 200
+_MARGIN_SECONDS = 15
+_NOW = 1_800_000_000.0
+
+
+class _FakeClock:
+    """Wall clock that only moves when a test advances it."""
+
+    def __init__(self) -> None:
+        """Start at a fixed time."""
+        self.now = _NOW
+
+    def time(self) -> float:
+        """Return the current fake wall-clock time."""
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+    """Replace the wall clock the importer reads."""
+    fake = _FakeClock()
+    monkeypatch.setattr(importer, "time", fake)
+    return fake
+
+
+async def _assert_run_budget(
+    monkeypatch: pytest.MonkeyPatch, expected_budget: float
 ) -> None:
-    """run() stores a deadline derived from the task spec timeout."""
-    timeout_seconds = 200
+    """Assert run() sets its deadline expected_budget seconds ahead."""
     task_id = uuid.uuid4()
     spec = TaskSpecResponse(
         task_id=task_id,
         kind=TaskKind.IMPORTER,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_TIMEOUT_SECONDS,
         run=None,
         env={},
         secret_env={},
@@ -260,10 +283,38 @@ async def test_run_sets_the_deadline_from_timeout_seconds(
     with pytest.raises(SessionImportError, match="stop after the deadline is set"):
         await run(cast(KitaruAPIClient, client), str(task_id))
 
-    margin = min(
-        RATE_LIMIT_TIMEOUT_MARGIN_SECONDS,
-        timeout_seconds * RATE_LIMIT_TIMEOUT_MARGIN_FRACTION,
-    )
-    expected_budget = timeout_seconds - margin
     assert captured["before"] + expected_budget <= captured["deadline"]
     assert captured["deadline"] <= captured["after"] + expected_budget
+
+
+async def test_run_sets_the_deadline_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, clock: _FakeClock
+) -> None:
+    """run() prefers KITARU_TASK_DEADLINE over the task spec timeout."""
+    monkeypatch.setenv("KITARU_TASK_DEADLINE", str(clock.now + 120.5))
+    await _assert_run_budget(monkeypatch, 120.5 - _MARGIN_SECONDS)
+
+
+async def test_run_falls_back_to_timeout_seconds_without_a_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run() uses the task spec timeout when KITARU_TASK_DEADLINE is unset."""
+    await _assert_run_budget(monkeypatch, _TIMEOUT_SECONDS - _MARGIN_SECONDS)
+
+
+@pytest.mark.parametrize("value", ["", "soon", "nan", "inf"])
+async def test_run_falls_back_to_timeout_seconds_on_an_invalid_deadline(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """run() uses the task spec timeout when KITARU_TASK_DEADLINE is invalid."""
+    monkeypatch.setenv("KITARU_TASK_DEADLINE", value)
+    await _assert_run_budget(monkeypatch, _TIMEOUT_SECONDS - _MARGIN_SECONDS)
+
+
+async def test_time_spent_before_run_shortens_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, clock: _FakeClock
+) -> None:
+    """Time between setting KITARU_TASK_DEADLINE and run() is subtracted."""
+    monkeypatch.setenv("KITARU_TASK_DEADLINE", str(clock.now + _TIMEOUT_SECONDS))
+    clock.now += 45
+    await _assert_run_budget(monkeypatch, _TIMEOUT_SECONDS - 45 - _MARGIN_SECONDS)

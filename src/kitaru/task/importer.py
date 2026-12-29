@@ -14,6 +14,9 @@
 """Importer plugin contract and the import flow."""
 
 import asyncio
+import math
+import os
+import time
 import uuid
 from collections import deque
 from collections.abc import (
@@ -87,11 +90,9 @@ __all__ = [
 
 NODE_BATCH_SIZE = 200
 MAX_RATE_LIMIT_RETRIES = 10
-# Leave this much of the task timeout unused so retries stop before the
-# worker kills the process. The worker clock starts before package
-# installation, and the process still needs time to write its result.
-RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 60
-RATE_LIMIT_TIMEOUT_MARGIN_FRACTION = 0.1
+# Time kept free before the worker kills the process, for canceling running
+# requests and writing the result.
+RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 15
 
 T = TypeVar("T")
 
@@ -665,6 +666,25 @@ async def _iter_payloads(
             yield payload
 
 
+def _get_seconds_left(timeout_seconds: float) -> float:
+    """Return the seconds until the worker kills the task process.
+
+    Args:
+        timeout_seconds: Fallback when KITARU_TASK_DEADLINE is missing or is
+            not a finite number.
+
+    Returns:
+        Seconds left, negative when the deadline has already passed.
+    """
+    try:
+        deadline = float(os.environ.get("KITARU_TASK_DEADLINE", ""))
+    except ValueError:
+        return timeout_seconds
+    if not math.isfinite(deadline):
+        return timeout_seconds
+    return deadline - time.time()
+
+
 async def run(client: KitaruAPIClient, task_id: str) -> None:
     """Run the import flow: fetch, parse, and ingest sessions and nodes.
 
@@ -678,13 +698,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     """
     task_uuid = uuid.UUID(task_id)
     spec = await client.tasks.get_spec(task_uuid)
-    timeout_seconds = spec.timeout_seconds
-    margin = min(
-        RATE_LIMIT_TIMEOUT_MARGIN_SECONDS,
-        timeout_seconds * RATE_LIMIT_TIMEOUT_MARGIN_FRACTION,
-    )
+    seconds_left = _get_seconds_left(spec.timeout_seconds)
     loop = asyncio.get_running_loop()
-    _RATE_LIMIT_DEADLINE.set(loop.time() + timeout_seconds - margin)
+    _RATE_LIMIT_DEADLINE.set(
+        loop.time() + seconds_left - RATE_LIMIT_TIMEOUT_MARGIN_SECONDS
+    )
     details = spec.details
     if not isinstance(details, ImportTaskDetails):
         raise SessionImportError(f"Task {task_id} is not an importer task")
