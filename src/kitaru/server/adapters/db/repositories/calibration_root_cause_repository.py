@@ -339,6 +339,14 @@ class SQLCalibrationRootCauseRepository(BaseSQLRepository[CalibrationRootCauseOR
         )
         return [row.to_domain() for row in rows]
 
+    async def lock_changes(self, evaluator_id: uuid.UUID) -> None:
+        """Lock the change lines of an evaluator's versions until commit.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+        """
+        await self._lock_advisory(f"evaluator-version-change:{evaluator_id}")
+
     async def list_root_cause_changes(
         self, root_cause_id: uuid.UUID
     ) -> list[EvaluatorVersionChange]:

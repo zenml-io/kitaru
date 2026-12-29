@@ -65,6 +65,7 @@ from kitaru.server.application.services.evaluator_expectation_service import (
 )
 from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.calibration_root_cause import RootCauseInUse
 from kitaru.server.domain.plugin import (
     InvalidPluginVersionState,
     PackagePluginSource,
@@ -266,6 +267,47 @@ async def test_root_cause_delete_locks_versions_with_change_lines() -> None:
                     {"id": plugin_id, "version": version},
                 )
             await calibrating.rollback()
+            await deleting.rollback()
+
+
+async def test_root_cause_delete_waits_for_a_change_line_being_written() -> None:
+    """Refuse a delete when a line written meanwhile names a calibrated version."""
+    async with _seed() as (factory, _, actor, plugin_id):
+        version = await _create_draft(factory, actor, plugin_id)
+        async with factory() as session:
+            root_cause = await _get_root_cause_service(session).create_root_cause(
+                plugin_id, "Wrong lookup", None, ExpectationSource.HUMAN, actor
+            )
+            await session.commit()
+        async with factory() as writing, factory() as deleting:
+            await _get_root_cause_service(writing).update_version_changes(
+                plugin_id,
+                version,
+                [
+                    EvaluatorVersionChangeSet(
+                        root_cause_id=root_cause.id, change="Check the order"
+                    )
+                ],
+                actor,
+            )
+            delete = asyncio.create_task(
+                _get_root_cause_service(deleting).delete_root_cause(
+                    plugin_id, root_cause.id, actor
+                )
+            )
+            await asyncio.sleep(0.2)
+            assert not delete.done()
+            # Calibrating the version freezes its change lines.
+            await writing.execute(
+                text(
+                    "UPDATE plugin_version SET state = 'tested' "
+                    "WHERE plugin_id = :id AND version = :version"
+                ),
+                {"id": plugin_id, "version": version},
+            )
+            await writing.commit()
+            with pytest.raises(RootCauseInUse):
+                await asyncio.wait_for(delete, timeout=5)
             await deleting.rollback()
 
 

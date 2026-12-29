@@ -293,6 +293,9 @@ class FakeCalibrationRootCauseRepository:
             key=lambda item: item.root_cause_id,
         )
 
+    async def lock_changes(self, evaluator_id: uuid.UUID) -> None:
+        """Do nothing, as one test never writes concurrently."""
+
     async def list_root_cause_changes(
         self, root_cause_id: uuid.UUID
     ) -> list[EvaluatorVersionChange]:

@@ -264,6 +264,9 @@ class CalibrationRootCauseService:
         """
         _ = actor
         await self._get_root_cause(evaluator_id, root_cause_id)
+        # Keep new change lines out until the delete commits: one written after
+        # this read would name a version that is neither checked nor locked.
+        await self._repository.lock_changes(evaluator_id)
         changes = await self._repository.list_root_cause_changes(root_cause_id)
         numbers = sorted(
             [
@@ -533,6 +536,9 @@ class CalibrationRootCauseService:
         """
         _ = actor
         await get_evaluator(self._plugins, evaluator_id)
+        # Taken before the version's lock, the order deleting a root cause
+        # takes them in.
+        await self._repository.lock_changes(evaluator_id)
         # Lock the version so a concurrent calibration cannot lock its code
         # between the check and the write.
         evaluator_version = await self._plugins.get_version(
