@@ -43,7 +43,7 @@ from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.names import RESERVED_NAMESPACE
 
-SPEC_REVISION = "032_evaluator_spec"
+SPEC_REVISION = "032_evaluator_calibration"
 PREVIOUS_REVISION = "031_server_workspace_identity"
 TOOL_POLICY = f"{RESERVED_NAMESPACE}/tool-policy"
 

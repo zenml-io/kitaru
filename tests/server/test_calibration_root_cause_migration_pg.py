@@ -21,8 +21,8 @@ from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 
-ROOT_CAUSE_REVISION = "034_calibration_workflow"
-PREVIOUS_REVISION = "033_evaluator_calibration"
+ROOT_CAUSE_REVISION = "032_evaluator_calibration"
+PREVIOUS_REVISION = "031_server_workspace_identity"
 TABLES = [
     "calibration_root_cause",
     "calibration_root_cause_assignment",
