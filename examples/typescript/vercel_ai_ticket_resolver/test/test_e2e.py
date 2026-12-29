@@ -460,7 +460,7 @@ def _assert_manifest(
     assert provider["provider_call"] is False
     assert provider["synthetic_usage"] is True
     assert provider["fixture_version"] == "returns-v1"
-    assert provider["requested_model"] == "openai/gpt-5-nano"
+    assert provider["requested_model"] == "openai/gpt-6-luna"
     assert provider["served_model"] == "kitaru-returns-scripted-fixture"
 
     source_hashes = manifest["source_hashes"]

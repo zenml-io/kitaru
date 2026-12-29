@@ -21,7 +21,7 @@ Set `OPENAI_API_KEY` in your environment, then run:
 uv run python examples/typescript/mastra_adaptive_conversation/demo.py
 ```
 
-The command starts an isolated temporary local server, registers the example as an executable agent, and runs two conversations through job-scoped workers using `openai/gpt-5-nano`. It checks that each job produces exactly one distinct session with a fresh opening message, then evaluates both sessions using `kitaru/output-contract`. It prints the session IDs, branch choices, stop reasons, and evaluation verdicts. The temporary server and database are removed when the command exits, including on failure.
+The command starts an isolated temporary local server, registers the example as an executable agent, and runs two conversations through job-scoped workers using `openai/gpt-6-luna`. It checks that each job produces exactly one distinct session with a fresh opening message, then evaluates both sessions using `kitaru/output-contract`. It prints the session IDs, branch choices, stop reasons, and evaluation verdicts. The temporary server and database are removed when the command exits, including on failure.
 
 To retain the sessions for inspection on an existing development server, set `KITARU_API_KEY` if required and pass its URL:
 
@@ -51,7 +51,7 @@ The executable accepts a versioned worker input object:
 
 Here `prompt` is the target's instructions. The simulated user's opening message is fixed by the scenario. The command resolves worker inputs once, including the task-spec API fallback when the worker cannot put the payload in its environment.
 
-Replay `prompt` and `system_prompt` overrides change only target instructions; `system_prompt` takes precedence. Model overrides allow `openai/gpt-5-nano` and `openai/gpt-5-mini`; the demo uses nano. The only supported model parameter override is `maxOutputTokens`, from 1 to 2,000. Simulator behavior and evaluator parameters do not change with target variants. Replay tool policies other than the default passthrough policy are rejected because the example has no tools.
+Replay `prompt` and `system_prompt` overrides change only target instructions; `system_prompt` takes precedence. Model overrides allow `openai/gpt-6-luna` and `openai/gpt-6-sol`; the demo uses luna. The only supported model parameter override is `maxOutputTokens`, from 1 to 2,000. Simulator behavior and evaluator parameters do not change with target variants. Replay tool policies other than the default passthrough policy are rejected because the example has no tools.
 
 `scenario_complete`, `turn_limit`, `usage_limit`, and overall `time_limit` are completed bounded stops. `call_timeout` and `runtime_failure` fail the session and executable, retaining the last recorded prefix. Usage on a failed or timed-out call may be unavailable. A hard process kill or recording-server failure can prevent the final checkpoint, so worker/task status remains authoritative for interrupted runs.
 
@@ -63,12 +63,12 @@ The example also provides custom Mastra scorers through Kitaru's existing TypeSc
 uv run python examples/typescript/mastra_adaptive_conversation/check_scorers.py
 ```
 
-This command generates a baseline conversation and an adaptive rerun with `openai/gpt-5-nano`, then evaluates both stored sessions. The rerun starts a fresh dialogue: the simulator reacts to its new answers rather than playing back the baseline history. It makes at most six target calls and two judge calls, with no provider retries. The command removes its temporary server, worker state, and database on exit.
+This command generates a baseline conversation and an adaptive rerun with `openai/gpt-6-luna`, then evaluates both stored sessions. The rerun starts a fresh dialogue: the simulator reacts to its new answers rather than playing back the baseline history. It makes at most six target calls and two judge calls, with no provider retries. The command removes its temporary server, worker state, and database on exit.
 
 `src/scorers.ts` explicitly maps `session.outputs.messages` in recorded order. It does not use `session.inputs.prompt` as a user message, concatenate only the final exchange, or assume an ordinary Mastra agent judge reads every historical turn. Both custom Mastra scorers receive the same complete transcript:
 
 - `conversation_evidence` checks the fictional parcel request, lexical cues that the earlier assistant requested a reference, the later user's reference, and the final assistant's response. This scenario-specific keyword check can miss valid paraphrases; it is not a semantic judgment or a general measure of answer quality.
-- `conversation_judge` sends every user and assistant message to an independent judge with an explicit rubric. Its explanation is stored with its named result. The live judge uses `gpt-5-nano`, with a bounded request and no retries.
+- `conversation_judge` sends every user and assistant message to an independent judge with an explicit rubric. Its explanation is stored with its named result. The live judge uses `gpt-6-luna`, with a bounded request and no retries.
 
 Judge model and instructions come from evaluator job parameters. Target overrides, simulator configuration, and the transcript's original `judge` description do not configure this evaluator. Persisted evaluation rows identify the registered evaluator version and exact parameters. The registered Python wrapper checks compiled artifact digests; Node and imported packages still need the pinned workspace dependencies installed before workers run.
 
