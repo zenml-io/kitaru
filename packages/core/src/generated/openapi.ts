@@ -10934,6 +10934,11 @@ export interface components {
              */
             failures?: components["schemas"]["ImportFailure"][];
             /**
+             * Fatal Error
+             * @description Error that aborted the import.
+             */
+            fatal_error?: string | null;
+            /**
              * Limit Reached
              * @description Whether the import stopped at its session limit.
              * @default false

@@ -6,17 +6,17 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 382558,
-      "model_discovery_response_bytes": 359407,
+      "discovery_response_bytes": 382680,
+      "model_discovery_response_bytes": 359529,
       "model_tool_count": 20,
       "tool_count": 25,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
-          "combined_bytes": 41053,
+          "combined_bytes": 41175,
           "input_bytes": 4907,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36146
+          "output_bytes": 36268
         },
         "kitaru_analyzers_manage": {
           "$defs_count": 11,
@@ -189,17 +189,17 @@
       }
     },
     "read-only": {
-      "discovery_response_bytes": 183498,
-      "model_discovery_response_bytes": 168245,
+      "discovery_response_bytes": 183620,
+      "model_discovery_response_bytes": 168367,
       "model_tool_count": 10,
       "tool_count": 13,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
-          "combined_bytes": 41053,
+          "combined_bytes": 41175,
           "input_bytes": 4907,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36146
+          "output_bytes": 36268
         },
         "kitaru_calibration_read": {
           "$defs_count": 3,
@@ -288,17 +288,17 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 372004,
-      "model_discovery_response_bytes": 348853,
+      "discovery_response_bytes": 372126,
+      "model_discovery_response_bytes": 348975,
       "model_tool_count": 18,
       "tool_count": 23,
       "tools": {
         "kitaru_activity_read": {
           "$defs_count": 54,
-          "combined_bytes": 41053,
+          "combined_bytes": 41175,
           "input_bytes": 4907,
           "maximum_nesting_depth": 8,
-          "output_bytes": 36146
+          "output_bytes": 36268
         },
         "kitaru_analyzers_manage": {
           "$defs_count": 11,

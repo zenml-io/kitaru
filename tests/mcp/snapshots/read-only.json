@@ -4646,6 +4646,18 @@
               "maxItems": 20,
               "type": "array"
             },
+            "fatal_error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Error that aborted the import."
+            },
             "limit_reached": {
               "default": false,
               "description": "Whether the import stopped at its session limit.",
