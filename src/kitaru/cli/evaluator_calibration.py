@@ -43,7 +43,11 @@ from kitaru.api_models.v1.task import TaskResponse, TaskStatus
 from kitaru.cli import files, invocation_context, receipts, registration, scaffold
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.client.held_out import TEST_RESULTS_IN_UI_ONLY
+from kitaru.client.held_out import (
+    TEST_RESULTS_IN_UI_ONLY,
+    VALIDATION_MISTAKES_IN_UI_ONLY,
+    drop_compared_rows,
+)
 from kitaru.task.evaluator import SessionView
 
 _LABEL = "Evaluator"
@@ -198,6 +202,26 @@ async def download_version_source(
     )
 
 
+def _withhold_validation_mistakes(
+    item: dict[str, Any], split: ExpectationSplit
+) -> dict[str, Any]:
+    """Drop which validation labels a version got wrong, keeping the counts.
+
+    Args:
+        item: Counts and rows of one set.
+        split: The set they cover.
+
+    Returns:
+        The item, unchanged for any set but validation.
+    """
+    if split is not ExpectationSplit.VALIDATION:
+        return item
+    return item | {
+        "rows": drop_compared_rows(item["rows"]),
+        "validation_mistakes_withheld": VALIDATION_MISTAKES_IN_UI_ONLY,
+    }
+
+
 def get_split_calibration(
     calibration: EvaluatorCalibrationResponse, split: ExpectationSplit
 ) -> dict[str, Any]:
@@ -209,9 +233,10 @@ def get_split_calibration(
 
     Returns:
         The set's summary, change counts, per-version summaries, and rows.
+        Validation rows leave out the compared labels.
     """
     [current] = calibration.splits
-    return {
+    item = {
         "version": calibration.version,
         "compared_version": calibration.compared_version,
         "split": split.value,
@@ -236,6 +261,7 @@ def get_split_calibration(
         "rows": [row.model_dump(mode="json") for row in calibration.rows],
         "truncated": calibration.truncated,
     }
+    return _withhold_validation_mistakes(item, split)
 
 
 async def get_calibration(
@@ -555,7 +581,9 @@ async def calibrate_local(
             timeout=timeout,
             module="kitaru.cli.calibration_runner",
         )
-    summary = summarize_local_calibration(expectations, outcome["sessions"])
+    summary = _withhold_validation_mistakes(
+        summarize_local_calibration(expectations, outcome["sessions"]), split
+    )
     return CommandResult(
         item={
             "evaluator_id": str(evaluator.id),
