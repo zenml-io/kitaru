@@ -108,6 +108,8 @@ def test_tolerance_requires_a_score() -> None:
         (_expectation(passed=True), _evaluation(score=False), "mismatch"),
         (_expectation(value="good"), _evaluation(value="good"), "match"),
         (_expectation(value="good"), _evaluation(value="bad"), "mismatch"),
+        (_expectation(value="Blue hat"), _evaluation(value=" blue  HAT\n"), "match"),
+        (_expectation(value="Blue hat"), _evaluation(value="bluehat"), "mismatch"),
         (_expectation(score=0.8), _evaluation(score=0.8), "match"),
         (_expectation(score=0.8), _evaluation(score=0.85), "mismatch"),
         (_expectation(score=0.8, tolerance=0.1), _evaluation(score=0.85), "match"),
@@ -382,6 +384,28 @@ def test_summarize_calibration_label_metrics() -> None:
     assert summary.label_macro_f1 == pytest.approx(1.3 / 3)
     # Observed 3/5 against chance 10/25.
     assert summary.label_kappa == pytest.approx(1 / 3)
+
+
+def test_summarize_calibration_counts_label_spellings_together() -> None:
+    """Count labels differing only in case or spaces as one label."""
+    cases = [("Blue hat", "blue hat"), ("Blue hat", "Blue  hat"), ("Mug", "blue hat")]
+    summary = summarize_calibration(
+        [
+            CalibrationPair(
+                expectation=_expectation(value=expected),
+                evaluation=_evaluation(value=returned),
+            )
+            for expected, returned in cases
+        ]
+    )
+    assert summary.matches == 2
+    assert [(c.expected, c.returned, c.count) for c in summary.label_counts] == [
+        ("Blue hat", "Blue hat", 2),
+        ("Mug", "Blue hat", 1),
+    ]
+    assert [
+        (m.label, m.expected, m.returned, m.matches) for m in summary.label_metrics
+    ] == [("Blue hat", 2, 3, 2), ("Mug", 1, 0, 0)]
 
 
 @pytest.mark.parametrize(
