@@ -14,6 +14,7 @@
 """Tests for rate-limit retries against the importer task deadline."""
 
 import asyncio
+import math
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from types import SimpleNamespace
@@ -148,6 +149,59 @@ async def test_retry_after_past_the_deadline_raises_without_sleeping(
         raise original
 
     _set_deadline_in(0.05)
+    with pytest.raises(RateLimitError) as raised:
+        await retry_rate_limited(_call, _retry_after)
+    assert raised.value is original
+    assert sleeps == []
+
+
+_INVALID_RETRY_AFTER = [math.nan, math.inf, -math.inf, -5]
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record asyncio.sleep durations instead of sleeping."""
+    recorded: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        recorded.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    return recorded
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected"),
+    [*((value, 60) for value in _INVALID_RETRY_AFTER), (0, 0)],
+)
+async def test_invalid_retry_after_falls_back_to_60_seconds(
+    sleeps: list[float], retry_after: float, expected: float
+) -> None:
+    """An invalid retry_after waits 60 seconds, while zero stays valid."""
+    calls = 0
+
+    async def _call() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _rate_limit_error(retry_after=retry_after)
+        return "done"
+
+    assert await retry_rate_limited(_call, _retry_after) == "done"
+    assert sleeps == [expected]
+
+
+@pytest.mark.parametrize("retry_after", _INVALID_RETRY_AFTER)
+async def test_invalid_retry_after_past_the_deadline_raises_without_sleeping(
+    sleeps: list[float], retry_after: float
+) -> None:
+    """The 60 second fallback is checked against the deadline."""
+    original = _rate_limit_error(retry_after=retry_after)
+
+    async def _call() -> None:
+        raise original
+
+    _set_deadline_in(30)
     with pytest.raises(RateLimitError) as raised:
         await retry_rate_limited(_call, _retry_after)
     assert raised.value is original

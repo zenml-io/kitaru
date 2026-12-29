@@ -93,6 +93,7 @@ MAX_RATE_LIMIT_RETRIES = 10
 # Time kept free before the worker kills the process, for canceling running
 # requests and writing the result.
 RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 15
+_FALLBACK_RETRY_AFTER_SECONDS = 60.0
 
 T = TypeVar("T")
 
@@ -289,7 +290,8 @@ async def retry_rate_limited(
     Args:
         call: Factory of the awaitable to run.
         get_retry_after: Seconds to wait when the exception is a rate limit,
-            None when it is not.
+            None when it is not. A NaN, infinite, or negative wait is replaced
+            by 60 seconds.
         max_retries: Retries before the rate limit error propagates.
 
     Returns:
@@ -309,6 +311,8 @@ async def retry_rate_limited(
             retry_after = get_retry_after(exc)
             if retry_after is None or retries >= max_retries:
                 raise
+            if not math.isfinite(retry_after) or retry_after < 0:
+                retry_after = _FALLBACK_RETRY_AFTER_SECONDS
             deadline = _RATE_LIMIT_DEADLINE.get()
             now = asyncio.get_running_loop().time()
             if deadline is not None and now + retry_after > deadline:
