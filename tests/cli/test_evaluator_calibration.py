@@ -229,6 +229,7 @@ def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]
         ({"passed": False}, EvaluationResult(name="r", value="refund")),
         ({"value": "refund"}, EvaluationResult(name="r", value="refund")),
         ({"value": "refund"}, EvaluationResult(name="r", value="reject")),
+        ({"value": "Blue hat"}, EvaluationResult(name="r", value="blue  hat ")),
         ({"score": 0.5, "tolerance": 0.1}, EvaluationResult(name="r", score=0.55)),
         ({"score": 0.5}, EvaluationResult(name="r", score=0.55)),
         ({"score": 0.8, "tolerance": 0.1}, EvaluationResult(name="r", score=0.7)),

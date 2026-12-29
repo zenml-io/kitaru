@@ -34,6 +34,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
     is_within_tolerance,
+    normalize_label,
 )
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.job import JobStatus
@@ -418,7 +419,7 @@ def get_agreement(
     if expectation.passed is not None and verdict is not None:
         agrees = expectation.passed == verdict
     elif expectation.value is not None and result.get("value") is not None:
-        agrees = expectation.value == result["value"]
+        agrees = normalize_label(expectation.value) == normalize_label(result["value"])
     elif (
         expectation.score is not None
         and score is not None
