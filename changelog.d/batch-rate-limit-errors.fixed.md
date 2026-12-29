@@ -1,0 +1,1 @@
+- API imports that fetch batches concurrently now report a failed batch's error shortly before the task times out, even when an earlier batch is still running.

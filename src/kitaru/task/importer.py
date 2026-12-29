@@ -222,6 +222,12 @@ async def stream_bounded(
 ) -> AsyncGenerator[T, None]:
     """Yield each result in input order, starting at most concurrency ahead.
 
+    An error is raised when its turn comes. After the rate-limit deadline has
+    passed, the error of any later awaitable that failed is raised while the
+    next one in order is still running. Results stay in input order, and when
+    nothing has failed the next result is still awaited. With no deadline set,
+    every error waits for its turn.
+
     Args:
         awaitables: Awaitables to run, consumed lazily.
         concurrency: Maximum number started ahead of the one being yielded.
@@ -241,10 +247,26 @@ async def stream_bounded(
                 pending.append(asyncio.ensure_future(awaitable))
             if not pending:
                 return
-            yield await pending.popleft()
+            head = pending[0]
+            deadline = _RATE_LIMIT_DEADLINE.get()
+            loop = asyncio.get_running_loop()
+            timeout = None if deadline is None else max(deadline - loop.time(), 0)
+            # Hold later errors until the deadline, since the head can still
+            # finish and its result can be saved before then.
+            await asyncio.wait({head}, timeout=timeout)
+            while not head.done():
+                for task in pending:
+                    if task.done():
+                        task.result()
+                await asyncio.wait(
+                    [task for task in pending if not task.done()],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            pending.popleft()
+            yield head.result()
     finally:
-        # Cancel whatever was started ahead when the consumer stops early or
-        # an earlier awaitable fails, and wait for the cancellations to land.
+        # Cancel whatever is still pending when the consumer stops early or
+        # an awaitable fails, and wait for the cancellations to land.
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
