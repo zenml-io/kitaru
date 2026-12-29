@@ -57,7 +57,7 @@ export async function resolveConfiguration(
     client,
     environment,
     requestedModelId: MODEL,
-    allowedReplayModels: [MODEL, "openai/gpt-5-mini"],
+    allowedReplayModels: [MODEL, "openai/gpt-6-sol"],
   });
   const policy = context.spec?.tool_policy;
   if (

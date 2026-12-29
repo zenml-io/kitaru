@@ -39,8 +39,8 @@ async def main() -> None:
         ExperimentCreateRequest(
             agent_id=agent_id,
             name="cheaper-model",
-            description="Would gpt-5-nano have held on refund tickets?",
-            override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
+            description="Would gpt-6-luna have held on refund tickets?",
+            override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-6-luna"}),
             tool_policy=ToolPolicy(
                 default=HistoryConfig(scope="baseline", on_miss="fail")
             ),
@@ -70,7 +70,7 @@ The same two steps from the CLI (the change as JSON on the experiment, the popul
 kitaru experiment create cheaper-model \
   --agent support-agent \
   --evaluator refund-check@latest \
-  --override '{"model": {"openai:gpt-5.4": "openai:gpt-5-nano"}}' \
+  --override '{"model": {"openai:gpt-5.4": "openai:gpt-6-luna"}}' \
   --tool-policy '{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}'
 
 kitaru experiment run start cheaper-model \
@@ -139,7 +139,7 @@ created = await client.insights.create(
     [
         InsightInput(
             name="cheaper-model-summary",
-            title="gpt-5-nano holds on refund tickets at lower cost",
+            title="gpt-6-luna holds on refund tickets at lower cost",
             summary="Refund check passed on 47 of 50 replays while cutting mean session cost by 41%.",
             findings=[
                 InsightFinding(
@@ -149,7 +149,7 @@ created = await client.insights.create(
                         ComparisonArtifact(
                             presentation="side_by_side",
                             before_label="Baseline",
-                            after_label="gpt-5-nano",
+                            after_label="gpt-6-luna",
                             unit="%",
                             rows=[
                                 ComparisonRow(

@@ -24,7 +24,7 @@ EXPECTED_EVALUATIONS = {
     "trace_completeness",
 }
 EXPECTED_TOOLS = {"lookupAccount", "lookupOrder", "queueRefundReview"}
-REQUESTED_MODEL_ID = "openai/gpt-5-nano"
+REQUESTED_MODEL_ID = "openai/gpt-6-luna"
 
 
 @pytest.mark.parametrize(

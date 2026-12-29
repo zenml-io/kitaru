@@ -2,7 +2,7 @@ export const DEFAULT_PROMPT =
   "I need help with a fictional delayed parcel. What information do you need?";
 export const DEFAULT_SYSTEM =
   "You assist with fictional parcel support. Ask for the order reference first. Once given FIXTURE-42, explain that this fixture is delayed and suggest contacting support. Never claim to use tools or perform real actions. Keep each answer under 80 words.";
-export const MODEL = "openai/gpt-5-nano";
+export const MODEL = "openai/gpt-6-luna";
 export const LIMITS = Object.freeze({
   turns: 3,
   stepsPerCall: 1,

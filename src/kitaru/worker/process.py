@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import uuid
 from collections.abc import Collection
@@ -54,6 +55,7 @@ _CONTRACT_ENV_VARIABLES = frozenset(
         "KITARU_API_KEY",
         "KITARU_API_TOKEN",
         "KITARU_TASK_ID",
+        "KITARU_TASK_DEADLINE",
         "KITARU_TASK_INPUTS",
         "KITARU_REPLAY_ID",
         "KITARU_TASK_PLUGIN_PATH",
@@ -198,7 +200,14 @@ async def run_task_process(
     """
     platform = current_platform()
     logger.debug("Spawning task process: %s", process.command)
-    child = await platform.spawn(process.command, process.working_dir, process.env)
+    # Tell the child when it will be killed, since the timeout below also
+    # covers startup such as package installation. Copy the env because hooks
+    # share it with the task process.
+    env = {
+        **process.env,
+        "KITARU_TASK_DEADLINE": str(time.time() + process.timeout_seconds),
+    }
+    child = await platform.spawn(process.command, process.working_dir, env)
     logger.debug("Task process started with pid %d.", child.pid)
     stdout_tail = TailBuffer()
     stderr_tail = TailBuffer()
