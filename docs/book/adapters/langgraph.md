@@ -19,7 +19,7 @@ Deep Agents support is an optional extra; the `langchain.agents.create_agent` fa
 uv add "kitaru-langgraph[deepagents]"
 ```
 
-Model-provider packages are not bundled. An `init_chat_model` string like `"openai:gpt-5-nano"` needs the matching LangChain provider package, for example `langchain-openai`, installed by you.
+Model-provider packages are not bundled. An `init_chat_model` string like `"openai:gpt-6-luna"` needs the matching LangChain provider package, for example `langchain-openai`, installed by you.
 
 ## Capability matrix
 

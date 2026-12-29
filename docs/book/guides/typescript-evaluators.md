@@ -150,7 +150,7 @@ kitaru session evaluate --tag imported-baseline \
   --evaluator-params 'conversation-quality@1={}' --wait
 ```
 
-For a judge configured to read `judge_model`, the parameter argument can instead be `--evaluator-params 'conversation-quality@1={"judge_model":"gpt-5-nano"}'`. The deterministic example does not call a model.
+For a judge configured to read `judge_model`, the parameter argument can instead be `--evaluator-params 'conversation-quality@1={"judge_model":"gpt-6-luna"}'`. The deterministic example does not call a model.
 
 Select the same evaluator version and parameters in a replay or [experiment](regression-suite.md). Baseline and replay sessions use the same evaluation route; each evaluation invocation receives one stored session, not every session in an external conversation thread. Any whole-conversation criterion requires that the relevant history was recorded in that session.
 
