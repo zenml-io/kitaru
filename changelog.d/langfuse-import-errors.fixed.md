@@ -1,0 +1,2 @@
+- Failed imports now store the error that stopped the import, instead of the importer process exit and stderr tail.
+- Jobs no worker claims within the pending timeout now explain that a worker with matching `--claim` and `--selector` flags is missing, using minutes when the timeout divides evenly.

@@ -4,6 +4,7 @@
 
 - Point the model mix card at choosing the right model: its description, button label ("Investigate model choice") and briefing now lead to comparing candidate models on the analyzed sessions' recorded calls with the `kitaru-model-swap` skill instead of a single replay.
 - Bump the analysis version to `2026-11-18.1` because the model mix briefing changed, and the briefing text is part of each candidate's content hash.
+- Say how to fix a missing OpenAI key for insights: set `OPENAI_API_KEY` in your OpenAI connection or the worker's environment, then run the analysis again. Only the exception text changed; analyzer errors still arrive in worker output.
 
 ## 0.6.0 - 2026-11-30
 

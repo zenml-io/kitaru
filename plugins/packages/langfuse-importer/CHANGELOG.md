@@ -6,6 +6,14 @@
 - Keep PydanticAI's `model_request_parameters`, without its tool lists, under the `langfuse.model_request_parameters` node metadata key, so `allow_text_output` (which made PydanticAI send `tool_choice: required`) survives the import.
 - Keep a tool's `strict` flag and functions declared without parameters (with an empty schema) in `kitaru.tool_definitions`.
 - Keep generation tool definitions under the `kitaru.tool_definitions` node metadata key, normalized to the OpenAI chat-completions form, from `input.tools`, PydanticAI `model_request_parameters` function and output tools, or `gen_ai.tool.definitions`.
+- Report short Langfuse auth, TLS, host-reachability, interrupted-connection, invalid host URL, and API errors from API imports, without the worker's process-exit and stderr wrapper.
+- Read `LANGFUSE_BASE_URL` or `LANGFUSE_HOST` for error messages, strip credentials, query strings, and fragments, and fall back to `the configured host` when the value is not a usable http or https URL.
+- Map Langfuse 403, 404, 429, 5xx, and response timeouts to distinct host-specific messages. A 404 also says self-hosted Langfuse must be 4.59.0 or later.
+- Keep upstream response bodies out of unmapped import errors, and write the original exception type and message to worker stderr.
+
+### Release context
+
+- Requires the core changes in [PR #1597](https://github.com/zenml-io/kitaru/pull/1597): `SessionImportError` passthrough from `call_fetcher`, and import outcome recording that stores `ImportStats.fatal_error` on a failed import. Publish that Kitaru release before this package.
 
 ## 0.6.0 - 2026-11-25
 
