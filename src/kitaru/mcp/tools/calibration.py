@@ -19,7 +19,6 @@ from kitaru.mcp.models.calibration import (
 )
 from kitaru.mcp.models.common import ToolSuccessPayload
 from kitaru.mcp.references import ParentKind, resolve_parent
-from kitaru.mcp.settings import CapabilityMode
 
 
 async def handle_calibration_window(
@@ -43,7 +42,7 @@ async def handle_calibration_window(
         evaluator_name=evaluator.name,
         agent_id=evaluator.agent_id,
         calibrate=request.calibrate,
-        can_write=state.settings.mode.rank >= CapabilityMode.STANDARD.rank,
+        can_write=state.settings.can_write,
         session_url=f"{dashboard}/sessions/{{session_id}}" if dashboard else None,
     )
     text = f"Opened {evaluator.name} ({evaluator.id}) for the person to work in."

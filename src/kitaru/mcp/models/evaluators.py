@@ -166,7 +166,8 @@ class EvaluatorDraftAction(MCPModel):
         min_length=1,
         description=(
             "Full new script text, uploaded for you, instead of source. Start "
-            "from kitaru_registry_read get_version_script."
+            "from kitaru_registry_read get_version_script. When its SPEC "
+            "changed, pass spec too: the script's SPEC is not read."
         ),
     )
     spec: dict[str, JsonValue] | None = None

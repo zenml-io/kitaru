@@ -284,7 +284,7 @@ async def test_version_decisions_call_their_endpoint(
             request: EvaluatorVersionDecisionRequest | None = None,
             **kwargs: object,
         ) -> object:
-            sent = request.model_dump(exclude_unset=True) if request else kwargs
+            sent = request.model_dump(exclude_none=True) if request else kwargs
             calls.append(f"{name}:{version}:{sent}")
             return SimpleNamespace()
 
@@ -371,7 +371,11 @@ def test_draft_action_rejects_invalid_fields(fields: dict[str, Any]) -> None:
         )
 
 
-def _get_script_client(source: object, uploads: list[bytes]) -> object:
+def _get_script_client(
+    source: object,
+    uploads: list[bytes],
+    script: bytes = b"def judge():\n    return True\n",
+) -> object:
     async def get_version(_id: uuid.UUID, _version: int) -> object:
         return SimpleNamespace(source=source)
 
@@ -380,7 +384,7 @@ def _get_script_client(source: object, uploads: list[bytes]) -> object:
         return SimpleNamespace(id=uuid.uuid4())
 
     async def download(_id: uuid.UUID) -> bytes:
-        return b"def judge():\n    return True\n"
+        return script
 
     async def create_version(
         _id: uuid.UUID, request: Any, idempotency_key: str | None = None
@@ -435,6 +439,19 @@ async def test_version_script_is_read_with_its_entrypoint() -> None:
     assert isinstance(result, VersionScriptRead)
     assert result.script == "def judge():\n    return True\n"
     assert result.entrypoint == "judge"
+
+
+async def test_version_script_that_is_not_utf8_says_so() -> None:
+    source = ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge")
+    with pytest.raises(MCPToolError, match="not UTF-8 text"):
+        await handle_registry_read(
+            _get_state(_get_script_client(source, [], "# é".encode("latin-1"))),
+            RegistryGetVersionScriptRequest(
+                operation="get_version_script",
+                evaluator_reference=str(uuid.uuid4()),
+                version=1,
+            ),
+        )
 
 
 async def test_package_version_has_no_script() -> None:

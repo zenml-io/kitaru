@@ -731,7 +731,11 @@ def test_calibration_get_hides_validation_mistakes(
     split: str,
 ) -> None:
     """Print the validation counts without the labels a version got wrong."""
-    rows = [{"agreement": "mismatch"}, {"agreement": None}, {"agreement": "match"}]
+    rows = [
+        {"agreement": "mismatch"},
+        {"agreement": None, "compared_agreement": "mismatch"},
+        {"agreement": "match"},
+    ]
     calibration = _calibration(ExpectationSplit(split)).model_copy(
         update={
             "rows": [
@@ -752,7 +756,8 @@ def test_calibration_get_hides_validation_mistakes(
 
     assert code == 0, payload
     held_out = split == "validation"
-    assert payload["item"]["rows"] == ([{"agreement": None}] if held_out else rows)
+    withheld = [{"agreement": None, "compared_agreement": None}]
+    assert payload["item"]["rows"] == (withheld if held_out else rows)
     assert payload["item"]["summary"]["labeled"] > 0
     assert ("validation_mistakes_withheld" in payload["item"]) is held_out
 

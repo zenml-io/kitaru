@@ -262,20 +262,17 @@ async def _decide(
             )
         elif decision == "reject":
             result = await evaluators.reject_version(
-                evaluator.id, version.version, _build_decision_request(note)
+                evaluator.id,
+                version.version,
+                EvaluatorVersionDecisionRequest(note=note),
             )
         else:
             result = await evaluators.discard_version(
-                evaluator.id, version.version, _build_decision_request(note)
+                evaluator.id,
+                version.version,
+                EvaluatorVersionDecisionRequest(note=note),
             )
     return CommandResult(item=_get_version_item(result))
-
-
-def _build_decision_request(note: str | None) -> EvaluatorVersionDecisionRequest:
-    """Build a decision request that leaves an omitted note unset."""
-    if note is None:
-        return EvaluatorVersionDecisionRequest()
-    return EvaluatorVersionDecisionRequest(note=note)
 
 
 def _build_decision_spec(

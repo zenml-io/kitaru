@@ -25,7 +25,7 @@ from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.tag import TagListParams
 from kitaru.api_models.v1.worker import WorkerListParams
-from kitaru.client.held_out import VALIDATION_MISTAKES_IN_UI_ONLY, drop_compared_rows
+from kitaru.client.held_out import withhold_validation_mistakes
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
@@ -209,19 +209,20 @@ def _withhold_test_results(calibration: dict[str, JsonValue]) -> None:
 
 def _withhold_validation_mistakes(
     calibration: dict[str, Any], split: ExpectationSplit
-) -> None:
-    """Drop which validation labels a version got wrong, keeping the counts.
+) -> dict[str, Any]:
+    """Leave out which validation labels a version got wrong, and their causes.
 
     Args:
-        calibration: Dumped calibration, changed in place.
+        calibration: Dumped calibration.
         split: The set its rows cover.
+
+    Returns:
+        The calibration with its counts.
     """
     for entry in calibration.get("splits", []):
         if entry.get("split") == "validation" and "root_causes" in entry:
             entry["root_causes"] = []
-    if split is ExpectationSplit.VALIDATION:
-        calibration["rows"] = drop_compared_rows(calibration["rows"])
-        calibration["validation_mistakes_withheld"] = VALIDATION_MISTAKES_IN_UI_ONLY
+    return withhold_validation_mistakes(calibration, split)
 
 
 async def _get_calibration(
@@ -245,8 +246,11 @@ async def _get_calibration(
     # An agent that sees how its versions score on the held-out test set can
     # pick the one that fits it, which voids the test agreement.
     _withhold_test_results(dumped)
-    _withhold_validation_mistakes(dumped, ExpectationSplit(request.split))
-    return CalibrationRead(calibration=dumped)
+    return CalibrationRead(
+        calibration=_withhold_validation_mistakes(
+            dumped, ExpectationSplit(request.split)
+        )
+    )
 
 
 async def _list_calibration_runs(
@@ -311,7 +315,7 @@ async def _get_calibration_run(
         )
     ).model_dump(mode="json")
     _withhold_test_results(calibration)
-    _withhold_validation_mistakes(calibration, run.split)
+    calibration = _withhold_validation_mistakes(calibration, run.split)
     changes = await resource.list_calibration_run_label_changes(
         evaluator.id, request.run_id
     )
@@ -367,9 +371,13 @@ async def _get_version_script(
     )
     source = await get_script_source(state, evaluator.id, request.version)
     content = await state.client.blobs.download(source.blob_id)
-    return VersionScriptRead(
-        script=content.decode("utf-8"), entrypoint=source.entrypoint
-    )
+    try:
+        script = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise MCPToolError(
+            "unsupported", f"The script of version {request.version} is not UTF-8 text."
+        ) from error
+    return VersionScriptRead(script=script, entrypoint=source.entrypoint)
 
 
 async def _list_expectations(

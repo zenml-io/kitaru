@@ -15,6 +15,8 @@
 
 from typing import Any
 
+from kitaru.api_models.v1.evaluator_expectation import ExpectationSplit
+
 TEST_RESULTS_IN_UI_ONLY = (
     "Test results are only shown in the Kitaru UI, so they stay a fair final check."
 )
@@ -27,13 +29,29 @@ VALIDATION_MISTAKES_IN_UI_ONLY = (
 )
 
 
-def drop_compared_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only the rows without an agreement.
+def withhold_validation_mistakes(
+    calibration: dict[str, Any], split: ExpectationSplit
+) -> dict[str, Any]:
+    """Leave out which validation labels a version got wrong, keeping the counts.
 
     Args:
-        rows: Dumped calibration rows.
+        calibration: Dumped calibration with its rows.
+        split: The set the rows cover.
 
     Returns:
-        Rows a version has no result for, which tell no mistake.
+        The calibration, unchanged for any set but validation. Otherwise only the
+        rows without a result stay, without what the compared version returned.
     """
-    return [row for row in rows if row.get("agreement") is None]
+    if split is not ExpectationSplit.VALIDATION:
+        return calibration
+    return calibration | {
+        "rows": [
+            {
+                key: None if key.startswith("compared_") else value
+                for key, value in row.items()
+            }
+            for row in calibration["rows"]
+            if row.get("agreement") is None
+        ],
+        "validation_mistakes_withheld": VALIDATION_MISTAKES_IN_UI_ONLY,
+    }

@@ -24509,7 +24509,7 @@
                 }
               ],
               "default": null,
-              "description": "Full new script text, uploaded for you, instead of source. Start from kitaru_registry_read get_version_script."
+              "description": "Full new script text, uploaded for you, instead of source. Start from kitaru_registry_read get_version_script. When its SPEC changed, pass spec too: the script's SPEC is not read."
             },
             "source": {
               "anyOf": [

@@ -244,7 +244,11 @@ async def test_get_calibration_withholds_validation_mistakes(split: str) -> None
             next_cursor=None,
         )
 
-    rows = [{"agreement": "mismatch"}, {"agreement": None}, {"agreement": "match"}]
+    rows = [
+        {"agreement": "mismatch"},
+        {"agreement": None, "compared_agreement": "mismatch"},
+        {"agreement": "match"},
+    ]
     splits = [
         {"split": name, "summary": {"matches": 6}, "root_causes": [{"title": "x"}]}
         for name in ("train", "validation")
@@ -273,7 +277,8 @@ async def test_get_calibration_withholds_validation_mistakes(split: str) -> None
 
     calibration = to_json_data(data)["calibration"]
     held_out = split == "validation"
-    assert calibration["rows"] == ([{"agreement": None}] if held_out else rows)
+    withheld = [{"agreement": None, "compared_agreement": None}]
+    assert calibration["rows"] == (withheld if held_out else rows)
     assert ("validation_mistakes_withheld" in calibration) is held_out
     train, validation = calibration["splits"]
     assert train["root_causes"] == [{"title": "x"}]

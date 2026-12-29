@@ -143,17 +143,13 @@ async def _handle_draft_action(
         return await evaluators.reject_version(
             request.evaluator_id,
             request.version,
-            EvaluatorVersionDecisionRequest.model_validate(
-                request.model_dump(include={"note"}, exclude_none=True)
-            ),
+            EvaluatorVersionDecisionRequest(note=request.note),
         )
     if request.operation == "discard_version":
         return await evaluators.discard_version(
             request.evaluator_id,
             request.version,
-            EvaluatorVersionDecisionRequest.model_validate(
-                request.model_dump(include={"note"}, exclude_none=True)
-            ),
+            EvaluatorVersionDecisionRequest(note=request.note),
         )
     source = request.source
     if request.script is not None:
