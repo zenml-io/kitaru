@@ -153,6 +153,9 @@ def test_lazy_entry_point_fast_paths_match_full_cli_without_importing_app(
     "argv",
     [
         ["version", "--output", "jsonl"],
+        ["version", "-o", "text", "--output", "json"],
+        ["version", "--machine", "--machine"],
+        ["version", "--machine", "--no-machine"],
         ["version", "--request-timeout", "nan"],
         ["config", "path", "--extra"],
     ],
@@ -160,9 +163,56 @@ def test_lazy_entry_point_fast_paths_match_full_cli_without_importing_app(
 def test_lazy_entry_point_falls_through_for_non_fast_path_flags(
     argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Unsupported or error flags fall through to full Cyclopts validation."""
+    """Unsupported, repeated, or conflicting flags fall through to Cyclopts."""
     assert kitaru.cli.main(argv) == 2
     assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value", "argv"),
+    [
+        ("KITARU_NON_INTERACTIVE", "bogus", ["version"]),
+        ("KITARU_MACHINE_MODE", "", ["config", "path"]),
+    ],
+)
+def test_lazy_entry_point_falls_through_for_invalid_or_empty_env_vars(
+    env_name: str,
+    env_value: str,
+    argv: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Presence of boolean CLI env vars falls through so Cyclopts validates them."""
+    monkeypatch.setenv(env_name, env_value)
+    assert kitaru.cli.main(argv) == 2
+    assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize("use_xdg", [True, False])
+def test_config_path_fast_path_matches_full_cli_xdg_and_home_defaults(
+    use_xdg: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Config path fast path matches full CLI under XDG_CONFIG_HOME and home default."""
+    monkeypatch.delenv("KITARU_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("KITARU_MACHINE_MODE", raising=False)
+    monkeypatch.delenv("KITARU_NON_INTERACTIVE", raising=False)
+    if use_xdg:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    else:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    argv = ["config", "path", "--output", "json"]
+    assert app_module.main(argv) == 0
+    expected = capsys.readouterr()
+
+    assert kitaru.cli.main(argv) == 0
+    actual = capsys.readouterr()
+    assert actual.out == expected.out
+    assert actual.err == expected.err
 
 
 def test_lazy_entry_point_falls_through_for_tty_rich_output(

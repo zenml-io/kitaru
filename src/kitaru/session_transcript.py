@@ -31,7 +31,7 @@ from kitaru.api_models.v1.session_node import (
 )
 from kitaru.base import FrozenModel
 from kitaru.json_pointer import resolve_json_pointer
-from kitaru.redaction import redact_data, redacted_json_length
+from kitaru.redaction import redact, redact_data
 
 DEFAULT_MAX_CHARS = 300
 # Repeats shorter than this cost less to print again than to point back at.
@@ -199,7 +199,7 @@ class _Renderer:
         if self.max_chars is None:
             return _to_text(value)
         self.truncated = True
-        size = len(value) if isinstance(value, str) else redacted_json_length(value)
+        size = len(redact(value)) if isinstance(value, str) else len(_to_text(value))
         return f"[raw payload, {size} chars]"
 
 

@@ -86,17 +86,17 @@ def _try_fast_path(tokens: Sequence[str]) -> int | None:
 def _parse_fast_command(
     tokens: Sequence[str],
 ) -> tuple[str, str, bool] | None:
-    """Match ``version`` or ``config path`` with only simple output/machine flags."""
-    if os.environ.get("KITARU_MACHINE_MODE"):
+    """Match ``version`` or ``config path`` with at most one output and machine flag."""
+    if "KITARU_MACHINE_MODE" in os.environ or "KITARU_NON_INTERACTIVE" in os.environ:
         return None
-    output_mode = "auto"
-    machine = False
+    output_mode: str | None = None
+    machine: bool | None = None
     positionals: list[str] = []
     index = 0
     while index < len(tokens):
         token = tokens[index]
         if token in {"--output", "-o"}:
-            if index + 1 >= len(tokens):
+            if output_mode is not None or index + 1 >= len(tokens):
                 return None
             value = tokens[index + 1]
             if value not in {"auto", "text", "json"}:
@@ -105,28 +105,30 @@ def _parse_fast_command(
             index += 2
             continue
         if token.startswith(("--output=", "-o=")):
+            if output_mode is not None:
+                return None
             value = token.partition("=")[2]
             if value not in {"auto", "text", "json"}:
                 return None
             output_mode = value
             index += 1
             continue
-        if token == "--machine":
-            machine = True
-            index += 1
-            continue
-        if token == "--no-machine":
-            machine = False
+        if token in {"--machine", "--no-machine"}:
+            if machine is not None:
+                return None
+            machine = token == "--machine"
             index += 1
             continue
         if token.startswith("-"):
             return None
         positionals.append(token)
         index += 1
+    resolved_output = "auto" if output_mode is None else output_mode
+    resolved_machine = False if machine is None else machine
     if positionals == ["version"]:
-        return ("version", output_mode, machine)
+        return ("version", resolved_output, resolved_machine)
     if positionals == ["config", "path"]:
-        return ("config.path", output_mode, machine)
+        return ("config.path", resolved_output, resolved_machine)
     return None
 
 

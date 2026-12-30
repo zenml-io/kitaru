@@ -135,15 +135,40 @@ __all__ = [
 ]
 
 
+_SUBMODULES = frozenset(
+    {
+        "api_client",
+        "auth",
+        "client",
+        "config",
+        "control_plane",
+        "control_plane_auth",
+        "credential_store",
+        "credentials",
+        "dashboard_urls",
+        "device_auth",
+        "device_grant",
+        "exceptions",
+        "references",
+        "resources",
+        "sync_client",
+    }
+)
+
+
 def __getattr__(name: str) -> Any:
-    """Resolve public SDK exports lazily on first attribute access."""
+    """Resolve public SDK exports and submodules lazily on first attribute access."""
     module_name = _EXPORT_MODULES.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = import_module(f"{__name__}.{module_name}")
-    value = getattr(module, name)
-    globals()[name] = value
-    return value
+    if module_name is not None:
+        module = import_module(f"{__name__}.{module_name}")
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    if name in _SUBMODULES:
+        module = import_module(f"{__name__}.{name}")
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:

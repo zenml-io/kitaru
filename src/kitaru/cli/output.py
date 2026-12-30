@@ -385,7 +385,7 @@ def _emit_text(context: OutputContext, result: CommandResult) -> None:
         elif isinstance(value, list):
             _emit_rich_list(console, value)
         elif value is not None:
-            print(_display_value(value), file=context.stdout)
+            print(_display_value(value), file=context.stdout, flush=True)
         _emit_human_footer(console, result)
         for warning in result.warnings:
             Console(file=context.stderr).print(Text(f"Warning: {warning}"))

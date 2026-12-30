@@ -282,26 +282,29 @@ def test_path_is_pure(tmp_path: Path) -> None:
     assert cache.path(digest) == tmp_path / "blobs" / digest
 
 
-async def test_bounded_put_under_budget_scans_directory_at_most_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_shared_cache_directory_enforces_max_bytes_across_instances(
+    tmp_path: Path,
 ) -> None:
-    """Repeated writes that fit inside max_bytes avoid O(N^2) directory scans."""
-    cache = BlobCache(tmp_path / "blobs", max_bytes=10_000)
-    real_scandir = os.scandir
-    scan_count = 0
+    """Multiple BlobCache instances sharing a directory enforce the joint budget."""
+    shared_root = tmp_path / "blobs"
+    cache_a = BlobCache(shared_root, max_bytes=200)
+    cache_b = BlobCache(shared_root, max_bytes=200)
 
-    def counting_scandir(target: Any = ".") -> Any:
-        nonlocal scan_count
-        scan_count += 1
-        return real_scandir(target)
+    content_x = b"x" * 100
+    content_y = b"y" * 100
+    content_z = b"z" * 100
 
-    monkeypatch.setattr(os, "scandir", counting_scandir)
+    await cache_a.put(_digest(content_x), content_x)
+    time.sleep(0.01)
+    await cache_b.put(_digest(content_y), content_y)
+    time.sleep(0.01)
+    await cache_a.put(_digest(content_z), content_z)
 
-    for index in range(25):
-        content = f"blob-{index:04d}".encode()
-        await cache.put(_digest(content), content)
-
-    assert scan_count == 1
+    total_bytes = sum(
+        entry.stat().st_size for entry in shared_root.iterdir() if entry.is_file()
+    )
+    assert total_bytes <= 200
+    assert (shared_root / _digest(content_z)).exists()
 
 
 async def test_bounded_put_replacement_does_not_double_count_bytes(
@@ -323,10 +326,10 @@ async def test_bounded_put_replacement_does_not_double_count_bytes(
     assert path_b.exists()
 
 
-async def test_eviction_refreshes_tracked_bytes_after_external_deletion(
+async def test_eviction_avoids_unnecessary_removal_after_external_deletion(
     tmp_path: Path,
 ) -> None:
-    """External deletions reconcile tracked bytes and avoid unnecessary eviction."""
+    """External deletions keep surviving entries when disk usage fits max_bytes."""
     entry_size = 100
     cache = BlobCache(tmp_path / "blobs", max_bytes=entry_size * 2)
     content_a = b"a" * entry_size
@@ -341,12 +344,9 @@ async def test_eviction_refreshes_tracked_bytes_after_external_deletion(
     path_a = await cache.put(digest_a, content_a)
     path_b = await cache.put(digest_b, content_b)
 
-    # Simulate another process removing path_a without updating this cache's counter.
     path_a.unlink()
 
     path_c = await cache.put(digest_c, content_c)
 
     assert path_b.exists()
     assert path_c.exists()
-    # Subsequent check confirms tracked total was reconciled to disk_total + c (200).
-    assert cache._tracked_bytes == entry_size * 2

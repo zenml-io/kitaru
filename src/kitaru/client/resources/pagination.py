@@ -24,17 +24,33 @@ ParamsT = TypeVar("ParamsT", bound=CursorParams)
 _ADAPTIVE_PAGE_SIZES: tuple[int, ...] = (200, 1000)
 
 
+def _get_max_page_size(params: CursorParams) -> int | None:
+    """Return the model's declared ``le`` bound on ``size``, when present."""
+    field = type(params).model_fields.get("size")
+    if field is None:
+        return None
+    for constraint in field.metadata:
+        limit = getattr(constraint, "le", None)
+        if isinstance(limit, int):
+            return limit
+    return None
+
+
 async def iterate_pages(
     params: ParamsT,
     load_page: Callable[[ParamsT], Awaitable[Page[ItemT]]],
+    *,
+    adaptive: bool = True,
 ) -> AsyncIterator[ItemT]:
     """Yield every item while following opaque page cursors.
 
-    When ``size`` was not explicitly set on ``params``, the first page keeps the
-    default size so early-exit callers avoid over-fetching, and subsequent pages
-    ramp up to reduce HTTP round trips.
+    When ``adaptive`` is true and ``size`` was not explicitly set on
+    ``params``, the first page keeps the default size so early-exit callers
+    avoid over-fetching, and subsequent pages ramp up to reduce HTTP round
+    trips within the model's declared maximum page size.
     """
-    adaptive_size = "size" not in params.model_fields_set
+    adaptive_size = adaptive and "size" not in params.model_fields_set
+    max_page_size = _get_max_page_size(params) if adaptive_size else None
     ramp_index = 0
     while True:
         page = await load_page(params)
@@ -47,6 +63,8 @@ async def iterate_pages(
             ramped_size = _ADAPTIVE_PAGE_SIZES[
                 min(ramp_index, len(_ADAPTIVE_PAGE_SIZES) - 1)
             ]
+            if max_page_size is not None:
+                ramped_size = min(ramped_size, max_page_size)
             update["size"] = max(ramped_size, params.size)
             ramp_index += 1
         params = params.model_copy(update=update)

@@ -227,7 +227,12 @@ class SessionsResource:
         Returns:
             Async iterator over every session.
         """
-        async for item in iterate_pages(params or SessionListParams(), self.list):
+        resolved_params = params or SessionListParams()
+        async for item in iterate_pages(
+            resolved_params,
+            self.list,
+            adaptive=not resolved_params.include_payloads,
+        ):
             yield item
 
     async def update(
@@ -308,8 +313,10 @@ class SessionsResource:
         Returns:
             Async iterator over every node of the session.
         """
+        resolved_params = params or SessionNodeListParams()
         async for item in iterate_pages(
-            params or SessionNodeListParams(),
+            resolved_params,
             lambda page_params: self.list_nodes(session_id, page_params),
+            adaptive=not resolved_params.include_payloads,
         ):
             yield item

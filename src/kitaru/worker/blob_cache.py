@@ -39,7 +39,6 @@ class BlobCache:
         """
         self._root = root
         self._max_bytes = max_bytes
-        self._tracked_bytes: int | None = None
         self._lock = threading.Lock()
         self._root.mkdir(parents=True, exist_ok=True)
 
@@ -121,34 +120,15 @@ class BlobCache:
             with os.fdopen(handle, "wb") as file:
                 file.write(content)
             if self._max_bytes is not None:
-                self._commit_bounded(sha256, temp_name, path, len(content))
+                with self._lock:
+                    self._evict_to_fit(len(content), exclude_name=sha256)
+                    self._replace_temp_file(temp_name, path)
             else:
                 self._replace_temp_file(temp_name, path)
         except BaseException:
             Path(temp_name).unlink(missing_ok=True)
             raise
         return path
-
-    def _commit_bounded(
-        self, sha256: str, temp_name: str, path: Path, content_bytes: int
-    ) -> None:
-        """Update tracked size, evict when over budget, and move temp file in place."""
-        assert self._max_bytes is not None
-        with self._lock:
-            try:
-                existing_bytes = os.stat(path).st_size
-            except OSError:
-                existing_bytes = 0
-            if self._tracked_bytes is None:
-                self._tracked_bytes = self._scan_total_bytes()
-            projected = self._tracked_bytes - existing_bytes + content_bytes
-            if projected > self._max_bytes:
-                self._evict_to_fit(content_bytes, exclude_name=sha256)
-                self._replace_temp_file(temp_name, path)
-                self._tracked_bytes += content_bytes
-            else:
-                self._replace_temp_file(temp_name, path)
-                self._tracked_bytes = projected
 
     def _replace_temp_file(self, temp_name: str, path: Path) -> None:
         """Atomically move a completed temp file into its content-addressed path."""
@@ -160,22 +140,6 @@ class BlobCache:
             if not path.exists():
                 raise
             Path(temp_name).unlink(missing_ok=True)
-
-    def _scan_total_bytes(self) -> int:
-        """Compute total size of complete entries using one scandir pass."""
-        total = 0
-        with os.scandir(self._root) as entries:
-            for entry in entries:
-                if entry.name.endswith(".part"):
-                    continue
-                try:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    total += entry.stat(follow_symlinks=False).st_size
-                except OSError:
-                    # Another process sharing the cache removed the entry first.
-                    continue
-        return total
 
     def _evict_to_fit(
         self, incoming_bytes: int, *, exclude_name: str | None = None
@@ -213,5 +177,3 @@ class BlobCache:
                     Path(entry_path).unlink()
                     # Only counts as reclaimed space once the unlink succeeds.
                     total -= size
-                    disk_total -= size
-        self._tracked_bytes = disk_total

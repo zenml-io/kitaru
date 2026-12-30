@@ -238,3 +238,18 @@ def test_transcript_omit_masks_secret_length() -> None:
     assert (
         short_transcript.steps[0].input == f"[raw payload, {len(expected_json)} chars]"
     )
+
+
+def test_transcript_omit_masks_inline_string_secret_length() -> None:
+    """Omitted string payloads redact inline credentials before measuring length."""
+    short_transcript = build_transcript(
+        _session(_node(NodeType.LLM_CALL, "chat", inputs="Bearer x"))
+    )
+    long_transcript = build_transcript(
+        _session(_node(NodeType.LLM_CALL, "chat", inputs=f"Bearer {'x' * 500}"))
+    )
+
+    assert short_transcript.steps[0].input == long_transcript.steps[0].input
+    assert (
+        short_transcript.steps[0].input == f"[raw payload, {len('Bearer ***')} chars]"
+    )

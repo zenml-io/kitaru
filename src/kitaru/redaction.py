@@ -13,7 +13,6 @@
 #  permissions and limitations under the License.
 """Redact recognizable credentials from structured output and diagnostics."""
 
-import json
 import re
 from datetime import date, datetime
 from decimal import Decimal
@@ -139,8 +138,6 @@ _SECRET_VALUE = re.compile(r"(?i)(bearer\s+|KITKEY_|ZENPROKEY_)[^\s,;\]\}\"']+")
 _ACRONYM_BOUNDARY = re.compile(r"([A-Z])([A-Z][a-z])")
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _ALPHA_WORDS = re.compile(r"[a-z]+")
-_JSON_ESCAPE_CHARS = re.compile(r'[\x00-\x1f"\\]')
-_JSON_OTHER_C0_CHARS = re.compile(r"[\x00-\x07\x0b\x0e-\x1f]")
 
 MASKED = "***"
 """The text that stands in for a masked value."""
@@ -148,10 +145,7 @@ MASKED = "***"
 _TOKEN_USAGE_KEYS = frozenset(TokenUsage.model_fields)
 _DIGITS = re.compile(r"[0-9]+")
 _MAX_DEPTH = 64
-_MASKED_JSON_LENGTH = len(json.dumps(MASKED))
-_DEPTH_LIMIT_JSON_LENGTH = len('"[depth limit]"')
-_CYCLE_JSON_LENGTH = len('"[cycle]"')
-_UNAVAILABLE_JSON_LENGTH = len('"[unavailable]"')
+_MAX_CACHED_KEY_LENGTH = 256
 
 
 class _KeyMaskPolicy(Enum):
@@ -218,15 +212,16 @@ def redact(value: str) -> str:
     """Mask recognizable credentials in a string."""
     if len(value) < 8:
         return value
-    lowered = value.lower()
-    if (
-        "bearer" not in lowered
-        and "kitkey_" not in lowered
-        and "zenprokey_" not in lowered
-        and "\u0130" not in value
-        and "\u0131" not in value
-    ):
-        return value
+    if type(value) is str:
+        lowered = value.lower()
+        if (
+            "bearer" not in lowered
+            and "kitkey_" not in lowered
+            and "zenprokey_" not in lowered
+            and "\u0130" not in value
+            and "\u0131" not in value
+        ):
+            return value
     return _SECRET_VALUE.sub(r"\1***", value)
 
 
@@ -237,14 +232,6 @@ def redact_data(value: Any, *, key: str | None = None) -> Any:
     except Exception:
         # Normalization errors can include credentials in their messages.
         return "[unavailable]"
-
-
-def redacted_json_length(value: Any) -> int:
-    """Return the compact JSON length of ``redact_data(value)`` without copying."""
-    try:
-        return _get_redacted_json_length(value, key=None, depth=0, active_ids=set())
-    except Exception:
-        return _UNAVAILABLE_JSON_LENGTH
 
 
 def to_json_data(value: Any) -> Any:
@@ -276,6 +263,15 @@ def _redact_data(
         # JSON-mode dumping collapses mixed keys before we can disambiguate them.
         value = value.model_dump(mode="python")
         value_type = type(value)
+        if (
+            value is None
+            or value_type is bool
+            or value_type is int
+            or value_type is float
+        ):
+            return value
+        if value_type is str:
+            return redact(value) if mask else value
     if (
         value_type is dict
         or value_type is list
@@ -347,141 +343,6 @@ def _redact_data(
     return "[unavailable]"
 
 
-@lru_cache(maxsize=4096)
-def _get_json_key_length(key: str) -> int:
-    """Return the cached JSON string length of one mapping key."""
-    return _get_json_string_length(key)
-
-
-def _get_json_string_length(value: str) -> int:
-    """Return ``len(json.dumps(value, ensure_ascii=False))`` without copying."""
-    if _JSON_ESCAPE_CHARS.search(value) is None:
-        return len(value) + 2
-    if _JSON_OTHER_C0_CHARS.search(value) is None:
-        return (
-            len(value)
-            + 2
-            + value.count('"')
-            + value.count("\\")
-            + value.count("\n")
-            + value.count("\r")
-            + value.count("\t")
-            + value.count("\b")
-            + value.count("\f")
-        )
-    return len(json.dumps(value, ensure_ascii=False))
-
-
-def _get_redacted_json_length(
-    value: Any, *, key: str | None, depth: int, active_ids: set[int]
-) -> int:
-    """Measure the compact JSON length of one redacted value in place."""
-    if key is not None and _should_mask_key(key, value):
-        return _MASKED_JSON_LENGTH
-    if depth >= _MAX_DEPTH:
-        return _DEPTH_LIMIT_JSON_LENGTH
-    value_type = type(value)
-    if value_type is str:
-        return _get_json_string_length(redact(value))
-    if value is None:
-        return 4
-    if value_type is bool:
-        return 4 if value else 5
-    if value_type is int:
-        return len(str(value))
-    if value_type is float:
-        return len(json.dumps(value))
-    if (
-        value_type is not dict
-        and value_type is not list
-        and isinstance(value, BaseModel)
-    ):
-        value = value.model_dump(mode="python")
-        value_type = type(value)
-    if (
-        value_type is dict
-        or value_type is list
-        or isinstance(value, (dict, list, tuple, set))
-    ):
-        identity = id(value)
-        if identity in active_ids:
-            return _CYCLE_JSON_LENGTH
-        active_ids.add(identity)
-        try:
-            next_depth = depth + 1
-            if value_type is dict or isinstance(value, dict):
-                if key == "value_counts":
-                    redacted = _redact_value_counts(
-                        value, depth=depth, active_ids=active_ids
-                    )
-                    return len(
-                        json.dumps(
-                            redacted,
-                            default=str,
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        )
-                    )
-                if not value:
-                    return 2
-                total = 2 + (len(value) - 1)
-                for item_key, item in value.items():
-                    if type(item_key) is not str:
-                        if not isinstance(item_key, str):
-                            redacted = _redact_data(
-                                value,
-                                key=None,
-                                depth=depth,
-                                active_ids=active_ids - {identity},
-                                mask=True,
-                            )
-                            return len(
-                                json.dumps(
-                                    redacted,
-                                    default=str,
-                                    ensure_ascii=False,
-                                    separators=(",", ":"),
-                                )
-                            )
-                        item_key = str(item_key)
-                    total += (
-                        _get_json_key_length(item_key)
-                        + 1
-                        + _get_redacted_json_length(
-                            item,
-                            key=item_key,
-                            depth=next_depth,
-                            active_ids=active_ids,
-                        )
-                    )
-                return total
-            if not value:
-                return 2
-            total = 2 + (len(value) - 1)
-            for item in value:
-                total += _get_redacted_json_length(
-                    item, key=None, depth=next_depth, active_ids=active_ids
-                )
-            return total
-        finally:
-            active_ids.remove(identity)
-    if isinstance(value, Enum):
-        return _get_redacted_json_length(
-            value.value, key=key, depth=depth + 1, active_ids=active_ids
-        )
-    if isinstance(value, (datetime, date)):
-        return _get_json_string_length(value.isoformat())
-    if isinstance(value, (UUID, Path)):
-        return _get_json_string_length(redact(str(value)))
-    if isinstance(value, Decimal):
-        return _get_json_string_length(str(value))
-    if isinstance(value, str):
-        return _get_json_string_length(redact(value))
-    if isinstance(value, (bool, int, float)):
-        return len(json.dumps(value, default=str))
-    return _UNAVAILABLE_JSON_LENGTH
-
-
 def _redact_value_counts(
     value: dict[Any, Any], *, depth: int, active_ids: set[int]
 ) -> dict[str, Any]:
@@ -515,8 +376,7 @@ def _redact_value_counts(
     return result
 
 
-@lru_cache(maxsize=4096)
-def _classify_key(key: str) -> _KeyMaskPolicy:
+def _classify_key_uncached(key: str) -> _KeyMaskPolicy:
     """Classify how a mapping key's value must be checked for masking."""
     words = _split_name_words(key)
     if _is_explicit_credential_token_name(words):
@@ -537,9 +397,19 @@ def _classify_key(key: str) -> _KeyMaskPolicy:
     return _KeyMaskPolicy.ALWAYS
 
 
+@lru_cache(maxsize=4096)
+def _classify_key_cached(key: str) -> _KeyMaskPolicy:
+    """Cache mask-policy lookup for ordinary-length mapping keys."""
+    return _classify_key_uncached(key)
+
+
 def _should_mask_key(key: str, value: Any) -> bool:
     """Return whether a mapping key must be masked for the given value."""
-    policy = _classify_key(key)
+    policy = (
+        _classify_key_cached(key)
+        if len(key) <= _MAX_CACHED_KEY_LENGTH
+        else _classify_key_uncached(key)
+    )
     if policy is _KeyMaskPolicy.NEVER:
         return False
     if policy is _KeyMaskPolicy.ALWAYS:
