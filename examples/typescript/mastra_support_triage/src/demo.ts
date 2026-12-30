@@ -45,7 +45,7 @@ const REPO_ROOT = resolve(EXAMPLE_DIR, "../../..");
 const SCORER_SOURCE = resolve(EXAMPLE_DIR, "scorers.py");
 const RUN_COMMAND =
   "node examples/typescript/mastra_support_triage/dist/main.js";
-const REQUESTED_MODEL_ID = "openai/gpt-5-nano";
+const REQUESTED_MODEL_ID = "openai/gpt-6-luna";
 const INITIAL_PROMPT =
   "Investigate account acct-1001 and delayed order ord-1001. " +
   "The customer reports a suspected duplicate charge.";
@@ -518,7 +518,7 @@ async function runLockedDemo(
     capabilities: {
       tools: ["lookupAccount", "lookupOrder", "queueRefundReview"],
     },
-    description: "OpenAI gpt-5-nano support triage.",
+    description: "OpenAI gpt-6-luna support triage.",
     display_version: "v1",
     run_spec: {
       command: RUN_COMMAND,

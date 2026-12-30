@@ -437,10 +437,13 @@ async def check_logfire(*, require_live: bool = False) -> dict[str, Any]:
 
     token = os.environ.get("LOGFIRE_READ_TOKEN", "").strip()
     if token:
-        async with query_client_cls(token) as client:
-            result = await client.query_json_rows("SELECT 1 AS ok")
         until = datetime.now(UTC)
         since = until - timedelta(minutes=1)
+        async with query_client_cls(token) as client:
+            result = await client.query_json_rows(
+                "SELECT 1 AS ok",
+                min_timestamp=since,
+            )
         payloads = [
             payload
             async for payload in logfire_api.fetch(

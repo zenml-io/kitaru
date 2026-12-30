@@ -225,6 +225,9 @@ class ImportStats(ResponseModel):
         default=False,
         description="Whether the import stopped at its session limit.",
     )
+    fatal_error: str | None = Field(
+        default=None, description="Error that aborted the import."
+    )
 
 
 class ImportResponse(OwnedResponseModel):

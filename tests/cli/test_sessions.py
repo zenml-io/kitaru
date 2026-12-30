@@ -30,6 +30,7 @@ from kitaru.api_models.v1.imports import (
     ApiImportSource,
     BlobImportSource,
     ImportResponse,
+    ImportStats,
 )
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.api_models.v1.session import (
@@ -1297,13 +1298,9 @@ async def test_waited_session_import_returns_validated_stats_and_task_action(
         "status": "completed",
         "error": None,
     }
-    assert result.item["stats"] == {
-        "created": 4,
-        "skipped": 2,
-        "failed": 0,
-        "failures": [],
-        "limit_reached": False,
-    }
+    assert result.item["stats"] == ImportStats(
+        created=4, skipped=2, failed=0
+    ).model_dump(mode="json")
     assert result.item["tags"] == ["baseline", "discovery"]
     assert result.item["tagged_session_count"] == 4
     assert tag_calls == [(task.id, ["baseline", "discovery"])]

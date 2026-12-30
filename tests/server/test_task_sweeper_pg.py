@@ -367,7 +367,10 @@ async def test_background_sweep_cancels_unclaimed_pending_job_past_timeout(
         job_resp = await client.get(f"/api/v1/jobs/{job_id}")
         assert job_resp.status_code == 200
         assert job_resp.json()["status"] == "canceled"
-        assert job_resp.json()["error"] == "Job was not claimed within 1 seconds"
+        assert job_resp.json()["error"] == (
+            "No worker picked up this job within 1 second. Check that a worker "
+            "is running with matching --claim and --selector flags."
+        )
 
         tasks_resp = await client.get(f"/api/v1/jobs/{job_id}/tasks")
         assert tasks_resp.status_code == 200

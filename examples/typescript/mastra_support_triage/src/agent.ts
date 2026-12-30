@@ -5,16 +5,16 @@ import type { KitaruCostInput } from "@zenml-io/kitaru-mastra";
 import { createDeterministicModel } from "./deterministic-model.js";
 import { supportTools } from "./tools.js";
 
-export const REQUESTED_MODEL_ID = "openai/gpt-5-nano";
+export const REQUESTED_MODEL_ID = "openai/gpt-6-luna";
 
-// Published gpt-5-nano list prices in US dollars per million tokens. Kitaru
+// Published gpt-6-luna list prices in US dollars per million tokens. Kitaru
 // stores whatever cost the adapter sends and never prices a call itself, so a
 // session has no cost estimate without a calculator like this one. The sibling
 // vercel_ai_support_triage example carries the same two prices and the same
 // estimateSupportCost helper; each example stays copy-pasteable on its own, so
 // update both whenever OpenAI reprices the model.
-const INPUT_USD_PER_MILLION = 0.05;
-const OUTPUT_USD_PER_MILLION = 0.4;
+const INPUT_USD_PER_MILLION = 0.1;
+const OUTPUT_USD_PER_MILLION = 0.5;
 
 export const SUPPORT_INSTRUCTIONS = `
 You are a support-triage agent. For every case:
@@ -30,7 +30,7 @@ function configuredModel(): unknown {
   if (process.env.KITARU_MASTRA_TEST_MODEL === "1") {
     return createDeterministicModel(process.env.KITARU_REPLAY_ID !== undefined);
   }
-  return openai("gpt-5-nano");
+  return openai("gpt-6-luna");
 }
 
 export function resolveModel(modelId: string): unknown {

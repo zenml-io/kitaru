@@ -16,6 +16,8 @@
 import uuid
 from datetime import UTC, datetime
 
+from pydantic import ValidationError
+
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
@@ -42,8 +44,9 @@ async def record_import_outcome(
     """Record the import's outcome and append its evaluator and analyzer tasks.
 
     A no-op when the terminal task is not an import task or its import row
-    is gone. A completed task stamps the import's stats from its result, any
-    other terminal status stamps the task's error. Evaluator and analysis
+    is gone. A completed task stamps the import's stats from its result. Any
+    other terminal status stamps the result's fatal error when the result
+    carries it, otherwise the task's error. Evaluator and analysis
     tasks are appended only for a completed import that was not requested to
     cancel and that names evaluators or analyzers, skipping sessions still in
     progress: one evaluator task per imported session and evaluator, and
@@ -72,7 +75,17 @@ async def record_import_outcome(
         stats = ImportStats.model_validate(task.result)
         import_.record_stats(stats)
     else:
-        import_.record_error(task.error)
+        # Prefer the importer's fatal abort error over the worker's process
+        # exit and stderr tail, which keep the raw log on the task for debugging.
+        error = task.error
+        if task.result is not None:
+            try:
+                diagnostic = ImportStats.model_validate(task.result)
+            except ValidationError:
+                diagnostic = None
+            if diagnostic is not None and diagnostic.fatal_error:
+                error = diagnostic.fatal_error
+        import_.record_error(error)
     await import_repository.update(import_)
     # Every live cancel path for an import job stamps cancel_requested_at on
     # its import task under lock, so a stamped task skips fan-out cleanly.
