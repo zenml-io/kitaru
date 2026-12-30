@@ -17,7 +17,9 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Generic, NoReturn, TypeVar
 
-from sqlalchemy import CursorResult, delete, select
+from sqlalchemy import CursorResult, bindparam, delete, func, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, defer
@@ -127,20 +129,28 @@ class BaseSQLRepository(Generic[RowT]):
         Args:
             ids: Non-empty sequence of ids in the order to check.
 
+        Raises:
+            RuntimeError: Every id in ``ids`` exists in the table.
+
         Returns:
             First id absent from the table.
         """
+        unique_ids = list(dict.fromkeys(ids))
+        ids_param = bindparam("ids", unique_ids, type_=ARRAY(PG_UUID(as_uuid=True)))
         existing = set(
             (
                 await self._session.scalars(
-                    select(self.orm_class.id).where(self.orm_class.id.in_(list(ids)))
+                    select(self.orm_class.id).where(
+                        self.orm_class.id == func.any(ids_param)
+                    )
                 )
             ).all()
         )
         for entity_id in ids:
             if entity_id not in existing:
                 return entity_id
-        return ids[0]
+        msg = "Bulk update matched fewer rows than expected, but all target ids exist"
+        raise RuntimeError(msg)
 
     async def _add(
         self, row: UUIDPrimaryKeyMixin, constraints: ConstraintErrors | None = None

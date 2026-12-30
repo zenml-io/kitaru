@@ -1,1 +1,1 @@
-- Fixed an N+1 query bottleneck in batch job and replay updates (`SQLJobRepository.update_many` and `SQLReplayRepository.update_many`), speeding up large experiment run cancellations by up to 30x over remote databases.
+- Fixed a database query bottleneck when canceling or settling large experiment runs, reducing batch job and replay updates from `2N` queries to a single statement.

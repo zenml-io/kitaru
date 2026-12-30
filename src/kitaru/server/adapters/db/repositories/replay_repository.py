@@ -290,7 +290,7 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             select(ReplayORM.id)
             .where(ReplayORM.id == func.any(ids_param))
             .order_by(ReplayORM.id.asc())
-            .with_for_update()
+            .with_for_update(key_share=True)
             .cte("locked")
             .prefix_with("MATERIALIZED")
         )
@@ -339,11 +339,12 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             .execution_options(synchronize_session=False, populate_existing=True)
         )
         rows = (await self._session.scalars(statement)).all()
+        await self._flush()
         if len(rows) != len(ordered):
             missing_id = await self._find_first_missing_id(ids)
             raise self._not_found(missing_id)
         updated_by_id = {row.id: row.to_domain() for row in rows}
-        return [updated_by_id[replay.id] for replay in sorted_replays]
+        return [updated_by_id[replay.id].model_copy() for replay in sorted_replays]
 
     async def delete(self, replay_id: uuid.UUID) -> None:
         """Delete a replay by id.

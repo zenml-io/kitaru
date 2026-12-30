@@ -239,7 +239,11 @@ class FakeJobRepository:
         for job in jobs:
             if job.id not in self._jobs:
                 raise JobNotFound(job.id)
-        return [await self.update(job) for job in jobs]
+        latest_by_id = {job.id: job for job in jobs}
+        updated_by_id = {
+            job_id: await self.update(job) for job_id, job in latest_by_id.items()
+        }
+        return [updated_by_id[job.id].model_copy() for job in jobs]
 
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.

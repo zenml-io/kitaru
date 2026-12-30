@@ -13,11 +13,15 @@
 #  permissions and limitations under the License.
 """Contract tests for replay repositories."""
 
+import ast
 import asyncio
+import inspect
+import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from conftest import capture_statements, pg_session_with_engine, postgres_available
@@ -511,8 +515,49 @@ async def test_sql_update_many_refreshes_session_identity_map() -> None:
         assert cached_row.error == "evaluator error"
 
 
+async def test_update_many_duplicate_ids_last_write_wins_without_aliasing(
+    setup: Setup,
+) -> None:
+    """Duplicate replay ids apply last-write-wins and return distinct copies."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    created = await repository.create(
+        Replay(
+            owner_id=owner_id,
+            job_id=await make_job_id(),
+            replay_config_id=await make_config_id(),
+            baseline_session_id=await make_session_id(),
+        )
+    )
+    evaluating = created.model_copy(update={"status": ReplayStatus.EVALUATING})
+    failed = created.model_copy(update={"status": ReplayStatus.FAILED, "error": "boom"})
+
+    updated = await repository.update_many([evaluating, failed])
+
+    assert len(updated) == 2
+    assert [r.status for r in updated] == [ReplayStatus.FAILED, ReplayStatus.FAILED]
+    assert updated[0] is not updated[1]
+    assert (await repository.get(created.id)).status is ReplayStatus.FAILED
+
+
+def test_replay_update_many_matches_orm_apply_columns() -> None:
+    """Every attribute set by ReplayORM.apply is updated by update_many."""
+    apply_tree = ast.parse(inspect.getsource(ReplayORM.apply).lstrip())
+    apply_attrs = {
+        target.attr
+        for node in ast.walk(apply_tree)
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "self"
+    }
+    update_many_source = inspect.getsource(SQLReplayRepository.update_many)
+    for attr in apply_attrs:
+        assert f"{attr}=" in update_many_source
+
+
 async def test_sql_update_many_locks_replays_in_id_order_without_deadlock() -> None:
-    """Concurrent bulk updates in opposite input orders serialize in id order."""
+    """Reversed-input bulk update waits on the lower id before locking the higher id."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
 
@@ -553,17 +598,24 @@ async def test_sql_update_many_locks_replays_in_id_order_without_deadlock() -> N
         await seed_session.commit()
 
         ordered = sorted(replays, key=lambda replay: replay.id)
+        # Update the lower-id row so its tuple moves after the higher-id row on disk;
+        # without ORDER BY id ASC, a heap scan would lock ordered[1] first.
+        await SQLReplayRepository(seed_session).update(
+            ordered[0].model_copy(update={"status": ReplayStatus.EVALUATING})
+        )
+        await seed_session.commit()
+
         session_factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False
         )
         session_a = session_factory()
         session_b = session_factory()
+        session_c = session_factory()
         try:
-            await SQLReplayRepository(session_a).update_many(
-                [
-                    ordered[0].model_copy(update={"status": ReplayStatus.EVALUATING}),
-                    ordered[1].model_copy(update={"status": ReplayStatus.EVALUATING}),
-                ]
+            await session_a.scalars(
+                select(ReplayORM.id)
+                .where(ReplayORM.id == ordered[0].id)
+                .with_for_update()
             )
             task_b = asyncio.create_task(
                 SQLReplayRepository(session_b).update_many(
@@ -573,8 +625,31 @@ async def test_sql_update_many_locks_replays_in_id_order_without_deadlock() -> N
                     ]
                 )
             )
-            await asyncio.sleep(0.15)
-            assert not task_b.done()
+            # Wait until session_b is actively blocked on a lock in PostgreSQL.
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                waiting = (
+                    await session_c.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_locks "
+                            "WHERE NOT granted AND pid != pg_backend_pid()"
+                        )
+                    )
+                ) or 0
+                if waiting > 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert waiting > 0, "session_b did not enter lock wait"
+
+            # Because update_many locks in ascending id order, ordered[1] must still
+            # be unlocked while session_b waits on ordered[0].
+            unlocked_high = await session_c.scalar(
+                select(ReplayORM.id)
+                .where(ReplayORM.id == ordered[1].id)
+                .with_for_update(nowait=True)
+            )
+            assert unlocked_high == ordered[1].id
+            await session_c.rollback()
 
             await session_a.commit()
             updated = await asyncio.wait_for(task_b, timeout=5.0)
@@ -584,6 +659,7 @@ async def test_sql_update_many_locks_replays_in_id_order_without_deadlock() -> N
         finally:
             await session_a.close()
             await session_b.close()
+            await session_c.close()
 
 
 async def test_delete(setup: Setup) -> None:

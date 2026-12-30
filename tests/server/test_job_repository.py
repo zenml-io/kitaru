@@ -13,6 +13,8 @@
 #  permissions and limitations under the License.
 """Contract tests for job repositories."""
 
+import ast
+import inspect
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -213,17 +215,87 @@ async def test_update_many_empty(setup: Setup) -> None:
 async def test_update_many_not_found_leaves_existing_rows_unchanged(
     setup: Setup,
 ) -> None:
-    """Raise JobNotFound for a missing id without modifying other rows."""
+    """Raise JobNotFound for the first missing id without modifying other rows."""
     repository, owner_id = setup
     existing = await repository.create(_job(owner_id))
-    missing = _job(owner_id)
+    missing_first = _job(owner_id)
+    missing_second = _job(owner_id)
     modified = existing.model_copy(update={"status": JobStatus.CANCELED})
 
-    with pytest.raises(JobNotFound, match=f"Job {missing.id} was not found"):
-        await repository.update_many([modified, missing])
+    with pytest.raises(JobNotFound, match=f"Job {missing_first.id} was not found"):
+        await repository.update_many([modified, missing_first, missing_second])
 
     reloaded = await repository.get(existing.id)
     assert reloaded.status is JobStatus.PENDING
+
+
+async def test_update_many_duplicate_ids_last_write_wins_without_aliasing(
+    setup: Setup,
+) -> None:
+    """Duplicate ids apply last-write-wins and return distinct copies."""
+    repository, owner_id = setup
+    created = await repository.create(_job(owner_id))
+    running = created.model_copy(update={"status": JobStatus.RUNNING})
+    failed = created.model_copy(update={"status": JobStatus.FAILED, "error": "boom"})
+
+    updated = await repository.update_many([running, failed])
+
+    assert len(updated) == 2
+    assert [job.status for job in updated] == [JobStatus.FAILED, JobStatus.FAILED]
+    assert updated[0] is not updated[1]
+    assert (await repository.get(created.id)).status is JobStatus.FAILED
+
+
+def test_job_update_many_matches_orm_apply_columns() -> None:
+    """Every attribute set by JobORM.apply is updated by update_many."""
+    apply_tree = ast.parse(inspect.getsource(JobORM.apply).lstrip())
+    apply_attrs = {
+        target.attr
+        for node in ast.walk(apply_tree)
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "self"
+    }
+    update_many_source = inspect.getsource(SQLJobRepository.update_many)
+    for attr in apply_attrs:
+        assert f"{attr}=" in update_many_source
+
+
+async def test_sql_update_many_missing_id_handles_over_32767_ids() -> None:
+    """Missing-id lookup stays under asyncpg's parameter cap for huge batches."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, _engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        repository = SQLJobRepository(session)
+        missing = _job(owner.id)
+
+        with pytest.raises(JobNotFound, match=f"Job {missing.id} was not found"):
+            await repository.update_many([missing] * 32_768)
+
+
+async def test_sql_update_many_preserves_unrelated_dirty_orm_changes() -> None:
+    """Autoflush persists unrelated dirty ORM edits before bulk-updating another row."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, _engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        repository = SQLJobRepository(session)
+        first, second = await repository.create_many([_job(owner.id), _job(owner.id)])
+        dirty_row = await session.get(JobORM, first.id)
+        assert dirty_row is not None
+        dirty_row.error = "pending edit"
+
+        await repository.update_many(
+            [second.model_copy(update={"status": JobStatus.CANCELED})]
+        )
+
+        assert (await repository.get(first.id)).error == "pending edit"
+        assert (await repository.get(second.id)).status is JobStatus.CANCELED
 
 
 async def test_sql_update_many_executes_in_one_statement() -> None:

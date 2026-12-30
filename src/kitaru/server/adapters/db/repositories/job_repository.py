@@ -261,7 +261,7 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
             select(JobORM.id)
             .where(JobORM.id == func.any(ids_param))
             .order_by(JobORM.id.asc())
-            .with_for_update()
+            .with_for_update(key_share=True)
             .cte("locked")
             .prefix_with("MATERIALIZED")
         )
@@ -324,11 +324,12 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
             .execution_options(synchronize_session=False, populate_existing=True)
         )
         rows = (await self._session.scalars(statement)).all()
+        await self._flush()
         if len(rows) != len(ordered):
             missing_id = await self._find_first_missing_id([job.id for job in jobs])
             raise self._not_found(missing_id)
         updated_by_id = {row.id: row.to_domain() for row in rows}
-        return [updated_by_id[job.id] for job in jobs]
+        return [updated_by_id[job.id].model_copy() for job in jobs]
 
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.

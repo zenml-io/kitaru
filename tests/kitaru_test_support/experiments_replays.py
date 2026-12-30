@@ -537,7 +537,12 @@ class FakeReplayRepository:
         for replay in ordered:
             if replay.id not in self._replays:
                 raise ReplayNotFound(replay.id)
-        return [await self.update(replay) for replay in ordered]
+        latest_by_id = {replay.id: replay for replay in ordered}
+        updated_by_id = {
+            replay_id: await self.update(replay)
+            for replay_id, replay in latest_by_id.items()
+        }
+        return [updated_by_id[replay.id].model_copy() for replay in ordered]
 
     async def delete(self, replay_id: uuid.UUID) -> None:
         """Delete a replay by id.

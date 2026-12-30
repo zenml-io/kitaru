@@ -155,8 +155,7 @@ class ReplayRepository(Protocol):
             ReplayNotFound: A replay id matches no replay.
 
         Returns:
-            Stored replays with the updated timestamp renewed, in the same
-            order.
+            Stored replays with the updated timestamp renewed, in id order.
         """
         ...
 
