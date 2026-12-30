@@ -16,6 +16,7 @@ def _load_module(name: str, path: Path, extra_sys_path: Path) -> ModuleType:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     inserted = str(extra_sys_path) not in sys.path
+    existing_modules = set(sys.modules)
     if inserted:
         sys.path.insert(0, str(extra_sys_path))
     try:
@@ -23,6 +24,9 @@ def _load_module(name: str, path: Path, extra_sys_path: Path) -> ModuleType:
     finally:
         if inserted and str(extra_sys_path) in sys.path:
             sys.path.remove(str(extra_sys_path))
+        for loaded_name in set(sys.modules) - existing_modules:
+            if loaded_name in {"demo", "stack"}:
+                sys.modules.pop(loaded_name, None)
     return module
 
 

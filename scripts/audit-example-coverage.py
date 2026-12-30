@@ -252,7 +252,10 @@ def _audit_command(section: dict[str, Any], context: str, field_name: str) -> li
     errors: list[str] = []
     try:
         command_parts = shlex.split(command)
-    except ValueError:
+    except ValueError as error:
+        errors.append(
+            f"{context}: {field_name}.command has invalid shell syntax: {error}"
+        )
         command_parts = []
     if any(SHELL_PLACEHOLDER_ASSIGNMENT_RE.fullmatch(part) for part in command_parts):
         errors.append(

@@ -96,7 +96,7 @@ def test_manual_command_rejects_shell_placeholder(audit_module: ModuleType) -> N
 def test_audit_command_handles_malformed_shell_quotes(
     audit_module: ModuleType,
 ) -> None:
-    """Do not crash with ValueError when a command has unmatched shell quotes."""
+    """Report a structured validation error instead of crashing on bad shell quotes."""
     errors = audit_module._audit_command(
         {
             "status": "manual_only",
@@ -106,4 +106,4 @@ def test_audit_command_handles_malformed_shell_quotes(
         "coverage.live_provider",
     )
 
-    assert isinstance(errors, list)
+    assert any("invalid shell syntax" in error for error in errors)
