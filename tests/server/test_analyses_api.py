@@ -15,6 +15,7 @@
 
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -22,17 +23,32 @@ import pytest
 
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.task import TaskStatus
-from kitaru.server.adapters.rest.dependencies import authorize, get_job_service
+from kitaru.server.adapters.auth.auth_service import AuthService
+from kitaru.server.adapters.rest.dependencies import (
+    authorize,
+    get_auth_service,
+    get_ephemeral_workers,
+    get_job_service,
+    get_worker_service,
+)
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.task import TaskPolicy
+from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru.server.domain.task import AnalysisTask
+from kitaru.server.ephemeral_worker_settings import (
+    EphemeralWorkerBackend,
+    EphemeralWorkerSettings,
+    ModalEphemeralWorkerSettings,
+)
 from kitaru_test_support import (
+    FakeEphemeralWorkers,
     FakeSessionRepository,
     FakeTaskRepository,
+    FakeWorkerRepository,
     JobAndTaskServices,
     build_job_and_task_services,
     create_plugin,
@@ -79,22 +95,67 @@ def task_repository(services: JobAndTaskServices) -> FakeTaskRepository:
 
 
 @pytest.fixture
-async def client(
+def ephemeral_workers() -> FakeEphemeralWorkers:
+    """Provide a fake ephemeral worker backend recording starts."""
+    return FakeEphemeralWorkers()
+
+
+@asynccontextmanager
+async def _client(
     services: JobAndTaskServices,
+    auth_service: AuthService,
+    ephemeral_workers: FakeEphemeralWorkers | None = None,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client with a fake-backed job service."""
+    ephemeral_worker_settings = EphemeralWorkerSettings()
+    if ephemeral_workers is not None:
+        ephemeral_worker_settings = EphemeralWorkerSettings(
+            backend=EphemeralWorkerBackend.MODAL,
+            image="zenmldocker/kitaru-worker:1.0.0",
+            modal=ModalEphemeralWorkerSettings(
+                token_id="ak-test", token_secret="as-test"
+            ),
+        )
     app = create_app(
         APISettings(
             DB_HOST="localhost",
             SECRET_ENCRYPTION_KEY="test-encryption-key",
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+            SERVER_URL="https://kitaru.example.com",
+            EPHEMERAL_WORKER=ephemeral_worker_settings,
         )
     )
     app.dependency_overrides[get_job_service] = lambda: services.job_service
+    app.dependency_overrides[get_worker_service] = lambda: WorkerService(
+        repository=FakeWorkerRepository(), liveness_timeout_seconds=60
+    )
+    app.dependency_overrides[get_auth_service] = lambda: auth_service
+    app.dependency_overrides[get_ephemeral_workers] = lambda: ephemeral_workers
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+@pytest.fixture
+async def client(
+    services: JobAndTaskServices,
+    auth_service: AuthService,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client without an ephemeral worker backend."""
+    async with _client(services, auth_service) as client:
+        yield client
+
+
+@pytest.fixture
+async def ephemeral_client(
+    services: JobAndTaskServices,
+    auth_service: AuthService,
+    ephemeral_workers: FakeEphemeralWorkers,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client backed by a fake ephemeral worker backend."""
+    async with _client(services, auth_service, ephemeral_workers) as client:
         yield client
 
 
@@ -333,3 +394,66 @@ async def test_create_analyses_rejects_an_invalid_filter(
     )
 
     assert response.status_code == 422
+
+
+async def test_create_analyses_starts_a_trusted_ephemeral_worker_for_builtin_analyzer(
+    ephemeral_client: httpx.AsyncClient,
+    services: JobAndTaskServices,
+    ephemeral_workers: FakeEphemeralWorkers,
+) -> None:
+    """Schedule a trusted ephemeral worker for an unsettled built-in analysis job."""
+    plugin = await create_plugin(
+        services.plugins,
+        None,
+        PluginKind.ANALYZER,
+        name="kitaru/trends",
+    )
+    await services.plugins.create_version(
+        plugin.id,
+        PackagePluginSource(requirement="kitaru-trends==1.0.0", entrypoint="pkg:run"),
+        display_version=None,
+    )
+    await _create_session(services.sessions)
+
+    response = await ephemeral_client.post(
+        "/api/v1/analyses",
+        json={
+            "agent_id": str(AGENT_ID),
+            "analyzers": [{"analyzer": "kitaru/trends", "min_sessions": 1}],
+        },
+    )
+
+    assert response.status_code == 201
+    assert len(ephemeral_workers.starts) == 1
+    assert str(ephemeral_workers.starts[0].job_id) == response.json()["id"]
+
+
+async def test_create_analyses_skips_ephemeral_worker_when_job_already_settled(
+    ephemeral_client: httpx.AsyncClient,
+    services: JobAndTaskServices,
+    ephemeral_workers: FakeEphemeralWorkers,
+) -> None:
+    """Skip starting an ephemeral worker when every analysis task is skipped."""
+    plugin = await create_plugin(
+        services.plugins,
+        None,
+        PluginKind.ANALYZER,
+        name="kitaru/trends",
+    )
+    await services.plugins.create_version(
+        plugin.id,
+        PackagePluginSource(requirement="kitaru-trends==1.0.0", entrypoint="pkg:run"),
+        display_version=None,
+    )
+    await _create_session(services.sessions)
+
+    response = await ephemeral_client.post(
+        "/api/v1/analyses",
+        json={
+            "agent_id": str(AGENT_ID),
+            "analyzers": [{"analyzer": "kitaru/trends", "min_sessions": 5}],
+        },
+    )
+
+    assert response.status_code == 201
+    assert ephemeral_workers.starts == []

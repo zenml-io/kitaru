@@ -316,7 +316,7 @@ class ExperimentService:
         Returns:
             Updated experiment and its current replay config.
         """
-        experiment = await self._repository.get(experiment_id)
+        experiment = await self._repository.get(experiment_id, exclusive=True)
         fields = command.model_fields_set
         if "name" in fields:
             if command.name is None:

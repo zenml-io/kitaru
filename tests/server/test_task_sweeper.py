@@ -307,3 +307,31 @@ async def test_run_sweep_loop_continues_after_a_failing_tick(
     finally:
         await task_sweeper.stop_task_sweeper(task)
     await database.cleanup()
+
+
+async def test_run_transaction_returns_none_when_commit_fails() -> None:
+    """Do not return a stale pre-commit result when commit raises."""
+
+    class _FailingCommitSession(_RecordingSession):
+        async def commit(self) -> None:
+            raise RuntimeError("commit failed")
+
+    class _FailingDatabase:
+        def __init__(self) -> None:
+            self.session = _FailingCommitSession()
+
+        async def get_async_session(self) -> AsyncGenerator[Any, None]:
+            yield self.session
+
+    database = _FailingDatabase()
+
+    async def body(session: Any) -> int:
+        _ = session
+        return 42
+
+    result = await task_sweeper._run_transaction(
+        cast(DatabaseService, database), body, "test_commit_failure"
+    )
+
+    assert result is None
+    assert database.session.rollbacks == 1

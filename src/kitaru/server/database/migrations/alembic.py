@@ -24,7 +24,7 @@ from alembic.runtime.environment import EnvironmentContext, NameFilterType
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sqlalchemy.sql.schema import MetaData, SchemaItem
 
 # Register all ORM tables on Base.metadata for autogenerate.
@@ -32,6 +32,9 @@ import kitaru.server.adapters.db.orm  # noqa: F401
 from kitaru.server.adapters.db.orm.base import Base
 
 logger = logging.getLogger(__name__)
+
+# Fixed int64 key for PostgreSQL pg_advisory_lock serializing concurrent startups.
+_MIGRATION_ADVISORY_LOCK_KEY = 0x6B69746172750001
 
 exclude_tables: list[str] = []
 
@@ -108,28 +111,41 @@ class Alembic:
         else:
             self.environment_context = context
 
-    async def db_is_empty(self) -> bool:
+    async def db_is_empty(self, *, connection: AsyncConnection | None = None) -> bool:
         """Report whether the database has never been migrated by Alembic.
+
+        Args:
+            connection: Optional existing async connection to reuse.
 
         Returns:
             ``True`` when no tables besides ``alembic_version`` exist.
         """
         # Reading the current revisions already creates an empty
         # alembic_version table, so it does not count as application schema.
-        async with self.engine.connect() as connection:
+        if connection is not None:
             table_names = await connection.run_sync(
                 lambda conn: sqlalchemy.inspect(conn).get_table_names()
             )
+            if connection.in_transaction():
+                await connection.commit()
+        else:
+            async with self.engine.connect() as owned_connection:
+                table_names = await owned_connection.run_sync(
+                    lambda conn: sqlalchemy.inspect(conn).get_table_names()
+                )
         return set(table_names) <= {"alembic_version"}
 
     async def run_migrations(
         self,
         fn: Callable[[_RevIdType, MigrationContext], list[Any]] | None,
+        *,
+        connection: AsyncConnection | None = None,
     ) -> None:
         """Execute migrations online using the bound engine.
 
         Args:
             fn: Optional Alembic callback for stamp, upgrade, or revision queries.
+            connection: Optional existing async connection to reuse.
         """
         fn_context_args: dict[Any, Any] = {}
         if fn is not None:
@@ -148,11 +164,20 @@ class Alembic:
             with self.environment_context.begin_transaction():
                 self.environment_context.run_migrations()
 
-        async with self.engine.begin() as connection:
-            await connection.run_sync(do_run_migrations)
+        if connection is not None:
+            async with connection.begin():
+                await connection.run_sync(do_run_migrations)
+        else:
+            async with self.engine.begin() as owned_connection:
+                await owned_connection.run_sync(do_run_migrations)
 
-    async def current_revisions(self) -> list[str]:
+    async def current_revisions(
+        self, *, connection: AsyncConnection | None = None
+    ) -> list[str]:
         """Return revision ids currently recorded in the database.
+
+        Args:
+            connection: Optional existing async connection to reuse.
 
         Returns:
             Revision strings stamped on the database (empty when never migrated).
@@ -167,7 +192,7 @@ class Alembic:
                 current_revisions.append(revision.revision)
             return []
 
-        await self.run_migrations(do_get_current_rev)
+        await self.run_migrations(do_get_current_rev, connection=connection)
         return current_revisions
 
     async def stamp(self, revision: str) -> None:
@@ -186,11 +211,17 @@ class Alembic:
 
         await self.run_migrations(do_stamp)
 
-    async def upgrade(self, revision: str = "heads") -> None:
+    async def upgrade(
+        self,
+        revision: str = "heads",
+        *,
+        connection: AsyncConnection | None = None,
+    ) -> None:
         """Apply pending upgrade scripts up to the target revision.
 
         Args:
             revision: Target revision id or ``heads`` for the latest scripts.
+            connection: Optional existing async connection to reuse.
         """
 
         def do_upgrade(rev: _RevIdType, context: Any) -> list[Any]:
@@ -200,7 +231,7 @@ class Alembic:
                 rev,  # ty: ignore[invalid-argument-type]
             )
 
-        await self.run_migrations(do_upgrade)
+        await self.run_migrations(do_upgrade, connection=connection)
 
     async def downgrade(self, revision: str) -> None:
         """Revert the database to a previous version.
@@ -221,37 +252,72 @@ class Alembic:
     async def migrate_database(self) -> None:
         """Bring the database schema to the latest revision.
 
+        Serializes concurrent callers via a PostgreSQL advisory lock on a single
+        reused connection so two starting replicas cannot race during bootstrap
+        and single-connection pools cannot deadlock.
+
         Raises:
-            RuntimeError: More than one revision is stamped (ambiguous state).
+            RuntimeError: More than one revision is stamped, or the database
+                is non-empty without an Alembic revision stamp.
         """
-        #
-        # We need to account for 2 distinct cases here:
-        #
-        # 1. the database is completely empty (not initialized). We don't need
-        # to involve alembic here, we can just create the tables from the ORM
-        # metadata and then only stamp the database with the latest revision.
-        #
-        # 2. the database is not empty and has been migrated with alembic
-        # before. This is the most common case. We just need to upgrade to the
-        # latest revision using alembic.
-        #
-        revisions = await self.current_revisions()
+        async with self.engine.connect() as lock_conn:
+            await lock_conn.execute(
+                sqlalchemy.text("SELECT pg_advisory_lock(:key)"),
+                {"key": _MIGRATION_ADVISORY_LOCK_KEY},
+            )
+            await lock_conn.commit()
+            try:
+                await self._migrate_database_unlocked(lock_conn)
+            finally:
+                if lock_conn.in_transaction():
+                    await lock_conn.rollback()
+                await lock_conn.execute(
+                    sqlalchemy.text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": _MIGRATION_ADVISORY_LOCK_KEY},
+                )
+                await lock_conn.commit()
+
+    async def _migrate_database_unlocked(self, connection: AsyncConnection) -> None:
+        """Inspect and migrate the schema while holding the migration lock."""
+        revisions = await self.current_revisions(connection=connection)
         if len(revisions) >= 1:
             if len(revisions) > 1:
                 raise RuntimeError(
                     "The database has multiple migration revisions present."
                 )
-            # Case 2: the database has been migrated with alembic before. Just
-            # upgrade to the latest revision.
             logger.info(
                 f"Migrating database from revision {revisions[0]} to head revision"
             )
-            await self.upgrade()
-        elif await self.db_is_empty():
-            # Case 1: the database is empty. We can just create the
-            # tables from scratch from the ORM metadata and then stamp the
-            # database with the latest revision.
+            await self.upgrade(connection=connection)
+        elif await self.db_is_empty(connection=connection):
             logger.info("Creating database tables")
-            async with self.engine.begin() as conn:
-                await conn.run_sync(self.metadata.create_all)
-            await self.stamp("head")
+
+            def do_bootstrap(conn: Connection) -> None:
+                self.metadata.create_all(conn)
+
+                def do_stamp(rev: _RevIdType, context: Any) -> list[Any]:
+                    # alembic.command drives migrations through the same private step.
+                    return self.script_directory._stamp_revs(  # noqa: SLF001
+                        "head",
+                        rev,  # ty: ignore[invalid-argument-type]
+                    )
+
+                self.environment_context.configure(
+                    connection=conn,
+                    target_metadata=self.metadata,
+                    include_object=include_object,
+                    compare_type=True,
+                    render_as_batch=True,
+                    fn=do_stamp,
+                    **self.context_kwargs,
+                )
+                with self.environment_context.begin_transaction():
+                    self.environment_context.run_migrations()
+
+            async with connection.begin():
+                await connection.run_sync(do_bootstrap)
+        else:
+            raise RuntimeError(
+                "The database is not empty and has no Alembic revision stamp. "
+                "Resolve the schema state or stamp the database before starting."
+            )

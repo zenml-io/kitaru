@@ -120,7 +120,7 @@ class CohortService:
 
         Raises:
             CohortNotFound: No cohort has this id.
-            ValidationError: The command clears the cohort name.
+            ValidationError: The command clears the cohort name or metadata.
             DuplicateCohortName: The cohort name is already registered.
 
         Returns:
@@ -136,7 +136,8 @@ class CohortService:
         if "description" in fields:
             cohort.update_description(command.description)
         if "metadata" in fields:
-            assert command.metadata is not None
+            if command.metadata is None:
+                raise ValidationError("Cohort metadata cannot be cleared")
             cohort.update_metadata(command.metadata)
         return await self._repository.update(cohort)
 

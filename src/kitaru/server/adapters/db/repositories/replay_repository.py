@@ -121,12 +121,12 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         if not replays:
             return []
         rows = [ReplayORM.from_domain(replay) for replay in replays]
-        self._session.add_all(rows)
         # The service resolves the baseline session before this insert, so a
         # baseline session foreign key violation means it was deleted
         # concurrently.
-        await self._flush(
-            {REPLAY_BASELINE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound()}
+        await self._add_all(
+            rows,
+            {REPLAY_BASELINE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound()},
         )
         return [row.to_domain() for row in rows]
 

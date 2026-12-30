@@ -52,7 +52,7 @@ from kitaru.server.domain.replay_config import (
     ReplayConfig,
     ToolPolicy,
 )
-from kitaru.server.domain.session import Session
+from kitaru.server.domain.session import Session, SessionNotFound
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
     FakeJobRepository,
@@ -376,3 +376,36 @@ async def test_exists_for_replay_config(setup: Setup) -> None:
         )
     )
     assert await repository.exists_for_replay_config(config_id) is True
+
+
+async def test_create_many_failed_fk_leaves_session_usable_for_subsequent_writes(
+    setup: Setup,
+) -> None:
+    """Keep failed replay batch inserts inside the savepoint."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    if not isinstance(repository, SQLReplayRepository):
+        pytest.skip("SQL savepoint isolation applies only to SQLReplayRepository")
+    config_id = await make_config_id()
+    with pytest.raises(SessionNotFound):
+        await repository.create_many(
+            [
+                Replay(
+                    owner_id=owner_id,
+                    job_id=await make_job_id(),
+                    replay_config_id=config_id,
+                    baseline_session_id=uuid.uuid4(),
+                )
+            ]
+        )
+
+    [stored] = await repository.create_many(
+        [
+            Replay(
+                owner_id=owner_id,
+                job_id=await make_job_id(),
+                replay_config_id=config_id,
+                baseline_session_id=await make_session_id(),
+            )
+        ]
+    )
+    assert stored.replay_config_id == config_id

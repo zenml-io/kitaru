@@ -564,3 +564,21 @@ def test_scope_binding_rejects_transposed_columns() -> None:
             related_key=TaskORM.id,
             scope_column=EvaluationORM.session_id,
         )
+
+
+def test_and_and_or_expressions_produce_distinct_hashes_and_roundtrip() -> None:
+    """Keep AndExpression and OrExpression distinct in JSON dumps and filter hashes."""
+
+    class _ProbeFilter(ListFilter):
+        filterable_fields = PROBE_FILTERABLE_FIELDS
+
+    c1 = FilterCondition(field="cost", op=FilterOp.GE, value=1.0)
+    c2 = FilterCondition(field="cost", op=FilterOp.LE, value=5.0)
+    and_filter = _ProbeFilter(expression=AndExpression(operands=(c1, c2)))
+    or_filter = _ProbeFilter(expression=OrExpression(operands=(c1, c2)))
+
+    assert and_filter.compute_filter_hash() != or_filter.compute_filter_hash()
+    assert isinstance(
+        _ProbeFilter.model_validate(or_filter.model_dump(mode="json")).expression,
+        OrExpression,
+    )

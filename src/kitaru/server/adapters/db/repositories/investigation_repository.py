@@ -155,19 +155,19 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
             Stored investigation with timestamps set.
         """
         row = InvestigationORM.from_domain(investigation)
-        self._session.add(row)
-        self._session.add_all(
-            [InvestigationSessionORM.from_domain(session) for session in sessions]
-        )
+        session_rows = [
+            InvestigationSessionORM.from_domain(session) for session in sessions
+        ]
         # The service validates the sessions before this insert, so a session
         # foreign key violation means one was deleted concurrently.
-        await self._flush(
+        await self._add_all(
+            [row, *session_rows],
             {
                 INVESTIGATION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(
                     investigation.agent_id
                 ),
                 INVESTIGATION_SESSION_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(),
-            }
+            },
         )
         completed = sum(1 for session in sessions if session.verdict is not None)
         return row.to_domain(len(sessions), completed)

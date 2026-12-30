@@ -15926,7 +15926,7 @@
     },
     "/api/v1/analyses": {
       "post": {
-        "description": "Run analyzers over one agent's selected sessions, as one job.\n\nClients observe HTTP 201 on success, 404 when an analyzer, version, or\nconnection does not exist, and 422 when no finished session matches, more\nsessions match than the cap allows, or the input is invalid.\n\nArgs:\n    body: Analysis create request.\n    service: Job service.\n    actor: Caller context.\n\nReturns:\n    Created job.",
+        "description": "Run analyzers over one agent's selected sessions, as one job.\n\nClients observe HTTP 201 on success, 404 when an analyzer, version, or\nconnection does not exist, and 422 when no finished session matches, more\nsessions match than the cap allows, or the input is invalid.\n\nArgs:\n    body: Analysis create request.\n    service: Job service.\n    starter: Ephemeral worker starter.\n    actor: Caller context.\n\nReturns:\n    Created job.",
         "operationId": "create_analyses_api_v1_analyses_post",
         "parameters": [
           {

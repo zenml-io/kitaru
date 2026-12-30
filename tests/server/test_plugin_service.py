@@ -31,7 +31,7 @@ from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
-from kitaru.server.domain.base import ForbiddenError
+from kitaru.server.domain.base import ForbiddenError, ValidationError
 from kitaru.server.domain.blob import BlobNotFound
 from kitaru.server.domain.plugin import (
     DuplicatePluginName,
@@ -781,4 +781,17 @@ async def test_create_plugin_analyzer_rejects_agent_id(
     with pytest.raises(InvalidPluginAgentScope):
         await analyzer_service.create_plugin(
             PluginCreate(name="trends", agent_id=agent.id), actor=ACTOR
+        )
+
+
+async def test_update_plugin_rejects_null_metadata(
+    evaluator_service: PluginService,
+) -> None:
+    """Raise ValidationError rather than AssertionError when metadata is cleared."""
+    created = await evaluator_service.create_plugin(
+        PluginCreate(name="accuracy", metadata={"team": "eval"}), actor=ACTOR
+    )
+    with pytest.raises(ValidationError, match="metadata cannot be cleared"):
+        await evaluator_service.update_plugin(
+            created.id, PluginUpdate(metadata=None), actor=ACTOR
         )

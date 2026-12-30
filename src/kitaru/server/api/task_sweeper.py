@@ -71,8 +71,9 @@ async def _run_transaction(
     result: T | None = None
     async for session in database.get_async_session():
         try:
-            result = await body(session)
+            body_result = await body(session)
             await session.commit()
+            result = body_result
         except Exception as exc:
             await session.rollback()
             if isinstance(exc, DBAPIError) and is_lock_not_available(exc):

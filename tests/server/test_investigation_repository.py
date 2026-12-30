@@ -55,7 +55,7 @@ from kitaru.server.domain.investigation import (
     InvestigationSession,
     InvestigationSessionNotFound,
 )
-from kitaru.server.domain.session import Session
+from kitaru.server.domain.session import Session, SessionNotFound
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
     FakeInvestigationRepository,
@@ -788,3 +788,33 @@ async def test_update_session_not_found(setup: Setup) -> None:
         match=f"Investigation session {session.id} was not found",
     ):
         await repository.update_session(session)
+
+
+async def test_create_failed_session_fk_leaves_session_usable_for_subsequent_writes(
+    setup: Setup,
+) -> None:
+    """Keep failed investigation inserts inside the savepoint."""
+    repository, owner_id, agent_id, make_session_id, _ = setup
+    if not isinstance(repository, SQLInvestigationRepository):
+        pytest.skip(
+            "SQL savepoint isolation applies only to SQLInvestigationRepository"
+        )
+    bad = Investigation(
+        owner_id=owner_id,
+        agent_id=agent_id,
+        name="bad-investigation",
+        total_sessions=0,
+        completed_sessions=0,
+    )
+    with pytest.raises(SessionNotFound):
+        await repository.create(bad, [_link(bad.id, uuid.uuid4(), 0)])
+
+    good = Investigation(
+        owner_id=owner_id,
+        agent_id=agent_id,
+        name="good-investigation",
+        total_sessions=0,
+        completed_sessions=0,
+    )
+    stored = await repository.create(good, [_link(good.id, await make_session_id(), 0)])
+    assert stored.name == "good-investigation"

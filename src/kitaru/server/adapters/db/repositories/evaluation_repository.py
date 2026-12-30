@@ -14,10 +14,12 @@
 """SQL evaluation repository."""
 
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import ColumnElement, func, select
+from sqlalchemy.exc import IntegrityError
 
+from kitaru.server.adapters.db.errors import violated_constraint
 from kitaru.server.adapters.db.filtering import (
     FilterBinding,
     build_scope_condition_binding,
@@ -42,7 +44,7 @@ from kitaru.server.application.interfaces.evaluation_repository import (
     EvaluationWithEvaluator,
 )
 from kitaru.server.application.models.evaluation import EvaluationFilter
-from kitaru.server.domain.base import DomainError, NotFoundError
+from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.evaluation import (
     Evaluation,
     EvaluationNameConflict,
@@ -275,12 +277,24 @@ class SQLEvaluationRepository(BaseSQLRepository[EvaluationORM]):
             EvaluationORM(**EvaluationORM.column_values(evaluation))
             for evaluation in evaluations
         ]
-        constraints: dict[str, Callable[[], DomainError]] = {
-            EVALUATION_SESSION_ID_NAME_UNIQUE_INDEX: lambda: EvaluationNameConflict(
-                evaluations[0].name, session_id
-            ),
-        }
-        await self._add_all(rows, constraints)
+        try:
+            await self._add_all(rows)
+        except IntegrityError as exc:
+            if violated_constraint(exc) != EVALUATION_SESSION_ID_NAME_UNIQUE_INDEX:
+                raise
+            existing = await self._session.scalars(
+                select(EvaluationORM.name).where(
+                    EvaluationORM.session_id == session_id,
+                    EvaluationORM.evaluator_version_id.is_(None),
+                    EvaluationORM.name.in_([e.name for e in evaluations]),
+                )
+            )
+            existing_names = set(existing.all())
+            conflict_name = next(
+                (e.name for e in evaluations if e.name in existing_names),
+                evaluations[0].name,
+            )
+            raise EvaluationNameConflict(conflict_name, session_id) from exc
         return [row.to_domain() for row in rows]
 
     async def create_task_evaluations(
