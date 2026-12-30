@@ -66,7 +66,7 @@ async def main() -> None:
         ReplayCreateRequest(
             baseline_session_id=SESSION_ID,
             # agent_version_id: defaults to the version the baseline recorded
-            override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
+            override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-6-luna"}),
             tool_policy=RECORDED_TOOLS,
             evaluators=[EvaluatorConfig(evaluator="refund-check")],
             baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,

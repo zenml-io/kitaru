@@ -12,7 +12,7 @@ Install `kitaru-langgraph[deepagents]` to also record agents built with `deepage
 
 ## Model providers
 
-This distribution does not install any model-provider packages. Model strings passed to `init_chat_model`, such as `"openai:gpt-5-nano"`, require the matching LangChain provider package (for example `langchain-openai`) in the agent environment. Install the provider package for each model your agent uses.
+This distribution does not install any model-provider packages. Model strings passed to `init_chat_model`, such as `"openai:gpt-6-luna"`, require the matching LangChain provider package (for example `langchain-openai`) in the agent environment. Install the provider package for each model your agent uses.
 
 ## Use
 
@@ -25,7 +25,7 @@ from kitaru_langgraph import KitaruGraphRunner
 
 runner = KitaruGraphRunner.from_agent_factory(
     create_agent,
-    factory_kwargs={"model": "openai:gpt-5-nano", "tools": []},
+    factory_kwargs={"model": "openai:gpt-6-luna", "tools": []},
     agent_id=uuid.UUID("018f0000-0000-7000-8000-000000000100"),
 )
 result = runner.invoke({"messages": [{"role": "user", "content": "Hello"}]})

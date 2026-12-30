@@ -47,7 +47,7 @@ CANDIDATE_AGENT_VERSION_ID="$(
 
 ## Give the worker model credentials and an agent claim
 
-The agent uses `openai:gpt-5-nano`. Each replay may make more than one paid OpenAI API request.
+The agent uses `openai:gpt-6-luna`. The checked-in baseline traces were recorded before OpenAI retired `gpt-5-nano`, so replay results reflect both the model change and your edits rather than isolating the code change alone. Each replay may make more than one paid OpenAI API request.
 
 By default `kitaru worker start` only claims `evaluator`, `importer`, and `analyzer` tasks so idle local workers do not steal another machine's replays in a shared workspace. In Terminal 2, stop the existing worker with `Ctrl-C`, export the key in that same shell, and restart the worker pinned to `$CANDIDATE_AGENT_VERSION_ID` alongside `evaluator`:
 

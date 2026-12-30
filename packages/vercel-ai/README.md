@@ -45,7 +45,7 @@ Kitaru looks recorded tool results up by tool name and arguments. Baseline-scope
 
 ## Model identity
 
-Each LLM node records `requested_model` (the Kitaru model id the run asked for, before any replay override), `model` (the model id the provider says it served, such as `gpt-5-nano-2026-08-07`), and `model_provider` (the bare provider family, such as `openai`). The AI SDK reports transport-qualified provider strings such as `openai.responses`; the adapter keeps that original string as the `provider_id` attribute so evaluator model policies can match one exact provider family.
+Each LLM node records `requested_model` (the Kitaru model id the run asked for, before any replay override), `model` (the model id the provider says it served, such as `gpt-6-luna`), and `model_provider` (the bare provider family, such as `openai`). The AI SDK reports transport-qualified provider strings such as `openai.responses`; the adapter keeps that original string as the `provider_id` attribute so evaluator model policies can match one exact provider family.
 
 ## Cost
 
