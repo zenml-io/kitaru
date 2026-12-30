@@ -101,7 +101,10 @@ async def test_supported_sdk_public_registry_and_schema_contract() -> None:
     assert "operation" not in tool["inputSchema"]["properties"]
     request_schema = tool["inputSchema"]["properties"]["request"]
     assert request_schema["discriminator"]["propertyName"] == "operation"
-    assert tool["outputSchema"] == ProbeOutput.model_json_schema()
+    expected_output_schema = ProbeOutput.model_json_schema()
+    if Version(version("mcp")) >= Version("2.4.0"):
+        expected_output_schema["properties"]["ok"].pop("title", None)
+    assert tool["outputSchema"] == expected_output_schema
 
 
 def test_supported_sdk_exposes_public_lifecycle_and_result_seams() -> None:

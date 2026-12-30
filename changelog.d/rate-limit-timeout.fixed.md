@@ -1,0 +1,1 @@
+- API imports now stop retrying rate limits shortly before the task times out, so the import fails with the rate-limit error instead of a timeout.

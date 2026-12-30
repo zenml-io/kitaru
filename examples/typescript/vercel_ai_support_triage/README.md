@@ -1,15 +1,15 @@
 # Vercel AI SDK support triage
 
-This demo records and replays an AI SDK 7 `ToolLoopAgent` using OpenAI `gpt-5-nano`. The application calls the agent's native `generate()` method. The agent investigates a delayed order and suspected duplicate charge with three local tools:
+This demo records and replays an AI SDK 7 `ToolLoopAgent` using OpenAI `gpt-6-luna`. The application calls the agent's native `generate()` method. The agent investigates a delayed order and suspected duplicate charge with three local tools:
 
 - `lookupAccount` and `lookupOrder` read copied, versioned fixtures.
 - `queueRefundReview` appends one line on every real call.
 
 The Python driver registers the compiled command and evaluator with the current Kitaru API, creates a session-run job, and executes the Node command through a job-scoped `Worker`. It then creates and runs a replay job. During replay, Kitaru returns the original `queueRefundReview` result from history, so the append-only outbox stays at one line. The replay also replaces the bounded task prompt, instructions, model, and `maxOutputTokens`, then runs three Python evaluations against the result session.
 
-Every LLM node records `openai/gpt-5-nano` as the requested model and whatever model id the provider served, which is not the same string. Kitaru never prices a call itself, so `agent.ts` passes a `costCalculator` that turns recorded token usage into dollars; without it cost would be unavailable rather than zero.
+Every LLM node records `openai/gpt-6-luna` as the requested model and whatever model id the provider served, which is not the same string. Kitaru never prices a call itself, so `agent.ts` passes a `costCalculator` that turns recorded token usage into dollars; without it cost would be unavailable rather than zero.
 
-The baseline allows 2,000 output tokens and the replay raises that limit to 3,000. The larger baseline budget gives `gpt-5-nano` enough room for reasoning and a non-empty final answer; the driver refuses to replay a baseline whose recorded text is missing or blank.
+The baseline allows 2,000 output tokens and the replay raises that limit to 3,000. The larger baseline budget gives `gpt-6-luna` enough room for reasoning and a non-empty final answer; the driver refuses to replay a baseline whose recorded text is missing or blank.
 
 ## Run
 
@@ -27,7 +27,7 @@ Mutable output is written under `.state/`, which is gitignored. The JSON fixture
 
 ## Focused validation
 
-The deterministic path uses the public AI SDK 7 `MockLanguageModelV4` test model, but otherwise runs the same compiled adapter and tools, and it reports a provider-shaped model id (`gpt-5-nano-fixture`) so it cannot hide a live model-id mismatch. A local smoke run does not need a Kitaru server:
+The deterministic path uses the public AI SDK 7 `MockLanguageModelV4` test model, but otherwise runs the same compiled adapter and tools, and it reports a provider-shaped model id (`gpt-6-luna-fixture`) so it cannot hide a live model-id mismatch. A local smoke run does not need a Kitaru server:
 
 ```bash
 pnpm build

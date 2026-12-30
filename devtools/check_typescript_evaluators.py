@@ -1,7 +1,7 @@
 """Check the TypeScript evaluator bridge through a disposable worker stack.
 
 Run after ``pnpm run build:packages``. Add ``--live-judge`` to make exactly two
-bounded gpt-5-nano requests with OPENAI_API_KEY. The agent and its conversation
+bounded gpt-6-luna requests with OPENAI_API_KEY. The agent and its conversation
 are deterministic; the judge is the only live provider integration.
 """
 
@@ -199,7 +199,7 @@ async def check(live_judge: bool) -> None:
                         display_version="fixture-1",
                     ),
                 )
-                params = {"judge_model": "gpt-5-nano", "live_judge": live_judge}
+                params = {"judge_model": "gpt-6-luna", "live_judge": live_judge}
                 config = EvaluatorConfig(
                     evaluator="mastra-conversation", version=1, params=params
                 )
@@ -253,7 +253,7 @@ async def check(live_judge: bool) -> None:
                     json.dumps(
                         {
                             "result": "passed",
-                            "judge": "gpt-5-nano" if live_judge else "mock",
+                            "judge": "gpt-6-luna" if live_judge else "mock",
                             "live_judge_calls": 2 if live_judge else 0,
                             "sessions": 2,
                             "evaluations": 4,

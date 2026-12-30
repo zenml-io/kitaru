@@ -5584,6 +5584,18 @@
             "title": "Failures",
             "type": "array"
           },
+          "fatal_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error that aborted the import.",
+            "title": "Fatal Error"
+          },
           "limit_reached": {
             "default": false,
             "description": "Whether the import stopped at its session limit.",

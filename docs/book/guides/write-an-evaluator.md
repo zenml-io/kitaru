@@ -171,7 +171,7 @@ def evaluate(session: SessionView, **params) -> EvaluationResult:
     verdict = (
         OpenAI()
         .responses.create(
-            model=params.get("judge_model", "gpt-5-nano"),
+            model=params.get("judge_model", "gpt-6-luna"),
             input=f"Customer-support reply:\n{reply}\n\n"
             "Is this reply professional and non-committal about policy? yes/no, one reason.",
         )
