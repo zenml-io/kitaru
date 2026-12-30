@@ -507,6 +507,7 @@ class LogfireRecordsImporter:
         """Parse Logfire records into sessions and isolated failures."""
         records = _parse_records(content)
         traces: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        trace_first_line: dict[str, int] = {}
         failures: list[ImportFailure] = []
         for line_number, record in enumerate(records, start=1):
             trace_id = record.get("trace_id")
@@ -522,7 +523,9 @@ class LogfireRecordsImporter:
                     )
                 )
                 continue
-            traces[str(trace_id)].append(record)
+            trace_key = str(trace_id)
+            trace_first_line.setdefault(trace_key, line_number)
+            traces[trace_key].append(record)
 
         grouped: dict[tuple[str, str], list[tuple[str, list[dict[str, Any]]]]] = (
             defaultdict(list)
@@ -563,7 +566,7 @@ class LogfireRecordsImporter:
             except InvalidImport as exc:
                 failures.append(
                     ImportFailure(
-                        line=len(failures) + 1,
+                        line=trace_first_line[trace_id],
                         external_id=_escape_failure_text(trace_id),
                         error=_escape_failure_text(str(exc)),
                     )
@@ -592,7 +595,7 @@ class LogfireRecordsImporter:
                 yield session
             except (InvalidImport, PydanticSerializationError) as exc:
                 yield ImportFailure(
-                    line=len(failures) + 1,
+                    line=trace_first_line[session_traces[0][0]],
                     external_id=_escape_failure_text(session_id),
                     error=_escape_failure_text(str(exc)),
                 )

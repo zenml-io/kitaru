@@ -130,6 +130,13 @@ async def _query_rows(client: httpx.AsyncClient, query: str) -> list[dict[str, A
             return rows
 
 
+def _quote_btql_string(value: str) -> str:
+    """Quote an identifier for a BTQL string literal, rejecting unsafe characters."""
+    if not value or any(ch in value for ch in ("'", '"', "\\", "\x00", "\n", "\r")):
+        raise ValueError(f"Invalid BTQL identifier: {value!r}")
+    return f"'{value}'"
+
+
 async def _query_spans(
     client: httpx.AsyncClient, project_id: str, root_span_id: str
 ) -> list[dict[str, Any]]:
@@ -143,9 +150,11 @@ async def _query_spans(
     Returns:
         Span rows.
     """
+    quoted_project = _quote_btql_string(project_id)
+    quoted_root = _quote_btql_string(root_span_id)
     query = (
-        f"select: * | from: project_logs('{project_id}') spans"
-        f" | filter: root_span_id = '{root_span_id}'"
+        f"select: * | from: project_logs({quoted_project}) spans"
+        f" | filter: root_span_id = {quoted_root}"
         f" | sort: _pagination_key asc | limit: {_LIST_PAGE_SIZE}"
     )
     return await _query_rows(client, query)
@@ -164,11 +173,13 @@ async def _query_spans_batch(
     Returns:
         Span rows across every matched trace.
     """
+    quoted_project = _quote_btql_string(project_id)
     terms = " OR ".join(
-        f"(root_span_id = '{root_span_id}')" for root_span_id in root_span_ids
+        f"(root_span_id = {_quote_btql_string(root_span_id)})"
+        for root_span_id in root_span_ids
     )
     query = (
-        f"select: * | from: project_logs('{project_id}') spans"
+        f"select: * | from: project_logs({quoted_project}) spans"
         f" | filter: {terms}"
         f" | sort: _pagination_key asc | limit: {_LIST_PAGE_SIZE}"
     )
@@ -190,10 +201,11 @@ async def _list_root_spans(
         Root span rows with root_span_id and metadata, ordered after
         collecting every BTQL page.
     """
+    quoted_project = _quote_btql_string(project_id)
     since_ts, until_ts = since.timestamp(), until.timestamp()
     query = (
         f"select: root_span_id, created, metadata"
-        f" | from: project_logs('{project_id}') spans"
+        f" | from: project_logs({quoted_project}) spans"
         f" | filter: is_root AND"
         f" ((created >= '{since.isoformat()}' AND created <= '{until.isoformat()}')"
         f" OR (metrics.start >= {since_ts} AND metrics.start <= {until_ts}))"

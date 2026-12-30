@@ -1600,7 +1600,7 @@ class LangfuseJSONLImporter:
                     for _, observations in traces
                     for record in observations
                     if (
-                        value := _first(
+                        value := _first_nonempty(
                             record,
                             "traceEnvironment",
                             "environment",
@@ -1622,7 +1622,7 @@ class LangfuseJSONLImporter:
                     for _, observations in traces
                     for record in observations
                     if (
-                        value := _first(
+                        value := _first_nonempty(
                             record,
                             "traceVersion",
                             "version",

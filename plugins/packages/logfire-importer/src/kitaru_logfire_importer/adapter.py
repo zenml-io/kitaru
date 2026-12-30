@@ -58,14 +58,15 @@ class LogfireAdapter(ImporterBackedAdapter):
         Yields:
             Logfire trace id.
         """
+        # Capture before entering the span so min_timestamp is never after the
+        # root span's start_timestamp.
+        started_at = datetime.now(UTC)
         with span(_ROOT_SPAN_NAME) as root_span:
             context = root_span.context
             if context is None:
                 raise RuntimeError("Logfire span carries no span context")
             trace_id = format_trace_id(context.trace_id)
-            # Capture the trace start because the Query API requires a
-            # minimum timestamp.
-            self._started_at[trace_id] = datetime.now(UTC)
+            self._started_at[trace_id] = started_at
             yield trace_id
 
     async def wait_until_complete(self, external_id: str) -> None:
@@ -74,10 +75,16 @@ class LogfireAdapter(ImporterBackedAdapter):
         Args:
             external_id: Logfire trace id.
         """
-        # Flush in a worker thread because the SDK call blocks on network
-        # delivery.
-        await asyncio.to_thread(force_flush)
-        await wait_for_trace(external_id, self._started_at[external_id])
+        try:
+            # Flush in a worker thread because the SDK call blocks on network
+            # delivery.
+            await asyncio.to_thread(force_flush)
+            await wait_for_trace(external_id, self._started_at[external_id])
+        except BaseException:
+            # Clear the start timestamp if waiting fails or times out so fetch
+            # not running cannot leak entries on reused adapters.
+            self._started_at.pop(external_id, None)
+            raise
 
     async def fetch(self, external_id: str) -> bytes:
         """Fetch the finished trace as Logfire Query API NDJSON.

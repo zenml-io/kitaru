@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retry HTTP 429 rate-limit responses in `wait_for_spans()` using `retry_rate_limited()`.
+- Reject boolean and non-integer float token counts in `_parse_token_count()`.
+
 ## 0.5.0 - 2026-11-25
 
 - Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Skip empty results in `fetch()` for missing `trace_ids` instead of yielding an empty payload that aborts parsing.
+- Retry HTTP 429 rate-limit responses in `wait_for_runs()` using `retry_rate_limited()`.
+
 ## 0.6.1 - 2026-12-15
 
 - Require `langsmith>=0.16.12,<1` for the `api` and `adapter` extras so installations replace vulnerable `orjson` with `meteorjson`.

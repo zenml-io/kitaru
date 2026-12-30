@@ -118,6 +118,13 @@ def _roots_have_ended(rows: list[dict[str, Any]]) -> bool:
     return bool(roots) and all(row.get("end_timestamp") is not None for row in roots)
 
 
+def _quote_sql_string(value: str) -> str:
+    """Quote a string value as an ANSI SQL single-quoted literal."""
+    if "\x00" in value:
+        raise ValueError("SQL string literal cannot contain NUL bytes")
+    return "'" + value.replace("'", "''") + "'"
+
+
 async def wait_for_trace(trace_id: str, min_timestamp: datetime) -> None:
     """Poll the Logfire Query API until the trace is complete.
 
@@ -127,7 +134,7 @@ async def wait_for_trace(trace_id: str, min_timestamp: datetime) -> None:
     """
     sql = (
         "SELECT span_id, parent_span_id, end_timestamp FROM records "
-        f"WHERE trace_id = '{trace_id}'"
+        f"WHERE trace_id = {_quote_sql_string(trace_id)}"
     )
     # The trace is complete when it has rows, every root record row has
     # an end timestamp, and the row count is stable across two
@@ -192,7 +199,7 @@ async def fetch_trace(
     """
     read_token = get_required_env("LOGFIRE_READ_TOKEN")
     body = {
-        "sql": f"SELECT * FROM records WHERE trace_id = '{trace_id}'",
+        "sql": f"SELECT * FROM records WHERE trace_id = {_quote_sql_string(trace_id)}",
         "min_timestamp": min_timestamp.isoformat(),
         "limit": _ROW_LIMIT,
     }
@@ -242,30 +249,56 @@ async def _list_root_rows(
         ordered by start timestamp.
     """
     read_token = get_required_env("LOGFIRE_READ_TOKEN")
-    content = await _post_query(
-        client,
-        read_token,
-        {
-            "sql": (
-                "SELECT DISTINCT trace_id, start_timestamp, attributes FROM records "
-                "WHERE parent_span_id IS NULL "
-                f"AND start_timestamp >= '{since.isoformat()}' "
-                f"AND start_timestamp <= '{until.isoformat()}' "
-                "ORDER BY start_timestamp"
-            ),
-            "min_timestamp": since.isoformat(),
-            "max_timestamp": until.isoformat(),
-        },
-    )
-    rows = _rows_from_ndjson(content)
-
     roots: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for row in rows:
-        trace_id = str(row["trace_id"])
-        if trace_id not in seen:
-            seen.add(trace_id)
-            roots.append(row)
+    cursor: tuple[str, str] | None = None
+    until_iso = until.isoformat()
+    while True:
+        if cursor is None:
+            since_iso = since.isoformat()
+            bound_clause = f"AND start_timestamp >= {_quote_sql_string(since_iso)} "
+            min_ts = since_iso
+        else:
+            last_ts, last_trace_id = cursor
+            quoted_ts = _quote_sql_string(last_ts)
+            quoted_tid = _quote_sql_string(last_trace_id)
+            bound_clause = (
+                f"AND (start_timestamp > {quoted_ts} "
+                f"OR (start_timestamp = {quoted_ts} AND trace_id > {quoted_tid})) "
+            )
+            min_ts = last_ts
+        content = await _post_query(
+            client,
+            read_token,
+            {
+                "sql": (
+                    "SELECT DISTINCT trace_id, start_timestamp, attributes "
+                    "FROM records "
+                    "WHERE parent_span_id IS NULL "
+                    f"{bound_clause}"
+                    f"AND start_timestamp <= {_quote_sql_string(until_iso)} "
+                    "ORDER BY start_timestamp, trace_id"
+                ),
+                "min_timestamp": min_ts,
+                "max_timestamp": until_iso,
+                "limit": _ROW_LIMIT,
+            },
+        )
+        rows = _rows_from_ndjson(content)
+        for row in rows:
+            trace_id = str(row["trace_id"])
+            if trace_id not in seen:
+                seen.add(trace_id)
+                roots.append(row)
+        if len(rows) < _ROW_LIMIT:
+            break
+        last_row = rows[-1]
+        next_cursor = (str(last_row["start_timestamp"]), str(last_row["trace_id"]))
+        if next_cursor == cursor:
+            raise RuntimeError(
+                "Logfire trace listing pagination repeated its cursor without progress"
+            )
+        cursor = next_cursor
     return roots
 
 
@@ -349,7 +382,7 @@ async def _fetch_batch(
         trace with no returned rows is omitted.
     """
     read_token = get_required_env("LOGFIRE_READ_TOKEN")
-    ids = ", ".join(f"'{trace_id}'" for trace_id in trace_ids)
+    ids = ", ".join(_quote_sql_string(trace_id) for trace_id in trace_ids)
     content = await _post_query(
         client,
         read_token,

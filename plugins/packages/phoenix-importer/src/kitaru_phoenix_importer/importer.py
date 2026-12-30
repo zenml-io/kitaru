@@ -74,11 +74,13 @@ def _parse_token_count(value: Any) -> int | None:
     """Parse a nonnegative token count."""
     if value in (None, ""):
         return None
+    if isinstance(value, bool):
+        raise InvalidImport("Token count must be a nonnegative integer")
     try:
         parsed = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise InvalidImport("Token count must be a nonnegative integer") from exc
-    if parsed < 0 or (isinstance(value, float) and value < 0):
+    if parsed < 0 or (isinstance(value, float) and value != parsed):
         raise InvalidImport("Token count must be a nonnegative integer")
     return parsed
 

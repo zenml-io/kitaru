@@ -107,10 +107,14 @@ async def wait_for_spans(trace_id: str, *, project: str | None = None) -> list[A
     previous_count: int | None = None
     while True:
         try:
-            spans = await client.spans.get_spans(
-                project_identifier=project,
-                trace_ids=[trace_id],
-                limit=_SPAN_LIMIT,
+            spans = await retry_rate_limited(
+                functools.partial(
+                    client.spans.get_spans,
+                    project_identifier=project,
+                    trace_ids=[trace_id],
+                    limit=_SPAN_LIMIT,
+                ),
+                _get_retry_after,
             )
         except httpx.HTTPStatusError as exc:
             # The project only exists once its first spans land, so a

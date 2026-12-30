@@ -210,7 +210,7 @@ def collect_trajectories(
 
         trial = path.parent.parent
         step_name: str | None = None
-        if trial.parent.name == "steps":
+        if trial.parent.name == "steps" and trial.parent.parent.is_relative_to(root):
             step_name = trial.name
             trial = trial.parent.parent
         raw_result: dict[str, Any] = {}

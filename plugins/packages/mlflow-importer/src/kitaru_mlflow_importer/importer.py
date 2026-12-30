@@ -23,7 +23,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -35,6 +35,8 @@ from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
+
+from ._reasoning import collect_reasoning_selectors
 
 MAX_PARENT_DEPTH = 64
 _SESSION_METADATA_KEY = "mlflow.trace.session"
@@ -219,19 +221,18 @@ def _normalize_id(value: Any) -> str | None:
     MLflow serializes span ids as base64 bytes, as bare hex in 3.5.0, and as
     0x-prefixed hex in the 2.x schema.
     """
-    if value in (None, ""):
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if not isinstance(value, str):
         raise InvalidImport("Span id must be a string")
     text = value.strip()
-    if text.lower().startswith("0x"):
-        text = text[2:]
+    text = text[2:] if text.lower().startswith("0x") else text
     if re.fullmatch(r"[0-9a-fA-F]{16}|[0-9a-fA-F]{32}", text):
         return text.lower()
-    try:
-        return base64.b64decode(text, validate=True).hex()
-    except (binascii.Error, ValueError) as exc:
-        raise InvalidImport(f"Span id '{value}' is not hex or base64") from exc
+    with suppress(binascii.Error, ValueError):
+        if decoded := base64.b64decode(text, validate=True).hex():
+            return decoded
+    raise InvalidImport(f"Span id '{value}' is not hex or base64")
 
 
 def _path_parts(path: str) -> list[str]:
@@ -686,41 +687,9 @@ def _system_prompt_selector(value: Any) -> str | None:
 
 def _reasoning_selectors(value: Any) -> list[str]:
     """Return the JSON Pointers selecting visible reasoning in a provider payload."""
-    found: list[str] = []
-
-    def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
-        if depth > 12:
-            return
-        if isinstance(item, list):
-            for index, child in enumerate(item):
-                _collect(child, _child_selector(selector, index), depth + 1)
-            return
-        if not isinstance(item, dict):
-            return
-        kind_value = item.get("type")
-        kind = str(kind_value).lower().replace("_", "-") if kind_value else ""
-        if kind in {"reasoning", "thinking"}:
-            for key in ("thinking", "text", "content", "summary"):
-                if key in item and (
-                    match := _content_match(
-                        item[key], _child_selector(selector, key), depth + 1
-                    )
-                ):
-                    found.append(match.selector)
-                    break
-            return
-        for key in ("reasoning", "reasoning_content"):
-            if key in item and (
-                match := _content_match(
-                    item[key], _child_selector(selector, key), depth + 1
-                )
-            ):
-                found.append(match.selector)
-        for key, child in item.items():
-            _collect(child, _child_selector(selector, key), depth + 1)
-
-    _collect(value)
-    return found
+    return collect_reasoning_selectors(
+        value, child_selector=_child_selector, content_match=_content_match
+    )
 
 
 def _link_spans(trace: _Trace, warnings: list[str]) -> list[_Span]:

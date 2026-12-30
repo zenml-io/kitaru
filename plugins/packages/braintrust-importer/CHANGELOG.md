@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Validate and quote `project_id` and `root_span_id` identifiers before interpolating them into BTQL queries.
+- Reuse the latest turn's resolved root span when populating multi-turn session names.
+
 ## 0.5.0 - 2026-11-25
 
 - Import `prompt_cache_creation_tokens`, or the sum of the 5-minute and 1-hour creation metrics when Braintrust reports only those, as `cache_write_input_tokens`. Non-integer or negative values fail the session like the other token metrics.

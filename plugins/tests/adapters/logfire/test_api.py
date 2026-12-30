@@ -451,7 +451,8 @@ async def test_fetch_refetches_a_batch_per_trace_when_it_fills_the_row_limit(
         lambda: [
             build_list_row(trace_id, f"2026-07-24T09:0{index}:00Z")
             for index, trace_id in enumerate(trace_ids)
-        ]
+        ],
+        list,
     ]
     # Two traces of one row each fill a cap of two, each alone does not.
     fake_logfire.batch_builders = [rows_for_ids(_standalone_rows)] * 3

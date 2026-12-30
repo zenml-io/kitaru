@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve observation-level `environment` and `version` values in session metadata when the parent trace carries null or empty values.
 - Report short Langfuse auth, TLS, host-reachability, interrupted-connection, invalid host URL, and API errors from API imports, without the worker's process-exit and stderr wrapper.
 - Read `LANGFUSE_BASE_URL` or `LANGFUSE_HOST` for error messages, strip credentials, query strings, and fragments, and fall back to `the configured host` when the value is not a usable http or https URL.
 - Map Langfuse 403, 404, 429, 5xx, and response timeouts to distinct host-specific messages. A 404 also says self-hosted Langfuse must be 4.59.0 or later.
