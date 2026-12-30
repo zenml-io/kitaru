@@ -39,9 +39,10 @@ from kitaru.server.adapters.db.orm.replay_evaluation import (
     REPLAY_EVALUATION_EVALUATION_ID_INDEX,
 )
 from kitaru.server.adapters.db.orm.session import (
-    SESSION_AGENT_ID_STARTED_AT_ID_INDEX,
+    SESSION_AGENT_ID_STARTED_AT_DESC_ID_DESC_INDEX,
     SESSION_INPUTS_BLOB_ID_INDEX,
     SESSION_OUTPUTS_BLOB_ID_INDEX,
+    SESSION_STARTED_AT_DESC_ID_DESC_INDEX,
     SESSION_STARTED_AT_ID_INDEX,
 )
 from kitaru.server.adapters.db.orm.session_node import (
@@ -67,9 +68,9 @@ from kitaru.server.domain.task import AgentTask
 INDEX_MIGRATION_REVISION = "032_postgres_query_indexes"
 PREVIOUS_REVISION = "031_server_workspace_identity"
 
-MIGRATED_INDEX_NAMES = {
-    SESSION_STARTED_AT_ID_INDEX,
-    SESSION_AGENT_ID_STARTED_AT_ID_INDEX,
+NEW_INDEX_NAMES = {
+    SESSION_STARTED_AT_DESC_ID_DESC_INDEX,
+    SESSION_AGENT_ID_STARTED_AT_DESC_ID_DESC_INDEX,
     SESSION_INPUTS_BLOB_ID_INDEX,
     SESSION_OUTPUTS_BLOB_ID_INDEX,
     SESSION_NODE_INPUTS_BLOB_ID_INDEX,
@@ -81,12 +82,6 @@ MIGRATED_INDEX_NAMES = {
     PLUGIN_VERSION_BLOB_ID_INDEX,
     REPLAY_REPLAY_CONFIG_ID_INDEX,
     REPLAY_EVALUATION_EVALUATION_ID_INDEX,
-    JOB_CANCEL_REQUESTED_AT_INDEX,
-}
-
-NEW_INDEX_NAMES = MIGRATED_INDEX_NAMES - {
-    SESSION_STARTED_AT_ID_INDEX,
-    JOB_CANCEL_REQUESTED_AT_INDEX,
 }
 
 
@@ -118,8 +113,8 @@ def test_cancel_requested_predicate_matches_terminal_job_statuses() -> None:
     )
 
 
-async def test_query_index_migration_matches_orm_and_roundtrips() -> None:
-    """Verify exact pg_indexes parity with ORM create_all and downgrade/upgrade."""
+async def test_head_migration_matches_orm_pg_indexes() -> None:
+    """Verify exact pg_indexes parity between Alembic head and ORM create_all."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
 
@@ -135,7 +130,7 @@ async def test_query_index_migration_matches_orm_and_roundtrips() -> None:
     )
     try:
         alembic = Alembic(alembic_engine)
-        await alembic.upgrade(INDEX_MIGRATION_REVISION)
+        await alembic.upgrade("head")
         migrated_indexes = await _fetch_pg_indexes(alembic_engine)
 
         async with orm_engine.begin() as conn:
@@ -143,30 +138,6 @@ async def test_query_index_migration_matches_orm_and_roundtrips() -> None:
         orm_indexes = await _fetch_pg_indexes(orm_engine)
 
         assert migrated_indexes == orm_indexes
-        assert migrated_indexes.keys() >= MIGRATED_INDEX_NAMES
-        assert (
-            "(started_at DESC NULLS LAST, id DESC)"
-            in migrated_indexes[SESSION_STARTED_AT_ID_INDEX]
-        )
-        assert (
-            "(agent_id, started_at DESC NULLS LAST, id DESC)"
-            in migrated_indexes[SESSION_AGENT_ID_STARTED_AT_ID_INDEX]
-        )
-        assert "completed" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
-        assert "failed" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
-        assert "canceled" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
-
-        await alembic.downgrade(PREVIOUS_REVISION)
-        downgraded_indexes = await _fetch_pg_indexes(alembic_engine)
-        assert NEW_INDEX_NAMES.isdisjoint(downgraded_indexes.keys())
-        assert "(started_at, id)" in downgraded_indexes[SESSION_STARTED_AT_ID_INDEX]
-        assert downgraded_indexes[JOB_CANCEL_REQUESTED_AT_INDEX].endswith(
-            "WHERE (cancel_requested_at IS NOT NULL)"
-        )
-
-        await alembic.upgrade(INDEX_MIGRATION_REVISION)
-        reupgraded_indexes = await _fetch_pg_indexes(alembic_engine)
-        assert reupgraded_indexes == orm_indexes
     finally:
         await alembic_engine.dispose()
         await orm_engine.dispose()
@@ -174,8 +145,55 @@ async def test_query_index_migration_matches_orm_and_roundtrips() -> None:
         await drop_test_database(orm_settings)
 
 
+async def test_query_index_migration_roundtrips() -> None:
+    """Verify 031 -> 032 -> 031 -> 032 preserves prior indexes and exact definitions."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    alembic_settings = db_settings()
+    await DatabaseService.create_db(alembic_settings)
+    alembic_engine = create_async_engine(
+        DatabaseService.generate_database_uri(alembic_settings)
+    )
+    try:
+        alembic = Alembic(alembic_engine)
+        await alembic.upgrade(PREVIOUS_REVISION)
+        pre_upgrade_indexes = await _fetch_pg_indexes(alembic_engine)
+
+        await alembic.upgrade(INDEX_MIGRATION_REVISION)
+        migrated_indexes = await _fetch_pg_indexes(alembic_engine)
+
+        assert migrated_indexes.keys() - pre_upgrade_indexes.keys() == NEW_INDEX_NAMES
+        assert (
+            migrated_indexes[SESSION_STARTED_AT_ID_INDEX]
+            == pre_upgrade_indexes[SESSION_STARTED_AT_ID_INDEX]
+        )
+        assert (
+            "(started_at DESC NULLS LAST, id DESC)"
+            in migrated_indexes[SESSION_STARTED_AT_DESC_ID_DESC_INDEX]
+        )
+        assert (
+            "(agent_id, started_at DESC NULLS LAST, id DESC)"
+            in migrated_indexes[SESSION_AGENT_ID_STARTED_AT_DESC_ID_DESC_INDEX]
+        )
+        assert "completed" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
+        assert "failed" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
+        assert "canceled" in migrated_indexes[JOB_CANCEL_REQUESTED_AT_INDEX]
+
+        await alembic.downgrade(PREVIOUS_REVISION)
+        downgraded_indexes = await _fetch_pg_indexes(alembic_engine)
+        assert downgraded_indexes == pre_upgrade_indexes
+
+        await alembic.upgrade(INDEX_MIGRATION_REVISION)
+        reupgraded_indexes = await _fetch_pg_indexes(alembic_engine)
+        assert reupgraded_indexes == migrated_indexes
+    finally:
+        await alembic_engine.dispose()
+        await drop_test_database(alembic_settings)
+
+
 async def test_list_unpropagated_cancel_ids_skips_settled_jobs_on_postgres() -> None:
-    """Return only unsettled canceling jobs whose live tasks owe propagation."""
+    """Return unsettled canceling jobs and match the partial index in generic plans."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
 
@@ -192,6 +210,15 @@ async def test_list_unpropagated_cancel_ids_skips_settled_jobs_on_postgres() -> 
                 kind=JobKind.SESSION_RUN,
                 status=JobStatus.RUNNING,
                 cancel_requested_at=now,
+            )
+        )
+        settled_completed = await jobs.create(
+            Job(
+                owner_id=owner.id,
+                kind=JobKind.SESSION_RUN,
+                status=JobStatus.COMPLETED,
+                cancel_requested_at=now,
+                ended_at=now,
             )
         )
         settled_canceled = await jobs.create(
@@ -212,22 +239,10 @@ async def test_list_unpropagated_cancel_ids_skips_settled_jobs_on_postgres() -> 
                 ended_at=now,
             )
         )
-        await tasks.create(
-            AgentTask(
-                job_id=active_job.id,
-                agent_version_id=agent_version_id,
-                status=TaskStatus.RUNNING,
-                attempt=1,
-                on_failure=TaskOnFailure.ABORT,
-                labels={},
-                env={},
-                inputs=None,
-            )
-        )
-        for settled in (settled_canceled, settled_failed):
+        for job in (active_job, settled_completed, settled_canceled, settled_failed):
             await tasks.create(
                 AgentTask(
-                    job_id=settled.id,
+                    job_id=job.id,
                     agent_version_id=agent_version_id,
                     status=TaskStatus.RUNNING,
                     attempt=1,
@@ -239,3 +254,24 @@ async def test_list_unpropagated_cancel_ids_skips_settled_jobs_on_postgres() -> 
             )
 
         assert await jobs.list_unpropagated_cancel_ids(limit=10) == [active_job.id]
+
+        # Prove Postgres matches the narrowed partial index under generic cached plans.
+        await session.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
+        await session.execute(text("SET LOCAL enable_seqscan = off"))
+        plan_rows = (
+            (
+                await session.execute(
+                    text(
+                        "EXPLAIN SELECT job.id FROM job "
+                        "WHERE job.cancel_requested_at IS NOT NULL "
+                        "AND job.status NOT IN ('completed', 'failed', 'canceled') "
+                        "ORDER BY job.cancel_requested_at ASC, job.id ASC "
+                        "LIMIT 10"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        plan_text = "\n".join(str(line) for line in plan_rows)
+        assert JOB_CANCEL_REQUESTED_AT_INDEX in plan_text

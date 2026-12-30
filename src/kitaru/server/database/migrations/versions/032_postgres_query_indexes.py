@@ -38,15 +38,18 @@ _LEGACY_CANCEL_REQUESTED_PREDICATE = "cancel_requested_at IS NOT NULL"
 def upgrade() -> None:
     """Upgrade database schema and/or data, creating a new revision."""
     with op.batch_alter_table("session", schema=None) as batch_op:
-        batch_op.drop_index("ix_session_started_at_id")
         batch_op.create_index(
-            "ix_session_started_at_id",
-            [sa.desc("started_at").nulls_last(), sa.desc("id")],
+            "ix_session_started_at_desc_id_desc",
+            [sa.column("started_at").desc().nulls_last(), sa.column("id").desc()],
             unique=False,
         )
         batch_op.create_index(
-            "ix_session_agent_id_started_at_id",
-            ["agent_id", sa.desc("started_at").nulls_last(), sa.desc("id")],
+            "ix_session_agent_id_started_at_desc_id_desc",
+            [
+                "agent_id",
+                sa.column("started_at").desc().nulls_last(),
+                sa.column("id").desc(),
+            ],
             unique=False,
         )
         batch_op.create_index(
@@ -175,10 +178,5 @@ def downgrade() -> None:
     with op.batch_alter_table("session", schema=None) as batch_op:
         batch_op.drop_index("ix_session_outputs_blob_id")
         batch_op.drop_index("ix_session_inputs_blob_id")
-        batch_op.drop_index("ix_session_agent_id_started_at_id")
-        batch_op.drop_index("ix_session_started_at_id")
-        batch_op.create_index(
-            "ix_session_started_at_id",
-            ["started_at", "id"],
-            unique=False,
-        )
+        batch_op.drop_index("ix_session_agent_id_started_at_desc_id_desc")
+        batch_op.drop_index("ix_session_started_at_desc_id_desc")

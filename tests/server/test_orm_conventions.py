@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
 )
+from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ColumnClause, UnaryExpression
 
 import kitaru.server.adapters.db.orm  # noqa: F401  Registers every ORM table.
@@ -40,14 +41,17 @@ NamedObject = Index | UniqueConstraint | ForeignKeyConstraint | CheckConstraint
 
 
 def _extract_index_column_names(index: Index) -> list[str]:
-    """Return column names when every index entry is a column or sort modifier."""
+    """Return column names (with ``_desc`` suffix for descending entries)."""
     columns: list[str] = []
     for expression in index.expressions:
+        is_desc = False
         while isinstance(expression, UnaryExpression):
+            if expression.modifier is operators.desc_op:
+                is_desc = True
             expression = expression.element
         if not isinstance(expression, ColumnClause):
             return []
-        columns.append(expression.name)
+        columns.append(f"{expression.name}_desc" if is_desc else expression.name)
     return columns
 
 
@@ -88,3 +92,15 @@ def test_constraint_names_come_from_orm_utils() -> None:
         "Build the name with index_name, unique_constraint_name, foreign_key_name, "
         "or check_constraint_name from orm/orm_utils.py."
     )
+
+
+def test_sort_modified_session_indexes_expose_exact_column_names() -> None:
+    """Descending sort indexes resolve exact column lists instead of prefix-only."""
+    session_table = Base.metadata.tables["session"]
+    by_name = {str(idx.name): idx for idx in session_table.indexes}
+    assert _extract_index_column_names(
+        by_name["ix_session_started_at_desc_id_desc"]
+    ) == ["started_at_desc", "id_desc"]
+    assert _extract_index_column_names(
+        by_name["ix_session_agent_id_started_at_desc_id_desc"]
+    ) == ["agent_id", "started_at_desc", "id_desc"]
