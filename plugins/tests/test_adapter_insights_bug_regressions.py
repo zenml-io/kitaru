@@ -13,11 +13,14 @@
 #  permissions and limitations under the License.
 """Regression tests for adapter and insights plugin bugs."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
+import anyio
+import anyio.lowlevel
 import pytest
 from agents import Agent as OpenAIAgent
 from agents import HandoffCallItem, HandoffOutputItem, RunResult
@@ -51,32 +54,49 @@ from kitaru_pydantic_ai import KitaruAgent
 
 
 class _FakeSessionsAPI:
-    def __init__(self, *, ingest_errors: list[Exception] | None = None) -> None:
+    def __init__(
+        self,
+        owner: "_FakeAPIClient",
+        *,
+        ingest_errors: list[Exception] | None = None,
+    ) -> None:
+        self._owner = owner
         self.session_id = uuid.uuid4()
         self.created: list[Any] = []
         self.batches: list[Any] = []
         self.updated: list[Any] = []
         self._ingest_errors = list(ingest_errors or [])
 
+    def _assert_open(self) -> None:
+        if self._owner.closed:
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
+
     async def create(self, request: Any) -> Any:
+        self._assert_open()
+        await asyncio.sleep(0)
         self.created.append(request)
         return SimpleNamespace(id=self.session_id)
 
     async def ingest_nodes(self, _session_id: uuid.UUID, batch: Any) -> None:
+        self._assert_open()
+        await asyncio.sleep(0)
         self.batches.append(batch)
         if self._ingest_errors:
             raise self._ingest_errors.pop(0)
 
     async def update(self, _session_id: uuid.UUID, request: Any) -> None:
+        self._assert_open()
+        await asyncio.sleep(0)
         self.updated.append(request)
 
 
 class _FakeAPIClient:
     def __init__(self, *, ingest_errors: list[Exception] | None = None) -> None:
-        self.sessions = _FakeSessionsAPI(ingest_errors=ingest_errors)
         self.closed = False
+        self.sessions = _FakeSessionsAPI(self, ingest_errors=ingest_errors)
 
     async def close(self) -> None:
+        await asyncio.sleep(0)
         self.closed = True
 
 
@@ -145,6 +165,18 @@ async def test_claude_redelivered_tool_use_does_not_steal_next_replay_event() ->
         "live": False,
     }
     assert recorder._tool_nodes["call-2"].attributes["replay"] == {
+        "policy": "passthrough",
+        "live": True,
+    }
+
+    # Changing effective arguments to a new cache key must update replay metadata.
+    await recorder.record_tool_policy(
+        tool_name="lookup", arguments={"id": 2}, policy="passthrough", live=True
+    )
+    await recorder.set_effective_tool_arguments(
+        tool_id="call-1", tool_name="lookup", arguments={"id": 2}
+    )
+    assert recorder._tool_nodes["call-1"].attributes["replay"] == {
         "policy": "passthrough",
         "live": True,
     }
@@ -338,9 +370,74 @@ def test_tool_health_counts_cycle_only_occurrences_and_untruncated_evidence() ->
     assert len(findings) == 1
     finding = findings[0]
     assert finding.coverage.affected_sessions == 6
-    assert finding.coverage.occurrences == 12
+    assert finding.coverage.occurrences == 6
     assert finding.coverage.evidence_available == 12
-    assert "repeating cycle" in finding.fallback_description
+    assert "6 sessions with repeating tool cycles" in finding.fallback_description
+
+
+def test_tool_health_evidence_available_does_not_double_count_retries() -> None:
+    """Use exact recorded evidence count for mixed failure, retry, and cycle runs."""
+    limits = FindingLimits(contributors=50, evidence=10, max_prompt_characters=10_000)
+    health = ToolHealth(limits)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    session_id = uuid.uuid5(uuid.NAMESPACE_DNS, "mixed-trouble-session")
+    # Failed alpha, identical retry alpha (1 failure + 1 retry/repeat = 2 evidence),
+    # then beta/alpha/beta/alpha/beta cycle (+2 cycle evidence) => 4 total evidence.
+    seq = [
+        ("alpha", NodeStatus.FAILED),
+        ("alpha", NodeStatus.COMPLETED),
+        ("beta", NodeStatus.COMPLETED),
+        ("alpha", NodeStatus.COMPLETED),
+        ("beta", NodeStatus.COMPLETED),
+        ("alpha", NodeStatus.COMPLETED),
+        ("beta", NodeStatus.COMPLETED),
+    ]
+    calls = [
+        SessionNodeResponse(
+            id=uuid.uuid5(uuid.NAMESPACE_DNS, f"mix-{pos}"),
+            session_id=session_id,
+            external_id=f"m-{pos}",
+            node_type=NodeType.TOOL_CALL,
+            name=name,
+            tool_name=name,
+            status=status,
+            inputs={"k": name},
+            links=[],
+            metadata={},
+        )
+        for pos, (name, status) in enumerate(seq)
+    ]
+    session = SessionDetailResponse(
+        id=session_id,
+        number=1,
+        agent_id=uuid.uuid5(uuid.NAMESPACE_DNS, "agent-mix"),
+        owner_id=uuid.uuid5(uuid.NAMESPACE_DNS, "owner-mix"),
+        origin=SessionOrigin.IMPORTED,
+        status=SessionStatus.COMPLETED,
+        llm_call_count=0,
+        tool_call_count=len(calls),
+        inputs=None,
+        outputs=None,
+        metadata={},
+        created=base,
+        updated=base,
+    )
+    view = SessionView(
+        session=session,
+        nodes=calls,
+        model_calls=[],
+        tool_calls=calls,
+        tool_identities=[(name, '{"k":"' + name + '"}') for name, _ in seq],
+    )
+    health.consume(view)
+
+    findings = health.build(
+        lambda session_ids, *, reserved_ids=(): list(session_ids.retained)[
+            : limits.contributors
+        ]
+    )
+    assert len(findings) == 1
+    assert findings[0].coverage.evidence_available == 4
 
 
 async def test_pydantic_ai_wrap_run_finalizes_and_closes_on_iter_early_exit(
@@ -365,3 +462,54 @@ async def test_pydantic_ai_wrap_run_finalizes_and_closes_on_iter_early_exit(
     assert fake_client.closed is True
     assert fake_client.sessions.updated
     assert fake_client.sessions.updated[-1].status is SessionStatus.FAILED
+
+
+async def test_pydantic_ai_wrap_run_shields_cleanup_and_preserves_after_run_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Complete cleanup under AnyIO cancellation and preserve older after_run order."""
+
+    def _make_cap() -> pydantic_ai_cap_mod._KitaruCapability:
+        return pydantic_ai_cap_mod._KitaruCapability(
+            agent_id=uuid.uuid4(),
+            agent_version_id=None,
+            session_name=None,
+            batch_size=10,
+            cost_calculator=None,
+            estimate_costs=False,
+            use_task_inputs_as_prompt=False,
+        )
+
+    # Case 1: AnyIO cancel scope cancels mid-handler while async client suspends.
+    cancel_client = _FakeAPIClient()
+    monkeypatch.setattr(pydantic_ai_cap_mod, "KitaruAPIClient", lambda: cancel_client)
+    cap = _make_cap()
+    run_cap = await cap.for_run(cast(Any, SimpleNamespace(prompt="hi")))
+
+    with anyio.CancelScope() as scope:
+
+        async def _cancelled_handler() -> Any:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+            return SimpleNamespace(output="never")
+
+        await run_cap.wrap_run(cast(Any, SimpleNamespace()), handler=_cancelled_handler)
+
+    assert cancel_client.closed is True
+    assert cancel_client.sessions.updated
+    assert cancel_client.sessions.updated[-1].status is SessionStatus.FAILED
+
+    # Case 2: PydanticAI 2.14-2.53 calls after_run AFTER wrap_run returns.
+    success_client = _FakeAPIClient()
+    monkeypatch.setattr(pydantic_ai_cap_mod, "KitaruAPIClient", lambda: success_client)
+    cap2 = _make_cap()
+    run_cap2 = await cap2.for_run(cast(Any, SimpleNamespace(prompt="hi")))
+
+    async def _ok_handler() -> Any:
+        return SimpleNamespace(output="ok")
+
+    result = await run_cap2.wrap_run(cast(Any, SimpleNamespace()), handler=_ok_handler)
+    assert success_client.closed is False
+    await run_cap2.after_run(cast(Any, SimpleNamespace()), result=result)
+    assert success_client.closed is True
+    assert success_client.sessions.updated[-1].status is SessionStatus.COMPLETED

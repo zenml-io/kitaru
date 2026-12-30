@@ -94,6 +94,7 @@ from kitaru.cache_keys import (
 )
 from kitaru.client import KitaruAPIClient
 
+from ._cleanup import cleanup_failed_wrap_run
 from .pricing import (
     CostCalculator,
     PydanticAIUsageSummary,
@@ -546,6 +547,7 @@ class _KitaruCapability(AbstractCapability[Any]):
         """Create the Kitaru session before executing the agent."""
         state = self._require_state()
         started_at = datetime.now(UTC)
+        setup_complete = False
         try:
             session = await state.client.sessions.create(
                 SessionCreateRequest(
@@ -584,20 +586,17 @@ class _KitaruCapability(AbstractCapability[Any]):
                     ]
                 ),
             )
+            setup_complete = True
             return await handler()
         except BaseException as error:
-            if state.session_id is not None and not state.finished:
-                with suppress(BaseException):
-                    await self._finish(
-                        node_status=NodeStatus.FAILED,
-                        session_status=SessionStatus.FAILED,
-                        outputs=None,
-                        error=_error_text(error),
-                    )
+            await cleanup_failed_wrap_run(
+                state=state,
+                setup_complete=setup_complete,
+                error_text=_error_text(error),
+                finish=self._finish,
+                close=self._close,
+            )
             raise
-        finally:
-            with suppress(BaseException):
-                await self._close()
 
     async def after_run(
         self, ctx: RunContext[Any], *, result: AgentRunResult[Any]
