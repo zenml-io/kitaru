@@ -19,7 +19,8 @@ from hypothesis import settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 _HYPOTHESIS_DB = DirectoryBasedExampleDatabase(".hypothesis/examples")
-settings.register_profile("dev", max_examples=100, database=_HYPOTHESIS_DB)
+# Keep local runs fast; CI runs 50 deterministic examples and nightly runs 2,000.
+settings.register_profile("dev", max_examples=10, database=_HYPOTHESIS_DB)
 # Hypothesis rejects derandomize=True together with a database (derandomize
 # replaces the database-driven search with a fixed pseudo-random seed). PR
 # runs need that determinism, so "ci" keeps the database off; only the
@@ -28,7 +29,11 @@ settings.register_profile(
     "ci", max_examples=50, derandomize=True, deadline=None, database=None
 )
 settings.register_profile(
-    "nightly", max_examples=2000, deadline=None, database=_HYPOTHESIS_DB
+    "nightly",
+    max_examples=2000,
+    derandomize=False,
+    deadline=None,
+    database=_HYPOTHESIS_DB,
 )
 settings.load_profile(
     os.environ.get("HYPOTHESIS_PROFILE", "ci" if os.environ.get("CI") else "dev")

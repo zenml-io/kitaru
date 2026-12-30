@@ -71,7 +71,7 @@ Tags and npm versions are immutable. Never move or reuse `typescript/kitaru/v<ve
 
 ```bash
 just check  # Format, lint, OpenAPI, typecheck, typos, YAML, actions, links
-just test   # Run all tests
+just test     # Run tests on 4 workers (skips slow mcp_fuzz; use `just test-all` for everything)
 just fix    # Auto-fix formatting and lint issues
 ```
 

@@ -39,9 +39,9 @@ Use `uv` for Python dependency management and `just` for the normal command stac
 - `uv sync --extra server`: include server components
 - `just fix`: auto-fix formatting, lint, and YAML issues
 - `just check`: run root and plugin lint/types, import and schema contracts, example coverage, formatting, and repository checks
-- `just test`: run the full pytest suite
-- `just test tests/test_file.py::test_name`: run one targeted test
-- Test parallelism: Run pytest serially (`just test`) or with at most `-n 4`; never `-n auto`. Measured on an 18-core laptop, `-n auto` finished `tests/server` only about 20% sooner than serial while using about 8x the CPU, and several agent sessions often test at once. Both `pyproject.toml` and `plugins/pyproject.toml` cap pytest-xdist at 4 workers via `--maxprocesses=4`.
+- `just test`: run the core pytest suite on 4 workers (`-n 4 --dist loadfile`), skipping slow `mcp_fuzz` properties (use `just test-all` or `just test tests/mcp` to include `mcp_fuzz`)
+- `just test tests/test_file.py::test_name`: forward arguments directly to `uv run pytest` for a targeted run
+- Test parallelism: `just test` uses 4 workers (`-n 4 --dist loadfile`) when called with no arguments; targeted runs stay serial unless you pass `-n` (at most `-n 4`, never `-n auto`). Measured on an 18-core laptop, `-n auto` finished `tests/server` only about 20% sooner than serial while using about 8x the CPU, and several agent sessions often test at once. Both `pyproject.toml` and `plugins/pyproject.toml` cap pytest-xdist at 4 workers via `--maxprocesses=4`.
 - `just build`: build wheel and sdist locally
 
 During iteration, format changed files and run tests for the changed behavior. `just fix` rewrites Python files and workflow YAML across the checkout; prefer file-scoped formatters for narrow changes and review incidental edits after a full fix.
