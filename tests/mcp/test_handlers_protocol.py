@@ -10,8 +10,6 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
-from mcp.server import MCPServer, ServerRequestContext
-from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 from mcp_fakes import build_server_context
 from pydantic import ValidationError
@@ -54,7 +52,6 @@ from kitaru.mcp.models.registry import (
     RegistryListRequest,
     RegistryListVersionsRequest,
 )
-from kitaru.mcp.server import create_server
 from kitaru.mcp.settings import CapabilityMode, MCPSettings
 from kitaru.mcp.tools.activity import handle_activity_read
 from kitaru.mcp.tools.cohorts import handle_cohorts_manage
@@ -95,28 +92,16 @@ class InvalidResponseClient:
     """Simulate typed SDK response validation failing after a remote call."""
 
     def __init__(self) -> None:
-        self.closed = 0
-        self.list_calls: list[object] = []
-        self.get_calls: list[uuid.UUID] = []
-        self.sessions = SimpleNamespace(list=self._list_sessions, get=self._get)
-
-    async def _list_sessions(self, params: object) -> Page[SessionDetailResponse]:
-        self.list_calls.append(params)
-        return Page(items=[], next_cursor=None)
+        self.sessions = SimpleNamespace(get=self._get)
 
     async def _get(self, item_id: uuid.UUID) -> SessionDetailResponse:
-        self.get_calls.append(item_id)
         return SessionDetailResponse.model_validate({"id": str(item_id)})
-
-    async def close(self) -> None:
-        self.closed += 1
 
 
 class FakeClient:
     """Typed resource-shaped fake for protocol and workflow calls."""
 
     def __init__(self) -> None:
-        self.closed = 0
         self.base_url = "https://api.example.com/"
         self.list_calls: list[object] = []
         self.get_calls: list[uuid.UUID] = []
@@ -156,9 +141,6 @@ class FakeClient:
     ) -> Page[InvestigationSessionResponse]:
         self.list_calls.append(params)
         return Page(items=[_get_investigation_session()], next_cursor="opaque")
-
-    async def close(self) -> None:
-        self.closed += 1
 
 
 class RegistryClient:
@@ -314,12 +296,6 @@ def _get_worker() -> WorkerResponse:
         created=now,
         updated=now,
     )
-
-
-def _get_context(
-    client: FakeClient, *, mode: CapabilityMode = CapabilityMode.READ_ONLY
-) -> tuple[MCPServer[MCPServerState], Context[MCPServerState, Any]]:
-    return build_server_context(client, mode=mode)
 
 
 def _get_state(client: FakeClient) -> MCPServerState:
@@ -518,7 +494,7 @@ async def test_registry_version_filter_is_forwarded_only_for_supported_kinds(
 async def test_public_sdk_serializes_non_empty_list_pages() -> None:
     """Return populated activity, registry, and review pages through MCP."""
     client = FakeClient()
-    server, context = _get_context(client, mode=CapabilityMode.STANDARD)
+    server, context = build_server_context(client, mode=CapabilityMode.STANDARD)
     calls = (
         (
             "kitaru_activity_read",
@@ -560,7 +536,7 @@ async def test_public_sdk_serializes_non_empty_list_pages() -> None:
 
 async def test_public_sdk_call_has_canonical_structured_text_parity() -> None:
     client = FakeClient()
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     item_id = uuid.uuid4()
     result = await server.call_tool(
         "kitaru_activity_read",
@@ -586,7 +562,7 @@ async def test_session_get_links_to_exact_session_in_dashboard_workspace() -> No
         )
 
     client.info.get = get_info
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     session_id = uuid.uuid4()
     result = await server.call_tool(
         "kitaru_activity_read",
@@ -706,7 +682,7 @@ async def test_session_get_preserves_read_near_handler_deadline() -> None:
 
 async def test_public_import_get_returns_the_typed_import() -> None:
     client = FakeClient()
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     import_id = uuid.uuid4()
     result = await server.call_tool(
         "kitaru_activity_read",
@@ -722,7 +698,7 @@ async def test_public_import_get_returns_the_typed_import() -> None:
 
 async def test_public_worker_get_has_canonical_structured_text_parity() -> None:
     client = RegistryClient()
-    server, context = _get_context(cast(Any, client))
+    server, context = build_server_context(client)
     worker_id = uuid.uuid4()
     result = await server.call_tool(
         "kitaru_registry_read",
@@ -751,15 +727,7 @@ async def test_public_worker_get_has_canonical_structured_text_parity() -> None:
 
 async def test_remote_response_validation_is_not_reported_as_bad_arguments() -> None:
     client = InvalidResponseClient()
-    state = MCPServerState(MCPSettings(), cast(Any, client))
-    server = create_server(MCPSettings())
-    request_context = ServerRequestContext(
-        session=cast(Any, None),
-        lifespan_context=state,
-        protocol_version="2026-07-28",
-        method="tools/call",
-    )
-    context = Context(request_context=request_context, mcp_server=server)
+    server, context = build_server_context(client)
     result = await server.call_tool(
         "kitaru_activity_read",
         {
@@ -780,7 +748,7 @@ async def test_remote_response_validation_is_not_reported_as_bad_arguments() -> 
 
 async def test_public_sdk_rejects_malformed_arguments_before_handler() -> None:
     client = FakeClient()
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     with pytest.raises(Exception, match="validation error"):
         await server.call_tool(
             "kitaru_activity_read",
@@ -824,7 +792,7 @@ async def test_public_sdk_rejects_fields_invalid_for_child_kind(
     payload: dict[str, object],
 ) -> None:
     client = FakeClient()
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     with pytest.raises(Exception, match="validation error"):
         await server.call_tool("kitaru_activity_read", {"request": payload}, context)
     assert client.get_calls == []
@@ -1036,7 +1004,7 @@ async def test_public_activity_preserves_typed_token_usage(
 
     client.sessions.get = get_session
     client.sessions.list_nodes = list_nodes
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     request = (
         {"operation": "get", "kind": kind, "id": str(session_id)}
         if kind == "session"
@@ -1085,7 +1053,7 @@ async def test_public_activity_forwards_session_node_filters(
         return Page(items=[], next_cursor=None)
 
     client.sessions.list_nodes = list_nodes
-    server, context = _get_context(client)
+    server, context = build_server_context(client)
     request: dict[str, object] = {
         "operation": "list_children",
         "kind": "session_nodes",

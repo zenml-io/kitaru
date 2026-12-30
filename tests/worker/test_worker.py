@@ -24,9 +24,9 @@ import httpx
 import pytest
 from fakes import (
     FakeKitaruAPIClient,
-    as_client,
     make_agent_spec,
     make_claimed,
+    make_execution_context,
     make_job_response,
     make_task,
     make_worker_response,
@@ -46,20 +46,9 @@ from kitaru.api_models.v1.worker import (
 from kitaru.client.auth import RenewingTokenAuth
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.worker import worker as worker_module
-from kitaru.worker.blob_cache import BlobCache
 from kitaru.worker.config import WorkerConfig
-from kitaru.worker.context import ExecutionContext
 from kitaru.worker.task_runner import TaskRunner
 from kitaru.worker.worker import Worker, detect_runtime
-
-
-def _ctx(tmp_path: Path, client: FakeKitaruAPIClient) -> ExecutionContext:
-    return ExecutionContext(
-        client=as_client(client),
-        blob_cache=BlobCache(tmp_path / "blobs"),
-        payload_cache=BlobCache(tmp_path / "payloads"),
-    )
-
 
 # --- Runtime detection ------------------------------------------------------
 
@@ -148,7 +137,7 @@ async def test_should_stop_false_without_stop_deadline_or_job(
 ) -> None:
     """An unpinned scope with nothing set never stops on its own."""
     worker = Worker(WorkerConfig())
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
     assert await worker._should_stop(ctx, asyncio.Event(), None) is False
 
 
@@ -162,7 +151,7 @@ async def test_should_stop_true_when_pinned_job_settles(tmp_path: Path) -> None:
     )
     client = FakeKitaruAPIClient()
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     assert await worker._should_stop(ctx, asyncio.Event(), None) is True
     assert client.jobs.get_calls == [job_id]
@@ -181,7 +170,7 @@ async def test_should_stop_false_when_the_pinned_job_read_fails(
     client = FakeKitaruAPIClient()
     client.jobs.get_responses.append(NotFoundError(404, "job not found"))
     client.jobs.get_responses.append(httpx.ConnectError("down"))
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     assert await worker._should_stop(ctx, asyncio.Event(), None) is False
     assert await worker._should_stop(ctx, asyncio.Event(), None) is False
@@ -209,7 +198,7 @@ async def test_claim_loop_stop_set_ends_the_loop_before_claiming(
     """A stop set before the loop starts ends it without a single claim."""
     client = FakeKitaruAPIClient()
     worker = Worker(WorkerConfig(concurrency=1))
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     stop = asyncio.Event()
     stop.set()
 
@@ -230,7 +219,7 @@ async def test_claim_loop_full_claim_loops_again_without_sleeping(
         claim_batch_size=1,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     sleeps = _record_sleeps(monkeypatch)
 
     for _ in range(2):
@@ -263,7 +252,7 @@ async def test_claim_loop_stop_during_a_full_claim_stops_reclaiming(
     client = FakeKitaruAPIClient()
     config = WorkerConfig(concurrency=3, claim_batch_size=2)
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     stop = asyncio.Event()
 
     task_a = make_task(kind=TaskKind.AGENT)
@@ -310,7 +299,7 @@ async def test_claim_loop_respects_the_concurrency_bound(tmp_path: Path) -> None
         concurrency=1,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
 
     await worker._claim_loop(ctx, asyncio.Event())
@@ -327,7 +316,7 @@ async def test_claim_size_is_clamped_to_endpoint_limit(tmp_path: Path) -> None:
         concurrency=150,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
 
     await worker._claim_loop(ctx, asyncio.Event())
@@ -347,7 +336,7 @@ async def test_claim_loop_short_claim_checks_stop_before_sleeping(
         poll_interval=5.0,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     sleeps = _record_sleeps(monkeypatch)
     client.jobs.get_responses.append(make_job_response(status=JobStatus.COMPLETED))
 
@@ -371,7 +360,7 @@ async def test_claim_loop_backoff_doubles_and_resets_on_success(
         poll_interval=1.0,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     sleeps = _record_sleeps(monkeypatch)
 
     client.tasks.claim_responses.append(APIError(500, "boom"))
@@ -399,7 +388,7 @@ async def test_claim_loop_backoff_caps_at_the_maximum(
         poll_interval=50.0,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     sleeps = _record_sleeps(monkeypatch)
 
     for _ in range(3):
@@ -427,7 +416,7 @@ async def test_claim_loop_backs_off_on_a_transport_error(
         poll_interval=1.0,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     sleeps = _record_sleeps(monkeypatch)
 
     client.tasks.claim_responses.append(httpx.ConnectError("down"))
@@ -444,7 +433,7 @@ async def test_claim_loop_stop_ends_the_backoff_sleep_early(tmp_path: Path) -> N
     client = FakeKitaruAPIClient()
     config = WorkerConfig(concurrency=1, poll_interval=30.0)
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     client.tasks.claim_responses.append(APIError(500, "boom"))
     stop = asyncio.Event()
 
@@ -464,7 +453,7 @@ async def test_claim_loop_ends_at_the_lifetime_deadline(tmp_path: Path) -> None:
     client = FakeKitaruAPIClient()
     config = WorkerConfig(concurrency=1, poll_interval=30.0, timeout=0.05)
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     await asyncio.wait_for(worker._claim_loop(ctx, asyncio.Event()), timeout=1.0)
 
@@ -478,7 +467,7 @@ async def test_claim_loop_drain_timeout_cancels_lingering_tasks(
     client = FakeKitaruAPIClient()
     config = WorkerConfig(concurrency=1, drain_timeout=0.05)
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     stop = asyncio.Event()
 
     async def hang_until_canceled(ctx_: object, runner: object, claimed: Any) -> None:
@@ -523,7 +512,7 @@ async def test_run_task_reports_a_runner_crash_as_failed(
     """A crash escaping the runner fails the task instead of leaving it running."""
     client = FakeKitaruAPIClient()
     worker = Worker(WorkerConfig())
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     task = make_task(kind=TaskKind.AGENT)
     claimed = make_claimed(task, make_agent_spec(task.id))
     client.tasks.update_responses.append(make_task(status=TaskStatus.FAILED))
@@ -556,7 +545,7 @@ async def test_job_pinned_loop_claims_tasks_appended_after_empty_poll(
         poll_interval=0.01,
     )
     worker = Worker(config)
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     initial = make_task(kind=TaskKind.AGENT, job_id=job_id)
     appended = make_task(kind=TaskKind.AGENT, job_id=job_id)
@@ -593,16 +582,22 @@ async def test_job_pinned_loop_claims_tasks_appended_after_empty_poll(
 # --- Worker.run end-to-end with a fake client --------------------------------
 
 
+def _patch_api_client(
+    monkeypatch: pytest.MonkeyPatch, client: FakeKitaruAPIClient
+) -> None:
+    """Return a fake client whenever Worker.run constructs KitaruAPIClient."""
+    monkeypatch.setattr(
+        worker_module, "KitaruAPIClient", lambda *args, **kwargs: client
+    )
+
+
 async def test_run_registers_and_drains_a_claimed_task(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """run() registers the worker, executes a claimed task, and stops cleanly."""
     client = FakeKitaruAPIClient()
 
-    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
-        return client
-
-    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    _patch_api_client(monkeypatch, client)
 
     task = make_task(kind=TaskKind.AGENT, status=TaskStatus.CLAIMED, attempt=1)
     spec = make_agent_spec(task.id, command="true")
@@ -653,10 +648,7 @@ async def test_run_pins_the_api_url_to_the_registration_server(
     client = FakeKitaruAPIClient()
     client.base_url = "https://stored.example.com"
 
-    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
-        return client
-
-    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    _patch_api_client(monkeypatch, client)
     monkeypatch.delenv("KITARU_API_URL", raising=False)
 
     config = WorkerConfig(
@@ -695,10 +687,7 @@ async def test_run_pre_registered_loads_the_worker_and_adopts_its_scope(
     """A pre-registered worker id loads the worker row and replaces the scope."""
     client = FakeKitaruAPIClient()
 
-    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
-        return client
-
-    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    _patch_api_client(monkeypatch, client)
     monkeypatch.setattr(worker_module, "detect_runtime", _fail_detect_runtime)
     monkeypatch.setenv("KITARU_API_TOKEN", "worker-token")
 
@@ -737,10 +726,7 @@ async def test_run_pre_registered_renews_through_an_account_credential(
     """Without a worker token in the environment, the worker renews its own token."""
     client = FakeKitaruAPIClient()
 
-    def _fake_client(*args: object, **kwargs: object) -> FakeKitaruAPIClient:
-        return client
-
-    monkeypatch.setattr(worker_module, "KitaruAPIClient", _fake_client)
+    _patch_api_client(monkeypatch, client)
     monkeypatch.delenv("KITARU_API_TOKEN", raising=False)
 
     worker_id = uuid.uuid4()

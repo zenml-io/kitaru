@@ -44,8 +44,10 @@ from kitaru.server.domain.tag import (
 )
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.common import (
+    _build_tag_resolver,
     _evaluate_filter_expression,
     _paginate_fake,
+    _paginate_fake_by_start,
     _refuse_unresolvable_fields,
     _renewed_timestamp,
 )
@@ -271,43 +273,6 @@ _PG_INT32_MIN = -(2**31)
 _PG_INT32_MAX = 2**31 - 1
 
 
-def _parse_start_cursor(payload: str) -> tuple[datetime | None, uuid.UUID]:
-    """Parse a ``started_at|id`` cursor payload."""
-    started_at, separator, row_id = payload.rpartition("|")
-    if not separator:
-        raise ValidationError("Invalid cursor")
-    try:
-        last_started_at = datetime.fromisoformat(started_at) if started_at else None
-        last_id = uuid.UUID(row_id)
-    except ValueError as exc:
-        raise ValidationError("Invalid cursor") from exc
-    if last_started_at is not None and (
-        last_started_at.tzinfo is None or last_started_at.utcoffset() is None
-    ):
-        raise ValidationError("Invalid cursor")
-    return last_started_at, last_id
-
-
-def _follows_start_cursor(
-    started_at: datetime | None,
-    row_id: uuid.UUID,
-    last_started_at: datetime | None,
-    last_id: uuid.UUID,
-    *,
-    descending: bool,
-) -> bool:
-    """Return whether a row follows the cursor under NULLS LAST start ordering."""
-    if last_started_at is None:
-        if started_at is not None:
-            return False
-        return row_id < last_id if descending else row_id > last_id
-    if started_at is None:
-        return True
-    if descending:
-        return (started_at, row_id) < (last_started_at, last_id)
-    return (started_at, row_id) > (last_started_at, last_id)
-
-
 def _parse_int_cursor(payload: str) -> tuple[int, uuid.UUID]:
     """Parse an ``int|id`` cursor payload."""
     raw_value, separator, row_id = payload.rpartition("|")
@@ -325,12 +290,6 @@ def _parse_int_cursor(payload: str) -> tuple[int, uuid.UUID]:
     return last_value, last_id
 
 
-def _timed_sort_key(session: Session) -> tuple[datetime, uuid.UUID]:
-    """Build the sort key for a session with a non-null start time."""
-    assert session.started_at is not None
-    return session.started_at, session.id
-
-
 def _paginate_fake_sessions(
     sessions: list[Session], session_filter: SessionFilter
 ) -> tuple[list[Session], str | None]:
@@ -338,52 +297,14 @@ def _paginate_fake_sessions(
     field, _, direction = session_filter.sort.partition(":")
     if field == "created":
         return _paginate_fake(sessions, session_filter)
+    if field == "started_at":
+        return _paginate_fake_by_start(sessions, session_filter)
 
     descending = direction == "desc"
     filter_hash = session_filter.compute_filter_hash()
     cursor = None
     if session_filter.cursor is not None:
         cursor = decode_cursor(session_filter.cursor, session_filter.sort, filter_hash)
-
-    if field == "started_at":
-        timed = sorted(
-            (s for s in sessions if s.started_at is not None),
-            key=_timed_sort_key,
-            reverse=descending,
-        )
-        untimed = sorted(
-            (s for s in sessions if s.started_at is None),
-            key=lambda s: s.id,
-            reverse=descending,
-        )
-        ordered = [*timed, *untimed]
-        if cursor is not None:
-            last_started_at, last_id = _parse_start_cursor(cursor.id)
-            ordered = [
-                s
-                for s in ordered
-                if _follows_start_cursor(
-                    s.started_at,
-                    s.id,
-                    last_started_at,
-                    last_id,
-                    descending=descending,
-                )
-            ]
-        page = ordered[: session_filter.size + 1]
-        next_cursor = None
-        if len(page) > session_filter.size:
-            page = page[: session_filter.size]
-            last_item = page[-1]
-            encoded_start = (
-                last_item.started_at.isoformat()
-                if last_item.started_at is not None
-                else ""
-            )
-            next_cursor = encode_cursor(
-                session_filter.sort, f"{encoded_start}|{last_item.id}", filter_hash
-            )
-        return page, next_cursor
 
     ordered = sorted(sessions, key=lambda s: (s.number, s.id), reverse=descending)
     if cursor is not None:
@@ -603,29 +524,6 @@ class FakeSessionRepository:
                 return self._copy(session, include_payloads)
         return None
 
-    def _session_ids_tagged(self, tag_name: str) -> set[uuid.UUID]:
-        """Resolve the ids of sessions linked to a tag by name.
-
-        Args:
-            tag_name: Name of the tag to resolve.
-
-        Returns:
-            Ids of sessions linked to the tag.
-        """
-        if self._tags is None:
-            return set()
-        tag_id = next(
-            (tag.id for tag in self._tags._tags.values() if tag.name == tag_name),
-            None,
-        )
-        if tag_id is None:
-            return set()
-        return {
-            link.resource_id
-            for link in self._tags._links.values()
-            if link.tag_id == tag_id and link.resource_type == TagResourceType.SESSION
-        }
-
     def _session_ids_in_cohort_version(
         self, cohort_version_id: uuid.UUID
     ) -> set[uuid.UUID]:
@@ -658,7 +556,7 @@ class FakeSessionRepository:
         sessions = list(self._sessions.values())
         if session_filter.expression is not None:
             resolvers = {
-                "tag": self._evaluate_tag_condition,
+                "tag": _build_tag_resolver(self._tags, TagResourceType.SESSION),
                 "cohort_version_id": self._evaluate_cohort_version_condition,
                 "session_group_id": self._evaluate_session_group_condition,
                 "has_evaluation": self._evaluate_has_evaluation_condition,
@@ -670,21 +568,6 @@ class FakeSessionRepository:
             ]
         page, next_cursor = _paginate_fake_sessions(sessions, session_filter)
         return [self._copy(s, include_payloads) for s in page], next_cursor
-
-    def _evaluate_tag_condition(
-        self, session: Session, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against a session.
-
-        Args:
-            session: Session to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the session has a matching tag.
-        """
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(session.id in self._session_ids_tagged(name) for name in names)
 
     def _evaluate_session_group_condition(
         self, session: Session, condition: FilterCondition
@@ -788,6 +671,24 @@ class FakeSessionRepository:
             if session_id in self._sessions
         }
 
+    def _persist_update(self, session: Session, *, preserve_inputs: bool) -> Session:
+        stored = self._sessions.get(session.id)
+        if stored is None:
+            raise SessionNotFound(session.id)
+        self._check_duplicate_external_id(session)
+        changes: dict[str, Any] = {
+            "created": stored.created,
+            "updated": _renewed_timestamp(stored.updated),
+            "outputs": session.outputs
+            if "outputs" in session.model_fields_set
+            else stored.outputs,
+        }
+        if preserve_inputs:
+            changes["inputs"] = stored.inputs
+        updated = session.model_copy(update=changes)
+        self._sessions[session.id] = updated
+        return self._copy(updated, include_payloads=False)
+
     async def update(self, session: Session) -> Session:
         """Persist changes to an existing session.
 
@@ -803,41 +704,11 @@ class FakeSessionRepository:
             Stored session with the updated timestamp renewed, without
             payloads.
         """
-        stored = self._sessions.get(session.id)
-        if stored is None:
-            raise SessionNotFound(session.id)
-        self._check_duplicate_external_id(session)
-        now = _renewed_timestamp(stored.updated)
-        updated = session.model_copy(
-            update={
-                "created": stored.created,
-                "updated": now,
-                "inputs": stored.inputs,
-                "outputs": session.outputs
-                if "outputs" in session.model_fields_set
-                else stored.outputs,
-            }
-        )
-        self._sessions[session.id] = updated
-        return self._copy(updated, include_payloads=False)
+        return self._persist_update(session, preserve_inputs=True)
 
     async def finalize_replay_inputs(self, session: Session) -> Session:
         """Persist final replay input and status in one fake repository update."""
-        stored = self._sessions.get(session.id)
-        if stored is None:
-            raise SessionNotFound(session.id)
-        self._check_duplicate_external_id(session)
-        updated = session.model_copy(
-            update={
-                "created": stored.created,
-                "updated": _renewed_timestamp(stored.updated),
-                "outputs": session.outputs
-                if "outputs" in session.model_fields_set
-                else stored.outputs,
-            }
-        )
-        self._sessions[session.id] = updated
-        return self._copy(updated, include_payloads=False)
+        return self._persist_update(session, preserve_inputs=False)
 
     async def delete(self, session_id: uuid.UUID) -> None:
         """Delete a session by id.

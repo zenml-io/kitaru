@@ -15,9 +15,9 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 from worker_coverage_cases import COVERAGE_CASES, CoverageCase, CoverageIds
 
 from kitaru.analytics.events import AnalyticsEvent
@@ -31,7 +31,6 @@ from kitaru.api_models.v1.worker import (
 )
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.worker import WorkerFilter
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.task import AgentTask, AnalysisTask, ImportTask
@@ -44,29 +43,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -101,7 +77,7 @@ async def test_register_worker_tracks_every_registration(
     repository: FakeWorkerRepository,
 ) -> None:
     """Track the worker registered event on every registration."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = WorkerService(
         repository=repository, liveness_timeout_seconds=60, analytics=analytics
     )
@@ -311,7 +287,9 @@ async def test_ephemeral_analyzer_scope(
     assert worker.covers(task) is covered
 
 
-async def test_renew_worker_stamps_last_seen_at(service: WorkerService) -> None:
+async def test_renew_worker_stamps_last_seen_at(
+    service: WorkerService, repository: FakeWorkerRepository
+) -> None:
     """Renewing a worker stamps it as seen."""
     created = await service.register_worker(
         name="worker-1",
@@ -320,9 +298,12 @@ async def test_renew_worker_stamps_last_seen_at(service: WorkerService) -> None:
         metadata={},
         actor=ACTOR,
     )
+    aged = datetime.now(UTC) - timedelta(minutes=5)
+    await repository.update_last_seen_at(created.id, aged)
+
     await service.renew_worker(created.id, actor=ACTOR)
     reloaded = await service.get_worker(created.id, actor=ACTOR)
-    assert reloaded.last_seen_at >= created.last_seen_at
+    assert reloaded.last_seen_at > aged
 
 
 async def test_renew_worker_not_found(service: WorkerService) -> None:

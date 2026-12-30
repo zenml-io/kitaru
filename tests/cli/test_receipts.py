@@ -17,14 +17,14 @@ import asyncio
 import io
 import json
 import uuid
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Literal
 
 import pytest
+from tests.cli._helpers import build_job
 from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
-from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
+from kitaru.api_models.v1.job import JobResponse, JobStatus
 from kitaru.cli import receipts
 from kitaru.cli.output import (
     CLIError,
@@ -32,25 +32,6 @@ from kitaru.cli.output import (
     reset_output_context,
     set_output_context,
 )
-
-
-def _job(job_id: uuid.UUID, status: JobStatus) -> JobResponse:
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=job_id,
-        owner_id=uuid.uuid5(uuid.NAMESPACE_URL, str(job_id)),
-        created=now,
-        updated=now,
-        kind=JobKind.IMPORT,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=(
-            now
-            if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-            else None
-        ),
-        error="remote failure" if status is JobStatus.FAILED else None,
-    )
 
 
 def _output_context(
@@ -96,7 +77,7 @@ def test_wait_settings_apply_finite_create_command_defaults() -> None:
 def test_created_job_result_builds_common_receipt_and_actions() -> None:
     """Created receipts preserve bounded identity and common recovery actions."""
     job_id = uuid.uuid4()
-    job = _job(job_id, JobStatus.PENDING)
+    job = build_job(JobStatus.PENDING, job_id=job_id)
 
     result = receipts.created_job_result(
         "session_import",
@@ -122,8 +103,8 @@ async def test_wait_uses_finite_defaults_then_consumes_all_tasks(
 ) -> None:
     """Task iteration starts after settlement and consumes the complete iterator."""
     job_id = uuid.uuid4()
-    created = _job(job_id, JobStatus.PENDING)
-    terminal = _job(job_id, JobStatus.COMPLETED)
+    created = build_job(JobStatus.PENDING, job_id=job_id)
+    terminal = build_job(JobStatus.COMPLETED, job_id=job_id)
     settled = False
     observed_tasks = [
         SimpleNamespace(id=uuid.uuid4()),
@@ -193,7 +174,7 @@ async def test_wait_timeout_covers_hanging_task_iteration(
 ) -> None:
     """The create-command deadline remains active while fetching terminal tasks."""
     job_id = uuid.uuid4()
-    terminal = _job(job_id, JobStatus.COMPLETED)
+    terminal = build_job(JobStatus.COMPLETED, job_id=job_id)
 
     async def poll_job(*args, **kwargs) -> JobResponse:
         del args, kwargs
@@ -235,7 +216,7 @@ def test_terminal_job_error_emits_enriched_receipt(
     status: JobStatus, kind: str, exit_code: int
 ) -> None:
     """Remote terminal errors retain the domain receipt and lifecycle event."""
-    job = _job(uuid.uuid4(), status)
+    job = build_job(status)
     receipt = {
         "operation": "session_import",
         "terminal": True,
@@ -259,7 +240,7 @@ def test_terminal_job_error_emits_enriched_receipt(
 
 def test_terminal_job_error_rejects_completed_job() -> None:
     """Completed jobs cannot be mislabeled as remote failures."""
-    job = _job(uuid.uuid4(), JobStatus.COMPLETED)
+    job = build_job(JobStatus.COMPLETED)
 
     with pytest.raises(ValueError, match="failed or canceled"):
         receipts.terminal_job_error(job, {"terminal": True})

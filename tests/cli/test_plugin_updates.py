@@ -15,32 +15,31 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import (
+    AssetStubModel,
+    StubAssetClient,
+    StubAssetResource,
+    install_asset_client,
+)
 from tests.cli.output_rendering import render_text
 
 from kitaru.api_models.v1.analyzer import AnalyzerUpdateRequest
 from kitaru.api_models.v1.evaluator import EvaluatorUpdateRequest
 from kitaru.api_models.v1.importer import ImporterUpdateRequest
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context
 from kitaru.cli.output import CommandResult
 from kitaru.cli.registration import ScriptSource, prepare_plugin_source
 
 
 @dataclass
-class StubModel:
+class StubModel(AssetStubModel):
     """Small response model supporting dump and partial updates."""
 
-    name: str
-    id: uuid.UUID = field(default_factory=uuid.uuid4)
-    latest_version: int = 1
-    version: int = 1
     description: str | None = None
     logo_url: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -48,12 +47,8 @@ class StubModel:
 
     def model_dump(self, *, mode: str) -> dict[str, Any]:
         """Return a JSON-like response projection."""
-        assert mode == "json"
         return {
-            "id": str(self.id),
-            "name": self.name,
-            "latest_version": self.latest_version,
-            "version": self.version,
+            **super().model_dump(mode=mode),
             "description": self.description,
             "logo_url": self.logo_url,
             "metadata": self.metadata,
@@ -61,31 +56,16 @@ class StubModel:
         }
 
 
-class StubPluginResource:
-    """Async SDK fake for importer, evaluator, and analyzer resources."""
+class StubPluginResource(StubAssetResource):
+    """Async SDK fake for importer, evaluator, and analyzer updates."""
 
     def __init__(self, items: list[StubModel] | None = None) -> None:
         """Initialize recorded calls and stored parents."""
-        self.items = items or []
-        self.created_requests: list[Any] = []
+        super().__init__(items)
         self.updated_requests: list[tuple[uuid.UUID, Any]] = []
-        self.version_requests: list[tuple[uuid.UUID, Any]] = []
         self.parent = StubModel("created")
         self.version = StubModel("version", version=2)
         self.update_error: Exception | None = None
-        self.version_error: Exception | None = None
-
-    async def list(self, params: Any = None) -> Any:
-        """Return one bounded page of configured parents."""
-        assert params is not None
-        return SimpleNamespace(items=self.items[: params.size], next_cursor=None)
-
-    async def get(self, item_id: uuid.UUID) -> StubModel:
-        """Return one exact parent by UUID."""
-        for item in self.items:
-            if item.id == item_id:
-                return item
-        raise AssertionError("unexpected UUID")
 
     async def create(
         self, request: Any, idempotency_key: str | None = None
@@ -135,41 +115,12 @@ class StubPluginResource:
         return self.version
 
 
-class StubBlobs:
-    """Blob upload fake recording script bytes."""
-
-    def __init__(self) -> None:
-        """Initialize upload list."""
-        self.uploads: list[tuple[bytes, str, str | None]] = []
-        self.blob = StubModel("blob")
-
-    async def upload(
-        self, content: bytes, media_type: str, filename: str | None
-    ) -> StubModel:
-        """Record one blob upload."""
-        self.uploads.append((content, media_type, filename))
-        return self.blob
-
-
-class StubClient:
+class StubClient(StubAssetClient):
     """Asset SDK client fake for all three plugin resources."""
 
     def __init__(self) -> None:
         """Initialize plugin resources and blob storage."""
-        self.importers = StubPluginResource()
-        self.evaluators = StubPluginResource()
-        self.analyzers = StubPluginResource()
-        self.blobs = StubBlobs()
-
-
-def _install_client(monkeypatch: pytest.MonkeyPatch, client: StubClient) -> None:
-    """Patch CLI asset client factory with the given fake."""
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+        super().__init__(StubPluginResource)
 
 
 @pytest.mark.parametrize(
@@ -198,7 +149,7 @@ def test_cli_plugin_update_sends_only_selected_fields(
         connection_schema={"type": "object"},
     )
     resource.items = [parent]
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     schema = tmp_path / "connection.json"
     schema.write_text('{"type": "object", "properties": {"BASE_URL": {}}}', "utf-8")
@@ -288,7 +239,7 @@ def test_cli_plugin_update_single_field_omits_untouched_fields(
     resource = getattr(client, f"{kind}s")
     parent = StubModel("demo", logo_url="https://example.com/keep.png")
     resource.items = [parent]
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     assert app_module.main([kind, "update", "demo", "--description", "Updated"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -325,7 +276,7 @@ def test_cli_plugin_update_rejects_invalid_combinations_before_network(
     """Invalid or empty update options fail with exit 2 before any API call."""
     client = StubClient()
     client.evaluators.items = [StubModel("demo")]
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     exit_code = app_module.main(["evaluator", "update", "demo", *args])
     assert exit_code == 2
@@ -345,7 +296,7 @@ def test_cli_plugin_update_rejects_builtin_plugins(
     client = StubClient()
     resource = getattr(client, f"{kind}s")
     resource.items = [StubModel("kitaru/default")]
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     exit_code = app_module.main(
         [kind, "update", "kitaru/default", "--description", "Nope", "--output", "json"]
@@ -417,7 +368,7 @@ def test_cli_plugin_register_uses_script_description_unless_flag_overrides(
     """Register uses the script description when --description is omitted."""
     client = StubClient()
     resource = getattr(client, f"{kind}s")
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     script = tmp_path / f"{kind}.py"
     script.write_text(
@@ -492,7 +443,7 @@ def test_cli_plugin_version_register_updates_description_only_when_explicit(
     resource = getattr(client, f"{kind}s")
     parent = StubModel("demo", description="Manually curated description")
     resource.items = [parent]
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     script = tmp_path / f"{kind}.py"
     script.write_text(
@@ -556,7 +507,7 @@ def test_cli_version_register_reports_partial_failure_on_description_error(
     parent = StubModel("demo", description="Old")
     client.evaluators.items = [parent]
     client.evaluators.update_error = RuntimeError("update rejected")
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     script = tmp_path / "eval.py"
     script.write_text("def evaluate(session, **params):\n    return []\n", "utf-8")
@@ -599,7 +550,7 @@ def test_cli_plugin_version_register_skips_description_update_when_version_fails
     client = StubClient()
     client.evaluators.items = [StubModel("demo", description="Old")]
     client.evaluators.version_error = RuntimeError("version rejected")
-    _install_client(monkeypatch, client)
+    install_asset_client(monkeypatch, client)
 
     script = tmp_path / "eval.py"
     script.write_text("def evaluate(session, **params):\n    return []\n", "utf-8")

@@ -13,18 +13,17 @@
 #  permissions and limitations under the License.
 """Contract tests for annotation repositories."""
 
-import itertools
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 import pytest
+from _helpers import make_session_id_factory
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.annotation import AnnotationSelector
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.investigation import InvestigationSessionQuestion
-from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -49,7 +48,6 @@ from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.annotation import Annotation, AnnotationNotFound
 from kitaru.server.domain.investigation import Investigation, InvestigationSession
-from kitaru.server.domain.session import Session
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
     FakeAnnotationRepository,
@@ -158,18 +156,9 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         sessions_repository = SQLSessionRepository(session, engine)
         investigations = SQLInvestigationRepository(session)
         annotations = SQLAnnotationRepository(session)
-        session_numbers = itertools.count(1)
-
-        async def make_session_id() -> uuid.UUID:
-            created = await sessions_repository.create(
-                Session(
-                    owner_id=owner.id,
-                    agent_id=agent.id,
-                    number=next(session_numbers),
-                    origin=SessionOrigin.RECORDED,
-                )
-            )
-            return created.id
+        make_session_id = make_session_id_factory(
+            sessions_repository, owner.id, agent.id
+        )
 
         async def make_investigation_session(
             session_id: uuid.UUID,

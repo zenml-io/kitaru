@@ -18,7 +18,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.session import SessionOrigin
@@ -60,6 +60,34 @@ async def _wait_until_blocked(
                 await asyncio.sleep(0.01)
 
 
+async def _seed_cohort_with_members(
+    seed: AsyncSession, engine: AsyncEngine
+) -> tuple[Cohort, SQLSessionRepository, list[uuid.UUID], AuthContext]:
+    """Seed an owner, agent, cohort, and two recorded sessions."""
+    owner = await SQLAccountRepository(seed).create(Account(name="owner"))
+    agent = await SQLAgentRepository(seed).create(
+        Agent(owner_id=owner.id, name="agent")
+    )
+    cohort = await SQLCohortRepository(seed).create(
+        Cohort(owner_id=owner.id, agent_id=agent.id, name="cohort")
+    )
+    sessions = SQLSessionRepository(seed, engine)
+    members = [
+        (
+            await sessions.create(
+                Session(
+                    owner_id=owner.id,
+                    agent_id=agent.id,
+                    number=number,
+                    origin=SessionOrigin.RECORDED,
+                )
+            )
+        ).id
+        for number in range(1, 3)
+    ]
+    return cohort, sessions, members, AuthContext(account=owner)
+
+
 @pytest.mark.parametrize("explicit_baseline", [False, True])
 async def test_delete_waits_until_creation_has_copied_baseline(
     explicit_baseline: bool,
@@ -68,28 +96,7 @@ async def test_delete_waits_until_creation_has_copied_baseline(
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     async with pg_session_with_engine() as (seed, engine):
-        owner = await SQLAccountRepository(seed).create(Account(name="owner"))
-        agent = await SQLAgentRepository(seed).create(
-            Agent(owner_id=owner.id, name="agent")
-        )
-        cohort = await SQLCohortRepository(seed).create(
-            Cohort(owner_id=owner.id, agent_id=agent.id, name="cohort")
-        )
-        sessions = SQLSessionRepository(seed, engine)
-        members = [
-            (
-                await sessions.create(
-                    Session(
-                        owner_id=owner.id,
-                        agent_id=agent.id,
-                        number=number,
-                        origin=SessionOrigin.RECORDED,
-                    )
-                )
-            ).id
-            for number in range(1, 3)
-        ]
-        actor = AuthContext(account=owner)
+        cohort, sessions, members, actor = await _seed_cohort_with_members(seed, engine)
         baseline = await CohortVersionService(
             SQLCohortVersionRepository(seed), SQLCohortRepository(seed), sessions
         ).create_version(
@@ -169,28 +176,7 @@ async def test_creation_waits_for_deletion_then_copies_surviving_version() -> No
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     async with pg_session_with_engine() as (seed, engine):
-        owner = await SQLAccountRepository(seed).create(Account(name="owner"))
-        agent = await SQLAgentRepository(seed).create(
-            Agent(owner_id=owner.id, name="agent")
-        )
-        cohort = await SQLCohortRepository(seed).create(
-            Cohort(owner_id=owner.id, agent_id=agent.id, name="cohort")
-        )
-        sessions = SQLSessionRepository(seed, engine)
-        members = [
-            (
-                await sessions.create(
-                    Session(
-                        owner_id=owner.id,
-                        agent_id=agent.id,
-                        number=number,
-                        origin=SessionOrigin.RECORDED,
-                    )
-                )
-            ).id
-            for number in range(1, 3)
-        ]
-        actor = AuthContext(account=owner)
+        cohort, sessions, members, actor = await _seed_cohort_with_members(seed, engine)
         service = CohortVersionService(
             SQLCohortVersionRepository(seed), SQLCohortRepository(seed), sessions
         )

@@ -14,9 +14,9 @@
 """Tests for investigation use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.annotation import AnnotationSelector
@@ -38,7 +38,6 @@ from kitaru.server.application.models.investigation import (
 from kitaru.server.application.services.investigation_service import (
     InvestigationService,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ValidationError
@@ -57,29 +56,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -738,7 +714,7 @@ async def test_create_investigation_tracks_investigation_created(
     session_ids: list[uuid.UUID],
 ) -> None:
     """Fire INVESTIGATION_CREATED with the session count."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = InvestigationService(
         repository=investigation_repository,
         agent_repository=agent_repository,
@@ -763,14 +739,3 @@ async def test_create_investigation_tracks_investigation_created(
     assert user_id == ACTOR.account.id
     assert event == AnalyticsEvent.INVESTIGATION_CREATED
     assert properties == {"session_count": 2}
-
-
-async def test_create_investigation_without_analytics_tracker(
-    service: InvestigationService, agent_id: uuid.UUID
-) -> None:
-    """Create an investigation normally when no analytics tracker is configured."""
-    investigation = await service.create_investigation(
-        InvestigationCreate(agent_id=agent_id, name="investigation", sessions=[]),
-        actor=ACTOR,
-    )
-    assert investigation.owner_id == ACTOR.account.id

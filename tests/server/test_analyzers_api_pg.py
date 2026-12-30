@@ -73,7 +73,7 @@ async def test_version_numbering_persists_across_requests(
 async def test_delete_cascades_versions(client: httpx.AsyncClient) -> None:
     """Cascade a plugin's versions when it is deleted."""
     created = (await client.post("/api/v1/analyzers", json={"name": "trends"})).json()
-    await client.post(
+    version_response = await client.post(
         f"/api/v1/analyzers/{created['id']}/versions",
         json={
             "source": {
@@ -83,8 +83,18 @@ async def test_delete_cascades_versions(client: httpx.AsyncClient) -> None:
             }
         },
     )
+    assert version_response.status_code == 201
+    version = version_response.json()
+
     response = await client.delete(f"/api/v1/analyzers/{created['id']}")
     assert response.status_code == 204
+
+    assert (await client.get(f"/api/v1/analyzers/{created['id']}")).status_code == 404
+    assert (
+        await client.get(
+            f"/api/v1/analyzers/{created['id']}/versions/{version['version']}"
+        )
+    ).status_code == 404
 
 
 async def test_get_analyzer_version_out_of_int32_range(

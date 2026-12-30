@@ -41,9 +41,6 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import RunSpec
 from kitaru_test_support import (
-    FakeAccountRepository,
-    FakeApiKeyRepository,
-    FakePasswordHasher,
     JobAndTaskServices,
     build_job_and_task_services,
     create_agent,
@@ -53,29 +50,6 @@ from kitaru_test_support import (
     create_worker,
     mint_worker_token,
 )
-
-
-@pytest.fixture
-def account_repository() -> FakeAccountRepository:
-    """Provide a fake account repository."""
-    return FakeAccountRepository()
-
-
-@pytest.fixture
-async def account(account_repository: FakeAccountRepository) -> Account:
-    """Provide a stored account jobs and workers are owned by."""
-    return await account_repository.create(Account(name="ann"))
-
-
-@pytest.fixture
-def auth_service(account_repository: FakeAccountRepository) -> AuthService:
-    """Provide an authentication service backed by the fake account repository."""
-    return AuthService(
-        settings=local_settings(),
-        account_repository=account_repository,
-        api_key_repository=FakeApiKeyRepository(),
-        password_hasher=FakePasswordHasher(),
-    )
 
 
 @pytest.fixture

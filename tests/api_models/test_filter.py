@@ -16,7 +16,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from kitaru.api_models.v1.filter import FilterCondition, FilterParam
+from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterParam
 
 _adapter: TypeAdapter[FilterParam] = TypeAdapter(FilterParam)
 
@@ -50,4 +50,12 @@ def test_deeply_nested_filter_rejected_cleanly() -> None:
 def test_filter_within_depth_cap_accepted() -> None:
     """Accept a filter nested within the depth cap."""
     parsed = _adapter.validate_python(_nested_filter_json(2))
-    assert parsed is not None
+    assert parsed == AndFilter(
+        **{
+            "and": [
+                AndFilter(
+                    **{"and": [FilterCondition(field="name", op="eq", value="x")]}
+                )
+            ]
+        }
+    )

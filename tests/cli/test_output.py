@@ -20,6 +20,7 @@ from typing import Any, Literal
 import pytest
 from rich.console import Console
 from rich.text import Text
+from tests.cli._helpers import capture_output_context
 from tests.cli.output_rendering import render_text
 
 from kitaru.cli import app as app_module
@@ -27,14 +28,11 @@ from kitaru.cli.output import (
     ERROR_EXIT_CODES,
     CLIError,
     CommandResult,
-    OutputContext,
     emit_error,
     emit_event,
     emit_result,
     redact_data,
-    reset_output_context,
     resolve_output_mode,
-    set_output_context,
 )
 from kitaru.cli.skill_discovery import SKILLS_URL
 
@@ -66,24 +64,11 @@ def test_deep_result_and_error_remain_serializable(
     value: Any = {"password": "deep-secret"}
     for _ in range(3000):
         value = {"nested": value}
-    stdout, stderr = io.StringIO(), io.StringIO()
-    context = OutputContext(
-        command="example.get",
-        mode=mode,
-        debug=False,
-        traceback=False,
-        stdout=stdout,
-        stderr=stderr,
-        rich=False,
-    )
-    token = set_output_context(context)
-    try:
+    with capture_output_context("example.get", mode=mode) as (stdout, stderr):
         assert emit_result(CommandResult(item=value)) == 0
         assert (
             emit_error(CLIError("invalid_arguments", "bad input", details=value)) == 2
         )
-    finally:
-        reset_output_context(token)
     assert "deep-secret" not in stdout.getvalue() + stderr.getvalue()
     if mode != "text":
         assert json.loads(stdout.getvalue())["ok"] is True
@@ -102,20 +87,7 @@ def test_auto_mode_and_finite_jsonl_contract() -> None:
 
 def test_json_success_and_error_use_separate_streams() -> None:
     """Success data stays on stdout and errors stay on stderr."""
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="context.get",
-            mode="json",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=stderr,
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context("context.get", mode="json") as (stdout, stderr):
         assert emit_result(CommandResult(item={"name": "Prod"})) == 0
         success = json.loads(stdout.getvalue())
         assert success == {
@@ -139,25 +111,11 @@ def test_json_success_and_error_use_separate_streams() -> None:
             "message": "missing",
             "retryable": False,
         }
-    finally:
-        reset_output_context(token)
 
 
 def test_jsonl_lifecycle_events_are_append_only() -> None:
     """Streaming commands emit typed events followed by one terminal result."""
-    stdout = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="worker.start",
-            mode="jsonl",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=io.StringIO(),
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context("worker.start", mode="jsonl") as (stdout, _):
         emit_event("starting", {"name": "local"})
         assert (
             emit_result(
@@ -167,8 +125,6 @@ def test_jsonl_lifecycle_events_are_append_only() -> None:
             )
             == 0
         )
-    finally:
-        reset_output_context(token)
 
     events = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [event["event"] for event in events] == ["starting", "stopped"]
@@ -177,25 +133,11 @@ def test_jsonl_lifecycle_events_are_append_only() -> None:
 
 def test_text_lifecycle_event_redacts_structured_data() -> None:
     """Text events retain safe fields without exposing credential context."""
-    stdout = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="worker.start",
-            mode="text",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=io.StringIO(),
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context("worker.start", mode="text") as (stdout, _):
         emit_event(
             "starting",
             {"name": "local", "password": "unmarked-secret", "note": "Bearer marked"},
         )
-    finally:
-        reset_output_context(token)
 
     output = stdout.getvalue()
     assert "starting" in output and "local" in output
@@ -204,22 +146,10 @@ def test_text_lifecycle_event_redacts_structured_data() -> None:
 
 def test_interrupted_error_has_stable_structured_shape() -> None:
     """Interrupt errors use the shared stable kind and exit code."""
-    stderr = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="worker.start",
-            mode="jsonl",
-            debug=True,
-            traceback=True,
-            stdout=io.StringIO(),
-            stderr=stderr,
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context(
+        "worker.start", mode="jsonl", debug=True, traceback=True
+    ) as (_, stderr):
         assert emit_error(CLIError("interrupted", "Interrupted.")) == 130
-    finally:
-        reset_output_context(token)
 
     assert ERROR_EXIT_CODES["interrupted"] == 130
     assert json.loads(stderr.getvalue()) == {
@@ -251,23 +181,12 @@ def test_structured_results_events_and_errors_flush() -> None:
     """Every JSON and JSONL document is explicitly flushed."""
     stdout = _FlushTrackingWriter()
     stderr = _FlushTrackingWriter()
-    token = set_output_context(
-        OutputContext(
-            command="worker.start",
-            mode="jsonl",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=stderr,
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context(
+        "worker.start", mode="jsonl", stdout=stdout, stderr=stderr
+    ):
         emit_event("starting")
         emit_result(CommandResult(item={"status": "stopped"}, event="stopped"))
         emit_error(CLIError("interrupted", "Interrupted."))
-    finally:
-        reset_output_context(token)
 
     assert stdout.flush_count == 2
     assert stderr.flush_count == 1
@@ -320,19 +239,7 @@ def test_annotation_text_escapes_terminal_control_characters(rich: bool) -> None
 
 def test_annotation_json_redacts_nested_secret_fields() -> None:
     """Structured annotation output masks recognized nested credentials."""
-    stdout = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="annotation.get",
-            mode="json",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=io.StringIO(),
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context("annotation.get", mode="json") as (stdout, _):
         emit_result(
             CommandResult(
                 item={
@@ -344,8 +251,6 @@ def test_annotation_json_redacts_nested_secret_fields() -> None:
                 }
             )
         )
-    finally:
-        reset_output_context(token)
     assert json.loads(stdout.getvalue())["item"]["value"] == {
         "client_secret": "***",
         "private_key": "***",
@@ -371,22 +276,8 @@ def test_cli_output_preserves_provider_token_counts_and_masks_secrets() -> None:
             "max_tokens": "not-a-count",
         },
     }
-    stdout = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="session.get",
-            mode="json",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=io.StringIO(),
-            rich=False,
-        )
-    )
-    try:
+    with capture_output_context("session.get", mode="json") as (stdout, _):
         emit_result(CommandResult(item=item))
-    finally:
-        reset_output_context(token)
 
     assert json.loads(stdout.getvalue())["item"] == {
         "usage": {
@@ -711,21 +602,9 @@ def test_root_rich_text_escapes_disk_derived_skill_names() -> None:
 
 def test_human_error_uses_a_clear_headline_and_recovery_hint() -> None:
     """Interactive errors separate the failure kind, cause, and next step."""
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command="session.list",
-            mode="text",
-            debug=False,
-            traceback=False,
-            stdout=stdout,
-            stderr=stderr,
-            rich=True,
-            terminal_width=100,
-        )
-    )
-    try:
+    with capture_output_context(
+        "session.list", mode="text", rich=True, terminal_width=100
+    ) as (stdout, stderr):
         emit_error(
             CLIError(
                 "invalid_arguments",
@@ -733,8 +612,6 @@ def test_human_error_uses_a_clear_headline_and_recovery_hint() -> None:
                 hint="Run `kitaru session list --help` for valid values.",
             )
         )
-    finally:
-        reset_output_context(token)
 
     rendered = Text.from_ansi(stderr.getvalue()).plain
     assert "Invalid arguments" in rendered
@@ -840,27 +717,19 @@ def _emit_error_to(
     exception: BaseException | None = None,
 ) -> str:
     """Emit one error and return what reached stderr, without terminal styling."""
-    stderr = io.StringIO()
-    token = set_output_context(
-        OutputContext(
-            command=command,
-            mode="text",
-            debug=debug,
-            traceback=debug,
-            stdout=io.StringIO(),
-            stderr=stderr,
-            rich=rich,
-            terminal_width=100,
-        )
-    )
-    try:
+    with capture_output_context(
+        command,
+        mode="text",
+        debug=debug,
+        traceback=debug,
+        rich=rich,
+        terminal_width=100,
+    ) as (_, stderr):
         emit_error(
             error,
             exception=exception,
             traceback=exception.__traceback__ if exception else None,
         )
-    finally:
-        reset_output_context(token)
     return Text.from_ansi(stderr.getvalue()).plain
 
 

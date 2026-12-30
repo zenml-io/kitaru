@@ -15,16 +15,15 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.cli._helpers import build_job, build_task, install_asset_client
 from tests.cli.output_rendering import render_text
-from tests.cli.test_sessions import StubImportClient, _job
+from tests.cli.test_sessions import StubImportClient
 
-from kitaru.api_models.v1.job import JobResponse, JobStatus
+from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.api_models.v1.task import (
     TaskKind,
     TaskOnFailure,
@@ -32,38 +31,14 @@ from kitaru.api_models.v1.task import (
     TaskStatus,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context, sessions
+from kitaru.cli import sessions
 from kitaru.cli.output import CLIError
 
+_task = build_task
 
-def _task(
-    job: JobResponse,
-    *,
-    kind: TaskKind = TaskKind.IMPORTER,
-    status: TaskStatus = TaskStatus.COMPLETED,
-    on_failure: TaskOnFailure = TaskOnFailure.CONTINUE,
-    plugin_version_id: uuid.UUID | None = None,
-    input_session_id: uuid.UUID | None = None,
-    error: str | None = None,
-    result: Any = None,
-) -> TaskResponse:
-    """Build one settled task response for import receipt tests."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return TaskResponse(
-        id=uuid.uuid4(),
-        job_id=job.id,
-        kind=kind,
-        status=status,
-        on_failure=on_failure,
-        attempt=0 if status is TaskStatus.SKIPPED else 1,
-        labels={},
-        plugin_version_id=plugin_version_id,
-        input_session_id=input_session_id,
-        error=error,
-        result=result,
-        created=now,
-        updated=now,
-    )
+
+def _job(status: JobStatus = JobStatus.PENDING) -> JobResponse:
+    return build_job(status, kind=JobKind.IMPORT, failed_error="import failed")
 
 
 def _run_waited_import(
@@ -82,15 +57,11 @@ def _run_waited_import(
     payload.write_bytes(b'{"x":1}')
     stub = client or StubImportClient()
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield stub
-
     async def wait_for_terminal_tasks(*args: Any, **kwargs: Any) -> Any:
         assert args[1] == stub.job.id
         return job, tasks
 
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, stub)
     monkeypatch.setattr(
         sessions.receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks
     )
@@ -349,11 +320,7 @@ def test_fail_on_failures_without_wait_rejected_via_argv(
     payload.write_bytes(b'{"x":1}')
     client = StubImportClient()
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     exit_code = app_module.main(
         [

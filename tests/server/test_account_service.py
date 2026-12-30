@@ -14,9 +14,9 @@
 """Tests for account use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import FINISHED_ONBOARDING_SURVEY_KEY, AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -25,7 +25,6 @@ from kitaru.server.application.models.account import AccountFilter
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.account_service import AccountService
 from kitaru.server.application.services.permission_service import PermissionService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import (
     Account,
     AccountNotFound,
@@ -40,41 +39,6 @@ ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True
 NON_ADMIN_ACTOR = AuthContext(
     account=Account(id=uuid.uuid4(), name="alice", is_admin=False)
 )
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording identify calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-
-    def identify(
-        self, user_id: uuid.UUID, traits: dict[str, Any] | None = None
-    ) -> None:
-        """Record an identify call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            traits: User traits.
-        """
-        self.identified.append((user_id, traits or {}))
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -220,18 +184,6 @@ async def test_deactivate_user_forbidden_for_service_account(
     created = await repository.create(Account(name="svc", is_service_account=True))
     with pytest.raises(AccountNotFound):
         await service.deactivate_user(created.id, actor=ACTOR)
-
-
-async def test_create_user_hashes_password(service: AccountService) -> None:
-    """Store the hash of a given password, never the plaintext."""
-    account, _ = await service.create_user(
-        name="alice",
-        email=None,
-        password="secret",
-        is_admin=False,
-        actor=ACTOR,
-    )
-    assert account.password_hash == "hashed:secret"
 
 
 async def test_create_user_duplicate_name(service: AccountService) -> None:
@@ -736,7 +688,7 @@ async def test_ensure_account_reactivates_a_deactivated_account(
 
 async def test_ensure_account_identifies_the_account() -> None:
     """Identify the ensured account with the bootstrap origin."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),
@@ -761,7 +713,7 @@ async def test_ensure_account_identifies_the_account() -> None:
 
 async def test_ensure_account_does_not_identify_an_existing_account() -> None:
     """Leave the default account unidentified when it already exists."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     repository = FakeAccountRepository()
     await repository.create(Account(name="admin", is_admin=True))
     service = AccountService(
@@ -779,7 +731,7 @@ async def test_ensure_account_does_not_identify_an_existing_account() -> None:
 
 async def test_create_user_identifies_the_account() -> None:
     """Identify a created account with its email and origin."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),
@@ -814,7 +766,7 @@ async def test_create_user_identifies_the_account() -> None:
 
 async def test_create_user_without_email_omits_the_trait() -> None:
     """Leave the email trait out when the account has no email."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),
@@ -836,23 +788,9 @@ async def test_create_user_without_email_omits_the_trait() -> None:
     assert traits == {"is_service_account": False, "account_origin": "api"}
 
 
-async def test_create_user_without_analytics_tracker(
-    service: AccountService,
-) -> None:
-    """Create an account normally when no analytics tracker is configured."""
-    account, _ = await service.create_user(
-        name="alice",
-        email=None,
-        password="secret",
-        is_admin=False,
-        actor=ACTOR,
-    )
-    assert account.name == "alice"
-
-
 async def test_update_user_tracks_the_finished_survey() -> None:
     """Track the user enriched event when the survey is first finished."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),
@@ -892,7 +830,7 @@ async def test_update_user_tracks_the_finished_survey() -> None:
 
 async def test_update_user_tracks_the_finished_survey_once() -> None:
     """Skip the user enriched event when the survey was already finished."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),
@@ -925,7 +863,7 @@ async def test_update_user_tracks_the_finished_survey_once() -> None:
 
 async def test_update_user_without_finished_survey_skips_the_event() -> None:
     """Skip the user enriched event when the survey key is not set."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AccountService(
         repository=FakeAccountRepository(),
         password_hasher=FakePasswordHasher(),

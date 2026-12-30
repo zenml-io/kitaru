@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from _helpers import attach_sql_experiment_run
 
 from conftest import pg_session, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
@@ -34,12 +35,6 @@ from kitaru.server.adapters.db.repositories.cohort_repository import (
 from kitaru.server.adapters.db.repositories.cohort_version_repository import (
     SQLCohortVersionRepository,
 )
-from kitaru.server.adapters.db.repositories.experiment_repository import (
-    SQLExperimentRepository,
-)
-from kitaru.server.adapters.db.repositories.experiment_run_repository import (
-    SQLExperimentRunRepository,
-)
 from kitaru.server.adapters.db.repositories.tag_repository import SQLTagRepository
 from kitaru.server.application.interfaces.cohort_repository import CohortRepository
 from kitaru.server.application.interfaces.tag_repository import TagRepository
@@ -54,13 +49,7 @@ from kitaru.server.domain.cohort import (
     DuplicateCohortName,
 )
 from kitaru.server.domain.cohort_version import CohortVersion
-from kitaru.server.domain.experiment import Experiment
 from kitaru.server.domain.experiment_run import ExperimentRun
-from kitaru.server.domain.replay_config import (
-    PassthroughConfig,
-    ReplayConfig,
-    ToolPolicy,
-)
 from kitaru.server.domain.tag import Tag, TagLink
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
@@ -126,37 +115,18 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         agent_version = await SQLAgentVersionRepository(session).create(
             AgentVersion(owner_id=owner.id, agent_id=agent.id)
         )
-        experiments_repository = SQLExperimentRepository(session)
-        experiment_run_repository = SQLExperimentRunRepository(session)
 
         async def attach_experiment_run(cohort_id: uuid.UUID) -> None:
             version = await cohort_versions_repository.create(
                 CohortVersion(owner_id=owner.id, cohort_id=cohort_id, session_count=0),
                 [],
             )
-            config = await experiments_repository.create_replay_config(
-                ReplayConfig(
-                    owner_id=owner.id,
-                    tool_policy=ToolPolicy(default=PassthroughConfig()),
-                    evaluators=[],
-                )
-            )
-            experiment = await experiments_repository.create(
-                Experiment(
-                    owner_id=owner.id,
-                    name=f"exp-{uuid.uuid4().hex[:8]}",
-                    agent_id=agent.id,
-                    replay_config_id=config.id,
-                )
-            )
-            await experiment_run_repository.create(
-                ExperimentRun(
-                    owner_id=owner.id,
-                    experiment_id=experiment.id,
-                    number=1,
-                    cohort_version_id=version.id,
-                    agent_version_id=agent_version.id,
-                )
+            await attach_sql_experiment_run(
+                session,
+                owner.id,
+                agent.id,
+                cohort_version_id=version.id,
+                agent_version_id=agent_version.id,
             )
 
         yield (

@@ -23,7 +23,7 @@ from kitaru.task.__main__ import main
 def test_main_rejects_bad_kind(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Exit 2 with an argparse error when the kind is not evaluate or import."""
+    """Exit 2 with an argparse error for kinds outside analyze, evaluate, and import."""
     monkeypatch.setattr("sys.argv", ["kitaru.task", "bogus"])
     with pytest.raises(SystemExit) as excinfo:
         main()

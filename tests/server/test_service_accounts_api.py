@@ -18,23 +18,11 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+from _helpers import account_api_client
 
-from conftest import local_settings
-from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
-from kitaru.server.adapters.rest.dependencies import (
-    authorize,
-    get_account_service,
-)
-from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.services.account_service import AccountService
-from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
-from kitaru_test_support import (
-    FakeAccountRepository,
-    FakePasswordHasher,
-    override_idempotency,
-)
+from kitaru_test_support import FakeAccountRepository
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True))
 NON_ADMIN_ACTOR = AuthContext(
@@ -45,17 +33,7 @@ NON_ADMIN_ACTOR = AuthContext(
 @pytest.fixture
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with a fake-backed account service."""
-    app = create_app(local_settings())
-    service = AccountService(
-        repository=FakeAccountRepository(),
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(ACTOR) as client:
         yield client
 
 
@@ -64,19 +42,9 @@ async def non_admin_client_with_target() -> AsyncGenerator[
     tuple[httpx.AsyncClient, uuid.UUID], None
 ]:
     """Provide a non-admin-authorized client plus a pre-seeded target account id."""
-    app = create_app(local_settings())
     repository = FakeAccountRepository()
     target = await repository.create(Account(name="svc", is_service_account=True))
-    service = AccountService(
-        repository=repository,
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: NON_ADMIN_ACTOR
-    override_idempotency(app, NON_ADMIN_ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(NON_ADMIN_ACTOR, repository=repository) as client:
         yield client, target.id
 
 

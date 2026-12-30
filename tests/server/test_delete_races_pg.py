@@ -17,6 +17,7 @@ import asyncio
 import uuid
 
 import httpx
+from _helpers import assert_no_server_error
 from test_cancel_settle_concurrency_pg import (
     _agent_version,
     _baseline_session,
@@ -27,7 +28,6 @@ from test_cancel_settle_concurrency_pg import (
     _run_job_ids,
     _standalone_replay,
     _start_run,
-    assert_no_server_error,
 )
 
 from conftest import db_settings, lifespan_client

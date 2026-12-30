@@ -84,10 +84,6 @@ class StubWorkers:
         self.list_calls.append(params)
         return SimpleNamespace(items=self.items, next_cursor=None)
 
-    async def iter(self):
-        for item in self.items:
-            yield item
-
     async def get(self, worker_id: uuid.UUID) -> WorkerResponse:
         return next(item for item in self.items if item.id == worker_id)
 

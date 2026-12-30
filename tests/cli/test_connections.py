@@ -15,14 +15,13 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, SecretStr
+from tests.cli._helpers import StubModel, install_asset_client
 
 from kitaru.api_models.v1.connection import (
     ConnectionCreateRequest,
@@ -30,7 +29,7 @@ from kitaru.api_models.v1.connection import (
     ConnectionUpdateRequest,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import connections, invocation_context, registration
+from kitaru.cli import connections, registration
 from kitaru.cli.output import CLIError, CommandResult
 
 _SCHEMA = {
@@ -47,24 +46,6 @@ _SCHEMA = {
     },
     "required": ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"],
 }
-
-
-@dataclass
-class StubModel:
-    """Small response exposing the Pydantic serialization surface."""
-
-    id: uuid.UUID
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def __getattr__(self, name: str) -> Any:
-        try:
-            return self.values[name]
-        except KeyError as error:
-            raise AttributeError(name) from error
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        assert mode == "json"
-        return {"id": str(self.id), **self.values}
 
 
 class StubConnectionClient:
@@ -110,46 +91,26 @@ class StubConnectionClient:
         self.list_calls: list[ConnectionListParams] = []
         self.update_calls: list[tuple[uuid.UUID, ConnectionUpdateRequest]] = []
         self.deleted: list[uuid.UUID] = []
-        self.importers = self._Importers(self)
-        self.analyzers = self._Analyzers(self)
-        self.evaluators = self._Evaluators(self)
+        self.importers = self._PluginResource(self, "importer")
+        self.analyzers = self._PluginResource(self, "analyzer")
+        self.evaluators = self._PluginResource(self, "evaluator")
         self.connections = self._Connections(self)
 
-    class _Importers:
-        def __init__(self, owner: "StubConnectionClient") -> None:
+    class _PluginResource:
+        def __init__(self, owner: "StubConnectionClient", attr: str) -> None:
             self.owner = owner
+            self.attr = attr
 
-        async def get(self, importer_id: uuid.UUID) -> StubModel:
-            assert importer_id == self.owner.importer.id
-            return self.owner.importer
+        async def get(self, item_id: uuid.UUID) -> StubModel:
+            item = getattr(self.owner, self.attr)
+            assert item_id == item.id
+            return item
 
         async def list(self, params: Any) -> Any:
             assert params.size == 2
-            return SimpleNamespace(items=[self.owner.importer], next_cursor=None)
-
-    class _Analyzers:
-        def __init__(self, owner: "StubConnectionClient") -> None:
-            self.owner = owner
-
-        async def get(self, analyzer_id: uuid.UUID) -> StubModel:
-            assert analyzer_id == self.owner.analyzer.id
-            return self.owner.analyzer
-
-        async def list(self, params: Any) -> Any:
-            assert params.size == 2
-            return SimpleNamespace(items=[self.owner.analyzer], next_cursor=None)
-
-    class _Evaluators:
-        def __init__(self, owner: "StubConnectionClient") -> None:
-            self.owner = owner
-
-        async def get(self, evaluator_id: uuid.UUID) -> StubModel:
-            assert evaluator_id == self.owner.evaluator.id
-            return self.owner.evaluator
-
-        async def list(self, params: Any) -> Any:
-            assert params.size == 2
-            return SimpleNamespace(items=[self.owner.evaluator], next_cursor=None)
+            return SimpleNamespace(
+                items=[getattr(self.owner, self.attr)], next_cursor=None
+            )
 
     class _Connections:
         def __init__(self, owner: "StubConnectionClient") -> None:
@@ -574,14 +535,9 @@ async def test_delete_requires_force() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubConnectionClient:
     """Route public CLI invocations through one recording client."""
-    client = StubConnectionClient(connection_schema=_SCHEMA)
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
+    return install_asset_client(
+        monkeypatch, StubConnectionClient(connection_schema=_SCHEMA)
+    )
 
 
 def test_public_connection_argv_covers_every_command(
@@ -730,11 +686,7 @@ def test_importer_register_sends_a_connection_schema_file(
         requests.append(kwargs["parent_request"])
         return CommandResult(item={"ok": True})
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield SimpleNamespace()
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, SimpleNamespace())
     monkeypatch.setattr(registration, "register_plugin", register_plugin)
     monkeypatch.setattr(
         registration,
@@ -774,11 +726,7 @@ def test_importer_register_rejects_a_malformed_connection_schema(
     schema_file = tmp_path / "schema.json"
     schema_file.write_text("[]", encoding="utf-8")
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield SimpleNamespace()
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, SimpleNamespace())
 
     assert (
         app_module.main(

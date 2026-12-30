@@ -16,6 +16,7 @@
 import itertools
 import uuid
 from collections.abc import AsyncGenerator
+from functools import partial
 
 import pytest
 from sqlalchemy import select
@@ -175,6 +176,55 @@ async def _create_session_row(
         Session(owner_id=owner_id, agent_id=agent_id, number=number, origin="recorded")
     )
     return stored.id
+
+
+async def _create_replay_row(
+    session: AsyncSession, owner_id: uuid.UUID, baseline_session_id: uuid.UUID
+) -> Replay:
+    """Create a job, replay config, and replay row for a postgres-backed test."""
+    job = await SQLJobRepository(session).create(
+        Job(owner_id=owner_id, kind=JobKind.REPLAY, status=JobStatus.PENDING)
+    )
+    config = await SQLExperimentRepository(session).create_replay_config(
+        ReplayConfig(
+            owner_id=owner_id,
+            tool_policy=ToolPolicy(default=PassthroughConfig()),
+            evaluators=[],
+        )
+    )
+    return await SQLReplayRepository(session).create(
+        Replay(
+            owner_id=owner_id,
+            job_id=job.id,
+            replay_config_id=config.id,
+            baseline_session_id=baseline_session_id,
+        )
+    )
+
+
+def _scored_evaluation(
+    owner_id: uuid.UUID,
+    session_id: uuid.UUID,
+    evaluator_version_id: uuid.UUID,
+    params_hash: str,
+    name: str,
+    score: float,
+    invocation_id: uuid.UUID | None,
+) -> Evaluation:
+    """Build a scored evaluation carrying evaluator identity metadata."""
+    return _evaluation(
+        owner_id,
+        session_id,
+        name,
+        score=score,
+        evaluator_version_id=evaluator_version_id,
+    ).model_copy(
+        update={
+            "evaluator_params": {"threshold": 0.5},
+            "params_hash": params_hash,
+            "invocation_id": invocation_id,
+        }
+    )
 
 
 @pytest.fixture(params=["fake", "postgres"])
@@ -904,25 +954,7 @@ async def test_query_filters_by_replay() -> None:
         other_session_id = await _create_session_row(
             session, engine, owner_id, agent_id, 2
         )
-        jobs = SQLJobRepository(session)
-        job = await jobs.create(
-            Job(owner_id=owner_id, kind=JobKind.REPLAY, status=JobStatus.PENDING)
-        )
-        config = await SQLExperimentRepository(session).create_replay_config(
-            ReplayConfig(
-                owner_id=owner_id,
-                tool_policy=ToolPolicy(default=PassthroughConfig()),
-                evaluators=[],
-            )
-        )
-        replay = await SQLReplayRepository(session).create(
-            Replay(
-                owner_id=owner_id,
-                job_id=job.id,
-                replay_config_id=config.id,
-                baseline_session_id=session_id,
-            )
-        )
+        replay = await _create_replay_row(session, owner_id, session_id)
         repository = SQLEvaluationRepository(session)
         [linked] = await repository.create_task_evaluations(
             [_evaluation(owner_id, session_id, "linked", score=1.0)],
@@ -981,27 +1013,13 @@ async def test_get_latest_evaluation_ids_by_identity_picks_the_latest(
         plugin.id, SOURCE, display_version="v1"
     )
     params_hash = hash_params({"threshold": 0.5})
-
-    def _scored(score: float, invocation_id: uuid.UUID | None) -> Evaluation:
-        return _evaluation(
-            owner_id,
-            session_id,
-            "accuracy",
-            score=score,
-            evaluator_version_id=version.id,
-        ).model_copy(
-            update={
-                "evaluator_params": {"threshold": 0.5},
-                "params_hash": params_hash,
-                "invocation_id": invocation_id,
-            }
-        )
+    scored = partial(_scored_evaluation, owner_id, session_id, version.id, params_hash)
 
     await evaluation_repository.create_task_evaluations(
-        [_scored(0.8, uuid.uuid4())], replay_id=None
+        [scored("accuracy", 0.8, uuid.uuid4())], replay_id=None
     )
     [second] = await evaluation_repository.create_task_evaluations(
-        [_scored(0.9, uuid.uuid4())], replay_id=None
+        [scored("accuracy", 0.9, uuid.uuid4())], replay_id=None
     )
 
     identity_map = await evaluation_repository.get_latest_evaluation_ids_by_identity(
@@ -1022,38 +1040,24 @@ async def test_get_latest_evaluation_ids_by_identity_returns_whole_invocation(
         plugin.id, SOURCE, display_version="v1"
     )
     params_hash = hash_params({"threshold": 0.5})
-
-    def _scored(name: str, score: float, invocation_id: uuid.UUID | None) -> Evaluation:
-        return _evaluation(
-            owner_id,
-            session_id,
-            name,
-            score=score,
-            evaluator_version_id=version.id,
-        ).model_copy(
-            update={
-                "evaluator_params": {"threshold": 0.5},
-                "params_hash": params_hash,
-                "invocation_id": invocation_id,
-            }
-        )
+    scored = partial(_scored_evaluation, owner_id, session_id, version.id, params_hash)
 
     older_invocation = uuid.uuid4()
     await evaluation_repository.create_task_evaluations(
-        [_scored("accuracy", 0.5, older_invocation)], replay_id=None
+        [scored("accuracy", 0.5, older_invocation)], replay_id=None
     )
     latest_invocation = uuid.uuid4()
     latest_rows = await evaluation_repository.create_task_evaluations(
         [
-            _scored("accuracy", 0.9, latest_invocation),
-            _scored("tone", 0.7, latest_invocation),
+            scored("accuracy", 0.9, latest_invocation),
+            scored("tone", 0.7, latest_invocation),
         ],
         replay_id=None,
     )
     # A row with no invocation id, such as one written before this column
     # existed and never backfilled, is never adoptable.
     await evaluation_repository.create_task_evaluations(
-        [_scored("legacy", 0.4, None)], replay_id=None
+        [scored("legacy", 0.4, None)], replay_id=None
     )
 
     identity_map = await evaluation_repository.get_latest_evaluation_ids_by_identity(
@@ -1078,25 +1082,7 @@ async def test_create_task_evaluations_links_the_replay() -> None:
         plugin_version = await plugins.create_version(
             plugin.id, SOURCE, display_version="v1"
         )
-        jobs = SQLJobRepository(session)
-        job = await jobs.create(
-            Job(owner_id=owner_id, kind=JobKind.REPLAY, status=JobStatus.PENDING)
-        )
-        config = await SQLExperimentRepository(session).create_replay_config(
-            ReplayConfig(
-                owner_id=owner_id,
-                tool_policy=ToolPolicy(default=PassthroughConfig()),
-                evaluators=[],
-            )
-        )
-        replay = await SQLReplayRepository(session).create(
-            Replay(
-                owner_id=owner_id,
-                job_id=job.id,
-                replay_config_id=config.id,
-                baseline_session_id=session_id,
-            )
-        )
+        replay = await _create_replay_row(session, owner_id, session_id)
         repository = SQLEvaluationRepository(session)
         evaluation = _evaluation(
             owner_id,
@@ -1124,25 +1110,7 @@ async def test_add_replay_links_persists_to_the_join_table() -> None:
     async with pg_session_with_engine() as (session, engine):
         owner_id, agent_id = await _create_owner_and_agent(session)
         session_id = await _create_session_row(session, engine, owner_id, agent_id)
-        jobs = SQLJobRepository(session)
-        job = await jobs.create(
-            Job(owner_id=owner_id, kind=JobKind.REPLAY, status=JobStatus.PENDING)
-        )
-        config = await SQLExperimentRepository(session).create_replay_config(
-            ReplayConfig(
-                owner_id=owner_id,
-                tool_policy=ToolPolicy(default=PassthroughConfig()),
-                evaluators=[],
-            )
-        )
-        replay = await SQLReplayRepository(session).create(
-            Replay(
-                owner_id=owner_id,
-                job_id=job.id,
-                replay_config_id=config.id,
-                baseline_session_id=session_id,
-            )
-        )
+        replay = await _create_replay_row(session, owner_id, session_id)
         repository = SQLEvaluationRepository(session)
         [stored] = await repository.create_session_evaluations(
             session_id,

@@ -15,10 +15,17 @@
 
 import json
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.api_models.v1.insight import (
@@ -43,9 +50,20 @@ from kitaru.server.domain.agent import Agent
 STRUCTURED_REPORTS_REVISION = "029_structured_insight_reports"
 PREVIOUS_REVISION = "028_session_sort_indexes"
 
+_INSERT_LEGACY_INSIGHT_SQL = text(
+    "INSERT INTO insight (id, owner_id, agent_id, invocation_id, name, "
+    "title, description, type, data, metadata, created, updated) VALUES "
+    "(:id, :owner_id, :agent_id, :invocation_id, :name, :title, "
+    ":description, :type, CAST(:data AS jsonb), CAST(:metadata AS jsonb), "
+    "now(), now())"
+)
 
-async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() -> None:
-    """Group invocation siblings into one structured report and cleanly downgrade."""
+
+@asynccontextmanager
+async def _previous_revision_db() -> AsyncGenerator[
+    tuple[AsyncEngine, Alembic, async_sessionmaker[AsyncSession]], None
+]:
+    """Create a disposable PostgreSQL database upgraded to PREVIOUS_REVISION."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     settings = db_settings()
@@ -57,6 +75,24 @@ async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() 
         factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False
         )
+        yield engine, alembic, factory
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def _seed_owner_and_agent(session: AsyncSession) -> tuple[Account, Agent]:
+    """Create an owner account and agent in the migration test database."""
+    owner = await SQLAccountRepository(session).create(Account(name="owner"))
+    agent = await SQLAgentRepository(session).create(
+        Agent(owner_id=owner.id, name="assistant")
+    )
+    return owner, agent
+
+
+async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() -> None:
+    """Group invocation siblings into one structured report and cleanly downgrade."""
+    async with _previous_revision_db() as (engine, alembic, factory):
         invocation_id = uuid.uuid4()
         session_a = uuid.uuid4()
         node_a = uuid.uuid4()
@@ -66,17 +102,8 @@ async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() 
         standalone_single_cat_id = uuid.uuid4()
 
         async with factory() as session:
-            owner = await SQLAccountRepository(session).create(Account(name="owner"))
-            agent = await SQLAgentRepository(session).create(
-                Agent(owner_id=owner.id, name="assistant")
-            )
-            insert_sql = text(
-                "INSERT INTO insight (id, owner_id, agent_id, invocation_id, name, "
-                "title, description, type, data, metadata, created, updated) VALUES "
-                "(:id, :owner_id, :agent_id, :invocation_id, :name, :title, "
-                ":description, :type, CAST(:data AS jsonb), CAST(:metadata AS jsonb), "
-                "now(), now())"
-            )
+            owner, agent = await _seed_owner_and_agent(session)
+            insert_sql = _INSERT_LEGACY_INSIGHT_SQL
             # Sibling with position=1 inserted before position=0 to verify sorting.
             await session.execute(
                 insert_sql,
@@ -267,40 +294,18 @@ async def test_upgrade_groups_invocation_siblings_and_downgrade_restores_rows() 
             "text",
             "Only one value observed.",
         )
-    finally:
-        await engine.dispose()
-        await drop_test_database(settings)
 
 
 async def test_upgrade_preserves_overflow_findings_bins_and_normalizes_labels() -> None:
     """Verify overflow rows, >12 bins, messy labels, and strict downgrade."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    settings = db_settings()
-    await DatabaseService.create_db(settings)
-    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-    try:
-        alembic = Alembic(engine)
-        await alembic.upgrade(PREVIOUS_REVISION)
-        factory = async_sessionmaker(
-            bind=engine, class_=AsyncSession, expire_on_commit=False
-        )
+    async with _previous_revision_db() as (engine, alembic, factory):
         overflow_invocation_id = uuid.uuid4()
         messy_cat_id = uuid.uuid4()
         large_hist_id = uuid.uuid4()
 
         async with factory() as session:
-            owner = await SQLAccountRepository(session).create(Account(name="owner"))
-            agent = await SQLAgentRepository(session).create(
-                Agent(owner_id=owner.id, name="assistant")
-            )
-            insert_sql = text(
-                "INSERT INTO insight (id, owner_id, agent_id, invocation_id, name, "
-                "title, description, type, data, metadata, created, updated) VALUES "
-                "(:id, :owner_id, :agent_id, :invocation_id, :name, :title, "
-                ":description, :type, CAST(:data AS jsonb), CAST(:metadata AS jsonb), "
-                "now(), now())"
-            )
+            owner, agent = await _seed_owner_and_agent(session)
+            insert_sql = _INSERT_LEGACY_INSIGHT_SQL
             # 35 legacy siblings under one invocation_id -> chunked into 30 + 5.
             for idx in range(35):
                 await session.execute(
@@ -430,6 +435,3 @@ async def test_upgrade_preserves_overflow_findings_bins_and_normalizes_labels() 
         assert set(restored[large_hist_id].keys()) == {"type", "unit", "bins"}
         for rid in all_ids:
             assert set(restored[rid].keys()) == {"type", "content"}
-    finally:
-        await engine.dispose()
-        await drop_test_database(settings)

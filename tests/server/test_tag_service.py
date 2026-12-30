@@ -120,9 +120,7 @@ async def test_delete_tag_not_found(service: TagService) -> None:
         await service.delete_tag(uuid.uuid4(), actor=ACTOR)
 
 
-async def test_delete_tag_cascades_links(
-    service: TagService, repository: FakeTagRepository
-) -> None:
+async def test_delete_tag_cascades_links(service: TagService) -> None:
     """Delete a tag's links along with the tag."""
     created = await service.create_tag(name="prod", actor=ACTOR)
     resource_id = uuid.uuid4()

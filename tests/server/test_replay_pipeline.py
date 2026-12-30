@@ -827,21 +827,22 @@ async def test_standalone_replay_stamps_the_job_kind_replay(
     assert job.kind is JobKind.REPLAY
 
 
-async def test_if_missing_skips_already_scored_pairs(
+async def _complete_prior_evaluation(
     services: ReplayServices,
+    evaluator_version_id: uuid.UUID,
+    input_session_id: uuid.UUID,
+    *,
+    params: dict[str, object] | None = None,
+    result: list[dict[str, object]] | None = None,
 ) -> None:
-    """IF_MISSING baseline evaluator tasks skip already-scored evaluator versions."""
-    agent_version = await _agent_version_with_run_spec(services)
-    evaluator_a = await _evaluator_version(services, "accuracy")
-    evaluator_b = await _evaluator_version(services, "tone")
-    baseline = await _baseline_session(services, agent_version)
-
+    """Run a prior evaluation task to completion for a session/evaluator pair."""
     prior_job = await create_job(services.jobs, ACTOR.account.id)
     prior_task = await create_evaluation_task(
         services.tasks,
         prior_job.id,
-        plugin_version_id=evaluator_a.id,
-        input_session_id=baseline.id,
+        plugin_version_id=evaluator_version_id,
+        input_session_id=input_session_id,
+        params=params,
         on_failure=TaskOnFailure.CONTINUE,
     )
     worker = await create_worker(services.workers, ACTOR.account.id)
@@ -857,10 +858,24 @@ async def test_if_missing_skips_already_scored_pairs(
         prior_task.id,
         TaskUpdate(
             status=TaskStatus.COMPLETED,
-            result=[{"name": "accuracy", "score": 1.0}],
+            result=result
+            if result is not None
+            else [{"name": "accuracy", "score": 1.0}],
         ),
         actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
     )
+
+
+async def test_if_missing_skips_already_scored_pairs(
+    services: ReplayServices,
+) -> None:
+    """IF_MISSING baseline evaluator tasks skip already-scored evaluator versions."""
+    agent_version = await _agent_version_with_run_spec(services)
+    evaluator_a = await _evaluator_version(services, "accuracy")
+    evaluator_b = await _evaluator_version(services, "tone")
+    baseline = await _baseline_session(services, agent_version)
+
+    await _complete_prior_evaluation(services, evaluator_a.id, baseline.id)
 
     bundle = await services.replay_service.create_replay(
         ReplayCreate(
@@ -895,33 +910,14 @@ async def test_if_missing_adopts_every_result_of_one_invocation(
     evaluator_b = await _evaluator_version(services, "tone")
     baseline = await _baseline_session(services, agent_version)
 
-    prior_job = await create_job(services.jobs, ACTOR.account.id)
-    prior_task = await create_evaluation_task(
-        services.tasks,
-        prior_job.id,
-        plugin_version_id=evaluator_a.id,
-        input_session_id=baseline.id,
-        on_failure=TaskOnFailure.CONTINUE,
-    )
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(
-            status=TaskStatus.COMPLETED,
-            result=[
-                {"name": "accuracy", "score": 1.0},
-                {"name": "accuracy_detail", "score": 0.5},
-            ],
-        ),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
+    await _complete_prior_evaluation(
+        services,
+        evaluator_a.id,
+        baseline.id,
+        result=[
+            {"name": "accuracy", "score": 1.0},
+            {"name": "accuracy_detail", "score": 0.5},
+        ],
     )
 
     bundle = await services.replay_service.create_replay(
@@ -965,31 +961,8 @@ async def test_if_missing_with_different_params_does_not_adopt(
     evaluator = await _evaluator_version(services, "accuracy")
     baseline = await _baseline_session(services, agent_version)
 
-    prior_job = await create_job(services.jobs, ACTOR.account.id)
-    prior_task = await create_evaluation_task(
-        services.tasks,
-        prior_job.id,
-        plugin_version_id=evaluator.id,
-        input_session_id=baseline.id,
-        params={"threshold": 0.5},
-        on_failure=TaskOnFailure.CONTINUE,
-    )
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(
-            status=TaskStatus.COMPLETED,
-            result=[{"name": "accuracy", "score": 1.0}],
-        ),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
+    await _complete_prior_evaluation(
+        services, evaluator.id, baseline.id, params={"threshold": 0.5}
     )
 
     bundle = await services.replay_service.create_replay(
@@ -1022,31 +995,7 @@ async def test_force_scores_already_scored_pairs(services: ReplayServices) -> No
     evaluator_b = await _evaluator_version(services, "tone")
     baseline = await _baseline_session(services, agent_version)
 
-    prior_job = await create_job(services.jobs, ACTOR.account.id)
-    prior_task = await create_evaluation_task(
-        services.tasks,
-        prior_job.id,
-        plugin_version_id=evaluator_a.id,
-        input_session_id=baseline.id,
-        on_failure=TaskOnFailure.CONTINUE,
-    )
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(
-            status=TaskStatus.COMPLETED,
-            result=[{"name": "accuracy", "score": 1.0}],
-        ),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
+    await _complete_prior_evaluation(services, evaluator_a.id, baseline.id)
 
     bundle = await services.replay_service.create_replay(
         ReplayCreate(
@@ -1332,6 +1281,7 @@ async def test_start_run_creates_one_agent_task_per_replay_with_matching_fields(
         ),
         actor=ACTOR,
     )
+    assert len(bundles) == len(sessions)
     assert len({bundle.replay.job_id for bundle in bundles}) == len(bundles)
 
     baselines_by_id = {session.id: session for session in sessions}
@@ -1385,6 +1335,7 @@ async def test_start_run_stamps_the_job_kind_replay(
         ),
         actor=ACTOR,
     )
+    assert len(bundles) == len(sessions)
     for bundle in bundles:
         job = await services.jobs.get(get_replay_job_id(bundle.replay))
         assert job.kind is JobKind.REPLAY
@@ -1442,31 +1393,7 @@ async def test_start_run_if_missing_skips_already_scored_sessions(
     scored_session = await _baseline_session(services, agent_version)
     unscored_session = await _baseline_session(services, agent_version)
 
-    prior_job = await create_job(services.jobs, ACTOR.account.id)
-    prior_task = await create_evaluation_task(
-        services.tasks,
-        prior_job.id,
-        plugin_version_id=evaluator_a.id,
-        input_session_id=scored_session.id,
-        on_failure=TaskOnFailure.CONTINUE,
-    )
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(
-            status=TaskStatus.COMPLETED,
-            result=[{"name": "accuracy", "score": 1.0}],
-        ),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
+    await _complete_prior_evaluation(services, evaluator_a.id, scored_session.id)
 
     cohort_version = await _cohort_version(
         services,
@@ -1543,31 +1470,7 @@ async def test_start_run_force_scores_already_scored_sessions(
     )
     scored_session = await _baseline_session(services, agent_version)
 
-    prior_job = await create_job(services.jobs, ACTOR.account.id)
-    prior_task = await create_evaluation_task(
-        services.tasks,
-        prior_job.id,
-        plugin_version_id=evaluator_a.id,
-        input_session_id=scored_session.id,
-        on_failure=TaskOnFailure.CONTINUE,
-    )
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        prior_task.id,
-        TaskUpdate(
-            status=TaskStatus.COMPLETED,
-            result=[{"name": "accuracy", "score": 1.0}],
-        ),
-        actor=build_task_actor(ACTOR.account, prior_task.id, 1, worker.id),
-    )
+    await _complete_prior_evaluation(services, evaluator_a.id, scored_session.id)
 
     cohort_version = await _cohort_version(
         services, agent_version.agent_id, [scored_session.id]

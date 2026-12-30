@@ -47,9 +47,6 @@ class SelectionClient:
         def __init__(self, owner: "SelectionClient") -> None:
             self.owner = owner
 
-        async def iter(self):
-            yield self.owner.agent
-
         async def list(self, params: Any) -> Any:
             assert params.size == 2
             return SimpleNamespace(items=[self.owner.agent], next_cursor=None)
@@ -57,9 +54,6 @@ class SelectionClient:
     class _Cohorts:
         def __init__(self, owner: "SelectionClient") -> None:
             self.owner = owner
-
-        async def iter(self):
-            yield self.owner.cohort
 
         async def list(self, params: Any) -> Any:
             assert params.size == 2

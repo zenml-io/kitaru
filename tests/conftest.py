@@ -311,17 +311,19 @@ async def postgres_available() -> bool:
     global _postgres_available
     if _postgres_available is not None:
         return _postgres_available
-    engine = create_async_engine(
-        DatabaseService.generate_database_uri(db_settings(), use_default_db=True)
-    )
+    engine: AsyncEngine | None = None
     try:
+        engine = create_async_engine(
+            DatabaseService.generate_database_uri(db_settings(), use_default_db=True)
+        )
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
         _postgres_available = True
     except Exception:
         _postgres_available = False
     finally:
-        await engine.dispose()
+        if engine is not None:
+            await engine.dispose()
     return _postgres_available
 
 
@@ -348,10 +350,13 @@ def _is_stale_test_database(name: str, now: datetime) -> bool:
 
 
 async def _drop_stale_test_databases() -> None:
-    engine = create_async_engine(
-        DatabaseService.generate_database_uri(db_settings(), use_default_db=True)
-    )
+    if not await postgres_available():
+        return
+    engine: AsyncEngine | None = None
     try:
+        engine = create_async_engine(
+            DatabaseService.generate_database_uri(db_settings(), use_default_db=True)
+        )
         async with engine.execution_options(
             isolation_level="AUTOCOMMIT"
         ).begin() as connection:
@@ -368,11 +373,12 @@ async def _drop_stale_test_databases() -> None:
                 await connection.execute(
                     text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
                 )
-    except OSError:
-        # PostgreSQL is unreachable. The tests that need it skip themselves.
+    except Exception:
+        # PostgreSQL is unreachable or errored. The tests that need it skip themselves.
         pass
     finally:
-        await engine.dispose()
+        if engine is not None:
+            await engine.dispose()
 
 
 @pytest.fixture(scope="session", autouse=True)

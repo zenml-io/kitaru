@@ -17,9 +17,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from kitaru.api_models.v1.evaluation import EvaluationDataType
 from kitaru.api_models.v1.experiment_run import ExperimentRunStatus
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.application.interfaces.evaluation_repository import (
@@ -42,6 +40,7 @@ from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.blobs_plugins import FakePluginRepository
 from kitaru_test_support.cohorts_workers import FakeCohortVersionRepository
 from kitaru_test_support.common import (
+    _build_tag_resolver,
     _evaluate_filter_expression,
     _matches_condition,
     _paginate_fake,
@@ -132,7 +131,9 @@ class FakeExperimentRunRepository:
         runs = list(self._runs.values())
         if run_filter.expression is not None:
             resolvers = {
-                "tag": self._evaluate_tag_condition,
+                "tag": _build_tag_resolver(
+                    self._tag_repository, TagResourceType.EXPERIMENT_RUN
+                ),
                 "cohort_id": self._evaluate_cohort_condition,
             }
             runs = [
@@ -158,25 +159,6 @@ class FakeExperimentRunRepository:
         assert self._cohort_versions is not None
         version = self._cohort_versions._versions.get(run.cohort_version_id)
         return _matches_condition(version.cohort_id if version else None, condition)
-
-    def _evaluate_tag_condition(
-        self, run: ExperimentRun, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against an experiment run.
-
-        Args:
-            run: Experiment run to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the run has a matching tag.
-        """
-        assert self._tag_repository is not None
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(
-            self._tag_repository.has_link(TagResourceType.EXPERIMENT_RUN, run.id, name)
-            for name in names
-        )
 
     async def update(self, run: ExperimentRun) -> ExperimentRun:
         """Persist changes to an existing experiment run.
@@ -589,44 +571,3 @@ class FakeEvaluationRepository:
             )
             for evaluation in matching
         ]
-
-
-async def create_evaluation(
-    repository: FakeEvaluationRepository,
-    owner_id: uuid.UUID,
-    session_id: uuid.UUID,
-    name: str = "accuracy",
-    data_type: EvaluationDataType = EvaluationDataType.FLOAT,
-    score: float | bool | None = 0.9,
-    value: str | None = None,
-    explanation: str | None = None,
-    evaluator_version_id: uuid.UUID | None = None,
-) -> Evaluation:
-    """Store an evaluation in the fake repository through its create insert.
-
-    Args:
-        repository: Fake evaluation repository.
-        owner_id: Id of the owning account.
-        session_id: Id of the session being scored.
-        name: Evaluation name.
-        data_type: Data type of the result.
-        score: Numeric or boolean score.
-        value: Label or string value.
-        explanation: Free-form explanation.
-        evaluator_version_id: Evaluator version that produced the result.
-
-    Returns:
-        Stored evaluation.
-    """
-    evaluation = Evaluation(
-        owner_id=owner_id,
-        evaluator_version_id=evaluator_version_id,
-        session_id=session_id,
-        name=name,
-        data_type=data_type,
-        score=score,
-        value=value,
-        explanation=explanation,
-    )
-    stored = await repository.create_session_evaluations(session_id, [evaluation])
-    return stored[0]

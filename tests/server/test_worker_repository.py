@@ -142,7 +142,7 @@ async def test_query(setup: Setup) -> None:
     repository, owner_id = setup
     first = await repository.register(_worker(owner_id, name="worker-1"))
     await repository.register(_worker(owner_id, name="worker-2"))
-    third = await repository.register(_worker(owner_id, name="worker-3"))
+    await repository.register(_worker(owner_id, name="worker-3"))
 
     workers, next_cursor = await repository.query(WorkerFilter(), _CUTOFF)
     assert next_cursor is None
@@ -165,7 +165,6 @@ async def test_query(setup: Setup) -> None:
     )
     assert next_cursor is None
     assert workers == []
-    assert third.name == "worker-3"
 
 
 async def test_query_hides_stale_unless_included(setup: Setup) -> None:

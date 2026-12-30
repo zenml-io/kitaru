@@ -18,31 +18,13 @@ import uuid
 from typing import Any
 
 import httpx
+from _helpers import assert_no_server_error
 
 from conftest import db_settings, lifespan_client
 
 AGENT_SCOPE = {"claims": [{"kind": "agent"}]}
 EVALUATOR_SCOPE = {"claims": [{"kind": "evaluator"}]}
 RUNTIME = {"platform": "bare"}
-
-
-def assert_no_server_error(responses: list[httpx.Response]) -> None:
-    """Fail with the response bodies when any racer got a server error.
-
-    Args:
-        responses: Responses collected from a race.
-    """
-    failures = [
-        (
-            response.request.method,
-            str(response.request.url),
-            response.status_code,
-            response.text,
-        )
-        for response in responses
-        if response.status_code >= 500
-    ]
-    assert not failures, failures
 
 
 async def _agent_version(client: httpx.AsyncClient) -> tuple[str, str]:

@@ -24,7 +24,6 @@ from scripts.release_units import (
 )
 
 REPO_ROOT = Path(__file__).parents[2]
-INVENTORY_PATH = REPO_ROOT / "release" / "release-units.toml"
 
 EXPECTED_UNITS = {
     "kitaru": "kitaru",

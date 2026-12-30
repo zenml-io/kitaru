@@ -312,14 +312,7 @@ async def test_create_api_import(
     client: httpx.AsyncClient, services: JobAndTaskServices
 ) -> None:
     """Create an import that fetches from the provider API."""
-    plugin = await create_plugin(
-        services.plugins, ACCOUNT.id, PluginKind.IMPORTER, name="csv"
-    )
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
+    await _importer_version(services)
     agent = await create_agent(services.agents, ACCOUNT.id)
     body = {
         "importer": "csv",
@@ -360,14 +353,7 @@ async def test_create_api_import_round_trips_provider_extras(
     client: httpx.AsyncClient, services: JobAndTaskServices
 ) -> None:
     """A provider-specific query key survives the round trip through the response."""
-    plugin = await create_plugin(
-        services.plugins, ACCOUNT.id, PluginKind.IMPORTER, name="csv"
-    )
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="run"),
-        display_version=None,
-    )
+    await _importer_version(services)
     agent = await create_agent(services.agents, ACCOUNT.id)
     body = {
         "importer": "csv",

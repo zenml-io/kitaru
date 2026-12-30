@@ -15,12 +15,11 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import StubModel, install_asset_client
 
 from kitaru.api_models.v1.info import AuthScheme, ServerInfoResponse
 from kitaru.api_models.v1.investigation import (
@@ -33,28 +32,10 @@ from kitaru.api_models.v1.investigation import (
     InvestigationUpdateRequest,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import investigations, invocation_context
+from kitaru.cli import investigations
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
 from kitaru.client.exceptions import APIError
-
-
-@dataclass
-class StubModel:
-    """Small response exposing the Pydantic serialization surface."""
-
-    id: uuid.UUID
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def __getattr__(self, name: str) -> Any:
-        try:
-            return self.values[name]
-        except KeyError as error:
-            raise AttributeError(name) from error
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        assert mode == "json"
-        return {"id": str(self.id), **self.values}
 
 
 class StubInvestigationClient:
@@ -752,14 +733,7 @@ async def test_sparse_update_rejects_conflicts_and_empty_changes() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubInvestigationClient:
     """Route public CLI invocations through one recording client."""
-    client = StubInvestigationClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
+    return install_asset_client(monkeypatch, StubInvestigationClient())
 
 
 def test_public_argv_and_schema_cover_investigation_lifecycle(

@@ -15,12 +15,11 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import StubModel, install_asset_client
 
 from kitaru.api_models.v1.annotation import (
     AnnotationListParams,
@@ -28,22 +27,10 @@ from kitaru.api_models.v1.annotation import (
     InvestigationAnswerCreateRequest,
     ManualAnnotationCreateRequest,
 )
-from kitaru.cli import annotations, invocation_context
+from kitaru.cli import annotations
 from kitaru.cli import app as app_module
 from kitaru.cli.output import CLIError
 from kitaru.cli.schema import describe_schema
-
-
-@dataclass
-class StubModel:
-    """Small response exposing the Pydantic serialization surface."""
-
-    id: uuid.UUID
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        assert mode == "json"
-        return {"id": str(self.id), **self.values}
 
 
 class StubAnnotationClient:
@@ -252,14 +239,7 @@ async def test_annotation_crud_maps_to_sdk_and_requires_force() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubAnnotationClient:
     """Route public CLI invocations through one recording client."""
-    client = StubAnnotationClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
+    return install_asset_client(monkeypatch, StubAnnotationClient())
 
 
 def test_public_argv_and_schema_cover_annotation_crud(

@@ -29,6 +29,7 @@ from kitaru.server.domain.session_node import SessionNode
 from kitaru_test_support.common import (
     ListItemT,
     _evaluate_filter_expression,
+    _paginate_fake_by_start,
     _renewed_timestamp,
 )
 
@@ -119,48 +120,6 @@ def _node_position_key(node: SessionNode) -> tuple[bool, datetime, uuid.UUID]:
         Untimed marker, start time, and id of the node.
     """
     return _start_sort_key(node.started_at, node.id)
-
-
-def _paginate_fake_by_start(
-    items: list[SessionNode], list_filter: ListFilter
-) -> tuple[list[SessionNode], str | None]:
-    """Apply start-ascending cursor pagination to an in-memory list of nodes.
-
-    Args:
-        items: Candidate nodes, already scoped by the caller.
-        list_filter: Filter carrying the cursor and size.
-
-    Returns:
-        Page of matching nodes and the next cursor.
-    """
-    filter_hash = list_filter.compute_filter_hash()
-    cursor = None
-    if list_filter.cursor is not None:
-        cursor = decode_cursor(list_filter.cursor, list_filter.sort, filter_hash)
-
-    ordered = sorted(items, key=_node_position_key)
-    if cursor is not None:
-        started_at, _, row_id = cursor.id.rpartition("|")
-        last = _start_sort_key(
-            datetime.fromisoformat(started_at) if started_at else None,
-            uuid.UUID(row_id),
-        )
-        ordered = [item for item in ordered if _node_position_key(item) > last]
-
-    page = ordered[: list_filter.size + 1]
-    next_cursor = None
-    if len(page) > list_filter.size:
-        page = page[: list_filter.size]
-        last_node = page[-1]
-        last_started_at = (
-            last_node.started_at.isoformat() if last_node.started_at is not None else ""
-        )
-        next_cursor = encode_cursor(
-            list_filter.sort,
-            f"{last_started_at}|{last_node.id}",
-            filter_hash,
-        )
-    return page, next_cursor
 
 
 class FakeSessionNodeRepository:

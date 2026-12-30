@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayStatus
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.application.models.experiment import ExperimentFilter
@@ -42,8 +41,8 @@ from kitaru.server.domain.replay_config import (
     ReplayConfigInUse,
     ReplayConfigNotFound,
 )
-from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.common import (
+    _build_tag_resolver,
     _evaluate_filter_expression,
     _paginate_fake,
     _renewed_timestamp,
@@ -70,8 +69,8 @@ class FakeExperimentRepository:
         Args:
             tag_repository: Tag repository, queried for the tag filter,
                 mirroring the tag EXISTS join.
-            experiment_run_repository: Experiment run repository, restricting
-                the delete when the experiment has runs.
+            experiment_run_repository: Experiment run repository, whose runs
+                are cascaded when the experiment is deleted.
             replay_repository: Replay repository, restricting the replay
                 config delete when a replay still references it.
         """
@@ -143,7 +142,11 @@ class FakeExperimentRepository:
         """
         experiments = list(self._experiments.values())
         if experiment_filter.expression is not None:
-            resolvers = {"tag": self._evaluate_tag_condition}
+            resolvers = {
+                "tag": _build_tag_resolver(
+                    self._tag_repository, TagResourceType.EXPERIMENT
+                )
+            }
             experiments = [
                 experiment
                 for experiment in experiments
@@ -153,27 +156,6 @@ class FakeExperimentRepository:
             ]
         page, next_cursor = _paginate_fake(experiments, experiment_filter)
         return [experiment.model_copy() for experiment in page], next_cursor
-
-    def _evaluate_tag_condition(
-        self, experiment: Experiment, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against an experiment.
-
-        Args:
-            experiment: Experiment to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the experiment has a matching tag.
-        """
-        assert self._tag_repository is not None
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(
-            self._tag_repository.has_link(
-                TagResourceType.EXPERIMENT, experiment.id, name
-            )
-            for name in names
-        )
 
     async def update(self, experiment: Experiment) -> Experiment:
         """Persist changes to an existing experiment.

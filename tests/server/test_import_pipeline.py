@@ -326,11 +326,33 @@ async def test_evaluator_tasks_carry_their_connection_id(
     )
 
 
-async def _single_evaluator_task_labels(
-    services: ReplayServices, evaluator: EvaluatorConfig
+async def _single_followup_task_labels(
+    services: ReplayServices,
+    kind: str,
+    *,
+    connection_id: uuid.UUID | None = None,
+    provider: str | None = None,
+    requires_credentials: bool = False,
 ) -> dict[str, str]:
-    """Complete an import naming one evaluator and return its task's labels."""
-    import_, import_task = await _import_with_task(services, [evaluator])
+    """Complete an import naming one evaluator or analyzer and return its labels."""
+    if kind == "evaluator":
+        plugin = await _evaluator(
+            services,
+            "accuracy",
+            connection_id=connection_id,
+            provider=provider,
+            requires_credentials=requires_credentials,
+        )
+        import_, import_task = await _import_with_task(services, [plugin])
+    else:
+        plugin = await _analyzer(
+            services,
+            "trends",
+            connection_id=connection_id,
+            provider=provider,
+            requires_credentials=requires_credentials,
+        )
+        import_, import_task = await _import_with_task(services, [], [plugin])
     await _imported_session(services, import_)
     worker = await create_worker(services.workers, ACTOR.account.id)
     (running,) = await _claim_and_start(services, worker, 1)
@@ -340,46 +362,45 @@ async def _single_evaluator_task_labels(
         running,
         TaskUpdate(status=TaskStatus.COMPLETED, result=STATS),
     )
-    (task,) = await _evaluator_tasks(services, import_task.job_id)
+    tasks = (
+        await _evaluator_tasks(services, import_task.job_id)
+        if kind == "evaluator"
+        else await _analysis_tasks(services, import_task.job_id)
+    )
+    (task,) = tasks
     return task.labels
 
 
-async def test_evaluator_task_requires_credentials_without_a_connection(
-    services: ReplayServices,
+@pytest.mark.parametrize("kind", ["evaluator", "analyzer"])
+async def test_followup_task_requires_credentials_without_a_connection(
+    services: ReplayServices, kind: str
 ) -> None:
-    """An evaluator with a connection schema and no connection needs the worker's."""
-    evaluator = await _evaluator(
-        services, "accuracy", provider="openai", requires_credentials=True
+    """A plugin with a connection schema and no connection needs the worker's."""
+    labels = await _single_followup_task_labels(
+        services, kind, provider="openai", requires_credentials=True
     )
-
-    labels = await _single_evaluator_task_labels(services, evaluator)
 
     assert labels[REQUIRES_CREDENTIALS_LABEL] == "openai"
 
 
-async def test_evaluator_task_with_a_connection_requires_no_credentials(
-    services: ReplayServices,
+@pytest.mark.parametrize("kind", ["evaluator", "analyzer"])
+async def test_followup_task_with_a_connection_requires_no_credentials(
+    services: ReplayServices, kind: str
 ) -> None:
-    """An evaluator resolving a connection carries its credentials itself."""
-    evaluator = await _evaluator(
-        services,
-        "accuracy",
-        connection_id=uuid.uuid4(),
-        provider="openai",
+    """A plugin resolving a connection carries its credentials itself."""
+    labels = await _single_followup_task_labels(
+        services, kind, connection_id=uuid.uuid4(), provider="openai"
     )
-
-    labels = await _single_evaluator_task_labels(services, evaluator)
 
     assert REQUIRES_CREDENTIALS_LABEL not in labels
 
 
-async def test_evaluator_task_without_a_schema_requires_no_credentials(
-    services: ReplayServices,
+@pytest.mark.parametrize("kind", ["evaluator", "analyzer"])
+async def test_followup_task_without_a_schema_requires_no_credentials(
+    services: ReplayServices, kind: str
 ) -> None:
-    """An evaluator declaring no connection schema stamps no requires label."""
-    evaluator = await _evaluator(services, "accuracy", provider="openai")
-
-    labels = await _single_evaluator_task_labels(services, evaluator)
+    """A plugin declaring no connection schema stamps no requires label."""
+    labels = await _single_followup_task_labels(services, kind, provider="openai")
 
     assert REQUIRES_CREDENTIALS_LABEL not in labels
 
@@ -635,64 +656,6 @@ async def test_completed_import_appends_one_task_per_analyzer(
     )
     assert all(REQUIRES_CREDENTIALS_LABEL not in task.labels for task in analysis_tasks)
     assert all(task.import_id == import_.id for task in analysis_tasks)
-
-
-async def _single_analysis_task_labels(
-    services: ReplayServices, analyzer: AnalyzerConfig
-) -> dict[str, str]:
-    """Complete an import naming one analyzer and return its task's labels."""
-    import_, import_task = await _import_with_task(services, [], [analyzer])
-    await _imported_session(services, import_)
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    (running,) = await _claim_and_start(services, worker, 1)
-    await _finish(
-        services,
-        worker,
-        running,
-        TaskUpdate(status=TaskStatus.COMPLETED, result=STATS),
-    )
-    (task,) = await _analysis_tasks(services, import_task.job_id)
-    return task.labels
-
-
-async def test_analysis_task_requires_credentials_without_a_connection(
-    services: ReplayServices,
-) -> None:
-    """An analyzer with a connection schema and no connection needs the worker's."""
-    analyzer = await _analyzer(
-        services, "trends", provider="openai", requires_credentials=True
-    )
-
-    labels = await _single_analysis_task_labels(services, analyzer)
-
-    assert labels[REQUIRES_CREDENTIALS_LABEL] == "openai"
-
-
-async def test_analysis_task_with_a_connection_requires_no_credentials(
-    services: ReplayServices,
-) -> None:
-    """An analyzer resolving a connection carries its credentials itself."""
-    analyzer = await _analyzer(
-        services,
-        "trends",
-        connection_id=uuid.uuid4(),
-        provider="openai",
-    )
-
-    labels = await _single_analysis_task_labels(services, analyzer)
-
-    assert REQUIRES_CREDENTIALS_LABEL not in labels
-
-
-async def test_analysis_task_without_a_schema_requires_no_credentials(
-    services: ReplayServices,
-) -> None:
-    """An analyzer declaring no connection schema stamps no requires label."""
-    analyzer = await _analyzer(services, "trends", provider="openai")
-
-    labels = await _single_analysis_task_labels(services, analyzer)
-
-    assert REQUIRES_CREDENTIALS_LABEL not in labels
 
 
 async def test_in_progress_session_does_not_block_the_analysis_task(

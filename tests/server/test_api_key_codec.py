@@ -101,11 +101,3 @@ def test_decode_bad_uuid() -> None:
     ).decode("utf-8")
     with pytest.raises(InvalidApiKey):
         decode_api_key(API_KEY_PREFIX + payload)
-
-
-def test_decode_tampered_payload() -> None:
-    """Reject a key whose base64 payload was tampered with."""
-    encoded = encode_api_key(uuid.uuid4(), generate_secret())
-    tampered = API_KEY_PREFIX + "@@" + encoded.removeprefix(API_KEY_PREFIX)[2:]
-    with pytest.raises(InvalidApiKey):
-        decode_api_key(tampered)

@@ -7,20 +7,29 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import (
+    AssetStubModel as StubModel,
+)
+from tests.cli._helpers import (
+    StubAssetClient as StubClient,
+)
+from tests.cli._helpers import (
+    StubAssetResource as StubResource,
+)
+from tests.cli._helpers import (
+    install_asset_client,
+)
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
 from kitaru.api_models.v1.evaluator import EvaluatorCreateRequest
 from kitaru.api_models.v1.importer import ImporterCreateRequest
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context
 from kitaru.cli.agents import load_agent_register_spec, normalize_agent_source
 from kitaru.cli.output import CLIError
 from kitaru.cli.registration import (
@@ -43,148 +52,6 @@ from kitaru.cli.registration import (
     validate_package_source,
     version_list_params,
 )
-
-
-@dataclass
-class StubModel:
-    """Small response object exposing the SDK model surface used by helpers."""
-
-    name: str
-    id: uuid.UUID = field(default_factory=uuid.uuid4)
-    latest_version: int = 1
-    version: int = 1
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        """Return a JSON-like response projection."""
-        assert mode == "json"
-        return {
-            "id": str(self.id),
-            "name": self.name,
-            "latest_version": self.latest_version,
-            "version": self.version,
-            **self.values,
-        }
-
-
-class StubResource:
-    """Configurable async SDK resource fake."""
-
-    def __init__(self, items: list[StubModel] | None = None) -> None:
-        """Initialize resource state."""
-        self.items = items or []
-        self.versions: list[StubModel] = []
-        self.created_requests: list[Any] = []
-        self.version_requests: list[tuple[uuid.UUID, Any]] = []
-        self.create_idempotency_keys: list[str | None] = []
-        self.version_idempotency_keys: list[str | None] = []
-        self.create_error: Exception | None = None
-        self.version_error: Exception | None = None
-        self.refresh_error: Exception | None = None
-        self.parent = StubModel("created")
-        self.version = StubModel("version", version=2)
-        self.deleted: list[uuid.UUID] = []
-
-    async def iter(self):
-        """Yield configured parents."""
-        for item in self.items:
-            yield item
-
-    async def list(self, params: Any = None) -> Any:
-        """Return one configured bounded parent page."""
-        assert params is not None
-        return SimpleNamespace(items=self.items[: params.size], next_cursor=None)
-
-    async def get(self, item_id: uuid.UUID) -> StubModel:
-        """Return one exact configured UUID."""
-        if self.version_requests and self.refresh_error:
-            raise self.refresh_error
-        for item in self.items:
-            if item.id == item_id:
-                return item
-        raise AssertionError("unexpected UUID")
-
-    async def delete(self, item_id: uuid.UUID) -> None:
-        """Record one deletion."""
-        self.deleted.append(item_id)
-
-    async def iter_versions(self, parent_id: uuid.UUID):
-        """Yield configured versions for one parent."""
-        del parent_id
-        for item in self.versions:
-            yield item
-
-    async def get_version(self, parent_id: uuid.UUID, version: int) -> StubModel:
-        """Return one configured numeric version."""
-        del parent_id
-        for item in self.versions:
-            if item.version == version:
-                return item
-        raise AssertionError("unexpected version")
-
-    async def create(
-        self, request: Any, idempotency_key: str | None = None
-    ) -> StubModel:
-        """Record parent creation."""
-        self.created_requests.append(request)
-        self.create_idempotency_keys.append(idempotency_key)
-        if self.create_error:
-            raise self.create_error
-        return self.parent
-
-    async def create_version(
-        self,
-        parent_id: uuid.UUID,
-        request: Any,
-        idempotency_key: str | None = None,
-    ) -> StubModel:
-        """Record version creation."""
-        self.version_requests.append((parent_id, request))
-        self.version_idempotency_keys.append(idempotency_key)
-        if self.version_error:
-            raise self.version_error
-        parent = next(
-            (item for item in self.items if item.id == parent_id), self.parent
-        )
-        self.items = [item for item in self.items if item.id != parent_id]
-        self.items.append(
-            replace(
-                parent,
-                latest_version=max(parent.latest_version, self.version.version),
-                values={"updated": "after version creation"},
-            )
-        )
-        return self.version
-
-
-class StubBlobs:
-    """Blob upload fake recording exact bytes."""
-
-    def __init__(self) -> None:
-        """Initialize uploads."""
-        self.uploads: list[tuple[bytes, str, str | None]] = []
-        self.blob = StubModel("blob")
-
-    async def upload(
-        self, content: bytes, media_type: str, filename: str | None
-    ) -> StubModel:
-        """Record one upload."""
-        self.uploads.append((content, media_type, filename))
-        return self.blob
-
-
-class StubClient:
-    """Asset SDK client fake."""
-
-    def __init__(self) -> None:
-        """Initialize all asset resources."""
-        self.agents = StubResource()
-        self.importers = StubResource()
-        self.evaluators = StubResource()
-        self.analyzers = StubResource()
-        self.sessions = StubResource()
-        self.cohorts = StubResource()
-        self.blobs = StubBlobs()
 
 
 @pytest.mark.parametrize("kind", ["agent", "importer", "evaluator", "analyzer"])
@@ -408,11 +275,7 @@ def test_cli_evaluator_register_forwards_connection_schema(
     schema = tmp_path / "connection.json"
     schema.write_text('{"type":"object","properties":{"API_KEY":{}}}')
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -506,11 +369,7 @@ def test_cli_builtin_plugin_version_register_exits_forbidden_without_upload(
     script = tmp_path / "evaluator.py"
     script.write_text("def evaluate(sessions, **params):\n    return []\n")
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     exit_code = app_module.main(
         [
@@ -542,11 +401,7 @@ def test_cli_agent_register_uses_shared_runner_and_output_contract(
     """The Cyclopts leaf passes normalized requests through the existing envelope."""
     client = StubClient()
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -579,11 +434,7 @@ def test_cli_agent_entrypoint_is_rejected_before_api_mutation(
     """Removed agent entrypoint syntax cannot create a parent or version."""
     client = StubClient()
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -605,11 +456,7 @@ def test_cli_agent_delete_requires_force_before_network_access(
     parent = StubModel("demo")
     client.agents.items = [parent]
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert app_module.main(["agent", "delete", "demo"]) == 2
     error = json.loads(capsys.readouterr().err)
@@ -702,11 +549,7 @@ def test_cli_agent_register_rejects_invalid_env_before_api_mutation(
     """Bad --env values exit 2 with a structured error and create nothing."""
     client = StubClient()
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     exit_code = app_module.main(
         ["agent", "register", "demo", "--command", "run", *args]

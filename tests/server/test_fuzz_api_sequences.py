@@ -36,6 +36,7 @@ from fuzz_sequences import (
     SequenceReceipt,
     SequenceRuntime,
     annotate_sequence_failure,
+    get_positive_int,
     isolate_sequence,
 )
 from hypothesis import HealthCheck, given, settings
@@ -73,21 +74,8 @@ UUID_PATTERN = re.compile(
 )
 
 
-def _get_positive_int(name: str, default: int, *, maximum: int | None = None) -> int:
-    """Read a positive bounded integer from the environment."""
-    raw_value = os.environ.get(name, str(default))
-    try:
-        value = int(raw_value)
-    except ValueError as exc:
-        raise pytest.UsageError(f"{name} must be a positive integer") from exc
-    if value < 1 or (maximum is not None and value > maximum):
-        bound = f" no greater than {maximum}" if maximum is not None else ""
-        raise pytest.UsageError(f"{name} must be a positive integer{bound}")
-    return value
-
-
-MAX_EXAMPLES = _get_positive_int("KITARU_FUZZ_API_SEQUENCE_MAX_EXAMPLES", 25)
-MAX_ACTIONS = _get_positive_int("KITARU_FUZZ_API_SEQUENCE_MAX_ACTIONS", 15, maximum=15)
+MAX_EXAMPLES = get_positive_int("KITARU_FUZZ_API_SEQUENCE_MAX_EXAMPLES", 25)
+MAX_ACTIONS = get_positive_int("KITARU_FUZZ_API_SEQUENCE_MAX_ACTIONS", 15, maximum=15)
 if MAX_ACTIONS < 2:
     raise pytest.UsageError("KITARU_FUZZ_API_SEQUENCE_MAX_ACTIONS must be at least 2")
 

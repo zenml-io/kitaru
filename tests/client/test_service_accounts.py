@@ -16,51 +16,22 @@
 import json
 import uuid
 
-from fastapi import FastAPI
-
-from conftest import local_settings, recording_asgi_api_client
+from conftest import recording_asgi_api_client
 from kitaru.api_models.v1.account import (
     AccountResponse,
     ServiceAccountCreateRequest,
     ServiceAccountUpdateRequest,
 )
-from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
-from kitaru.server.adapters.rest.dependencies import authorize, get_account_service
-from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.services.account_service import AccountService
-from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
-from kitaru_test_support import (
-    FakeAccountRepository,
-    FakePasswordHasher,
-    override_idempotency,
-)
+from kitaru_test_support import build_account_test_app
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True))
 
 
-def _build_app() -> FastAPI:
-    """Build an app with a fake-backed account service and an admin actor.
-
-    Returns:
-        Application with the account service and authorization overridden.
-    """
-    app = create_app(local_settings())
-    service = AccountService(
-        repository=FakeAccountRepository(),
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACTOR.account)
-    return app
-
-
 async def test_create() -> None:
     """Create a service account through the SDK and check the wire payload."""
-    client, recorder = recording_asgi_api_client(_build_app())
+    client, recorder = recording_asgi_api_client(build_account_test_app(ACTOR))
     async with client:
         account = await client.service_accounts.create(
             ServiceAccountCreateRequest(name="bot", email="bot@example.com")
@@ -78,7 +49,7 @@ async def test_create() -> None:
 
 async def test_update() -> None:
     """Update a service account through the SDK and check the wire payload."""
-    client, recorder = recording_asgi_api_client(_build_app())
+    client, recorder = recording_asgi_api_client(build_account_test_app(ACTOR))
     async with client:
         created = await client.service_accounts.create(
             ServiceAccountCreateRequest(name="bot")

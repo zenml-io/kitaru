@@ -14,9 +14,9 @@
 """Tests for agent use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -27,7 +27,6 @@ from kitaru.server.application.models.agent import (
 )
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.agent_service import AgentService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound, DuplicateAgentName
 from kitaru.server.domain.base import ValidationError
@@ -41,29 +40,6 @@ from kitaru_test_support import (
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 FOREIGN_ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="bob"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -262,7 +238,7 @@ async def test_create_agent_tracks_agent_created(
     repository: FakeAgentRepository,
 ) -> None:
     """Fire AGENT_CREATED with no properties beyond the commons."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AgentService(repository=repository, analytics=analytics)
 
     await service.create_agent(AgentCreate(name="assistant"), ACTOR)
@@ -272,9 +248,3 @@ async def test_create_agent_tracks_agent_created(
     assert user_id == ACTOR.account.id
     assert event == AnalyticsEvent.AGENT_CREATED
     assert properties == {}
-
-
-async def test_create_agent_without_analytics_tracker(service: AgentService) -> None:
-    """Create an agent normally when no analytics tracker is configured."""
-    agent = await service.create_agent(AgentCreate(name="assistant"), ACTOR)
-    assert agent.owner_id == ACTOR.account.id

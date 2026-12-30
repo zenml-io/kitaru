@@ -336,53 +336,26 @@ def test_typescript_bridge_ci_covers_python_and_ticket_resolver() -> None:
         assert command in job
 
 
-def test_typescript_ci_validates_node_26_without_services_or_mastra_compat() -> None:
+@pytest.mark.parametrize(
+    ("node_major", "next_job"),
+    [("24", "\n  typescript-node-26:\n"), ("26", None)],
+)
+def test_typescript_ci_validates_node_without_services_or_mastra_compat(
+    node_major: str, next_job: str | None
+) -> None:
     workflow_source = TYPESCRIPT_CI_WORKFLOW_PATH.read_text()
-    job = workflow_source.split("\n  typescript-node-26:\n", maxsplit=1)[1]
+    job = workflow_source.split(f"\n  typescript-node-{node_major}:\n", maxsplit=1)[1]
+    if next_job is not None:
+        job = job.split(next_job, maxsplit=1)[0]
 
     assert (
         "if: ${{ github.event_name != 'pull_request' || "
         "github.event.pull_request.draft == false }}" in job
     )
-    assert "fromJSON('[\"26.x\"]')" in job
-    assert 'fromJSON(\'["26.0.0", "26.x"]\')' in job
+    assert f"fromJSON('[\"{node_major}.x\"]')" in job
+    assert f'fromJSON(\'["{node_major}.0.0", "{node_major}.x"]\')' in job
     assert "node-version: ${{ matrix.node-version }}" in job
     assert "name: TypeScript (Node ${{ matrix.node-version }})" not in job
-    assert "run: pnpm install --frozen-lockfile" in job
-    for command in (
-        "pnpm run build:packages",
-        "pnpm run test:core:built",
-        "pnpm run pack:check:built",
-    ):
-        assert command in job
-    for excluded in (
-        "pnpm run generate:check",
-        "pnpm run lint",
-        "pnpm run typecheck",
-        "pnpm run test:built",
-        "services:",
-        "postgres",
-        "setup-uv",
-        "uv sync",
-        "pytest",
-        "test:e2e",
-    ):
-        assert excluded not in job
-
-
-def test_typescript_ci_validates_node_24_without_services_or_mastra_compat() -> None:
-    workflow_source = TYPESCRIPT_CI_WORKFLOW_PATH.read_text()
-    job = workflow_source.split("\n  typescript-node-24:\n", maxsplit=1)[1].split(
-        "\n  typescript-node-26:\n", maxsplit=1
-    )[0]
-
-    assert (
-        "if: ${{ github.event_name != 'pull_request' || "
-        "github.event.pull_request.draft == false }}" in job
-    )
-    assert "fromJSON('[\"24.x\"]')" in job
-    assert 'fromJSON(\'["24.0.0", "24.x"]\')' in job
-    assert "node-version: ${{ matrix.node-version }}" in job
     assert "run: pnpm install --frozen-lockfile" in job
     for command in (
         "pnpm run build:packages",

@@ -20,9 +20,12 @@ from typing import Any, NamedTuple
 
 from fastapi import FastAPI
 
+from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
+from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
 from kitaru.server.adapters.rest.dependencies import (
     authorize,
     authorize_with_task,
+    get_account_service,
     get_agent_service,
     get_cohort_service,
     get_cohort_version_service,
@@ -31,7 +34,7 @@ from kitaru.server.adapters.rest.dependencies import (
 )
 from kitaru.server.api.app import create_app
 from kitaru.server.api.composition import register_subscribers
-from kitaru.server.api.config import APISettings
+from kitaru.server.api.config import APISettings, AuthScheme
 from kitaru.server.application.events import EventDispatcher
 from kitaru.server.application.models.auth import (
     AuthContext,
@@ -44,6 +47,7 @@ from kitaru.server.application.models.auth import (
 from kitaru.server.application.models.insight import InsightFilter
 from kitaru.server.application.models.task import TaskPolicy
 from kitaru.server.application.payload_store import PayloadStore
+from kitaru.server.application.services.account_service import AccountService
 from kitaru.server.application.services.agent_service import AgentService
 from kitaru.server.application.services.cohort_service import CohortService
 from kitaru.server.application.services.cohort_version_service import (
@@ -55,6 +59,7 @@ from kitaru.server.application.services.experiment_run_service import (
 from kitaru.server.application.services.experiment_service import ExperimentService
 from kitaru.server.application.services.import_service import ImportService
 from kitaru.server.application.services.job_service import JobService
+from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.application.services.replay_service import ReplayService
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.application.services.tag_service import TagService
@@ -62,15 +67,22 @@ from kitaru.server.application.services.task_service import TaskService
 from kitaru.server.application.services.task_spec import TaskSpecBuilder
 from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
+from kitaru.server.domain.agent_version import RunSpec
 from kitaru.server.domain.experiment_run import ExperimentRunNotFound
 from kitaru.server.domain.insight import Insight, InsightNotFound
-from kitaru.server.domain.plugin import PluginVersionIdNotFound
+from kitaru.server.domain.plugin import (
+    PluginKind,
+    PluginVersionIdNotFound,
+    ScriptPluginSource,
+)
 from kitaru.server.filtering import FilterCondition
-from kitaru_test_support.accounts import override_idempotency
+from kitaru_test_support.accounts import FakeAccountRepository, override_idempotency
 from kitaru_test_support.blobs_plugins import (
     FakeBlobRepository,
     FakePluginRepository,
     build_payload_store,
+    create_blob,
+    create_plugin,
 )
 from kitaru_test_support.cohorts_workers import (
     FakeCohortRepository,
@@ -78,6 +90,7 @@ from kitaru_test_support.cohorts_workers import (
     FakeWorkerRepository,
 )
 from kitaru_test_support.common import (
+    FakePasswordHasher,
     _evaluate_filter_expression,
     _matches_condition,
     _paginate_fake,
@@ -98,9 +111,15 @@ from kitaru_test_support.secrets_agents import (
     FakeAgentVersionRepository,
     FakeConnectionRepository,
     FakeSecretRepository,
+    create_agent,
+    create_agent_version,
 )
 from kitaru_test_support.session_nodes import FakeSessionNodeRepository
-from kitaru_test_support.sessions import FakeSessionRepository, FakeTagRepository
+from kitaru_test_support.sessions import (
+    FakeSessionRepository,
+    FakeTagRepository,
+    create_session,
+)
 
 
 class FakeInsightRepository:
@@ -320,30 +339,22 @@ class JobAndTaskServices(NamedTuple):
     connections: FakeConnectionRepository
 
 
-def build_job_and_task_services(
-    policy: TaskPolicy | None = None,
-) -> JobAndTaskServices:
-    """Wire fake-backed job and task services sharing one event dispatcher.
-
-    Mirrors the production wiring in ``dependencies.py``: both services share
-    one ``TaskTransitions`` dispatch, so a transition applied through one
-    service is visible to the other's repositories.
-
-    Args:
-        policy: Task execution policy, defaults applied when omitted.
-
-    Returns:
-        Job and task services plus their backing fake repositories.
-    """
-    substrate = _build_task_substrate()
+def _build_task_and_job_services(
+    substrate: TaskSubstrate,
+    *,
+    dispatcher: EventDispatcher,
+    replays: FakeReplayRepository,
+    cohort_versions: FakeCohortVersionRepository,
+    policy: TaskPolicy | None,
+) -> tuple[TaskTransitions, TaskService, JobService]:
+    """Wire TaskTransitions, TaskService, and JobService over a shared substrate."""
     transitions = TaskTransitions(
         task_repository=substrate.tasks,
         job_repository=substrate.jobs,
-        dispatcher=EventDispatcher(),
+        dispatcher=dispatcher,
         import_repository=substrate.imports,
     )
     task_policy = policy if policy is not None else TaskPolicy()
-    replays = FakeReplayRepository()
     spec_builder = TaskSpecBuilder(
         agent_version_repository=substrate.agent_versions,
         plugin_repository=substrate.plugins,
@@ -370,13 +381,39 @@ def build_job_and_task_services(
         task_repository=substrate.tasks,
         session_repository=substrate.sessions,
         agent_version_repository=substrate.agent_versions,
-        cohort_version_repository=FakeCohortVersionRepository(
-            cohorts=FakeCohortRepository(), sessions=substrate.sessions
-        ),
+        cohort_version_repository=cohort_versions,
         plugin_repository=substrate.plugins,
         connection_repository=substrate.connections,
         transitions=transitions,
         policy=task_policy,
+    )
+    return transitions, task_service, job_service
+
+
+def build_job_and_task_services(
+    policy: TaskPolicy | None = None,
+) -> JobAndTaskServices:
+    """Wire fake-backed job and task services sharing one event dispatcher.
+
+    Mirrors the production wiring in ``dependencies.py``: both services share
+    one ``TaskTransitions`` dispatch, so a transition applied through one
+    service is visible to the other's repositories.
+
+    Args:
+        policy: Task execution policy, defaults applied when omitted.
+
+    Returns:
+        Job and task services plus their backing fake repositories.
+    """
+    substrate = _build_task_substrate()
+    transitions, task_service, job_service = _build_task_and_job_services(
+        substrate,
+        dispatcher=EventDispatcher(),
+        replays=FakeReplayRepository(),
+        cohort_versions=FakeCohortVersionRepository(
+            cohorts=FakeCohortRepository(), sessions=substrate.sessions
+        ),
+        policy=policy,
     )
     import_service = ImportService(
         repository=substrate.imports,
@@ -499,44 +536,12 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
         import_repository=imports,
         insight_repository=insights,
     )
-    transitions = TaskTransitions(
-        task_repository=tasks,
-        job_repository=jobs,
+    transitions, task_service, job_service = _build_task_and_job_services(
+        substrate,
         dispatcher=dispatcher,
-        import_repository=imports,
-    )
-    task_policy = policy if policy is not None else TaskPolicy()
-    spec_builder = TaskSpecBuilder(
-        agent_version_repository=agent_versions,
-        plugin_repository=plugins,
-        blob_repository=blobs,
-        secret_repository=secrets,
-        replay_repository=replays,
-        import_repository=imports,
-        connection_repository=connections,
-        session_repository=sessions,
-        policy=task_policy,
-    )
-    task_service = TaskService(
-        repository=tasks,
-        worker_repository=workers,
-        session_repository=sessions,
-        job_repository=jobs,
-        replay_repository=replays,
-        spec_builder=spec_builder,
-        transitions=transitions,
-        policy=task_policy,
-    )
-    job_service = JobService(
-        repository=jobs,
-        task_repository=tasks,
-        session_repository=sessions,
-        agent_version_repository=agent_versions,
-        cohort_version_repository=cohort_versions,
-        plugin_repository=plugins,
-        connection_repository=connections,
-        transitions=transitions,
-        policy=task_policy,
+        replays=replays,
+        cohort_versions=cohort_versions,
+        policy=policy,
     )
     payload_store = build_payload_store(blob_repository=blobs).store
     experiment_service = ExperimentService(
@@ -709,3 +714,56 @@ def build_cohort_test_app(account: Account | None = None) -> FastAPI:
     app.dependency_overrides[authorize_with_task] = _provide_service(auth_context)
     override_idempotency(app, active_account)
     return app
+
+
+def build_account_test_app(actor: AuthContext) -> FastAPI:
+    """Build a fake-backed FastAPI app wired for account and user APIs."""
+    app = create_app(
+        APISettings(
+            AUTH_SCHEME=AuthScheme.LOCAL,
+            DB_HOST="localhost",
+            SECRET_ENCRYPTION_KEY="test-encryption-key",
+            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
+        )
+    )
+    service = AccountService(
+        repository=FakeAccountRepository(),
+        password_hasher=FakePasswordHasher(),
+        permission_service=PermissionService(AdminFlagPermissionProvider()),
+    )
+    app.dependency_overrides[get_account_service] = _provide_service(service)
+    app.dependency_overrides[authorize] = _provide_service(actor)
+    override_idempotency(app, actor.account)
+    return app
+
+
+async def seed_replay_baseline_session(
+    services: ReplayServices, owner_id: uuid.UUID
+) -> uuid.UUID:
+    """Seed a recorded session with a runnable agent version and accuracy evaluator."""
+    agent = await create_agent(services.agents, owner_id)
+    version = await create_agent_version(
+        services.agent_versions,
+        agent_id=agent.id,
+        owner_id=owner_id,
+        run_spec=RunSpec(command="run.sh"),
+    )
+    plugin = await create_plugin(
+        services.plugins, owner_id, kind=PluginKind.EVALUATOR, name="accuracy"
+    )
+    blob = await create_blob(services.blobs, owner_id, content=b"score")
+    await services.plugins.create_version(
+        plugin.id,
+        ScriptPluginSource(blob_id=blob.id, entrypoint="score"),
+        display_version=None,
+    )
+    session = await create_session(
+        services.sessions,
+        owner_id,
+        agent_id=agent.id,
+        agent_version_id=version.id,
+        origin=SessionOrigin.RECORDED,
+        status=SessionStatus.COMPLETED,
+        inputs={"q": "hi"},
+    )
+    return session.id

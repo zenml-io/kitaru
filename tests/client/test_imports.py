@@ -118,7 +118,6 @@ async def import_request(services: JobAndTaskServices) -> ImportCreateRequest:
 
 async def test_create(
     api_client: KitaruAPIClient,
-    services: JobAndTaskServices,
     import_request: ImportCreateRequest,
 ) -> None:
     """Create an import through the SDK."""

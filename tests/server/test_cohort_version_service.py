@@ -14,9 +14,9 @@
 """Tests for cohort version use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -30,7 +30,6 @@ from kitaru.server.application.models.cohort import (
 from kitaru.server.application.services.cohort_version_service import (
     CohortVersionService,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.cohort import CohortNotFound
@@ -55,29 +54,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -170,7 +146,7 @@ async def test_create_first_version_from_empty_base(
     agent_id: uuid.UUID,
     cohort_id: uuid.UUID,
 ) -> None:
-    """Start the first version's member list empty when only removing."""
+    """Create the first version by adding sessions to an empty base."""
     session_ids = [
         await _make_session_id(session_repository, agent_id),
         await _make_session_id(session_repository, agent_id),
@@ -219,7 +195,7 @@ async def test_create_version_remove_only(
         await _make_session_id(session_repository, agent_id),
         await _make_session_id(session_repository, agent_id),
     ]
-    base = await service.create_version(
+    await service.create_version(
         cohort_id, CohortVersionCreate(add_session_ids=session_ids), actor=ACTOR
     )
     removed = await service.create_version(
@@ -228,11 +204,11 @@ async def test_create_version_remove_only(
         actor=ACTOR,
     )
     assert removed.session_count == 1
-    _ = base
 
 
 async def test_create_version_add_and_remove(
     service: CohortVersionService,
+    repository: FakeCohortVersionRepository,
     session_repository: FakeSessionRepository,
     agent_id: uuid.UUID,
     cohort_id: uuid.UUID,
@@ -254,6 +230,7 @@ async def test_create_version_add_and_remove(
         actor=ACTOR,
     )
     assert version.session_count == 2
+    assert await repository.list_session_ids(version.id) == [kept_id, added_id]
 
 
 async def test_create_version_from_baseline(
@@ -738,7 +715,7 @@ async def test_create_version_tracks_cohort_version_created(
     cohort_id: uuid.UUID,
 ) -> None:
     """Fire COHORT_VERSION_CREATED with the new version's session count."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = CohortVersionService(
         repository=repository,
         cohort_repository=cohort_repository,

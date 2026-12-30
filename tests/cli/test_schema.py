@@ -20,7 +20,6 @@ import re
 import pytest
 from rich.console import Console
 
-from kitaru.cli import app as _registered_app
 from kitaru.cli import app as app_module
 from kitaru.cli import command_registry, invocation_context
 from kitaru.cli.schema import ParameterSpec, describe_schema
@@ -57,7 +56,6 @@ def test_handler_parameters_match_command_schema() -> None:
 
 def test_top_level_schema_includes_completed_stage_one_slices() -> None:
     """Discovery exposes every completed Stage 1 command group."""
-    _ = _registered_app
     roots = {item["name"] for item in describe_schema()}
     assert roots == {
         "agent",

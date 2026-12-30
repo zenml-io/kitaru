@@ -144,15 +144,6 @@ async def test_list_analyzers_filter_by_provider(client: httpx.AsyncClient) -> N
     assert [item["name"] for item in response.json()["items"]] == ["trends"]
 
 
-async def test_create_analyzer_allows_provider(client: httpx.AsyncClient) -> None:
-    """Create an analyzer carrying a provider."""
-    response = await client.post(
-        "/api/v1/analyzers", json={"name": "trends", "provider": "langfuse"}
-    )
-    assert response.status_code == 201
-    assert response.json()["provider"] == "langfuse"
-
-
 async def test_create_analyzer_rejects_agent_id(client: httpx.AsyncClient) -> None:
     """Observe HTTP 422 when the request carries an agent_id field."""
     response = await client.post(

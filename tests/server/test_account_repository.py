@@ -139,7 +139,7 @@ async def test_query(repository: AccountRepository) -> None:
         )
     )
     assert next_cursor is None
-    assert accounts[0] == alice
+    assert accounts == [alice]
 
     accounts, next_cursor = await repository.query(
         AccountFilter(
@@ -147,7 +147,7 @@ async def test_query(repository: AccountRepository) -> None:
         )
     )
     assert next_cursor is None
-    assert accounts[0] == carol
+    assert accounts == [carol]
 
     accounts, next_cursor = await repository.query(
         AccountFilter(

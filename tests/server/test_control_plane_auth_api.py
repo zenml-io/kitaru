@@ -76,23 +76,14 @@ def control_plane_client() -> FakeControlPlaneClient:
     return FakeControlPlaneClient()
 
 
-def build_app(
+@pytest.fixture
+def app(
     settings: APISettings,
     account_repository: FakeAccountRepository,
     api_key_repository: FakeApiKeyRepository,
     control_plane_client: FakeControlPlaneClient,
 ) -> FastAPI:
-    """Create the app with fake-backed auth, API key, and control plane services.
-
-    Args:
-        settings: API server settings.
-        account_repository: Fake account repository.
-        api_key_repository: Fake API key repository.
-        control_plane_client: Fake control plane API client.
-
-    Returns:
-        Application instance.
-    """
+    """Provide the app wired to fake-backed auth and control plane services."""
     app = create_app(settings)
     app.state.control_plane_client = control_plane_client
     control_plane = ControlPlaneAuthenticator(
@@ -121,29 +112,13 @@ def build_app(
     return app
 
 
-def authenticate(
-    control_plane_client: FakeControlPlaneClient, settings: APISettings
-) -> None:
+def authenticate(control_plane_client: FakeControlPlaneClient) -> None:
     """Script the fake control plane to authorize a user.
 
     Args:
         control_plane_client: Fake control plane API client.
-        settings: API server settings.
     """
     control_plane_client.user = ControlPlaneUser(id=uuid.uuid4(), username="alice")
-
-
-@pytest.fixture
-def app(
-    settings: APISettings,
-    account_repository: FakeAccountRepository,
-    api_key_repository: FakeApiKeyRepository,
-    control_plane_client: FakeControlPlaneClient,
-) -> FastAPI:
-    """Provide the app wired to fake-backed auth and control plane services."""
-    return build_app(
-        settings, account_repository, api_key_repository, control_plane_client
-    )
 
 
 @pytest.fixture
@@ -157,7 +132,6 @@ async def client(app: FastAPI) -> AsyncGenerator[httpx.AsyncClient, None]:
 async def test_control_plane_login_authenticates_token(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Log in with a control plane credential and use the token on a protected route."""
     control_plane_client.user = ControlPlaneUser(
@@ -203,10 +177,9 @@ async def test_control_plane_login_rejected_credential(
 async def test_control_plane_login_explicit_grant_type(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Log in with the control plane grant type stated explicitly."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.post(
         "/api/v1/login",
@@ -276,7 +249,6 @@ async def test_session_token_without_external_id_rejected(
 async def test_control_plane_api_key_authenticates_directly(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Authenticate a request with a control plane API key without logging in."""
     control_plane_client.user = ControlPlaneUser(
@@ -293,10 +265,9 @@ async def test_control_plane_api_key_authenticates_directly(
 async def test_create_account_forbidden(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Observe HTTP 403 when creating a user under the control plane scheme."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.post(
         "/api/v1/users",
@@ -312,10 +283,9 @@ async def test_create_account_forbidden(
 async def test_create_service_account_forbidden(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Observe HTTP 403 when creating a service account under control plane."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.post(
         "/api/v1/service-accounts",
@@ -331,10 +301,9 @@ async def test_create_service_account_forbidden(
 async def test_update_service_account_forbidden(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Observe HTTP 403 when updating a service account under control plane."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.patch(
         f"/api/v1/service-accounts/{uuid.uuid4()}",
@@ -350,10 +319,9 @@ async def test_update_service_account_forbidden(
 async def test_update_account_forbidden(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Observe HTTP 403 when updating a user under the control plane scheme."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.patch(
         f"/api/v1/users/{uuid.uuid4()}",
@@ -366,10 +334,9 @@ async def test_update_account_forbidden(
 async def test_update_account_is_admin_forbidden(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Observe HTTP 403 when setting the admin flag under the control plane scheme."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.patch(
         f"/api/v1/users/{uuid.uuid4()}",
@@ -382,10 +349,9 @@ async def test_update_account_is_admin_forbidden(
 async def test_list_accounts_allowed(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Keep reading accounts available under the control plane scheme."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
 
     response = await client.get(
         "/api/v1/accounts",
@@ -416,10 +382,9 @@ async def test_control_plane_scheme_skips_default_account_bootstrap(
 async def test_update_own_account_metadata_allowed(
     client: httpx.AsyncClient,
     control_plane_client: FakeControlPlaneClient,
-    settings: APISettings,
 ) -> None:
     """Write own metadata under the control plane scheme."""
-    authenticate(control_plane_client, settings)
+    authenticate(control_plane_client)
     headers = {"Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}abc123"}
 
     listed = await client.get("/api/v1/accounts", headers=headers)

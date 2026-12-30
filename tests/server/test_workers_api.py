@@ -197,7 +197,9 @@ async def test_register_worker_same_name(client: httpx.AsyncClient) -> None:
     ]
 
 
-async def test_renew_worker_token(client: httpx.AsyncClient) -> None:
+async def test_renew_worker_token(
+    client: httpx.AsyncClient, repository: FakeWorkerRepository
+) -> None:
     """Renew a worker token and observe a fresh token plus a seen stamp."""
     created = (
         await client.post(
@@ -210,13 +212,16 @@ async def test_renew_worker_token(client: httpx.AsyncClient) -> None:
             },
         )
     ).json()
+    aged = datetime.now(UTC) - timedelta(minutes=5)
+    await repository.update_last_seen_at(uuid.UUID(created["worker"]["id"]), aged)
+
     response = await client.post(f"/api/v1/workers/{created['worker']['id']}/token")
     assert response.status_code == 200
     body = response.json()
     assert isinstance(body["token"], str) and body["token"]
     assert body["token_expires_at"]
     response = await client.get(f"/api/v1/workers/{created['worker']['id']}")
-    assert response.json()["last_seen_at"] >= created["worker"]["last_seen_at"]
+    assert datetime.fromisoformat(response.json()["last_seen_at"]) > aged
 
 
 async def test_renew_worker_token_not_found(client: httpx.AsyncClient) -> None:

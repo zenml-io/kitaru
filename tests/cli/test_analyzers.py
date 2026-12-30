@@ -7,125 +7,23 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
+from tests.cli._helpers import (
+    AssetStubModel as StubModel,
+)
+from tests.cli._helpers import (
+    StubAssetClient as StubClient,
+)
+from tests.cli._helpers import (
+    install_asset_client,
+)
 
 from kitaru.api_models.v1.analyzer import AnalyzerCreateRequest
 from kitaru.cli import app as app_module
-from kitaru.cli import invocation_context
 from kitaru.cli.output import CLIError
 from kitaru.cli.registration import plugin_parent_request, resolve_analyzer_configs
-
-
-@dataclass
-class StubModel:
-    """Small response object exposing the SDK model surface used by helpers."""
-
-    name: str
-    id: uuid.UUID = field(default_factory=uuid.uuid4)
-    latest_version: int = 1
-    version: int = 1
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        """Return a JSON-like response projection."""
-        assert mode == "json"
-        return {
-            "id": str(self.id),
-            "name": self.name,
-            "latest_version": self.latest_version,
-            "version": self.version,
-            **self.values,
-        }
-
-
-class StubResource:
-    """Configurable async SDK resource fake."""
-
-    def __init__(self, items: list[StubModel] | None = None) -> None:
-        """Initialize resource state."""
-        self.items = items or []
-        self.versions: list[StubModel] = []
-        self.created_requests: list[Any] = []
-        self.version_requests: list[tuple[uuid.UUID, Any]] = []
-        self.parent = StubModel("created")
-        self.version = StubModel("version", version=2)
-
-    async def list(self, params: Any = None) -> Any:
-        """Return one configured bounded parent page."""
-        assert params is not None
-        return SimpleNamespace(items=self.items[: params.size], next_cursor=None)
-
-    async def get(self, item_id: uuid.UUID) -> StubModel:
-        """Return one exact configured UUID."""
-        for item in self.items:
-            if item.id == item_id:
-                return item
-        raise AssertionError("unexpected UUID")
-
-    async def get_version(self, parent_id: uuid.UUID, version: int) -> StubModel:
-        """Return one configured numeric version."""
-        del parent_id
-        for item in self.versions:
-            if item.version == version:
-                return item
-        raise AssertionError("unexpected version")
-
-    async def list_versions(self, parent_id: uuid.UUID, params: Any = None) -> Any:
-        """Return one configured bounded version page."""
-        del parent_id
-        assert params is not None
-        return SimpleNamespace(items=self.versions[: params.size], next_cursor=None)
-
-    async def create(
-        self, request: Any, idempotency_key: str | None = None
-    ) -> StubModel:
-        """Record parent creation."""
-        del idempotency_key
-        self.created_requests.append(request)
-        return self.parent
-
-    async def create_version(
-        self,
-        parent_id: uuid.UUID,
-        request: Any,
-        idempotency_key: str | None = None,
-    ) -> StubModel:
-        """Record version creation."""
-        del idempotency_key
-        self.version_requests.append((parent_id, request))
-        return self.version
-
-
-class StubBlobs:
-    """Blob upload fake recording exact bytes."""
-
-    def __init__(self) -> None:
-        """Initialize uploads."""
-        self.uploads: list[tuple[bytes, str, str | None]] = []
-        self.blob = StubModel("blob")
-
-    async def upload(
-        self, content: bytes, media_type: str, filename: str | None
-    ) -> StubModel:
-        """Record one upload."""
-        self.uploads.append((content, media_type, filename))
-        return self.blob
-
-
-class StubClient:
-    """Asset SDK client fake exposing the analyzer resource."""
-
-    def __init__(self) -> None:
-        """Initialize the analyzer resource and its blob dependency."""
-        self.analyzers = StubResource()
-        self.connections = StubResource()
-        self.blobs = StubBlobs()
 
 
 def test_analyzer_parent_request_rejects_agent_id() -> None:
@@ -237,11 +135,7 @@ def test_cli_analyzer_register_uses_shared_runner_and_output_contract(
     schema = tmp_path / "connection.json"
     schema.write_text('{"type":"object","properties":{"API_KEY":{}}}')
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -285,11 +179,7 @@ def test_cli_analyzer_agent_option_is_rejected(
     script = tmp_path / "analyzer.py"
     script.write_text("def analyze(sessions, **params):\n    return []\n")
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -320,11 +210,7 @@ def test_cli_analyzer_list_and_get_return_standard_envelopes(
     analyzer = StubModel("quality")
     client.analyzers.items = [analyzer]
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert app_module.main(["analyzer", "list"]) == 0
     listed = json.loads(capsys.readouterr().out)
@@ -347,11 +233,7 @@ def test_cli_analyzer_version_register_list_and_get(
     script = tmp_path / "analyzer.py"
     script.write_text("def analyze(sessions, **params):\n    return []\n")
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(

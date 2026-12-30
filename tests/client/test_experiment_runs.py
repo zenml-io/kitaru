@@ -60,6 +60,7 @@ from kitaru.server.domain.agent_version import RunSpec
 from kitaru.server.domain.evaluation import Evaluation
 from kitaru.server.domain.experiment_run import ExperimentRun
 from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
+from kitaru.server.domain.replay import Replay
 from kitaru_test_support import (
     ReplayServices,
     build_replay_services,
@@ -235,14 +236,14 @@ async def test_get_not_found(api_client: KitaruAPIClient) -> None:
         await api_client.experiment_runs.get(uuid.uuid4())
 
 
-async def test_get_evaluation_aggregates(
+async def _start_run_with_result_session(
     api_client: KitaruAPIClient,
     agent_id: uuid.UUID,
     experiment_id: uuid.UUID,
     run_request: ExperimentRunCreateRequest,
     services: ReplayServices,
-) -> None:
-    """Round-trip pinned evaluation statistics and per-replay values."""
+) -> tuple[uuid.UUID, Replay, uuid.UUID, uuid.UUID]:
+    """Start an experiment run and attach a completed result session to its replay."""
     run = await api_client.experiments.start_run(experiment_id, run_request)
     replay = (await services.replays.list_by_experiment_run(run.id))[0]
     config = await services.experiments.get_replay_config(replay.replay_config_id)
@@ -256,6 +257,25 @@ async def test_get_evaluation_aggregates(
     )
     replay.link_result_session(result.id)
     await services.replays.update(replay)
+    return run.id, replay, evaluator_version_id, result.id
+
+
+async def test_get_evaluation_aggregates(
+    api_client: KitaruAPIClient,
+    agent_id: uuid.UUID,
+    experiment_id: uuid.UUID,
+    run_request: ExperimentRunCreateRequest,
+    services: ReplayServices,
+) -> None:
+    """Round-trip pinned evaluation statistics and per-replay values."""
+    (
+        run_id,
+        replay,
+        evaluator_version_id,
+        result_id,
+    ) = await _start_run_with_result_session(
+        api_client, agent_id, experiment_id, run_request, services
+    )
     await services.evaluations.create_task_evaluations(
         [
             Evaluation(
@@ -272,13 +292,13 @@ async def test_get_evaluation_aggregates(
             )
             for session_id, score, passed in [
                 (replay.baseline_session_id, 0.4, False),
-                (result.id, 0.9, True),
+                (result_id, 0.9, True),
             ]
         ],
         replay_id=replay.id,
     )
 
-    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(run.id)
+    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(run_id)
 
     assert aggregates == [
         EvaluationAggregateResponse(
@@ -338,19 +358,14 @@ async def test_get_evaluation_aggregates_str_value_counts(
     services: ReplayServices,
 ) -> None:
     """Round-trip string evaluation value counts through the SDK."""
-    run = await api_client.experiments.start_run(experiment_id, run_request)
-    replay = (await services.replays.list_by_experiment_run(run.id))[0]
-    config = await services.experiments.get_replay_config(replay.replay_config_id)
-    evaluator_version_id = config.evaluators[0].evaluator_version_id
-    result = await create_session(
-        services.sessions,
-        ACCOUNT.id,
-        agent_id=agent_id,
-        agent_version_id=run_request.agent_version_id,
-        status=SessionStatus.COMPLETED,
+    (
+        run_id,
+        replay,
+        evaluator_version_id,
+        result_id,
+    ) = await _start_run_with_result_session(
+        api_client, agent_id, experiment_id, run_request, services
     )
-    replay.link_result_session(result.id)
-    await services.replays.update(replay)
     await services.evaluations.create_task_evaluations(
         [
             Evaluation(
@@ -365,7 +380,7 @@ async def test_get_evaluation_aggregates_str_value_counts(
             Evaluation(
                 owner_id=ACCOUNT.id,
                 evaluator_version_id=evaluator_version_id,
-                session_id=result.id,
+                session_id=result_id,
                 name="qa_disposition",
                 data_type=EvaluationDataType.STR,
                 value="strict_pass",
@@ -375,7 +390,7 @@ async def test_get_evaluation_aggregates_str_value_counts(
         replay_id=replay.id,
     )
 
-    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(run.id)
+    aggregates = await api_client.experiment_runs.get_evaluation_aggregates(run_id)
 
     assert len(aggregates) == 1
     assert aggregates[0].data_type is EvaluationDataType.STR

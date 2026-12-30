@@ -21,9 +21,6 @@ import httpx
 
 from conftest import db_settings, lifespan_client
 
-WORKER_RUNTIME = {"platform": "bare"}
-WORKER_SCOPE = {"claims": [{"kind": "agent"}]}
-
 
 async def _agent(client: httpx.AsyncClient, name: str) -> dict[str, Any]:
     response = await client.post("/api/v1/agents", json={"name": name})

@@ -14,9 +14,9 @@
 """Tests for annotation use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.annotation import AnnotationSelector
@@ -33,7 +33,6 @@ from kitaru.server.application.models.annotation import (
 )
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.annotation_service import AnnotationService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.annotation import AnnotationNotFound
 from kitaru.server.domain.base import ValidationError
@@ -57,29 +56,6 @@ from kitaru_test_support import (
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 QUESTION_KEY = "cause"
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -521,7 +497,7 @@ async def test_create_manual_annotation_tracks_annotation_created(
     session_id: uuid.UUID,
 ) -> None:
     """Fire ANNOTATION_CREATED for an annotation outside any investigation."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AnnotationService(
         repository=annotation_repository,
         investigation_repository=investigation_repository,
@@ -550,7 +526,7 @@ async def test_create_investigation_answer_tracks_annotation_created(
     session_id: uuid.UUID,
 ) -> None:
     """Fire ANNOTATION_CREATED flagged as an investigation answer."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AnnotationService(
         repository=annotation_repository,
         investigation_repository=investigation_repository,

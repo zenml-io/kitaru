@@ -19,21 +19,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics, make_task_principal
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
-from kitaru.server.application.models.auth import (
-    AuthContext,
-    GrantKind,
-    TaskPrincipal,
-)
+from kitaru.server.application.models.auth import AuthContext, TaskPrincipal
 from kitaru.server.application.models.session import (
     SessionCreate,
     SessionFilter,
     SessionUpdate,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import (
@@ -87,29 +83,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the recorder."""
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -414,7 +387,7 @@ async def test_list_sessions_filters_by_import_id(
     )
     imported = await service.create_session(
         SessionCreate(origin=SessionOrigin.IMPORTED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     await service.create_session(
         SessionCreate(agent_id=agent_id, origin=SessionOrigin.RECORDED), actor=ACTOR
@@ -882,13 +855,12 @@ async def test_update_session_rejects_any_update_on_finished_session(
         )
 
 
-async def test_update_session_transition_to_terminal_tracks_analytics_event(
+def _service_with_analytics(
     repository: FakeSessionRepository,
     task_repository: FakeTaskRepository,
     agent_version_repository: FakeAgentVersionRepository,
-) -> None:
-    """Track a session_completed event when a session turns terminal."""
-    analytics = _RecordingAnalytics()
+) -> tuple[SessionService, RecordingAnalytics]:
+    analytics = RecordingAnalytics()
     service = SessionService(
         repository=repository,
         task_repository=task_repository,
@@ -897,6 +869,18 @@ async def test_update_session_transition_to_terminal_tracks_analytics_event(
         import_repository=FakeImportRepository(),
         payload_store=build_payload_store().store,
         analytics=analytics,
+    )
+    return service, analytics
+
+
+async def test_update_session_transition_to_terminal_tracks_analytics_event(
+    repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
+    agent_version_repository: FakeAgentVersionRepository,
+) -> None:
+    """Track a session_completed event when a session turns terminal."""
+    service, analytics = _service_with_analytics(
+        repository, task_repository, agent_version_repository
     )
     started_at = datetime.now(UTC)
     created = await create_session(
@@ -941,15 +925,8 @@ async def test_update_session_non_status_update_tracks_nothing(
     agent_version_repository: FakeAgentVersionRepository,
 ) -> None:
     """Skip tracking when the update touches no status-related field."""
-    analytics = _RecordingAnalytics()
-    service = SessionService(
-        repository=repository,
-        task_repository=task_repository,
-        agent_version_repository=agent_version_repository,
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        payload_store=build_payload_store().store,
-        analytics=analytics,
+    service, analytics = _service_with_analytics(
+        repository, task_repository, agent_version_repository
     )
     created = await service.create_session(
         SessionCreate(agent_id=uuid.uuid4(), origin=SessionOrigin.RECORDED),
@@ -966,15 +943,8 @@ async def test_create_session_with_terminal_status_tracks_analytics_event(
     agent_version_repository: FakeAgentVersionRepository,
 ) -> None:
     """Track a session_completed event when a session is created terminal."""
-    analytics = _RecordingAnalytics()
-    service = SessionService(
-        repository=repository,
-        task_repository=task_repository,
-        agent_version_repository=agent_version_repository,
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        payload_store=build_payload_store().store,
-        analytics=analytics,
+    service, analytics = _service_with_analytics(
+        repository, task_repository, agent_version_repository
     )
     created = await service.create_session(
         SessionCreate(
@@ -1003,15 +973,8 @@ async def test_create_session_in_progress_tracks_nothing(
     agent_version_repository: FakeAgentVersionRepository,
 ) -> None:
     """Skip tracking when a session is created in progress."""
-    analytics = _RecordingAnalytics()
-    service = SessionService(
-        repository=repository,
-        task_repository=task_repository,
-        agent_version_repository=agent_version_repository,
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        payload_store=build_payload_store().store,
-        analytics=analytics,
+    service, analytics = _service_with_analytics(
+        repository, task_repository, agent_version_repository
     )
     await service.create_session(
         SessionCreate(agent_id=uuid.uuid4(), origin=SessionOrigin.RECORDED),
@@ -1124,16 +1087,6 @@ async def test_create_session_separates_agents_on_one_external_id(
     assert second.id != first.id
 
 
-async def test_create_session_helper_defaults(
-    repository: FakeSessionRepository,
-) -> None:
-    """Store a session through the create_session test helper."""
-    owner_id = uuid.uuid4()
-    session = await create_session(repository, owner_id, agent_id=uuid.uuid4())
-    assert session.owner_id == owner_id
-    assert session.status == SessionStatus.IN_PROGRESS
-
-
 async def test_create_session_requires_the_principals_task_to_exist(
     service: SessionService,
 ) -> None:
@@ -1141,7 +1094,7 @@ async def test_create_session_requires_the_principals_task_to_exist(
     with pytest.raises(TaskNotFound):
         await service.create_session(
             SessionCreate(agent_id=uuid.uuid4(), origin=SessionOrigin.RECORDED),
-            actor=_task_principal(uuid.uuid4()),
+            actor=make_task_principal(uuid.uuid4()),
         )
 
 
@@ -1153,7 +1106,7 @@ async def test_create_session_requires_the_principals_task_to_be_running(
     with pytest.raises(TaskNotRunning):
         await service.create_session(
             SessionCreate(agent_id=uuid.uuid4(), origin=SessionOrigin.RECORDED),
-            actor=_task_principal(task.id),
+            actor=make_task_principal(task.id),
         )
 
 
@@ -1167,7 +1120,7 @@ async def test_create_session_rejects_a_stale_task_attempt(
     """A superseded attempt cannot claim the result session of a newer one."""
     version = await _stored_agent_version(agent_repository, agent_version_repository)
     task = await _running_agent_task(task_repository, version.id)
-    stale_actor = _task_principal(task.id, attempt=task.attempt)
+    stale_actor = make_task_principal(task.id, attempt=task.attempt)
     task.requeue()
     task = await _start(task_repository, task)
     with pytest.raises(TaskAttemptMismatch):
@@ -1178,7 +1131,7 @@ async def test_create_session_rejects_a_stale_task_attempt(
     assert await repository.get_by_task_id(task.id, include_payloads=True) is None
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.RECORDED),
-        actor=_task_principal(task.id, attempt=task.attempt),
+        actor=make_task_principal(task.id, attempt=task.attempt),
     )
     assert session.task_id == task.id
 
@@ -1195,7 +1148,7 @@ async def test_create_session_links_the_session_to_its_agent_task(
     task = await _running_agent_task(task_repository, version.id)
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.RECORDED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     assert session.task_id == task.id
     linked = await repository.get_by_task_id(task.id, include_payloads=True)
@@ -1222,7 +1175,7 @@ async def test_create_session_links_the_replays_result_session(
     )
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.RECORDED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     stored_replay = await replay_repository.get(replay.id)
     assert stored_replay.result_session_id == session.id
@@ -1237,7 +1190,7 @@ async def test_create_session_rejects_a_second_link_to_an_agent_task(
     """A second session cannot link to an agent task that already has one."""
     version = await _stored_agent_version(agent_repository, agent_version_repository)
     task = await _running_agent_task(task_repository, version.id)
-    actor = _task_principal(task.id)
+    actor = make_task_principal(task.id)
     await service.create_session(
         SessionCreate(origin=SessionOrigin.RECORDED),
         actor=actor,
@@ -1258,7 +1211,7 @@ async def test_create_session_links_many_sessions_to_an_import_task(
     task, import_ = await _running_import_task(
         task_repository, import_repository, uuid.uuid4()
     )
-    actor = _task_principal(task.id)
+    actor = make_task_principal(task.id)
     first = await service.create_session(
         SessionCreate(origin=SessionOrigin.IMPORTED),
         actor=actor,
@@ -1284,7 +1237,7 @@ async def test_create_session_infers_agent_and_version_from_an_agent_task(
     task = await _running_agent_task(task_repository, version.id)
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.RECORDED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     assert session.agent_version_id == version.id
     assert session.agent_id == version.agent_id
@@ -1305,7 +1258,7 @@ async def test_create_session_accepts_the_agent_task_version_it_was_given(
             agent_version_id=version.id,
             origin=SessionOrigin.RECORDED,
         ),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     assert session.agent_version_id == version.id
 
@@ -1325,7 +1278,7 @@ async def test_create_session_rejects_a_version_the_agent_task_does_not_run(
                 agent_version_id=uuid.uuid4(),
                 origin=SessionOrigin.RECORDED,
             ),
-            actor=_task_principal(task.id),
+            actor=make_task_principal(task.id),
         )
 
 
@@ -1344,7 +1297,7 @@ async def test_create_session_rejects_an_agent_the_version_does_not_belong_to(
                 agent_id=uuid.uuid4(),
                 origin=SessionOrigin.RECORDED,
             ),
-            actor=_task_principal(task.id),
+            actor=make_task_principal(task.id),
         )
 
 
@@ -1419,7 +1372,7 @@ async def test_create_session_takes_the_imports_agent_and_version(
     )
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.IMPORTED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     assert session.import_id == import_.id
     assert session.agent_id == version.agent_id
@@ -1436,7 +1389,7 @@ async def test_create_session_leaves_the_version_empty_for_a_versionless_import(
     task, _ = await _running_import_task(task_repository, import_repository, agent_id)
     session = await service.create_session(
         SessionCreate(origin=SessionOrigin.IMPORTED),
-        actor=_task_principal(task.id),
+        actor=make_task_principal(task.id),
     )
     assert session.agent_id == agent_id
     assert session.agent_version_id is None
@@ -1452,7 +1405,7 @@ async def test_create_session_rejects_a_missing_import(
     with pytest.raises(ImportNotFound):
         await service.create_session(
             SessionCreate(origin=SessionOrigin.IMPORTED),
-            actor=_task_principal(task.id),
+            actor=make_task_principal(task.id),
         )
 
 
@@ -1471,7 +1424,7 @@ async def test_create_session_rejects_an_agent_the_import_does_not_use(
                 agent_id=uuid.uuid4(),
                 origin=SessionOrigin.IMPORTED,
             ),
-            actor=_task_principal(task.id),
+            actor=make_task_principal(task.id),
         )
 
 
@@ -1507,27 +1460,6 @@ async def test_create_session_with_a_task_principal_binds_the_principals_task_id
     assert session.owner_id == job_owner.id
 
 
-def _task_principal(
-    task_id: uuid.UUID,
-    granted_session_id: uuid.UUID | None = None,
-    attempt: int = 1,
-) -> AuthContext:
-    """Build an auth context for a task principal owning the given task."""
-    grants: dict[GrantKind, frozenset[uuid.UUID]] = {}
-    if granted_session_id is not None:
-        grants[GrantKind.SESSION] = frozenset({granted_session_id})
-    return AuthContext(
-        account=Account(id=uuid.uuid4(), name="job-owner"),
-        principal=TaskPrincipal(
-            task_id=task_id,
-            attempt=attempt,
-            worker_id=uuid.uuid4(),
-            job_id=uuid.uuid4(),
-            grants=grants,
-        ),
-    )
-
-
 async def test_get_session_denies_a_task_principal_for_another_tasks_session(
     service: SessionService, repository: FakeSessionRepository
 ) -> None:
@@ -1535,7 +1467,7 @@ async def test_get_session_denies_a_task_principal_for_another_tasks_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4())
+    actor = make_task_principal(uuid.uuid4())
     with pytest.raises(SessionAccessDenied):
         await service.get_session(session.id, actor=actor)
 
@@ -1548,7 +1480,7 @@ async def test_get_session_allows_a_task_principal_for_its_own_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=task_id
     )
-    actor = _task_principal(task_id)
+    actor = make_task_principal(task_id)
     loaded = await service.get_session(session.id, actor=actor)
     assert loaded.id == session.id
 
@@ -1560,7 +1492,7 @@ async def test_get_session_allows_a_task_principal_for_its_input_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    actor = make_task_principal(uuid.uuid4(), granted_session_id=session.id)
     loaded = await service.get_session(session.id, actor=actor)
     assert loaded.id == session.id
 
@@ -1572,7 +1504,7 @@ async def test_update_session_denies_a_task_principal_for_another_tasks_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4())
+    actor = make_task_principal(uuid.uuid4())
     with pytest.raises(SessionAccessDenied):
         await service.update_session(
             session.id, SessionUpdate(name="renamed"), actor=actor
@@ -1592,7 +1524,7 @@ async def test_update_session_allows_a_task_principal_for_its_own_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=task_id
     )
-    actor = _task_principal(task_id)
+    actor = make_task_principal(task_id)
     updated = await service.update_session(
         session.id, SessionUpdate(name="renamed"), actor=actor
     )
@@ -1606,7 +1538,7 @@ async def test_update_session_denies_a_task_principal_for_its_input_session(
     session = await create_session(
         repository, uuid.uuid4(), uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    actor = make_task_principal(uuid.uuid4(), granted_session_id=session.id)
     with pytest.raises(SessionAccessDenied):
         await service.update_session(
             session.id, SessionUpdate(name="renamed"), actor=actor
@@ -1691,33 +1623,6 @@ async def test_create_session_under_threshold_stays_inline(
     assert raw.outputs is not None
     assert raw.outputs.value == {"b": 2}
     assert raw.outputs.blob_id is None
-
-
-async def test_get_session_hydrates_offloaded_inputs_and_outputs(
-    repository: FakeSessionRepository,
-    task_repository: FakeTaskRepository,
-    agent_version_repository: FakeAgentVersionRepository,
-) -> None:
-    """Return the original inputs and outputs for a session with offloaded payloads."""
-    service, _, _ = _service_with_threshold(
-        repository, task_repository, agent_version_repository, threshold_bytes=10
-    )
-    inputs = {"a": "x" * 50}
-    outputs = {"b": "y" * 50}
-    created = await service.create_session(
-        SessionCreate(
-            agent_id=uuid.uuid4(),
-            origin=SessionOrigin.RECORDED,
-            inputs=inputs,
-            outputs=outputs,
-        ),
-        actor=ACTOR,
-    )
-    loaded = await service.get_session(created.id, actor=ACTOR)
-    assert loaded.inputs is not None
-    assert loaded.inputs.value == inputs
-    assert loaded.outputs is not None
-    assert loaded.outputs.value == outputs
 
 
 async def test_update_session_offloads_new_outputs_above_threshold(

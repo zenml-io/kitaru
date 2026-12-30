@@ -20,7 +20,7 @@ from typing import Any
 
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
-from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
+from kitaru.api_models.v1.worker import WorkerScope
 from kitaru.server.application.models.job import JobFilter
 from kitaru.server.application.models.task import TaskFilter
 from kitaru.server.domain.job import Job, JobNotFound
@@ -33,7 +33,7 @@ from kitaru.server.domain.task import (
     Task,
     TaskNotFound,
 )
-from kitaru.server.domain.worker import get_effective_selectors
+from kitaru.server.domain.worker import scope_covers
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
     _paginate_fake,
@@ -373,44 +373,6 @@ class FakeTaskRepository:
             if task_id in self._tasks
         }
 
-    def _matches_claim(self, task: Task, claim: WorkerClaim) -> bool:
-        """Report whether a task's kind and agent version match a claim.
-
-        Args:
-            task: Candidate task.
-            claim: Claim from the worker's scope.
-
-        Returns:
-            Whether the claim covers the task.
-        """
-        if claim.agent_version_id is not None:
-            return (
-                isinstance(task, AgentTask)
-                and task.agent_version_id == claim.agent_version_id
-            )
-        return task.kind is claim.kind
-
-    def _matches_residual(self, task: Task, scope: WorkerScope) -> bool:
-        """Report whether a task matches a scope's conditions beyond its claims.
-
-        Args:
-            task: Candidate task.
-            scope: Claim scope narrowing the queue.
-
-        Returns:
-            Whether the job pin and every selector match.
-        """
-        if scope.job_id is not None and task.job_id != scope.job_id:
-            return False
-        for selector in get_effective_selectors(scope):
-            if selector.key not in task.labels:
-                if selector.required:
-                    return False
-                continue
-            if task.labels[selector.key] not in selector.values:
-                return False
-        return True
-
     async def query(self, task_filter: TaskFilter) -> tuple[list[Task], str | None]:
         """Query tasks matching a filter.
 
@@ -427,7 +389,12 @@ class FakeTaskRepository:
             tasks = [task for task in tasks if task.job_id == task_filter.job_id]
         if task_filter.stale_before is not None:
             bound = task_filter.stale_before
-            tasks = [task for task in tasks if _is_stale_before(task, bound)]
+            tasks = [
+                task
+                for task in tasks
+                if task.status in (TaskStatus.CLAIMED, TaskStatus.RUNNING)
+                and _is_stale_before(task, bound)
+            ]
         if task_filter.expression is not None:
             tasks = [
                 task
@@ -510,20 +477,14 @@ class FakeTaskRepository:
         Returns:
             Claimed tasks carrying their incremented attempt.
         """
-        pending = sorted(
+        selected = sorted(
             (
                 task
                 for task in self._tasks.values()
-                if task.status is TaskStatus.PENDING
-                and self._matches_residual(task, scope)
+                if task.status is TaskStatus.PENDING and scope_covers(scope, task)
             ),
             key=lambda task: task.id,
-        )
-        selected = [
-            task
-            for task in pending
-            if any(self._matches_claim(task, claim) for claim in scope.claims)
-        ][:limit]
+        )[:limit]
         claimed: list[Task] = []
         for task in selected:
             claimed_task = task.model_copy()

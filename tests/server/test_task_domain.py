@@ -160,11 +160,9 @@ def test_legal_transitions(origin: TaskStatus, target: TaskStatus) -> None:
 @pytest.mark.parametrize(("origin", "target"), ILLEGAL_TRANSITIONS)
 def test_illegal_transitions(origin: TaskStatus, target: TaskStatus) -> None:
     """Every illegal cell of the transition table conflicts."""
-    transition = TRANSITIONS.get((origin, target))
-    if transition is None:
-        transition = next(
-            apply for (_, cell), apply in TRANSITIONS.items() if cell is target
-        )
+    transition = next(
+        apply for (_, cell), apply in TRANSITIONS.items() if cell is target
+    )
     task = _task(origin)
     with pytest.raises(IllegalTaskStatusTransition):
         transition(task)
@@ -416,6 +414,9 @@ def test_job_lifecycle() -> None:
     assert job.started_at == NOW
     with pytest.raises(IllegalJobStatusTransition):
         job.start(NOW)
+    job.request_cancel(NOW)
+    job.request_cancel(NOW + timedelta(seconds=10))
+    assert job.cancel_requested_at == NOW
     job.settle(JobStatus.FAILED, "boom", NOW)
     assert job.settled is True
     assert job.error == "boom"

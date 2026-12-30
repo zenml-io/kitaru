@@ -18,11 +18,11 @@ import io
 import json
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
+from tests.cli._helpers import build_job
 from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
@@ -44,21 +44,11 @@ def _job(
     *,
     updated_offset: int = 0,
 ) -> JobResponse:
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=job_id,
-        owner_id=uuid.uuid5(uuid.NAMESPACE_URL, str(job_id)),
-        created=now,
-        updated=now + timedelta(seconds=updated_offset),
+    return build_job(
+        status,
         kind=JobKind.REPLAY,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=(
-            now
-            if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-            else None
-        ),
-        error="remote failure" if status is JobStatus.FAILED else None,
+        job_id=job_id,
+        updated_offset=updated_offset,
     )
 
 

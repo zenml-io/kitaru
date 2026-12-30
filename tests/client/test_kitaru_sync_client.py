@@ -20,6 +20,15 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from client_helpers import (
+    build_agent_response as _agent_response,
+)
+from client_helpers import (
+    build_agent_version_response as _agent_version_response,
+)
+from client_helpers import (
+    build_replay_response as _replay_response,
+)
 
 from kitaru.api_models.v1.agent import (
     AgentCreateRequest,
@@ -29,77 +38,17 @@ from kitaru.api_models.v1.agent import (
 from kitaru.api_models.v1.agent_version import (
     AgentCapabilities,
     AgentVersionCreateRequest,
-    AgentVersionResponse,
     RunSpec,
 )
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.plugin import EvaluatorConfig
 from kitaru.api_models.v1.replay import (
     BaselineEvaluationMode,
-    ReplayResponse,
     ReplayStatus,
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import AgentRegistrationError, NotFoundError
 from kitaru.client.sync_client import KitaruSyncClient
-
-
-def _agent_response(**overrides: Any) -> AgentResponse:
-    """Build an agent response with sensible defaults."""
-    now = datetime.now(UTC)
-    values: dict[str, Any] = {
-        "id": uuid.uuid4(),
-        "owner_id": uuid.uuid4(),
-        "created": now,
-        "updated": now,
-        "name": "assistant",
-        "description": None,
-        "latest_version": 1,
-    }
-    values.update(overrides)
-    return AgentResponse(**values)
-
-
-def _agent_version_response(**overrides: Any) -> AgentVersionResponse:
-    """Build an agent version response with sensible defaults."""
-    now = datetime.now(UTC)
-    values: dict[str, Any] = {
-        "id": uuid.uuid4(),
-        "owner_id": uuid.uuid4(),
-        "created": now,
-        "updated": now,
-        "agent_id": uuid.uuid4(),
-        "version": 1,
-        "display_version": None,
-        "description": None,
-        "run_spec": RunSpec(command="python agent.py"),
-        "capabilities": AgentCapabilities(),
-    }
-    values.update(overrides)
-    return AgentVersionResponse(**values)
-
-
-def _replay_response(**overrides: Any) -> ReplayResponse:
-    """Build a replay response with sensible defaults."""
-    now = datetime.now(UTC)
-    values: dict[str, Any] = {
-        "id": uuid.uuid4(),
-        "job_id": uuid.uuid4(),
-        "experiment_run_id": None,
-        "baseline_session_id": uuid.uuid4(),
-        "result_session_id": None,
-        "override": None,
-        "tool_policy": {"default": {"type": "passthrough"}, "tools": {}},
-        "evaluators": [{"evaluator": "accuracy", "version": 1, "params": {}}],
-        "evaluate_baselines": False,
-        "baseline_evaluation_mode": BaselineEvaluationMode.NONE,
-        "status": ReplayStatus.PENDING,
-        "error": None,
-        "created": now,
-        "updated": now,
-    }
-    values.update(overrides)
-    return ReplayResponse(**values)
 
 
 @pytest.fixture

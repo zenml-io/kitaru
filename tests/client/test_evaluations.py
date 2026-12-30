@@ -143,14 +143,12 @@ async def api_client(
         yield client
 
 
-async def _create_session(
-    api_client: KitaruAPIClient, status: SessionStatus = SessionStatus.COMPLETED
-) -> uuid.UUID:
+async def _create_session(api_client: KitaruAPIClient) -> uuid.UUID:
     session = await api_client.sessions.create(
         SessionCreateRequest(
             agent_id=uuid.uuid4(),
             origin=SessionOrigin.RECORDED,
-            status=status,
+            status=SessionStatus.COMPLETED,
             inputs=None,
             outputs=None,
             metadata={},

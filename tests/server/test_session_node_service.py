@@ -19,15 +19,12 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from _helpers import make_task_principal
 
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.cache_keys import compute_tool_cache_key
-from kitaru.server.application.models.auth import (
-    AuthContext,
-    GrantKind,
-    TaskPrincipal,
-)
+from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.session import SessionUpdate
 from kitaru.server.application.models.session_node import (
     SessionNodeFilter,
@@ -433,7 +430,6 @@ async def test_ingest_retry_identical_batch_nets_zero_delta(
 
 async def test_ingest_into_terminal_imported_session_allowed(
     service: SessionNodeService,
-    session_service: SessionService,
     session_repository: FakeSessionRepository,
 ) -> None:
     """Allow node ingest into an imported session created already terminal."""
@@ -450,7 +446,6 @@ async def test_ingest_into_terminal_imported_session_allowed(
 
 async def test_ingest_into_terminal_import_sourced_session_allowed(
     service: SessionNodeService,
-    session_service: SessionService,
     session_repository: FakeSessionRepository,
 ) -> None:
     """Allow node ingest into a finished session naming an import source."""
@@ -562,25 +557,6 @@ async def test_ingest_empty_batch_is_a_no_op(
     assert session.cost is None
 
 
-def _task_principal(
-    task_id: uuid.UUID, granted_session_id: uuid.UUID | None = None
-) -> AuthContext:
-    """Build an auth context for a task principal owning the given task."""
-    grants: dict[GrantKind, frozenset[uuid.UUID]] = {}
-    if granted_session_id is not None:
-        grants[GrantKind.SESSION] = frozenset({granted_session_id})
-    return AuthContext(
-        account=Account(id=uuid.uuid4(), name="job-owner"),
-        principal=TaskPrincipal(
-            task_id=task_id,
-            attempt=1,
-            worker_id=uuid.uuid4(),
-            job_id=uuid.uuid4(),
-            grants=grants,
-        ),
-    )
-
-
 async def test_ingest_nodes_denies_a_task_principal_for_another_tasks_session(
     service: SessionNodeService, session_repository: FakeSessionRepository
 ) -> None:
@@ -592,7 +568,7 @@ async def test_ingest_nodes_denies_a_task_principal_for_another_tasks_session(
         task_id=uuid.uuid4(),
         status=SessionStatus.IN_PROGRESS,
     )
-    actor = _task_principal(uuid.uuid4())
+    actor = make_task_principal(uuid.uuid4())
     with pytest.raises(SessionAccessDenied):
         await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
@@ -608,7 +584,7 @@ async def test_ingest_nodes_denies_a_task_principal_for_its_input_session(
         task_id=uuid.uuid4(),
         status=SessionStatus.IN_PROGRESS,
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    actor = make_task_principal(uuid.uuid4(), granted_session_id=session.id)
     with pytest.raises(SessionAccessDenied):
         await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
@@ -630,7 +606,7 @@ async def test_ingest_nodes_allows_a_task_principal_for_its_own_session(
         task_id=task_id,
         status=SessionStatus.IN_PROGRESS,
     )
-    actor = _task_principal(task_id)
+    actor = make_task_principal(task_id)
     stored = await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
     assert len(stored) == 1
 
@@ -642,7 +618,7 @@ async def test_list_nodes_denies_a_task_principal_for_another_tasks_session(
     session = await create_session(
         session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4())
+    actor = make_task_principal(uuid.uuid4())
     with pytest.raises(SessionAccessDenied):
         await service.list_nodes(SessionNodeFilter(session_id=session.id), actor=actor)
 
@@ -654,7 +630,7 @@ async def test_list_nodes_allows_a_task_principal_for_its_input_session(
     session = await create_session(
         session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    actor = make_task_principal(uuid.uuid4(), granted_session_id=session.id)
     nodes, next_cursor = await service.list_nodes(
         SessionNodeFilter(session_id=session.id), actor=actor
     )

@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.api_models.v1.worker import WorkerRuntime, WorkerScope
 from kitaru.server.application.models.cohort import CohortFilter, CohortVersionFilter
@@ -36,9 +35,9 @@ from kitaru.server.domain.cohort_version import (
     CohortVersionNotFound,
 )
 from kitaru.server.domain.worker import Worker, WorkerNotFound
-from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.common import (
     UNSCOPED_WORKER_SCOPE,
+    _build_tag_resolver,
     _evaluate_filter_expression,
     _paginate_fake,
     _renewed_timestamp,
@@ -130,29 +129,6 @@ class FakeCohortRepository:
             raise CohortNotFound(cohort_id)
         return cohort.model_copy()
 
-    def _cohort_ids_tagged(self, tag_name: str) -> set[uuid.UUID]:
-        """Resolve the ids of cohorts linked to a tag by name.
-
-        Args:
-            tag_name: Name of the tag to resolve.
-
-        Returns:
-            Ids of cohorts linked to the tag.
-        """
-        if self._tags is None:
-            return set()
-        tag_id = next(
-            (tag.id for tag in self._tags._tags.values() if tag.name == tag_name),
-            None,
-        )
-        if tag_id is None:
-            return set()
-        return {
-            link.resource_id
-            for link in self._tags._links.values()
-            if link.tag_id == tag_id and link.resource_type == TagResourceType.COHORT
-        }
-
     async def query(
         self, cohort_filter: CohortFilter
     ) -> tuple[list[Cohort], str | None]:
@@ -166,7 +142,7 @@ class FakeCohortRepository:
         """
         cohorts = list(self._cohorts.values())
         if cohort_filter.expression is not None:
-            resolvers = {"tag": self._evaluate_tag_condition}
+            resolvers = {"tag": _build_tag_resolver(self._tags, TagResourceType.COHORT)}
             cohorts = [
                 c
                 for c in cohorts
@@ -174,21 +150,6 @@ class FakeCohortRepository:
             ]
         page, next_cursor = _paginate_fake(cohorts, cohort_filter)
         return [c.model_copy() for c in page], next_cursor
-
-    def _evaluate_tag_condition(
-        self, cohort: Cohort, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against a cohort.
-
-        Args:
-            cohort: Cohort to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the cohort has a matching tag.
-        """
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(cohort.id in self._cohort_ids_tagged(name) for name in names)
 
     async def update(self, cohort: Cohort) -> Cohort:
         """Persist changes to an existing cohort.
@@ -237,6 +198,10 @@ class FakeCohortRepository:
                 run.cohort_version_id in version_ids for run in runs._runs.values()
             ):
                 raise CohortInUse(cohort_id)
+            for version_id in version_ids:
+                del self._cohort_versions._versions[version_id]
+                for session_id in self._cohort_versions._members.pop(version_id, []):
+                    self._cohort_versions._sessions._unmark_cohort_member(session_id)
         del self._cohorts[cohort_id]
 
 
@@ -410,30 +375,6 @@ class FakeCohortVersionRepository:
         )
         return latest.model_copy() if latest is not None else None
 
-    def _cohort_version_ids_tagged(self, tag_name: str) -> set[uuid.UUID]:
-        """Resolve the ids of cohort versions linked to a tag by name.
-
-        Args:
-            tag_name: Name of the tag to resolve.
-
-        Returns:
-            Ids of cohort versions linked to the tag.
-        """
-        if self._tags is None:
-            return set()
-        tag_id = next(
-            (tag.id for tag in self._tags._tags.values() if tag.name == tag_name),
-            None,
-        )
-        if tag_id is None:
-            return set()
-        return {
-            link.resource_id
-            for link in self._tags._links.values()
-            if link.tag_id == tag_id
-            and link.resource_type == TagResourceType.COHORT_VERSION
-        }
-
     async def query(
         self, version_filter: CohortVersionFilter
     ) -> tuple[list[CohortVersion], str | None]:
@@ -451,7 +392,9 @@ class FakeCohortVersionRepository:
             if version.cohort_id == version_filter.cohort_id
         ]
         if version_filter.expression is not None:
-            resolvers = {"tag": self._evaluate_tag_condition}
+            resolvers = {
+                "tag": _build_tag_resolver(self._tags, TagResourceType.COHORT_VERSION)
+            }
             versions = [
                 v
                 for v in versions
@@ -459,23 +402,6 @@ class FakeCohortVersionRepository:
             ]
         page, next_cursor = _paginate_fake(versions, version_filter)
         return [version.model_copy() for version in page], next_cursor
-
-    def _evaluate_tag_condition(
-        self, version: CohortVersion, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against a cohort version.
-
-        Args:
-            version: Cohort version to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the cohort version has a matching tag.
-        """
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(
-            version.id in self._cohort_version_ids_tagged(name) for name in names
-        )
 
     async def list_session_ids(self, cohort_version_id: uuid.UUID) -> list[uuid.UUID]:
         """List a version's member session ids, in order.

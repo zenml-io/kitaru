@@ -17,7 +17,6 @@ import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
-from device_fakes import FakeDeviceRepository
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.device import (
@@ -40,6 +39,7 @@ from kitaru.server.domain.account import Account
 from kitaru.server.domain.device import Device
 from kitaru.server.domain.device import DeviceStatus as DomainDeviceStatus
 from kitaru.server.domain.keys import generate_secret, hash_secret
+from kitaru_test_support import FakeDeviceRepository
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 

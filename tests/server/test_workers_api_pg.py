@@ -13,7 +13,9 @@
 #  permissions and limitations under the License.
 """End-to-end worker tests against PostgreSQL."""
 
+import asyncio
 from collections.abc import AsyncGenerator
+from datetime import datetime
 
 import httpx
 import pytest
@@ -108,12 +110,15 @@ async def test_token_renewal_persists_across_requests(
         )
     ).json()["worker"]
 
+    await asyncio.sleep(0.01)
     response = await client.post(f"/api/v1/workers/{created['id']}/token")
     assert response.status_code == 200
     assert response.json()["token"]
 
     response = await client.get(f"/api/v1/workers/{created['id']}")
-    assert response.json()["last_seen_at"] >= created["last_seen_at"]
+    assert datetime.fromisoformat(
+        response.json()["last_seen_at"]
+    ) > datetime.fromisoformat(created["last_seen_at"])
 
 
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:

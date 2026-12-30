@@ -41,7 +41,6 @@ class FakeControlPlane:
         pending_polls: int = 0,
         login_error: dict[str, str] | None = None,
         verification_uri: str = "/devices/verify",
-        workspace_status: str = "available",
     ) -> None:
         """Initialize the stub.
 
@@ -50,12 +49,10 @@ class FakeControlPlane:
                 ``authorization_pending`` before the confirmation lands.
             login_error: OAuth 2.0 error body every login is refused with.
             verification_uri: Verification URI the authorization carries.
-            workspace_status: Status returned by the workspace endpoint.
         """
         self.pending_polls = pending_polls
         self.login_error = login_error
         self.verification_uri = verification_uri
-        self.workspace_status = workspace_status
         self.requests: list[httpx.Request] = []
         self.logins = 0
 
@@ -77,7 +74,7 @@ class FakeControlPlane:
                     "id": str(WORKSPACE_ID),
                     "name": "my-kitaru",
                     "workspace_type": "kitaru",
-                    "status": self.workspace_status,
+                    "status": "available",
                     "kitaru_service": {
                         "status": {"server_url": "https://my-kitaru.example.com"}
                     },

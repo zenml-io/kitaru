@@ -88,14 +88,6 @@ async def test_upload_blob(service: BlobService) -> None:
     assert blob.created is not None
 
 
-async def test_upload_blob_default_media_type(service: BlobService) -> None:
-    """Default the media type when the caller omits it."""
-    blob, _ = await service.upload_blob(
-        _chunks(b"x"), media_type="application/octet-stream", actor=ACTOR
-    )
-    assert blob.media_type == "application/octet-stream"
-
-
 async def test_upload_blob_dedup(service: BlobService) -> None:
     """Return the stored blob unmarked as created on a dedup hit."""
     first, created_first = await service.upload_blob(

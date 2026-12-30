@@ -29,7 +29,6 @@ from experiment_run_aggregate_fixtures import (
     reassign_baseline_session,
     store_evaluation,
     store_linked_evaluation,
-    store_standalone_evaluation,
 )
 from fastapi import FastAPI
 
@@ -648,8 +647,9 @@ async def test_aggregates_link_scoped_math(
     # A standalone evaluation job scored the same baseline session under the
     # same evaluator, but was never linked to a replay, so it must not move
     # the aggregate.
-    await store_standalone_evaluation(
+    await store_linked_evaluation(
         services,
+        None,
         first_baseline,
         "accuracy",
         EvaluationDataType.FLOAT,
@@ -865,8 +865,8 @@ async def test_aggregates_adoption_pinning_ignores_newer_evaluation(
 
     # A later run re-evaluates the same baseline session with the same
     # evaluator, producing a new row that is never linked to this run.
-    await store_standalone_evaluation(
-        services, baseline, "accuracy", EvaluationDataType.FLOAT, version_id, 0.9
+    await store_linked_evaluation(
+        services, None, baseline, "accuracy", EvaluationDataType.FLOAT, version_id, 0.9
     )
 
     response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")
@@ -887,8 +887,8 @@ async def test_aggregates_standalone_unlinked_rows_invisible(
     version_id = await create_evaluator_version(services)
     baseline, result = uuid.uuid4(), uuid.uuid4()
     await add_replay_with_result_session(services, run_id, baseline, result)
-    await store_standalone_evaluation(
-        services, baseline, "orphan", EvaluationDataType.FLOAT, version_id, 0.5
+    await store_linked_evaluation(
+        services, None, baseline, "orphan", EvaluationDataType.FLOAT, version_id, 0.5
     )
 
     response = await client.get(f"experiment-runs/{run_id}/evaluation-aggregates")

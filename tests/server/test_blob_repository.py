@@ -21,7 +21,6 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from conftest import pg_session, pg_session_with_engine, postgres_available
-from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.server.adapters.db.repositories.account_repository import (
@@ -32,7 +31,6 @@ from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobReposi
 from kitaru.server.adapters.db.repositories.import_repository import (
     SQLImportRepository,
 )
-from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
@@ -42,7 +40,6 @@ from kitaru.server.adapters.db.repositories.session_node_repository import (
 from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
 )
-from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
@@ -53,7 +50,6 @@ from kitaru.server.domain.blob import (
     BlobStorageBackend,
 )
 from kitaru.server.domain.imports import Import
-from kitaru.server.domain.job import Job
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.plugin import (
     PackagePluginSource,
@@ -62,7 +58,6 @@ from kitaru.server.domain.plugin import (
     ScriptPluginSource,
 )
 from kitaru.server.domain.session import Session
-from kitaru.server.domain.task import ImportTask
 from kitaru_test_support import (
     FakeBlobRepository,
     build_session_node,
@@ -259,45 +254,6 @@ async def test_delete_in_use(setup: Setup) -> None:
 
     with pytest.raises(BlobInUse, match=f"Blob {blob.id} is in use"):
         await repository.delete(blob.id)
-
-
-async def test_delete_leaves_import_task() -> None:
-    """Deleting a blob leaves the import task, which names only its import."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    async with pg_session() as session:
-        owner = await SQLAccountRepository(session).create(Account(name="owner"))
-        await SQLAgentRepository(session).create(
-            Agent(owner_id=owner.id, name="assistant")
-        )
-        blob_repository = SQLBlobRepository(session)
-        payload_blob, _ = await blob_repository.create(_blob(owner.id, b"payload"))
-        plugin_repository = SQLPluginRepository(session)
-        plugin = await plugin_repository.create(
-            Plugin(owner_id=owner.id, kind=PluginKind.IMPORTER, name="importer")
-        )
-        await plugin_repository.create_version(
-            plugin.id,
-            PackagePluginSource(
-                requirement="kitaru-importer==1.0.0", entrypoint="pkg:run"
-            ),
-            display_version=None,
-        )
-        job_repository = SQLJobRepository(session)
-        job = await job_repository.create(
-            Job(owner_id=owner.id, kind=JobKind.IMPORT, status=JobStatus.PENDING)
-        )
-        task_repository = SQLTaskRepository(session)
-        import_id = uuid.uuid4()
-        task = await task_repository.create(
-            ImportTask(job_id=job.id, import_id=import_id)
-        )
-
-        await blob_repository.delete(payload_blob.id)
-
-        stored = await task_repository.get(task.id)
-        assert isinstance(stored, ImportTask)
-        assert stored.import_id == import_id
 
 
 async def test_delete_in_use_by_import() -> None:

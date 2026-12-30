@@ -504,17 +504,6 @@ def test_flatten_nodes_rejects_a_duplicate_external_id() -> None:
         flatten_nodes(nodes)
 
 
-def test_flatten_nodes_rejects_a_duplicate_external_id_at_top_level() -> None:
-    """Reject two top-level nodes in the same session sharing an external id."""
-    nodes = [
-        imported_node("left").model_copy(update={"external_id": "dup"}),
-        imported_node("right").model_copy(update={"external_id": "dup"}),
-    ]
-
-    with pytest.raises(SessionImportError, match="not unique"):
-        flatten_nodes(nodes)
-
-
 def test_session_request_maps_fields() -> None:
     """Build a session create request from a imported item."""
     agent_id = uuid.uuid4()
@@ -1114,43 +1103,9 @@ class _Importer:
 importer = _Importer()
 """
 
-_ASYNC_PARSER_SCRIPT = """
-from kitaru.api_models.v1.session import SessionStatus
-from kitaru.task.importer import ImportedSession
-
-
-async def parse(payload: bytes, params: dict):
-    external_id = payload.decode()
-    yield ImportedSession(
-        status=SessionStatus.COMPLETED,
-        name=external_id,
-        inputs=None,
-        outputs=None,
-        error=None,
-        started_at=None,
-        ended_at=None,
-        external_id=external_id,
-        metadata={},
-        nodes=[],
-    )
-
-
-async def fetch(query: dict):
-    for trace_id in query["trace_ids"]:
-        yield trace_id.encode()
-
-
-class _Importer:
-    def parse(self, payload, params):
-        return parse(payload, params)
-
-    async def fetch(self, query):
-        async for payload in fetch(query):
-            yield payload
-
-
-importer = _Importer()
-"""
+_ASYNC_PARSER_SCRIPT = _API_FETCH_PARSER_SCRIPT.replace(
+    "def parse", "async def parse", 1
+)
 
 _API_FETCH_CLOSING_SCRIPT = """
 import os

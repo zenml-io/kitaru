@@ -295,14 +295,7 @@ async def test_create_evaluations(
 ) -> None:
     """Create a job holding one continue evaluator task per pair."""
     session_id = await _create_session(session_repository)
-    plugin = await create_plugin(
-        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name="scorer"
-    )
-    await plugin_repository.create_version(
-        plugin.id,
-        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
-        display_version=None,
-    )
+    await _create_scorer(plugin_repository)
 
     response = await client.post(
         "/api/v1/evaluations",
@@ -366,14 +359,7 @@ async def test_create_evaluations_starts_an_ephemeral_worker(
 ) -> None:
     """Start a worker pinned to the evaluation job after the response."""
     session_id = await _create_session(session_repository)
-    plugin = await create_plugin(
-        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name="scorer"
-    )
-    await plugin_repository.create_version(
-        plugin.id,
-        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
-        display_version=None,
-    )
+    await _create_scorer(plugin_repository)
 
     response = await ephemeral_client.post(
         "/api/v1/evaluations",
@@ -583,14 +569,7 @@ async def test_create_evaluations_rejects_an_unknown_session(
     plugin_repository: FakePluginRepository,
 ) -> None:
     """Observe HTTP 422 for an unknown input session."""
-    plugin = await create_plugin(
-        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name="scorer"
-    )
-    await plugin_repository.create_version(
-        plugin.id,
-        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
-        display_version=None,
-    )
+    await _create_scorer(plugin_repository)
 
     response = await client.post(
         "/api/v1/evaluations",
@@ -611,14 +590,7 @@ async def test_create_evaluations_rejects_an_in_progress_session(
     session_id = await _create_session(
         session_repository, status=SessionStatus.IN_PROGRESS
     )
-    plugin = await create_plugin(
-        plugin_repository, ACCOUNT.id, PluginKind.EVALUATOR, name="scorer"
-    )
-    await plugin_repository.create_version(
-        plugin.id,
-        PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"),
-        display_version=None,
-    )
+    await _create_scorer(plugin_repository)
 
     response = await client.post(
         "/api/v1/evaluations",

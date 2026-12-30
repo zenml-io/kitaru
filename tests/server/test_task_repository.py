@@ -454,7 +454,7 @@ async def test_claim_pending_orders_by_id_and_locks_rows(setup: Setup) -> None:
 
 async def test_claim_pending_kind_filter(setup: Setup) -> None:
     """Claim respects a kind-scoped worker."""
-    agent_task = await setup.tasks.create(_agent_task(setup))
+    await setup.tasks.create(_agent_task(setup))
     import_task = await setup.tasks.create(
         ImportTask(job_id=setup.job_id, import_id=uuid.uuid4())
     )
@@ -465,7 +465,6 @@ async def test_claim_pending_kind_filter(setup: Setup) -> None:
         datetime.now(UTC),
     )
     assert [task.id for task in claimed] == [import_task.id]
-    assert agent_task.id != import_task.id
 
 
 async def test_claim_pending_required_selector(setup: Setup) -> None:
@@ -761,6 +760,19 @@ async def test_list_stale_ids(setup: Setup) -> None:
         await setup.tasks.list_stale_ids(datetime.now(UTC) - timedelta(hours=2), 10)
         == []
     )
+
+
+async def test_query_stale_before_excludes_terminal_tasks(setup: Setup) -> None:
+    """Exclude completed tasks from stale_before queries even with old heartbeats."""
+    old = datetime.now(UTC) - timedelta(hours=2)
+    task = await setup.tasks.create(_agent_task(setup))
+    task.claim(setup.worker_id, old)
+    task.start(old)
+    task.complete(None, old)
+    await setup.tasks.update(task)
+
+    items, _ = await setup.tasks.query(TaskFilter(stale_before=datetime.now(UTC)))
+    assert items == []
 
 
 async def test_lock_by_jobs(setup: Setup) -> None:
