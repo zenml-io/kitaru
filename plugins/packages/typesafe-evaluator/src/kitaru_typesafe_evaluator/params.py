@@ -13,15 +13,29 @@
 #  permissions and limitations under the License.
 """Params accepted by the judge evaluator."""
 
+import re
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from kitaru.api_models.v1.evaluation import EvaluationName
 
 # jev rejects more than 255 choice options and more than 10 score levels.
 MAX_CHOICE_OPTIONS = 255
 MAX_SCORE_LEVELS = 10
+# TypeSafe advises never acting on a choice whose confidence is under 0.5.
+DEFAULT_CHOICE_DECISIVE_AT = 0.5
+_INVALID_POINTER_ESCAPE = re.compile(r"~(?:[^01]|$)")
+_NonEmptyName = Annotated[str, Field(min_length=1)]
+
+
+def _validate_json_pointer(pointer: str) -> str:
+    """Validate an RFC 6901 JSON Pointer string."""
+    if pointer == "":
+        return pointer
+    if not pointer.startswith("/") or _INVALID_POINTER_ESCAPE.search(pointer):
+        raise ValueError(f"Invalid RFC 6901 JSON Pointer: {pointer!r}")
+    return pointer
 
 
 class _Question(BaseModel):
@@ -50,6 +64,7 @@ class ChoiceQuestion(_Question):
     type: Literal["choice"]
     criteria: dict[str, str | None] = Field(min_length=2, max_length=MAX_CHOICE_OPTIONS)
     pass_when: list[str] | None = Field(default=None, min_length=1)
+    decisive_at: float = Field(default=DEFAULT_CHOICE_DECISIVE_AT, ge=0.5, le=1.0)
 
     @model_validator(mode="after")
     def _check_pass_when_labels(self) -> Self:
@@ -73,6 +88,39 @@ Question = Annotated[
 ]
 
 
+class WhenCondition(BaseModel):
+    """Deterministic precondition checked before sending state to jev."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    any_tool_called: list[_NonEmptyName] = Field(default_factory=list)
+    pointer_exists: list[str] = Field(default_factory=list)
+    pointer_equals: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("pointer_exists")
+    @classmethod
+    def _validate_exists_pointers(cls, value: list[str]) -> list[str]:
+        for pointer in value:
+            _validate_json_pointer(pointer)
+        return value
+
+    @field_validator("pointer_equals")
+    @classmethod
+    def _validate_equals_pointers(cls, value: dict[str, Any]) -> dict[str, Any]:
+        for pointer in value:
+            _validate_json_pointer(pointer)
+        return value
+
+    @model_validator(mode="after")
+    def _check_non_empty(self) -> Self:
+        if not (self.any_tool_called or self.pointer_exists or self.pointer_equals):
+            raise ValueError(
+                "when must specify at least one of any_tool_called, "
+                "pointer_exists, or pointer_equals"
+            )
+        return self
+
+
 class JudgeParams(BaseModel):
     """Params block of one judge run."""
 
@@ -81,4 +129,17 @@ class JudgeParams(BaseModel):
     state: Literal["outcome", "full"] = "outcome"
     include: list[str] | None = Field(default=None, min_length=1)
     model: str | None = None
+    require_evidence: list[str] = Field(default_factory=list)
+    when: WhenCondition | None = None
     questions: dict[EvaluationName, Question] = Field(min_length=1)
+
+    @field_validator("require_evidence")
+    @classmethod
+    def _validate_evidence_pointers(cls, value: list[str]) -> list[str]:
+        for pointer in value:
+            if pointer == "":
+                raise ValueError(
+                    "require_evidence pointers must target a field and cannot be empty"
+                )
+            _validate_json_pointer(pointer)
+        return value
