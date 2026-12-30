@@ -29,12 +29,12 @@ describe("worker configuration", () => {
       KITARU_TASK_INPUTS: JSON.stringify(input),
       KITARU_OVERRIDE: JSON.stringify({
         prompt: "Ask a concise reference question",
-        model: "openai/gpt-5-mini",
+        model: "openai/gpt-6-sol",
       }),
     });
     expect(api.getTaskSpec).not.toHaveBeenCalled();
     expect(config.target.system).toBe("Ask a concise reference question");
-    expect(config.target.model).toBe("openai/gpt-5-mini");
+    expect(config.target.model).toBe("openai/gpt-6-sol");
     expect(config.context.effectiveInput).toEqual({
       ...input,
       prompt: "Ask a concise reference question",
@@ -73,7 +73,7 @@ describe("worker configuration", () => {
     ).rejects.toThrow("versioned");
     await expect(
       resolveConfiguration(client(), {
-        KITARU_OVERRIDE: JSON.stringify({ model: "openai/gpt-5" }),
+        KITARU_OVERRIDE: JSON.stringify({ model: "openai/gpt-6-astra" }),
       }),
     ).rejects.toThrow("allowedReplayModels");
     expect((await resolveConfiguration(client(), {})).target.model).toBe(MODEL);

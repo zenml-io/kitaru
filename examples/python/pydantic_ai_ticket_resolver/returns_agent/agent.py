@@ -7,12 +7,12 @@ from typing import Any
 from kitaru.task import get_task_inputs
 from kitaru_pydantic_ai import KitaruAgent
 from pydantic_ai import Agent
-from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.models import Model
 
 from returns_agent.models import Resolution, TicketInput
 from returns_agent.store import MockCommerceStore
 
-MODEL: KnownModelName = "openai:gpt-5-nano"
+MODEL: str = "openai:gpt-6-luna"
 
 _TASK_INSTRUCTIONS = (
     "You autonomously resolve one customer return or delivery ticket.\n\n"
@@ -67,7 +67,7 @@ def build_prompt(ticket: TicketInput) -> str:
 
 def build_agent(
     store: MockCommerceStore,
-    model: Model | KnownModelName = MODEL,
+    model: Model | str = MODEL,
 ) -> Agent[None, Resolution]:
     """Build the baseline resolver around one isolated mock store."""
     agent = Agent[None, Resolution](

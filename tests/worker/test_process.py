@@ -203,6 +203,59 @@ async def test_run_task_process_cancellation_of_the_caller_tears_down_promptly()
     assert elapsed < 8
 
 
+async def _run_and_get_child_deadline(env: dict[str, str], timeout: int) -> float:
+    """Run a child process and return the deadline it received."""
+    process = TaskProcess(
+        command='echo "$KITARU_TASK_DEADLINE"',
+        working_dir=None,
+        env=env,
+        timeout_seconds=timeout,
+    )
+    result = await run_task_process(process, asyncio.Event())
+    assert result.returncode == 0
+    return float(result.tail.removeprefix("stdout tail:\n"))
+
+
+async def test_run_task_process_passes_the_deadline_to_the_child() -> None:
+    """The child receives the wall-clock time at which it would be killed."""
+    before = time.time()
+    deadline = await _run_and_get_child_deadline({}, timeout=60)
+    after = time.time()
+    assert before + 60 <= deadline <= after + 60
+
+
+async def test_run_task_process_overwrites_an_inherited_deadline() -> None:
+    """A deadline already in the env never reaches the child."""
+    before = time.time()
+    deadline = await _run_and_get_child_deadline(
+        {"KITARU_TASK_DEADLINE": "1.0"}, timeout=60
+    )
+    after = time.time()
+    assert before + 60 <= deadline <= after + 60
+
+
+@pytest.mark.parametrize(
+    "env", [{"SOME_VAR": "value"}, {"KITARU_TASK_DEADLINE": "1.0"}]
+)
+async def test_run_task_process_leaves_the_process_env_unchanged(
+    env: dict[str, str],
+) -> None:
+    """Setting the child's deadline does not mutate the caller's env."""
+    original = dict(env)
+    await _run_and_get_child_deadline(env, timeout=60)
+    assert env == original
+
+
+def test_build_process_env_clears_an_inherited_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inherited deadline is cleared like any other contract variable."""
+    monkeypatch.setenv("KITARU_API_URL", "https://api.example.com")
+    monkeypatch.setenv("KITARU_TASK_DEADLINE", "1.0")
+    env = build_process_env(uuid.uuid4(), {}, {}, {}, token="task-token")
+    assert "KITARU_TASK_DEADLINE" not in env
+
+
 def test_build_process_env_layers_and_strips_contract_variables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

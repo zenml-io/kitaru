@@ -83,7 +83,7 @@ experiment = await client.experiments.create(
     ExperimentCreateRequest(
         agent_id=uuid.UUID(os.environ["KITARU_AGENT_ID"]),
         name="cheaper-model",
-        override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-5-nano"}),
+        override=ReplayOverride(model={"openai:gpt-5.4": "openai:gpt-6-luna"}),
         tool_policy=ToolPolicy(default=HistoryConfig(scope="baseline", on_miss="fail")),
         evaluators=[
             EvaluatorConfig(evaluator="refund-check"),
@@ -105,7 +105,7 @@ The CLI form takes the override and tool policy as JSON:
 kitaru experiment create cheaper-model \
   --agent support-agent \
   --evaluator refund-check@latest --evaluator tone-judge@latest \
-  --override '{"model": {"openai:gpt-5.4": "openai:gpt-5-nano"}}' \
+  --override '{"model": {"openai:gpt-5.4": "openai:gpt-6-luna"}}' \
   --tool-policy '{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}'
 ```
 
@@ -173,7 +173,7 @@ print(f"baseline: {sum(filter(None, baseline_pass))}/{len(replays)}")
 print(f"fork:     {sum(filter(None, fork_pass))}/{len(replays)}")
 ```
 
-You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-5-nano passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ To keep that write-up attached to the run's **Insights** tab in the dashboard, save it as a structured insight with `kitaru insight create --experiment-run <run-id>` or `client.insights.create(..., experiment_run_id=run.id)` — see [Experiments](../concepts/experiments.md). You can then [replay and inspect](replay-and-overrides.md) each failed session.
+You can also aggregate cost from the result sessions' rollups. Report both the summary and the underlying failures, for example: _"gpt-6-luna passed 47 of 50 refund tickets and reduced recorded cost by 41%. The failed cases were sessions 12, 19, and 44."_ To keep that write-up attached to the run's **Insights** tab in the dashboard, save it as a structured insight with `kitaru insight create --experiment-run <run-id>` or `client.insights.create(..., experiment_run_id=run.id)` — see [Experiments](../concepts/experiments.md). You can then [replay and inspect](replay-and-overrides.md) each failed session.
 
 ## 5. Gate on it
 
