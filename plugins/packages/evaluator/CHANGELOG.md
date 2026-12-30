@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Report a numeric `0.0` score from `kitaru/cost` when a completed session has recorded nodes and no LLM calls, subagent calls, model metadata, billable costs, or non-zero token usage, even when `session.cost` is `None`.
+- Add `kitaru_evaluator.policy_rules:policy_rules` for declarative stateful, entity-owner, cross-tool threshold, conditional prohibition, text-leak, and safe verdict-combining rules with 4-state (`pass`/`fail`/`held`/`not_applicable`) results and missing-pointer reporting.
+- Add `kitaru_evaluator.spec_verify:verify_policy_spec` for static consistency checks and optional authoring-time TLA+ model checking via `everystate` over both tool protocols and hard+subjective verdict combiners.
+- Add `kitaru_evaluator.self_audit:audit_policy_spec` for vacuity, stripped-telemetry diagnosability, and verified mutation blind-spot auditing.
 
 ## 0.3.1 - 2026-11-30
 
