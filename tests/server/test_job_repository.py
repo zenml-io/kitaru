@@ -19,9 +19,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from conftest import pg_session, postgres_available
+from conftest import (
+    capture_statements,
+    pg_session,
+    pg_session_with_engine,
+    postgres_available,
+)
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
+from kitaru.server.adapters.db.orm.job import JobORM
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -146,6 +152,140 @@ async def test_update_not_found(setup: Setup) -> None:
     missing = _job(owner_id)
     with pytest.raises(JobNotFound):
         await repository.update(missing)
+
+
+async def test_update_many_persists_all_mutable_fields_and_preserves_order(
+    setup: Setup,
+) -> None:
+    """Bulk-update persists every mutable field, renews updated, and keeps order."""
+    repository, owner_id = setup
+    created = await repository.create_many([_job(owner_id) for _ in range(3)])
+    now = datetime.now(UTC)
+
+    first = created[0].model_copy(
+        update={
+            "status": JobStatus.RUNNING,
+            "started_at": now,
+            "cancel_requested_at": now,
+        }
+    )
+    second = created[1].model_copy(
+        update={
+            "status": JobStatus.FAILED,
+            "started_at": now - timedelta(seconds=5),
+            "ended_at": now,
+            "error": "worker crashed",
+        }
+    )
+    third = created[2].model_copy(
+        update={
+            "status": JobStatus.CANCELED,
+            "cancel_requested_at": now - timedelta(seconds=2),
+            "ended_at": now,
+        }
+    )
+
+    reordered = [third, first, second]
+    updated = await repository.update_many(reordered)
+
+    assert [job.id for job in updated] == [job.id for job in reordered]
+    for before, expected, stored in zip(
+        [created[2], created[0], created[1]], reordered, updated, strict=True
+    ):
+        assert stored.status is expected.status
+        assert stored.cancel_requested_at == expected.cancel_requested_at
+        assert stored.started_at == expected.started_at
+        assert stored.ended_at == expected.ended_at
+        assert stored.error == expected.error
+        assert stored.created == before.created
+        assert stored.updated is not None
+        assert before.updated is not None
+        assert stored.updated >= before.updated
+        assert await repository.get(stored.id) == stored
+
+
+async def test_update_many_empty(setup: Setup) -> None:
+    """Bulk-update with no jobs is a no-op."""
+    repository, _ = setup
+    assert await repository.update_many([]) == []
+
+
+async def test_update_many_not_found_leaves_existing_rows_unchanged(
+    setup: Setup,
+) -> None:
+    """Raise JobNotFound for a missing id without modifying other rows."""
+    repository, owner_id = setup
+    existing = await repository.create(_job(owner_id))
+    missing = _job(owner_id)
+    modified = existing.model_copy(update={"status": JobStatus.CANCELED})
+
+    with pytest.raises(JobNotFound, match=f"Job {missing.id} was not found"):
+        await repository.update_many([modified, missing])
+
+    reloaded = await repository.get(existing.id)
+    assert reloaded.status is JobStatus.PENDING
+
+
+async def test_sql_update_many_executes_in_one_statement() -> None:
+    """Bulk-updating many jobs emits one SQL statement even after identity eviction."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        repository = SQLJobRepository(session)
+        created = await repository.create_many([_job(owner.id) for _ in range(25)])
+        locked = await repository.get_many_locked([job.id for job in created])
+        now = datetime.now(UTC)
+        to_update = [
+            locked[job.id].model_copy(
+                update={
+                    "status": JobStatus.CANCELED,
+                    "cancel_requested_at": now,
+                    "ended_at": now,
+                }
+            )
+            for job in reversed(created)
+        ]
+
+        with capture_statements(engine) as statements:
+            updated = await repository.update_many(to_update)
+
+        assert len(statements) == 1
+        assert [job.id for job in updated] == [job.id for job in to_update]
+        assert all(job.status is JobStatus.CANCELED for job in updated)
+
+
+async def test_sql_update_many_refreshes_session_identity_map() -> None:
+    """Bulk-updating refreshes ORM instances already cached in the session."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, _engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        repository = SQLJobRepository(session)
+        created = await repository.create(_job(owner.id))
+        cached_row = await session.get(JobORM, created.id)
+        assert cached_row is not None
+        now = datetime.now(UTC)
+
+        await repository.update_many(
+            [
+                created.model_copy(
+                    update={
+                        "status": JobStatus.FAILED,
+                        "started_at": now,
+                        "ended_at": now,
+                        "error": "boom",
+                    }
+                )
+            ]
+        )
+
+        assert cached_row.status == JobStatus.FAILED.value
+        assert cached_row.started_at == now
+        assert cached_row.ended_at == now
+        assert cached_row.error == "boom"
 
 
 async def test_query_filters_by_status(setup: Setup) -> None:

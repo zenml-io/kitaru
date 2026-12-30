@@ -13,16 +13,19 @@
 #  permissions and limitations under the License.
 """Contract tests for replay repositories."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from conftest import pg_session_with_engine, postgres_available
+from conftest import capture_statements, pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.api_models.v1.session import SessionOrigin
+from kitaru.server.adapters.db.orm.replay import ReplayORM
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -302,6 +305,285 @@ async def test_update_not_found(setup: Setup) -> None:
     )
     with pytest.raises(ReplayNotFound):
         await repository.update(missing)
+
+
+async def test_update_many_persists_all_mutable_fields_in_id_order(
+    setup: Setup,
+) -> None:
+    """Bulk-update persists every mutable field, renews updated, and sorts by id."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    config_id = await make_config_id()
+    result_session_id = await make_session_id()
+    created = await repository.create_many(
+        [
+            Replay(
+                owner_id=owner_id,
+                job_id=await make_job_id(),
+                replay_config_id=config_id,
+                baseline_session_id=await make_session_id(),
+            )
+            for _ in range(3)
+        ]
+    )
+    by_id = sorted(created, key=lambda replay: replay.id)
+    first = by_id[0].model_copy(
+        update={
+            "result_session_id": result_session_id,
+            "status": ReplayStatus.COMPLETED,
+        }
+    )
+    second = by_id[1].model_copy(
+        update={"status": ReplayStatus.FAILED, "error": "replay failed"}
+    )
+    third = by_id[2].model_copy(update={"status": ReplayStatus.CANCELED})
+
+    updated = await repository.update_many([third, first, second])
+
+    assert [replay.id for replay in updated] == [replay.id for replay in by_id]
+    for before, expected, stored in zip(
+        by_id, [first, second, third], updated, strict=True
+    ):
+        assert stored.result_session_id == expected.result_session_id
+        assert stored.status is expected.status
+        assert stored.error == expected.error
+        assert stored.created == before.created
+        assert stored.updated is not None
+        assert before.updated is not None
+        assert stored.updated >= before.updated
+        assert await repository.get(stored.id) == stored
+
+
+async def test_update_many_empty(setup: Setup) -> None:
+    """Bulk-update with no replays is a no-op."""
+    repository, *_ = setup
+    assert await repository.update_many([]) == []
+
+
+async def test_update_many_not_found_leaves_existing_rows_unchanged(
+    setup: Setup,
+) -> None:
+    """Raise ReplayNotFound for a missing id without modifying other rows."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    config_id = await make_config_id()
+    existing = await repository.create(
+        Replay(
+            owner_id=owner_id,
+            job_id=await make_job_id(),
+            replay_config_id=config_id,
+            baseline_session_id=await make_session_id(),
+        )
+    )
+    missing = Replay(
+        owner_id=owner_id,
+        job_id=await make_job_id(),
+        replay_config_id=config_id,
+        baseline_session_id=await make_session_id(),
+    )
+    modified = existing.model_copy(update={"status": ReplayStatus.CANCELED})
+
+    with pytest.raises(ReplayNotFound, match=f"Replay {missing.id} was not found"):
+        await repository.update_many([modified, missing])
+
+    reloaded = await repository.get(existing.id)
+    assert reloaded.status is ReplayStatus.PENDING
+
+
+async def test_sql_update_many_executes_in_one_statement() -> None:
+    """Bulk-updating many replays emits one SQL statement."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        agent = await SQLAgentRepository(session).create(
+            Agent(owner_id=owner.id, name="agent")
+        )
+        config = await SQLExperimentRepository(session).create_replay_config(
+            ReplayConfig(
+                owner_id=owner.id,
+                tool_policy=ToolPolicy(default=PassthroughConfig()),
+                evaluators=[],
+            )
+        )
+        sessions_repo = SQLSessionRepository(session, engine)
+        jobs_repo = SQLJobRepository(session)
+        replays_repo = SQLReplayRepository(session)
+        baseline = await sessions_repo.create(
+            Session(
+                owner_id=owner.id,
+                agent_id=agent.id,
+                number=1,
+                origin=SessionOrigin.RECORDED,
+            )
+        )
+        jobs = await jobs_repo.create_many(
+            [Job(owner_id=owner.id, kind=JobKind.REPLAY) for _ in range(25)]
+        )
+        created = await replays_repo.create_many(
+            [
+                Replay(
+                    owner_id=owner.id,
+                    job_id=job.id,
+                    replay_config_id=config.id,
+                    baseline_session_id=baseline.id,
+                )
+                for job in jobs
+            ]
+        )
+        to_update = [
+            replay.model_copy(update={"status": ReplayStatus.CANCELED})
+            for replay in reversed(created)
+        ]
+
+        with capture_statements(engine) as statements:
+            updated = await replays_repo.update_many(to_update)
+
+        assert len(statements) == 1
+        assert [replay.id for replay in updated] == sorted(
+            replay.id for replay in created
+        )
+        assert all(replay.status is ReplayStatus.CANCELED for replay in updated)
+
+
+async def test_sql_update_many_refreshes_session_identity_map() -> None:
+    """Bulk-updating refreshes ReplayORM instances already cached in the session."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (session, engine):
+        owner = await SQLAccountRepository(session).create(Account(name="owner"))
+        agent = await SQLAgentRepository(session).create(
+            Agent(owner_id=owner.id, name="agent")
+        )
+        config = await SQLExperimentRepository(session).create_replay_config(
+            ReplayConfig(
+                owner_id=owner.id,
+                tool_policy=ToolPolicy(default=PassthroughConfig()),
+                evaluators=[],
+            )
+        )
+        sessions_repo = SQLSessionRepository(session, engine)
+        baseline = await sessions_repo.create(
+            Session(
+                owner_id=owner.id,
+                agent_id=agent.id,
+                number=1,
+                origin=SessionOrigin.RECORDED,
+            )
+        )
+        result_session = await sessions_repo.create(
+            Session(
+                owner_id=owner.id,
+                agent_id=agent.id,
+                number=2,
+                origin=SessionOrigin.REPLAY,
+            )
+        )
+        job = await SQLJobRepository(session).create(
+            Job(owner_id=owner.id, kind=JobKind.REPLAY)
+        )
+        replays_repo = SQLReplayRepository(session)
+        created = await replays_repo.create(
+            Replay(
+                owner_id=owner.id,
+                job_id=job.id,
+                replay_config_id=config.id,
+                baseline_session_id=baseline.id,
+            )
+        )
+        cached_row = await session.get(ReplayORM, created.id)
+        assert cached_row is not None
+
+        await replays_repo.update_many(
+            [
+                created.model_copy(
+                    update={
+                        "result_session_id": result_session.id,
+                        "status": ReplayStatus.FAILED,
+                        "error": "evaluator error",
+                    }
+                )
+            ]
+        )
+
+        assert cached_row.result_session_id == result_session.id
+        assert cached_row.status == ReplayStatus.FAILED.value
+        assert cached_row.error == "evaluator error"
+
+
+async def test_sql_update_many_locks_replays_in_id_order_without_deadlock() -> None:
+    """Concurrent bulk updates in opposite input orders serialize in id order."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    async with pg_session_with_engine() as (seed_session, engine):
+        owner = await SQLAccountRepository(seed_session).create(Account(name="owner"))
+        agent = await SQLAgentRepository(seed_session).create(
+            Agent(owner_id=owner.id, name="agent")
+        )
+        config = await SQLExperimentRepository(seed_session).create_replay_config(
+            ReplayConfig(
+                owner_id=owner.id,
+                tool_policy=ToolPolicy(default=PassthroughConfig()),
+                evaluators=[],
+            )
+        )
+        baseline = await SQLSessionRepository(seed_session, engine).create(
+            Session(
+                owner_id=owner.id,
+                agent_id=agent.id,
+                number=1,
+                origin=SessionOrigin.RECORDED,
+            )
+        )
+        jobs = await SQLJobRepository(seed_session).create_many(
+            [Job(owner_id=owner.id, kind=JobKind.REPLAY) for _ in range(2)]
+        )
+        replays = await SQLReplayRepository(seed_session).create_many(
+            [
+                Replay(
+                    owner_id=owner.id,
+                    job_id=job.id,
+                    replay_config_id=config.id,
+                    baseline_session_id=baseline.id,
+                )
+                for job in jobs
+            ]
+        )
+        await seed_session.commit()
+
+        ordered = sorted(replays, key=lambda replay: replay.id)
+        session_factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        session_a = session_factory()
+        session_b = session_factory()
+        try:
+            await SQLReplayRepository(session_a).update_many(
+                [
+                    ordered[0].model_copy(update={"status": ReplayStatus.EVALUATING}),
+                    ordered[1].model_copy(update={"status": ReplayStatus.EVALUATING}),
+                ]
+            )
+            task_b = asyncio.create_task(
+                SQLReplayRepository(session_b).update_many(
+                    [
+                        ordered[1].model_copy(update={"status": ReplayStatus.CANCELED}),
+                        ordered[0].model_copy(update={"status": ReplayStatus.CANCELED}),
+                    ]
+                )
+            )
+            await asyncio.sleep(0.15)
+            assert not task_b.done()
+
+            await session_a.commit()
+            updated = await asyncio.wait_for(task_b, timeout=5.0)
+            await session_b.commit()
+            assert [replay.id for replay in updated] == [r.id for r in ordered]
+            assert all(replay.status is ReplayStatus.CANCELED for replay in updated)
+        finally:
+            await session_a.close()
+            await session_b.close()
 
 
 async def test_delete(setup: Setup) -> None:

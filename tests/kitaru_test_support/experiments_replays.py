@@ -533,10 +533,11 @@ class FakeReplayRepository:
         Returns:
             Stored replays with the updated timestamp renewed, in id order.
         """
-        return [
-            await self.update(replay)
-            for replay in sorted(replays, key=lambda replay: replay.id)
-        ]
+        ordered = sorted(replays, key=lambda replay: replay.id)
+        for replay in ordered:
+            if replay.id not in self._replays:
+                raise ReplayNotFound(replay.id)
+        return [await self.update(replay) for replay in ordered]
 
     async def delete(self, replay_id: uuid.UUID) -> None:
         """Delete a replay by id.

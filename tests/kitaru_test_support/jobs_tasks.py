@@ -236,6 +236,9 @@ class FakeJobRepository:
         Returns:
             Stored jobs with the updated timestamp renewed, in the same order.
         """
+        for job in jobs:
+            if job.id not in self._jobs:
+                raise JobNotFound(job.id)
         return [await self.update(job) for job in jobs]
 
     async def delete(self, job_id: uuid.UUID) -> None:

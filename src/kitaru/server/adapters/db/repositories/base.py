@@ -121,6 +121,27 @@ class BaseSQLRepository(Generic[RowT]):
         rows = (await self._session.scalars(statement)).all()
         return {row.id: row for row in rows}
 
+    async def _find_first_missing_id(self, ids: Sequence[uuid.UUID]) -> uuid.UUID:
+        """Return the first id in ``ids`` that has no stored row.
+
+        Args:
+            ids: Non-empty sequence of ids in the order to check.
+
+        Returns:
+            First id absent from the table.
+        """
+        existing = set(
+            (
+                await self._session.scalars(
+                    select(self.orm_class.id).where(self.orm_class.id.in_(list(ids)))
+                )
+            ).all()
+        )
+        for entity_id in ids:
+            if entity_id not in existing:
+                return entity_id
+        return ids[0]
+
     async def _add(
         self, row: UUIDPrimaryKeyMixin, constraints: ConstraintErrors | None = None
     ) -> None:
