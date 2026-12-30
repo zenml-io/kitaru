@@ -319,7 +319,10 @@ it("allows selective capture to exclude live authentication tokens", async () =>
       api.calls.find(
         (call) => call.method === "PATCH" && call.body?.status === "completed",
       )?.body?.metadata,
-    ).toMatchObject({ mastra_native_state: "completed" }),
+    ).toMatchObject({
+      mastra_native_state: "completed",
+      mastra_replay_state: "eligible",
+    }),
   );
 });
 

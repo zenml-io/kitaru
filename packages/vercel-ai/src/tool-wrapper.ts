@@ -24,15 +24,12 @@ import {
   type ToolSet,
 } from "ai";
 
+import { isRecord } from "./options.js";
 import type { ExecutionTickets } from "./tickets.js";
 
 type ExecutableTool = Tool & {
   execute: (input: never, options: ToolExecutionOptions<never>) => unknown;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isExecutable(tool: Tool | undefined): tool is ExecutableTool {
   return tool !== undefined && typeof tool.execute === "function";
@@ -136,10 +133,6 @@ function setBaselineLedger(
   });
 }
 
-function storeAdapterFailure(state: AdapterRunState, error: unknown): void {
-  state.storeFailure(error);
-}
-
 function completeRecordedTool(
   state: AdapterRunState,
   callId: string,
@@ -148,7 +141,7 @@ function completeRecordedTool(
   try {
     completeToolCall(state, callId, output);
   } catch (error) {
-    storeAdapterFailure(state, error);
+    state.storeFailure(error);
     throw error;
   }
 }
@@ -342,7 +335,7 @@ export function wrapTools<TOOLS extends ToolSet>(options: {
                 toolName,
               );
             } catch (error) {
-              storeAdapterFailure(options.state, error);
+              options.state.storeFailure(error);
               throw error;
             }
           }
@@ -357,7 +350,7 @@ export function wrapTools<TOOLS extends ToolSet>(options: {
             output = await output;
           } catch (error) {
             if (error instanceof ToolPolicyError) {
-              storeAdapterFailure(options.state, error);
+              options.state.storeFailure(error);
             } else {
               failApplicationTool(options.state, callId, error);
             }
@@ -380,10 +373,7 @@ export function wrapTools<TOOLS extends ToolSet>(options: {
               entry?.outcome === "failed" &&
               options.state.failure === undefined;
             if (!ordinaryApplicationError) {
-              storeAdapterFailure(
-                options.state,
-                options.state.failure ?? error,
-              );
+              options.state.storeFailure(options.state.failure ?? error);
             }
             throw error;
           });

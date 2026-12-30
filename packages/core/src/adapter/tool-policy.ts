@@ -186,8 +186,6 @@ function policyMiss(
   }
   const message = reason ?? missMessage(entry, policy);
   const error = new ToolPolicyMissError(message);
-  entry.error = { message, name: error.name };
-  entry.outcome = "failed";
   stateFailure(entry, error);
   throw error;
 }

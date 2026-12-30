@@ -9,6 +9,7 @@ import {
   FakeClient,
   replayEnvironment,
   replaySpec,
+  SECRET_INPUT,
   TEST_USAGE,
   toolResponse,
 } from "./helpers.js";
@@ -29,12 +30,6 @@ const VALUE_INPUT = jsonSchema<{ value: string }>(
         : { success: false, error: new TypeError("invalid value") },
   },
 );
-const SECRET_INPUT = jsonSchema<{ authorization: string }>({
-  additionalProperties: false,
-  properties: { authorization: { type: "string" } },
-  required: ["authorization"],
-  type: "object",
-});
 
 const SUCCESS_OUTPUT = jsonSchema<{ saved: boolean }>(
   {

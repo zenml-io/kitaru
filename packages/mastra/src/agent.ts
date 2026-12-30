@@ -19,12 +19,17 @@ import {
   restoreConversationContext,
   unsupportedContext,
 } from "./conversation-context.js";
+import { isRecord } from "./record.js";
 import {
   assertReplayToolCoverage,
   stripLiveMemoryOptions,
 } from "./replay-guards.js";
 import { type RecordedStep, recordStep } from "./step-recorder.js";
-import { streamWithRecording } from "./stream-recording.js";
+import {
+  getTripwireReason,
+  streamWithRecording,
+  usesSecondaryStructuredModel,
+} from "./stream-recording.js";
 import { prepareStructuredOutputModel } from "./structured-output-model.js";
 import { createToolHooks } from "./tool-policies.js";
 import type {
@@ -54,10 +59,6 @@ type RuntimeGenerate = (
   options?: RuntimeGenerateOptions,
 ) => Promise<unknown>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readableModelId(model: unknown): string | undefined {
   if (typeof model === "string") {
     return model;
@@ -72,25 +73,6 @@ function readableModelId(model: unknown): string | undefined {
     return model.id;
   }
   return undefined;
-}
-
-function structuredOutputUsesModel(options: RuntimeGenerateOptions): boolean {
-  return (
-    isRecord(options.structuredOutput) &&
-    Object.hasOwn(options.structuredOutput, "model") &&
-    options.structuredOutput.model !== undefined &&
-    options.structuredOutput.model !== null
-  );
-}
-
-function tripwireReason(value: unknown): string | undefined {
-  if (!isRecord(value) || !isRecord(value.tripwire)) {
-    return undefined;
-  }
-  return typeof value.tripwire.reason === "string" &&
-    value.tripwire.reason.length > 0
-    ? value.tripwire.reason
-    : "Mastra processor tripwire triggered";
 }
 
 export class KitaruAgent<TAgent extends GenerateCapable> {
@@ -157,12 +139,12 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
             requestContext: callerOptions.requestContext,
           })) as RuntimeGenerateOptions)
         : {};
-    if (structuredOutputUsesModel(defaults)) {
+    if (usesSecondaryStructuredModel(defaults)) {
       throw new TypeError(
         "Kitaru cannot record agent-default structuredOutput.model. Move the secondary model configuration to the per-run generate options.",
       );
     }
-    const hasSecondaryModel = structuredOutputUsesModel(callerOptions);
+    const hasSecondaryModel = usesSecondaryStructuredModel(callerOptions);
     if (
       hasSecondaryModel &&
       (!("getModel" in this.#agent) ||
@@ -424,7 +406,7 @@ export class KitaruAgent<TAgent extends GenerateCapable> {
       if (activeRecorder.state.failure !== undefined) {
         throw activeRecorder.state.failure;
       }
-      const tripwire = tripwireReason(result);
+      const tripwire = getTripwireReason(result);
       if (tripwire !== undefined) {
         await activeRecorder.fail(new Error(tripwire));
         return result;

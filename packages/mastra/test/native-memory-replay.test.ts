@@ -124,7 +124,6 @@ it("restores historical native memory into a separate store and reruns the file 
   expect(result.text).toBe("done");
   expect(result.output).toBe(await nativeStream.mock.results[0]?.value);
   expect(await fixture.agent.getMemory()).toBe(replay.memory);
-  expect(await fixture.agent.getMemory()).toBe(replay.memory);
   await replay.memory.settled();
   expect(denied).toEqual([]);
   expect(liveResolver).toHaveBeenCalledExactlyOnceWith(FILE_URL);

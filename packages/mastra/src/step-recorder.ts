@@ -1,5 +1,5 @@
 import type { LLMStepResult } from "@mastra/core/stream";
-import type { JsonValue, SessionNodeCreateRequest } from "@zenml-io/kitaru";
+import type { JsonValue } from "@zenml-io/kitaru";
 import {
   type AdapterRunState,
   boundedRecorderConversion,
@@ -14,6 +14,7 @@ import {
   resolveCost,
   type SecretKeyClassifier,
 } from "@zenml-io/kitaru/adapter";
+import { getModelTokens } from "./model-usage.js";
 import {
   type RequestEvidence,
   requestEvidenceAttributes,
@@ -89,43 +90,6 @@ function errorMessage(error: unknown, fallback: string): string {
     return error;
   }
   return fallback;
-}
-
-function usageTokens(usage: unknown): SessionNodeCreateRequest["tokens"] {
-  if (!isRecord(usage)) {
-    return null;
-  }
-  const inputDetails = isRecord(usage.inputTokenDetails)
-    ? usage.inputTokenDetails
-    : undefined;
-  const outputDetails = isRecord(usage.outputTokenDetails)
-    ? usage.outputTokenDetails
-    : undefined;
-  const fields = {
-    cached_input_tokens:
-      typeof usage.cachedInputTokens === "number"
-        ? usage.cachedInputTokens
-        : typeof inputDetails?.cacheReadTokens === "number"
-          ? inputDetails.cacheReadTokens
-          : undefined,
-    cache_write_input_tokens:
-      typeof inputDetails?.cacheWriteTokens === "number"
-        ? inputDetails.cacheWriteTokens
-        : undefined,
-    input_tokens:
-      typeof usage.inputTokens === "number" ? usage.inputTokens : undefined,
-    output_tokens:
-      typeof usage.outputTokens === "number" ? usage.outputTokens : undefined,
-    reasoning_tokens:
-      typeof usage.reasoningTokens === "number"
-        ? usage.reasoningTokens
-        : typeof outputDetails?.reasoningTokens === "number"
-          ? outputDetails.reasoningTokens
-          : undefined,
-  };
-  return Object.values(fields).some((value) => value !== undefined)
-    ? fields
-    : null;
 }
 
 function stepOutputs(
@@ -264,7 +228,7 @@ export async function normalizeStep(
   const servedModelId =
     step.response?.modelId ?? step.model?.modelId ?? requestEvidence?.modelId;
   const provider = step.model?.provider ?? requestEvidence?.provider;
-  const tokens = usageTokens(step.usage);
+  const tokens = getModelTokens(step.usage);
   const cost = await resolveCost(costCalculator, {
     model: servedModelId ?? "",
     provider: provider ?? "",

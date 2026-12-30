@@ -18,6 +18,7 @@ import {
   seedMemory,
   snapshotMemory,
 } from "./helpers/memory-agent.js";
+import { jsonbOrder } from "./helpers.js";
 
 const FILE_REF = `kitaru-file://sha256/${createHash("sha256").update("application/pdf\0").update(FILE_BYTES).digest("hex")}`;
 const FILE_BLOB_ID = "018f0000-0000-7000-8002-000000000400";
@@ -480,21 +481,6 @@ it("rejects changed file lengths, noncanonical base64, and malformed date tags",
     decodeMemoryValue({ $mastra: "date", value: "2026-01-01" }),
   ).toThrow(/Date/);
 });
-
-/** Rebuild objects in PostgreSQL `jsonb` key order: shorter keys first, then bytes. */
-function jsonbOrder(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(jsonbOrder);
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(
-        ([left], [right]) =>
-          Buffer.byteLength(left) - Buffer.byteLength(right) ||
-          Buffer.compare(Buffer.from(left), Buffer.from(right)),
-      )
-      .map(([key, item]) => [key, jsonbOrder(item)]),
-  );
-}
 
 it("restores recorded key order after storage re-sorts object keys", async () => {
   const input = await fixture();

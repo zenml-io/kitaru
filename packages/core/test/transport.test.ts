@@ -2,24 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 
 import { KitaruApiError } from "../src/errors.js";
 import {
-  bytesBody,
-  formBody,
   type HttpMethod,
   jsonBody,
   KitaruTransport,
   multipartBody,
   normalizeApiUrl,
 } from "../src/transport.js";
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+import { jsonResponse } from "./helpers.js";
 
 describe("KitaruTransport", () => {
-  it("serializes query, JSON, form, and bytes and decodes empty and binary responses", async () => {
+  it("serializes query and JSON and decodes empty and binary responses", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(jsonResponse({ ok: true }))
@@ -46,17 +38,15 @@ describe("KitaruTransport", () => {
     ).resolves.toEqual({ ok: true });
     await expect(
       transport.request<void>({
-        method: "POST",
-        path: "/v1/token",
-        body: formBody({ grant_type: "device_code", scope: ["read", "write"] }),
+        method: "DELETE",
+        path: "/v1/items/1",
         responseType: "empty",
       }),
     ).resolves.toBeUndefined();
     await expect(
       transport.request<Uint8Array>({
-        method: "POST",
+        method: "GET",
         path: "/v1/blob",
-        body: bytesBody(Uint8Array.from([4, 5, 6])),
         responseType: "bytes",
       }),
     ).resolves.toEqual(Uint8Array.from([1, 2, 3]));
@@ -69,24 +59,12 @@ describe("KitaruTransport", () => {
     expect(jsonInit?.headers).toMatchObject({
       "Content-Type": "application/json",
     });
-
-    const formInit = fetch.mock.calls[1]?.[1];
-    expect(String(formInit?.body)).toBe(
-      "grant_type=device_code&scope=read&scope=write",
-    );
-    expect(formInit?.headers).toMatchObject({
-      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-    });
-    expect(
-      new Uint8Array(fetch.mock.calls[2]?.[1]?.body as ArrayBuffer),
-    ).toEqual(Uint8Array.from([4, 5, 6]));
   });
 
-  it("rebuilds form and buffered multipart bodies for an allowed retry", async () => {
+  it("rebuilds buffered multipart bodies for an allowed retry", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockRejectedValueOnce(new TypeError("network failed"))
-      .mockResolvedValueOnce(jsonResponse({ ok: true }))
       .mockResolvedValueOnce(jsonResponse({ detail: "unavailable" }, 503))
       .mockResolvedValueOnce(jsonResponse({ ok: true }));
     const transport = new KitaruTransport({
@@ -95,17 +73,11 @@ describe("KitaruTransport", () => {
       timeoutMs: 1_000,
     });
     const retry = {
-      attempts: 2,
+      attempts: 3,
       retryTransportErrors: true,
       statuses: new Set([503]),
     };
 
-    await transport.request({
-      method: "POST",
-      path: "/v1/form",
-      body: formBody({ value: "same" }),
-      retry,
-    });
     await transport.request({
       method: "POST",
       path: "/v1/upload",
@@ -120,22 +92,18 @@ describe("KitaruTransport", () => {
       retry,
     });
 
-    const firstForm = fetch.mock.calls[0]?.[1]?.body;
-    const secondForm = fetch.mock.calls[1]?.[1]?.body;
-    expect(firstForm).toBeInstanceOf(URLSearchParams);
-    expect(secondForm).toBeInstanceOf(URLSearchParams);
-    expect(firstForm).not.toBe(secondForm);
-    expect(String(firstForm)).toBe(String(secondForm));
-
-    const firstMultipart = fetch.mock.calls[2]?.[1]?.body;
-    const secondMultipart = fetch.mock.calls[3]?.[1]?.body;
+    const firstMultipart = fetch.mock.calls[0]?.[1]?.body;
+    const secondMultipart = fetch.mock.calls[1]?.[1]?.body;
+    const thirdMultipart = fetch.mock.calls[2]?.[1]?.body;
     expect(firstMultipart).toBeInstanceOf(FormData);
     expect(secondMultipart).toBeInstanceOf(FormData);
+    expect(thirdMultipart).toBeInstanceOf(FormData);
     expect(firstMultipart).not.toBe(secondMultipart);
-    expect((firstMultipart as FormData).get("metadata")).toBe("same");
-    expect((firstMultipart as FormData).get("file")).toBeInstanceOf(Blob);
-    expect((secondMultipart as FormData).get("metadata")).toBe("same");
-    expect((secondMultipart as FormData).get("file")).toBeInstanceOf(Blob);
+    expect(secondMultipart).not.toBe(thirdMultipart);
+    for (const multipart of [firstMultipart, secondMultipart, thirdMultipart]) {
+      expect((multipart as FormData).get("metadata")).toBe("same");
+      expect((multipart as FormData).get("file")).toBeInstanceOf(Blob);
+    }
   });
 
   it("stamps POST with an idempotency key held across attempts", async () => {

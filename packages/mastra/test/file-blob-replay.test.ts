@@ -1,14 +1,15 @@
-import type { InputProcessor } from "@mastra/core/processors";
 import { InMemoryStore } from "@mastra/core/storage";
 import { MastraLanguageModelV2Mock } from "@mastra/core/test-utils/llm-mock";
 import { afterEach, expect, it, vi } from "vitest";
 import { createProcessLocalMemoryAccess } from "../src/memory-binding.js";
-import {
-  createMemoryReplayAgent,
-  type MemoryReplayAgentBindings,
-} from "../src/stateful-agent.js";
+import { createMemoryReplayAgent } from "../src/stateful-agent.js";
 import { textStream } from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+import {
+  AGENT_ID,
+  createAttachmentProcessor,
+  installTestApi,
+  REPLAY_ID,
+} from "./helpers.js";
 
 // Mastra 1.75 and later replace inline image bytes that lack an image signature
 // with a placeholder before the model call.
@@ -28,41 +29,6 @@ afterEach(() => {
 
 function attachmentUrl(index: number): string {
   return `https://files.invalid/uploads/scan-${index}.png?alt=media&token=blob-token-${index}`;
-}
-
-/** Send each file part's bytes to the model while history keeps the URL. */
-function createAttachmentProcessor(
-  resolveFile: MemoryReplayAgentBindings["resolveFile"],
-): InputProcessor {
-  return {
-    id: "attachments",
-    async processInputStep({ messages }) {
-      return {
-        messages: await Promise.all(
-          messages.map(async (message) => ({
-            ...message,
-            content: {
-              ...message.content,
-              parts: await Promise.all(
-                message.content.parts.map(async (part) => {
-                  if (
-                    part.type !== "file" ||
-                    !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(part.data))
-                  )
-                    return part;
-                  const file = await resolveFile(String(part.data));
-                  return {
-                    ...part,
-                    data: Buffer.from(file.bytes).toString("base64"),
-                  };
-                }),
-              ),
-            },
-          })),
-        ),
-      };
-    },
-  };
 }
 
 /** A thread with `textBytes` of text history and one message per attachment. */

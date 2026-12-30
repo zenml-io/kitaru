@@ -102,8 +102,6 @@ const SENSITIVE_KEYS: ReadonlySet<string> = new Set([
   ...UNRECORDABLE_KEYS,
 ]);
 
-type SensitiveKeyMode = "allow" | "redact" | "reject";
-
 interface CloneBudget {
   chars: number;
   items?: number;
@@ -147,7 +145,17 @@ export interface RecordedConversion {
   value: JsonValue;
 }
 
-interface CloneOptions {
+interface SecretKeyRules {
+  // Matched in lowercase, before and regardless of `isSecretKey`.
+  sensitiveKeys: ReadonlySet<string>;
+  isSecretKey: SecretKeyClassifier;
+}
+
+type SensitiveKeyOptions =
+  | { sensitiveKeyMode: "allow" }
+  | ({ sensitiveKeyMode: "redact" | "reject" } & SecretKeyRules);
+
+interface BaseCloneOptions {
   // Counts down the characters the recorded JSON will need, so a runaway
   // payload stops early instead of being fully cloned and fully stringified
   // before anything notices its size. The allowance is deliberately looser
@@ -166,13 +174,9 @@ interface CloneOptions {
   path: string;
   rejectLongStrings: boolean;
   rejectUrlCredentials?: boolean;
-  sensitiveKeyMode: SensitiveKeyMode;
-  // Matched in lowercase, before and regardless of `isSecretKey`.
-  sensitiveKeys: ReadonlySet<string>;
-  isSecretKey: SecretKeyClassifier;
 }
 
-type SecretKeyRules = Pick<CloneOptions, "sensitiveKeys" | "isSecretKey">;
+type CloneOptions = BaseCloneOptions & SensitiveKeyOptions;
 
 /**
  * Choose the keys a redacting conversion hides: the built-in credential
@@ -432,8 +436,7 @@ function withoutFailing(
 function largePayloadConversion(
   value: unknown,
   path: string,
-  sensitiveKeyMode: SensitiveKeyMode,
-  keys: SecretKeyRules,
+  sensitiveKeys: SensitiveKeyOptions,
 ): RecordedConversion {
   const options: CloneOptions = {
     budget: { chars: MAX_RECORDED_PAYLOAD_CHARS * 2 },
@@ -443,8 +446,7 @@ function largePayloadConversion(
     maxStringChars: MAX_RECORDED_PAYLOAD_CHARS,
     path,
     rejectLongStrings: false,
-    sensitiveKeyMode,
-    ...keys,
+    ...sensitiveKeys,
   };
   return withoutFailing(options, () => {
     const converted = convert(value, options);
@@ -457,10 +459,7 @@ export function recordedPayloadConversion(
   value: unknown,
   path: string,
 ): RecordedConversion {
-  return largePayloadConversion(value, path, "allow", {
-    sensitiveKeys: SENSITIVE_KEYS,
-    isSecretKey: isCredentialKeyName,
-  });
+  return largePayloadConversion(value, path, { sensitiveKeyMode: "allow" });
 }
 
 /**
@@ -484,12 +483,10 @@ export function recordedToolPayloadConversion(
   path: string,
   isSecretKey?: SecretKeyClassifier,
 ): RecordedConversion {
-  return largePayloadConversion(
-    value,
-    path,
-    "redact",
-    getSecretKeyRules(isSecretKey),
-  );
+  return largePayloadConversion(value, path, {
+    sensitiveKeyMode: "redact",
+    ...getSecretKeyRules(isSecretKey),
+  });
 }
 
 /** Convert tool arguments or results for recording without exposing credentials. */
@@ -732,8 +729,6 @@ export function boundMastraReplayEvidence(
     path,
     rejectLongStrings: false,
     sensitiveKeyMode: "allow",
-    sensitiveKeys: SECRET_KEYS,
-    isSecretKey: isCredentialKeyName,
   };
   try {
     const converted = convert(value, options);
@@ -870,8 +865,6 @@ export function strictRecordedJson(value: unknown, path: string): JsonValue {
     path,
     rejectLongStrings: true,
     sensitiveKeyMode: "allow",
-    sensitiveKeys: SENSITIVE_KEYS,
-    isSecretKey: isCredentialKeyName,
   });
   assertJsonSize(converted, path, MAX_RECORDED_JSON_CHARS);
   return converted;

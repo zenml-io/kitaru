@@ -8,16 +8,26 @@ import {
   KitaruWaitError,
   type ReplayCreateRequest,
 } from "../../src/index.js";
+import { jsonResponse } from "../helpers.js";
 
 const ID = "018f0000-0000-7000-8000-000000000001";
 const OWNER_ID = "018f0000-0000-7000-8000-000000000002";
 const RELATED_ID = "018f0000-0000-7000-8000-000000000003";
 const RESULT_ID = "018f0000-0000-7000-8000-000000000004";
 
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
+function pendingAbortableFetch(
+  _url: Parameters<typeof globalThis.fetch>[0],
+  init?: Parameters<typeof globalThis.fetch>[1],
+): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener(
+      "abort",
+      () =>
+        reject(
+          init.signal?.reason ?? new DOMException("Aborted", "AbortError"),
+        ),
+      { once: true },
+    );
   });
 }
 
@@ -244,13 +254,9 @@ describe("execution lifecycle resources", () => {
     expect("delete" in client.replays).toBe(false);
   });
 
-  it.each([
-    ["completed", "jobs"],
-    ["failed", "jobs"],
-    ["canceled", "jobs"],
-  ] as const)(
+  it.each(["completed", "failed", "canceled"] as const)(
     "returns terminal %s jobs without remapping",
-    async (status, _resource) => {
+    async (status) => {
       const fetch = vi
         .fn<typeof globalThis.fetch>()
         .mockResolvedValueOnce(jsonResponse({ ...job, status: "running" }))
@@ -312,20 +318,7 @@ describe("execution lifecycle resources", () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(jsonResponse({ ...job, status: "running" }))
-      .mockImplementationOnce(
-        (_url, init) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener(
-              "abort",
-              () =>
-                reject(
-                  init.signal?.reason ??
-                    new DOMException("Aborted", "AbortError"),
-                ),
-              { once: true },
-            );
-          }),
-      );
+      .mockImplementationOnce(pendingAbortableFetch);
     const client = new KitaruClient({ apiUrl: "https://api.example", fetch });
 
     const error = await client.jobs
@@ -347,20 +340,7 @@ describe("execution lifecycle resources", () => {
   });
 
   it("preserves a transport timeout before the wait deadline", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            "abort",
-            () =>
-              reject(
-                init.signal?.reason ??
-                  new DOMException("Aborted", "AbortError"),
-              ),
-            { once: true },
-          );
-        }),
-    );
+    const fetch = vi.fn<typeof globalThis.fetch>(pendingAbortableFetch);
     const client = new KitaruClient({
       apiUrl: "https://api.example",
       fetch,

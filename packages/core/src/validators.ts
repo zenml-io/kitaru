@@ -31,23 +31,6 @@ const TOOL_POLICY_ON_MISS = new Set(["error_result", "fail", "passthrough"]);
 const HISTORY_SCOPES = new Set(["agent", "baseline", "cohort_version"]);
 const TASK_KINDS = new Set(["agent", "evaluator", "importer"]);
 
-function requireString(
-  value: Record<string, unknown>,
-  property: string,
-  method: HttpMethod,
-  path: string,
-  status: number,
-): void {
-  requireResponseString(
-    value,
-    property,
-    method,
-    path,
-    status,
-    `missing ${property}`,
-  );
-}
-
 function requireDiscriminator(
   value: Record<string, unknown>,
   property: string,
@@ -168,7 +151,14 @@ function validateToolPolicyConfig(
       status,
     );
   } else if (value.type === "llm") {
-    requireString(value, "model", method, path, status);
+    requireResponseString(
+      value,
+      "model",
+      method,
+      path,
+      status,
+      "missing model",
+    );
   }
 }
 
@@ -229,11 +219,7 @@ export function validateTaskSpec(
   ) {
     invalidResponse(method, path, status, "missing task details");
   }
-  if (
-    value.kind === "agent" &&
-    value.details.kind === "agent" &&
-    !Object.hasOwn(value.details, "inputs")
-  ) {
+  if (value.kind === "agent" && !Object.hasOwn(value.details, "inputs")) {
     invalidResponse(method, path, status, "missing task inputs");
   }
 }

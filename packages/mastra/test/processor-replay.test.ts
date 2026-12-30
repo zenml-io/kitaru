@@ -25,7 +25,9 @@ import {
 } from "./helpers/memory-agent.js";
 import {
   AGENT_ID,
+  getFinalSessionUpdate,
   installTestApi,
+  installTestApiWithDataUrls,
   ORIGINAL_SESSION_ID,
   REPLAY_ID,
 } from "./helpers.js";
@@ -54,8 +56,7 @@ it("runs the native file processor with historical bytes, skills and complete re
   );
   const runtime = createMemoryRuntime({ messageTokens: 100000 });
   await seedMemory(runtime);
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi({
+  const api = installTestApiWithDataUrls({
     replaySpec: {
       id: REPLAY_ID,
       baseline_session_id: ORIGINAL_SESSION_ID,
@@ -67,14 +68,6 @@ it("runs the native file processor with historical bytes, skills and complete re
       },
     },
   });
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
   const requests: unknown[] = [];
   const bytes = withPdfHeader(new Uint8Array(40000).fill(65));
   const fetchFile = vi.fn(async () => ({
@@ -384,14 +377,7 @@ it("keeps baseline and replay outputs when only the model output holds a credent
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   try {
     const output = await adapter.stream("Hello", {
       memory: { thread: THREAD, resource: RESOURCE },
@@ -666,16 +652,7 @@ it("keeps policies separate when processor tools share the same executor", async
 it("names inline history bytes of captured files by reference and replays them exactly", async () => {
   const runtime = createMemoryRuntime({ messageTokens: 100000 });
   await seedMemory(runtime);
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const bytes = withPdfHeader(
     new Uint8Array(40000).map((_, index) => (index * 7) % 251),
   );
@@ -758,14 +735,7 @@ it("names inline history bytes of captured files by reference and replays them e
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   const turn = async (input: unknown, context?: RequestContext) => {
     const output = await adapter.stream(input as string, {
       memory: { thread: THREAD, resource: RESOURCE },

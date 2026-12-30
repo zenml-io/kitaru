@@ -29,6 +29,7 @@ import {
   readAttachmentTokenCounts,
 } from "./attachment-tokens.js";
 import { withoutProviderErrorMessages } from "./provider-errors.js";
+import { isRecord } from "./record.js";
 import {
   describeReplayFailure,
   getReplayReason,
@@ -135,10 +136,6 @@ export interface MastraMemoryReplayEnvelope {
   omTape: JsonValue[];
   turnStartedAt: string;
   keyOrder: MastraKeyOrder;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requireValue(

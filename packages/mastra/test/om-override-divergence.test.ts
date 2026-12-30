@@ -41,13 +41,11 @@ it("reports OM divergence when an override adds a new memory call", async () => 
       tool_policy: { default: { type: "passthrough" }, tools: {} },
     },
   });
-  const requests: unknown[] = [];
   let calls = 0;
   const replacement = new MastraLanguageModelV2Mock({
     modelId: "replacement",
     provider: "fixture",
-    doStream: async (args) => {
-      requests.push(args);
+    doStream: async () => {
       calls++;
       return calls === 1
         ? streamParts(

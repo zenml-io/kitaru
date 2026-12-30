@@ -1,5 +1,6 @@
 import type { Memory } from "@mastra/memory";
 import type { JsonValue } from "@zenml-io/kitaru";
+import { isRecord as record } from "./record.js";
 import { getInlineFileReference } from "./stateful-files.js";
 
 /** The tokens a recorded turn counted for one captured attachment. */
@@ -26,10 +27,6 @@ interface AttachmentCounter {
 
 const FILE_REFERENCE = /^kitaru-file:\/\/sha256\/[a-f0-9]{64}$/;
 const NETWORK_URL = /^https?:\/\//i;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isAttachmentCounter(value: unknown): value is AttachmentCounter {
   return (

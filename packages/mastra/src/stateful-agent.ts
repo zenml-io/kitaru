@@ -628,16 +628,17 @@ export function createMemoryReplayAgent(
 
   function reportLocalRecordingError(
     error: unknown,
-    reason: MastraReplayReason,
+    reason: MastraReplayReason | undefined,
     stage: StreamRecordingErrorStage,
     sessionId?: string,
+    fallbackMessage?: string,
   ): void {
     if (options.onRecordingError) {
       void Promise.resolve()
         .then(() =>
           options.onRecordingError?.({
             error,
-            reason,
+            ...(reason === undefined ? {} : { reason }),
             stage,
             ...(sessionId === undefined ? {} : { sessionId }),
           }),
@@ -645,7 +646,8 @@ export function createMemoryReplayAgent(
         .catch(() => undefined);
     } else {
       console.warn(
-        `Kitaru memory recording is unavailable for this turn (${reason})`,
+        fallbackMessage ??
+          `Kitaru memory recording is unavailable for this turn (${reason})`,
       );
     }
   }
@@ -1752,21 +1754,13 @@ export function createMemoryReplayAgent(
         if (historical) await runtime.finish();
         await runtime.release();
       } catch (cleanupError) {
-        if (options.onRecordingError) {
-          void Promise.resolve()
-            .then(() =>
-              options.onRecordingError?.({
-                error: cleanupError,
-                sessionId: state?.sessionId,
-                stage: "complete",
-              }),
-            )
-            .catch(() => undefined);
-        } else {
-          console.warn(
-            "Kitaru memory cleanup failed after the invocation failed",
-          );
-        }
+        reportLocalRecordingError(
+          cleanupError,
+          undefined,
+          "complete",
+          state?.sessionId,
+          "Kitaru memory cleanup failed after the invocation failed",
+        );
       }
       throw error;
     }

@@ -7,6 +7,7 @@ import {
   type ToolLookupRequest,
 } from "../src/client.js";
 import { KitaruApiError } from "../src/errors.js";
+import { jsonResponse } from "./helpers.js";
 
 const SESSION_ID = "018f0000-0000-7000-8000-000000000001";
 const NODE_ID = "018f0000-0000-7000-8000-000000000002";
@@ -22,18 +23,10 @@ const sessionResponse = {
 
 const createRequest = {
   agent_id: "agent-id",
-  expected: null,
   inputs: null,
   origin: "recorded",
   outputs: null,
-} as SessionCreateRequest;
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+} satisfies SessionCreateRequest;
 
 afterEach(() => {
   vi.unstubAllEnvs();

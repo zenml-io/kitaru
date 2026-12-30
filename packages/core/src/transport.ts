@@ -17,14 +17,6 @@ export interface RequestBody {
   create(): { body: BodyInit; contentType?: string };
 }
 
-export type FormValue =
-  | string
-  | number
-  | boolean
-  | readonly (string | number | boolean)[]
-  | null
-  | undefined;
-
 export interface MultipartPart {
   name: string;
   value: string | Blob | ArrayBuffer | Uint8Array;
@@ -89,39 +81,6 @@ export function jsonBody(value: unknown): RequestBody {
       body,
       contentType: "application/json",
     }),
-  };
-}
-
-export function formBody(
-  values: Readonly<Record<string, FormValue>>,
-): RequestBody {
-  return {
-    create: () => {
-      const body = new URLSearchParams();
-      for (const [name, value] of Object.entries(values)) {
-        if (value === undefined || value === null) {
-          continue;
-        }
-        const items = Array.isArray(value) ? value : [value];
-        for (const item of items) {
-          body.append(name, String(item));
-        }
-      }
-      return {
-        body,
-        contentType: "application/x-www-form-urlencoded;charset=UTF-8",
-      };
-    },
-  };
-}
-
-export function bytesBody(
-  value: ArrayBuffer | Uint8Array,
-  contentType = "application/octet-stream",
-): RequestBody {
-  const buffered = cloneBytes(value);
-  return {
-    create: () => ({ body: cloneBytes(buffered).buffer, contentType }),
   };
 }
 

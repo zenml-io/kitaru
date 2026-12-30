@@ -1,4 +1,4 @@
-import { jsonSchema, tool } from "ai";
+import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,60 +10,54 @@ import {
   replaySpec,
   textResponse,
   toolResponse,
+  VALUE_INPUT,
 } from "./helpers.js";
-
-const VALUE_INPUT = jsonSchema<{ value: string }>({
-  additionalProperties: false,
-  properties: { value: { type: "string" } },
-  required: ["value"],
-  type: "object",
-});
 
 describe("ToolLoopAgent replay safety", () => {
   it.each([
-    ["prepareStep", { prepareStep: () => ({}) }, {}],
+    ["prepareStep", () => ({ prepareStep: () => ({}) }), {}],
     [
       "toolApproval",
-      { toolApproval: { write: async () => "approved" as const } },
+      () => ({ toolApproval: { write: async () => "approved" as const } }),
       {},
     ],
     [
       "approval-gated tool",
-      {
+      (execute: () => Promise<string>) => ({
         tools: {
           write: tool({
-            execute: vi.fn(async () => "live"),
+            execute,
             inputSchema: VALUE_INPUT,
             needsApproval: true,
           }),
         },
-      },
+      }),
       {},
     ],
-    ["provider tool", { tools: { write: { type: "provider" } } }, {}],
+    ["provider tool", () => ({ tools: { write: { type: "provider" } } }), {}],
     [
       "dynamic tool",
-      {
+      (execute: () => Promise<string>) => ({
         tools: {
-          write: { execute: vi.fn(async () => "live"), type: "dynamic" },
+          write: { execute, type: "dynamic" },
         },
-      },
+      }),
       {},
     ],
-    ["sandbox", {}, { experimental_sandbox: {} }],
+    ["sandbox", () => ({}), { experimental_sandbox: {} }],
     [
       "sandbox omitted by prepareCall",
-      {
+      () => ({
         prepareCall: (call: Record<string, unknown>) => {
           const { experimental_sandbox: _sandbox, ...prepared } = call;
           return prepared;
         },
-      },
+      }),
       { experimental_sandbox: {} },
     ],
     [
       "pre-supplied approval message",
-      {},
+      () => ({}),
       {
         messages: [
           {
@@ -77,7 +71,7 @@ describe("ToolLoopAgent replay safety", () => {
     ],
   ])(
     "rejects %s before provider or tool side effects",
-    async (_name, settings, call) => {
+    async (_name, buildSettings, call) => {
       const client = new FakeClient({ replay: replaySpec() });
       const model = new MockLanguageModelV4({
         doGenerate: toolResponse([
@@ -89,7 +83,7 @@ describe("ToolLoopAgent replay safety", () => {
         {
           model,
           tools: { write: tool({ execute, inputSchema: VALUE_INPUT }) },
-          ...settings,
+          ...buildSettings(execute),
         } as never,
         {
           agentId: AGENT_ID,

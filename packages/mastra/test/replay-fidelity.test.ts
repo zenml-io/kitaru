@@ -7,7 +7,7 @@ import {
   createMemoryReplayAgent,
   createProcessLocalMemoryAccess,
 } from "../src/memory.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+import { AGENT_ID, installTestApi, jsonbOrder, REPLAY_ID } from "./helpers.js";
 
 const THREAD = "fidelity-thread";
 const RESOURCE = "fidelity-owner";
@@ -20,21 +20,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
-
-/** Rebuild objects in PostgreSQL `jsonb` key order: shorter keys first, then bytes. */
-function jsonbOrder(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(jsonbOrder);
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(
-        ([left], [right]) =>
-          Buffer.byteLength(left) - Buffer.byteLength(right) ||
-          Buffer.compare(Buffer.from(left), Buffer.from(right)),
-      )
-      .map(([key, item]) => [key, jsonbOrder(item)]),
-  );
-}
 
 function completionStream(text: string): Response {
   const chunk = (choice: Record<string, unknown>, extra = {}) =>

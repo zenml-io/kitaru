@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import type { InputProcessor } from "@mastra/core/processors";
 import type { ToolHooks } from "@mastra/core/tools";
 import { vi } from "vitest";
 
+import type { MemoryReplayAgentBindings } from "../src/stateful-agent.js";
 import type { RecordedStep } from "../src/step-recorder.js";
 import type { RuntimeGenerateOptions } from "../src/types.js";
 
@@ -182,6 +184,126 @@ export function getLastSessionUpdate(calls: ApiCall[], sessionId: string) {
   return calls.findLast(
     (call) => call.method === "PATCH" && call.path.endsWith(sessionId),
   )?.body;
+}
+
+/** Return the body of the latest terminal update sent for `sessionId`. */
+export function getFinalSessionUpdate(
+  calls: ApiCall[],
+  sessionId: string | undefined,
+): Record<string, unknown> | undefined {
+  return calls
+    .filter(
+      (call) =>
+        call.method === "PATCH" &&
+        call.path.endsWith(`/${sessionId}`) &&
+        call.body?.status !== "in_progress",
+    )
+    .at(-1)?.body;
+}
+
+/** Install the test API while routing `data:` URLs through native fetch. */
+export function installTestApiWithDataUrls(
+  options: TestApiOptions = {},
+): TestApi {
+  const nativeFetch = globalThis.fetch;
+  const api = installTestApi(options);
+  const apiFetch = globalThis.fetch;
+  // Mastra hands base64 file parts to the model as data: URLs it reads back.
+  vi.stubGlobal("fetch", ((
+    input: Parameters<typeof fetch>[0],
+    init: Parameters<typeof fetch>[1],
+  ) =>
+    String(input).startsWith("data:")
+      ? nativeFetch(input, init)
+      : apiFetch(input, init)) as typeof fetch);
+  return api;
+}
+
+/** Rebuild objects in PostgreSQL `jsonb` key order: shorter keys first, then bytes. */
+export function jsonbOrder(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(jsonbOrder);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(
+        ([left], [right]) =>
+          Buffer.byteLength(left) - Buffer.byteLength(right) ||
+          Buffer.compare(Buffer.from(left), Buffer.from(right)),
+      )
+      .map(([key, item]) => [key, jsonbOrder(item)]),
+  );
+}
+
+/**
+ * Resolve the attachment URL `select` reads from a message part, and send a
+ * file part's bytes instead of its URL.
+ */
+export function createUrlResolvingProcessor(
+  resolveFile: MemoryReplayAgentBindings["resolveFile"],
+  select: (part: { type: string; text?: string; data?: unknown }) => unknown,
+): InputProcessor {
+  return {
+    id: "url-attachments",
+    async processInputStep({ messages }) {
+      return {
+        messages: await Promise.all(
+          messages.map(async (message) => ({
+            ...message,
+            content: {
+              ...message.content,
+              parts: await Promise.all(
+                message.content.parts.map(async (part) => {
+                  const url = select(part);
+                  if (url === undefined) return part;
+                  const file = await resolveFile(url as string);
+                  return part.type === "file"
+                    ? {
+                        ...part,
+                        data: Buffer.from(file.bytes).toString("base64"),
+                      }
+                    : part;
+                }),
+              ),
+            },
+          })),
+        ),
+      };
+    },
+  };
+}
+
+/** Send each file part's bytes to the model while history keeps the URL. */
+export function createAttachmentProcessor(
+  resolveFile: MemoryReplayAgentBindings["resolveFile"],
+): InputProcessor {
+  return createUrlResolvingProcessor(resolveFile, (part) =>
+    part.type === "file" && /^[a-z][a-z0-9+.-]*:\/\//i.test(String(part.data))
+      ? String(part.data)
+      : undefined,
+  );
+}
+
+/** Build a synchronous ReadableStream that enqueues each item in `values`. */
+export function createChunkStream(values: unknown[]): ReadableStream<unknown> {
+  return new ReadableStream({
+    start(controller) {
+      for (const value of values) controller.enqueue(value);
+      controller.close();
+    },
+  });
+}
+
+/** Drain a string ReadableStream into a single concatenated string. */
+export async function readTextStream(stream: {
+  getReader(): { read(): Promise<{ done: boolean; value?: string }> };
+}): Promise<string> {
+  let result = "";
+  const reader = stream.getReader();
+  while (true) {
+    const next = await reader.read();
+    if (next.done) return result;
+    result += next.value ?? "";
+  }
 }
 
 export function textStep(suffix = "one"): RecordedStep {

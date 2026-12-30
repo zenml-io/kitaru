@@ -21,19 +21,25 @@ type DoGenerate = Extract<
 >;
 type ModelCall = Parameters<DoGenerate>[0];
 type ModelResult = Awaited<ReturnType<DoGenerate>>;
+type StreamPart =
+  Awaited<
+    ReturnType<MastraLanguageModelV2Mock["doStream"]>
+  >["stream"] extends ReadableStream<infer T>
+    ? T
+    : never;
 
 const RAW_INPUT = { count: "2" };
 const EXECUTION_INPUT = { count: 2, label: "default" };
 
-function textResult(text = "done", suffix = "done"): ModelResult {
+function textResult(text = "done"): ModelResult {
   return {
     content: [{ text, type: "text" }],
     finishReason: "stop",
-    providerMetadata: { compatibility: { step: suffix } },
-    request: { body: { request: suffix } },
+    providerMetadata: { compatibility: { step: "done" } },
+    request: { body: { request: "done" } },
     response: {
-      id: `response-${suffix}`,
-      modelId: `effective-${suffix}`,
+      id: "response-done",
+      modelId: "effective-done",
       timestamp: new Date(0),
     },
     usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
@@ -95,8 +101,8 @@ function makeModel(
   return { calls, model };
 }
 
-function streamChunks(chunks: unknown[]): ReadableStream<unknown> {
-  return new ReadableStream({
+function streamChunks(chunks: StreamPart[]): ReadableStream<StreamPart> {
+  return new ReadableStream<StreamPart>({
     start(controller) {
       for (const chunk of chunks) controller.enqueue(chunk);
       controller.close();
@@ -194,7 +200,7 @@ describe("Mastra 1.79.0 compatibility", () => {
                     },
                   },
                 ],
-          ) as never,
+          ),
         };
       },
       modelId: "compatibility-stream-model",
