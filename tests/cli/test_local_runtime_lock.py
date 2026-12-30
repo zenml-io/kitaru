@@ -18,6 +18,7 @@ import multiprocessing
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -39,7 +40,7 @@ def _contend_worker(
     directory_str: str,
     rounds: int,
     barrier_file_str: str,
-    result_queue: multiprocessing.Queue[tuple[int, int]],
+    result_queue: Any,
 ) -> None:
     """Repeatedly acquire the lock and detect any overlapping holder via marker file."""
     directory = Path(directory_str)
@@ -89,7 +90,7 @@ def test_operation_lock_prevents_overlaps_under_multiprocess_contention(
     marker = tmp_path / "active.marker"
 
     ctx = multiprocessing.get_context("spawn")
-    queue: multiprocessing.Queue[tuple[int, int]] = ctx.Queue()
+    queue: Any = ctx.Queue()
     workers = [
         ctx.Process(
             target=_contend_worker, args=(str(tmp_path), 40, str(marker), queue)
