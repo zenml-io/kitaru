@@ -15,7 +15,7 @@ import { createCommerceTools } from "./tools.js";
 export type PolicyMode = "baseline" | "strict";
 export type { ModelProvider } from "./preflight.js";
 
-export const REQUESTED_MODEL_ID = "openai/gpt-5-nano";
+export const REQUESTED_MODEL_ID = "openai/gpt-6-luna";
 
 export const RESOLUTION_JSON_SCHEMA: JSONSchema7 = {
   additionalProperties: false,
@@ -89,7 +89,7 @@ function providerModel(options: {
   }
   validateWorkflowEnvironment(options.provider, options.environment);
   const apiKey = requiredEnvironment(options.environment, "OPENAI_API_KEY");
-  return createOpenAI({ apiKey })("gpt-5-nano");
+  return createOpenAI({ apiKey })("gpt-6-luna");
 }
 
 export interface TicketRunOptions {

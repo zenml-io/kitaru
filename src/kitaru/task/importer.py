@@ -14,6 +14,9 @@
 """Importer plugin contract and the import flow."""
 
 import asyncio
+import math
+import os
+import time
 import uuid
 from collections import deque
 from collections.abc import (
@@ -26,6 +29,7 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import aclosing
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -86,8 +90,15 @@ __all__ = [
 
 NODE_BATCH_SIZE = 200
 MAX_RATE_LIMIT_RETRIES = 10
+# Time kept free before the worker kills the process, for canceling running
+# requests and writing the result.
+RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 15
 
 T = TypeVar("T")
+
+_RATE_LIMIT_DEADLINE: ContextVar[float | None] = ContextVar(
+    "kitaru_importer_rate_limit_deadline", default=None
+)
 
 _LABEL = "Importer"
 
@@ -246,6 +257,13 @@ async def retry_rate_limited(
 ) -> T:
     """Await a call, sleeping and retrying while it reports a rate limit.
 
+    The first call is never given a deadline. When a rate-limit deadline is
+    set, a wait that would pass it re-raises the rate-limit error without
+    sleeping, and a later attempt is cancelled at the deadline so that same
+    error is raised instead of a timeout. A TimeoutError raised by the call
+    itself still propagates. With no deadline set, retries continue until
+    max_retries is exhausted.
+
     Args:
         call: Factory of the awaitable to run.
         get_retry_after: Seconds to wait when the exception is a rate limit,
@@ -256,15 +274,26 @@ async def retry_rate_limited(
         Result of the call.
     """
     retries = 0
+    last_error: Exception | None = None
     while True:
+        # Only a retry is cut off, so a slow first call keeps running.
+        scope = asyncio.timeout_at(_RATE_LIMIT_DEADLINE.get() if last_error else None)
         try:
-            return await call()
+            async with scope:
+                return await call()
         except Exception as exc:
+            if last_error and scope.expired() and isinstance(exc, TimeoutError):
+                raise last_error from None
             retry_after = get_retry_after(exc)
             if retry_after is None or retries >= max_retries:
                 raise
-            retries += 1
-            await asyncio.sleep(retry_after)
+            deadline = _RATE_LIMIT_DEADLINE.get()
+            now = asyncio.get_running_loop().time()
+            if deadline is not None and now + retry_after > deadline:
+                raise
+            last_error = exc
+        retries += 1
+        await asyncio.sleep(retry_after)
 
 
 async def _advance(iterator: Iterator[T] | AsyncIterator[T]) -> T:
@@ -355,7 +384,9 @@ async def call_fetcher(
 
     Raises:
         SessionImportError: The fetcher raised while starting or advancing,
-            or yielded an item that is not bytes.
+            or yielded an item that is not bytes. A SessionImportError raised
+            by the fetcher is re-raised unchanged so user-facing messages stay
+            intact.
 
     Yields:
         Fetched payloads.
@@ -363,6 +394,8 @@ async def call_fetcher(
     try:
         result = fetcher(query)
         iterator = result if isinstance(result, AsyncIterator) else iter(result)
+    except SessionImportError:
+        raise
     except Exception as exc:
         raise SessionImportError(
             f"Fetcher raised an error: {type(exc).__name__}: {exc}"
@@ -373,6 +406,8 @@ async def call_fetcher(
                 payload = await _advance(iterator)
             except StopAsyncIteration:
                 return
+            except SessionImportError:
+                raise
             except Exception as exc:
                 raise SessionImportError(
                     f"Fetcher raised an error: {type(exc).__name__}: {exc}"
@@ -637,6 +672,25 @@ async def _iter_payloads(
             yield payload
 
 
+def _get_seconds_left(timeout_seconds: float) -> float:
+    """Return the seconds until the worker kills the task process.
+
+    Args:
+        timeout_seconds: Fallback when KITARU_TASK_DEADLINE is missing or is
+            not a finite number.
+
+    Returns:
+        Seconds left, negative when the deadline has already passed.
+    """
+    try:
+        deadline = float(os.environ.get("KITARU_TASK_DEADLINE", ""))
+    except ValueError:
+        return timeout_seconds
+    if not math.isfinite(deadline):
+        return timeout_seconds
+    return deadline - time.time()
+
+
 async def run(client: KitaruAPIClient, task_id: str) -> None:
     """Run the import flow: fetch, parse, and ingest sessions and nodes.
 
@@ -650,6 +704,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     """
     task_uuid = uuid.UUID(task_id)
     spec = await client.tasks.get_spec(task_uuid)
+    seconds_left = _get_seconds_left(spec.timeout_seconds)
+    loop = asyncio.get_running_loop()
+    _RATE_LIMIT_DEADLINE.set(
+        loop.time() + seconds_left - RATE_LIMIT_TIMEOUT_MARGIN_SECONDS
+    )
     details = spec.details
     if not isinstance(details, ImportTaskDetails):
         raise SessionImportError(f"Task {task_id} is not an importer task")
@@ -669,13 +728,14 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         if len(failures) < MAX_IMPORT_FAILURES:
             failures.append(failure)
 
-    def _stats() -> ImportStats:
+    def _stats(fatal_error: str | None = None) -> ImportStats:
         return ImportStats(
             created=created,
             skipped=skipped,
             failed=failed,
             failures=failures,
             limit_reached=limit_reached,
+            fatal_error=fatal_error,
         )
 
     try:
@@ -727,7 +787,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                     break
     except SessionImportError as exc:
         _record_failure(ImportFailure(line=line + 1, external_id=None, error=str(exc)))
-        write_task_result(_stats())
+        write_task_result(_stats(fatal_error=str(exc)))
         raise
 
     write_task_result(_stats())

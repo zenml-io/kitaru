@@ -34,7 +34,7 @@ TARGET_PROMPT = (
     "contacting support. Never claim to use tools or perform real actions. "
     "Keep each answer under 80 words."
 )
-MODEL = "openai/gpt-5-nano"
+MODEL = "openai/gpt-6-luna"
 EVALUATOR = "kitaru/output-contract"
 
 

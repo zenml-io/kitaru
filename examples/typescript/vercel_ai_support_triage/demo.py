@@ -60,7 +60,7 @@ EXAMPLE_DIR = Path(__file__).resolve().parent
 COMPILED_MAIN = EXAMPLE_DIR / "dist" / "main.js"
 SCORER_SOURCE = EXAMPLE_DIR / "scorers.py"
 RUN_COMMAND = "node examples/typescript/vercel_ai_support_triage/dist/main.js"
-REQUESTED_MODEL_ID = "openai/gpt-5-nano"
+REQUESTED_MODEL_ID = "openai/gpt-6-luna"
 INITIAL_PROMPT = (
     "Investigate account acct-1001 and delayed order ord-1001. "
     "The customer reports a suspected duplicate charge."
@@ -243,7 +243,7 @@ async def run_demo(
             agent.id,
             AgentVersionCreateRequest(
                 display_version="v1",
-                description="AI SDK 7 OpenAI gpt-5-nano support triage.",
+                description="AI SDK 7 OpenAI gpt-6-luna support triage.",
                 run_spec=RunSpec(
                     command=RUN_COMMAND,
                     working_dir=str(REPO_ROOT),
