@@ -13,15 +13,14 @@
 #  permissions and limitations under the License.
 """Contract tests for cohort version repositories."""
 
-import itertools
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from _helpers import attach_sql_experiment_run, make_session_id_factory
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
-from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
@@ -35,12 +34,6 @@ from kitaru.server.adapters.db.repositories.cohort_repository import (
 )
 from kitaru.server.adapters.db.repositories.cohort_version_repository import (
     SQLCohortVersionRepository,
-)
-from kitaru.server.adapters.db.repositories.experiment_repository import (
-    SQLExperimentRepository,
-)
-from kitaru.server.adapters.db.repositories.experiment_run_repository import (
-    SQLExperimentRunRepository,
 )
 from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
@@ -62,14 +55,8 @@ from kitaru.server.domain.cohort_version import (
     CohortVersionInUse,
     CohortVersionNotFound,
 )
-from kitaru.server.domain.experiment import Experiment
 from kitaru.server.domain.experiment_run import ExperimentRun
-from kitaru.server.domain.replay_config import (
-    PassthroughConfig,
-    ReplayConfig,
-    ToolPolicy,
-)
-from kitaru.server.domain.session import Session, SessionInUse
+from kitaru.server.domain.session import SessionInUse
 from kitaru.server.domain.tag import Tag, TagLink
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
@@ -172,48 +159,20 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
 
         sessions_repository = SQLSessionRepository(session, engine)
         agent_versions_repository = SQLAgentVersionRepository(session)
-        experiments_repository = SQLExperimentRepository(session)
-        experiment_run_repository = SQLExperimentRunRepository(session)
-        session_numbers = itertools.count(1)
-
-        async def make_session_id() -> uuid.UUID:
-            created = await sessions_repository.create(
-                Session(
-                    owner_id=owner.id,
-                    agent_id=agent.id,
-                    number=next(session_numbers),
-                    origin=SessionOrigin.RECORDED,
-                )
-            )
-            return created.id
+        make_session_id = make_session_id_factory(
+            sessions_repository, owner.id, agent.id
+        )
 
         async def attach_experiment_run(cohort_version_id: uuid.UUID) -> None:
-            config = await experiments_repository.create_replay_config(
-                ReplayConfig(
-                    owner_id=owner.id,
-                    tool_policy=ToolPolicy(default=PassthroughConfig()),
-                    evaluators=[],
-                )
-            )
-            experiment = await experiments_repository.create(
-                Experiment(
-                    owner_id=owner.id,
-                    name=f"exp-{uuid.uuid4().hex[:8]}",
-                    agent_id=agent.id,
-                    replay_config_id=config.id,
-                )
-            )
             agent_version = await agent_versions_repository.create(
                 AgentVersion(owner_id=owner.id, agent_id=agent.id)
             )
-            await experiment_run_repository.create(
-                ExperimentRun(
-                    owner_id=owner.id,
-                    experiment_id=experiment.id,
-                    number=1,
-                    cohort_version_id=cohort_version_id,
-                    agent_version_id=agent_version.id,
-                )
+            await attach_sql_experiment_run(
+                session,
+                owner.id,
+                agent.id,
+                cohort_version_id=cohort_version_id,
+                agent_version_id=agent_version.id,
             )
 
         yield (

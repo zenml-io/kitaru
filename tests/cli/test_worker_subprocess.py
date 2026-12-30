@@ -79,10 +79,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _start_worker(mode: str) -> subprocess.Popen[bytes]:
+def _start_worker() -> subprocess.Popen[bytes]:
     """Start the isolated foreground-worker fixture."""
     return subprocess.Popen(
-        [sys.executable, "-c", _SCRIPT, mode],
+        [sys.executable, "-c", _SCRIPT],
         cwd=Path(__file__).parents[2],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -136,7 +136,7 @@ def test_graceful_signal_exit_and_terminal_result(
     termination_signal: signal.Signals, reason: str, exit_code: int
 ) -> None:
     """Real graceful signals preserve the terminal result and exit semantics."""
-    process = _start_worker("graceful")
+    process = _start_worker()
     try:
         assert _read_event(process)["event"] == "starting"
         assert _read_event(process)["event"] == "ready"

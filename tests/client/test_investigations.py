@@ -18,9 +18,14 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
+from client_helpers import (
+    create_sdk_agent as _make_agent,
+)
+from client_helpers import (
+    create_sdk_session as _make_session,
+)
 
 from conftest import asgi_api_client
-from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.annotation import AnnotationSelector
 from kitaru.api_models.v1.investigation import (
     InvestigationCreateRequest,
@@ -36,7 +41,6 @@ from kitaru.api_models.v1.investigation import (
     InvestigationStatus,
     InvestigationUpdateRequest,
 )
-from kitaru.api_models.v1.session import SessionCreateRequest, SessionOrigin
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import NotFoundError
 from kitaru.server.adapters.rest.dependencies import (
@@ -118,27 +122,6 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     override_idempotency(app, ACCOUNT)
     async with asgi_api_client(app) as client:
         yield client
-
-
-async def _make_agent(api_client: KitaruAPIClient) -> uuid.UUID:
-    """Create an agent through the SDK."""
-    agent = await api_client.agents.create(
-        AgentCreateRequest(name=f"assistant-{uuid.uuid4().hex[:8]}")
-    )
-    return agent.id
-
-
-async def _make_session(api_client: KitaruAPIClient, agent_id: uuid.UUID) -> uuid.UUID:
-    """Create a session on the given agent through the SDK."""
-    session = await api_client.sessions.create(
-        SessionCreateRequest(
-            agent_id=agent_id,
-            origin=SessionOrigin.RECORDED,
-            inputs=None,
-            outputs=None,
-        )
-    )
-    return session.id
 
 
 async def test_create(api_client: KitaruAPIClient) -> None:

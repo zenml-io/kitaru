@@ -14,9 +14,9 @@
 """Tests for plugin registry use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.server.application.models.auth import AuthContext
@@ -28,7 +28,6 @@ from kitaru.server.application.models.plugin import (
     PluginVersionUpdate,
 )
 from kitaru.server.application.services.plugin_service import PluginService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ForbiddenError
@@ -133,29 +132,6 @@ async def test_ownerless_plugins_outside_reserved_namespace_can_be_modified(
     await service.delete_plugin(plugin.id, actor=ACTOR)
     with pytest.raises(PluginNotFound):
         await repository.get(plugin.id)
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -482,7 +458,7 @@ async def test_create_version_plugin_not_found(
 
 
 async def test_create_version_script_source_checks_blob(
-    evaluator_service: PluginService, blob_repository: FakeBlobRepository
+    evaluator_service: PluginService,
 ) -> None:
     """Reject a script version naming an unknown blob."""
     plugin = await evaluator_service.create_plugin(
@@ -639,7 +615,7 @@ async def test_create_version_tracks_plugin_version_registered(
     blob_repository: FakeBlobRepository,
 ) -> None:
     """Fire PLUGIN_VERSION_REGISTERED with the plugin kind and source type."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = PluginService(
         kind=PluginKind.EVALUATOR,
         repository=repository,

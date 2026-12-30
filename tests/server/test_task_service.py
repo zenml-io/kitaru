@@ -20,6 +20,7 @@ from functools import partial
 from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 from pydantic import SecretStr
 
 from kitaru.analytics.events import AnalyticsEvent
@@ -437,9 +438,7 @@ async def test_backstop_settles_the_job_once_it_drains(
     assert job.error == "boom"
 
 
-async def test_abandoned_aborting_task_stamps_its_job(
-    services: JobAndTaskServices,
-) -> None:
+async def test_abandoned_aborting_task_stamps_its_job() -> None:
     """A stale aborting task abandoned by the sweep leaves its job cancel-requested."""
     services = build_job_and_task_services(policy=TaskPolicy(retry_limit=1))
     job_id = await _pending_job(services)
@@ -928,29 +927,6 @@ async def test_evaluation_spec_uses_the_evaluator_timeout_and_no_run(
     assert spec.details.kind.value == "evaluator"
 
 
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the recorder."""
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
-
-
 def _build_transitions(
     analytics: ServerAnalytics | None,
     plugin_repository: FakePluginRepository | None = None,
@@ -986,7 +962,7 @@ async def _complete_task(transitions: TaskTransitions, task: Task, result: Any) 
 
 async def test_apply_status_importer_terminal_tracks_import_completed() -> None:
     """Track an import_completed event when an importer task turns terminal."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, imports = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     import_ = await create_import(
@@ -1011,7 +987,7 @@ async def test_apply_status_importer_terminal_tracks_import_completed() -> None:
 
 async def test_apply_status_importer_terminal_tracks_api_import_source() -> None:
     """Name the api import source on the import event of a fetched import."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, imports = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     import_ = await imports.create(
@@ -1036,7 +1012,7 @@ async def test_apply_status_importer_terminal_tracks_api_import_source() -> None
 
 async def test_apply_status_evaluator_terminal_tracks_evaluation_completed() -> None:
     """Track an evaluation_completed event when an evaluator task turns terminal."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, _ = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     task = await create_evaluation_task(tasks, job.id)
@@ -1057,7 +1033,7 @@ async def test_apply_status_evaluator_terminal_tracks_evaluation_completed() -> 
 
 async def test_apply_status_analyzer_terminal_tracks_analysis_completed() -> None:
     """Track an analysis_completed event when an analyzer task turns terminal."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, imports = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     import_ = await create_import(imports, ACTOR.account.id, agent_id=uuid.uuid4())
@@ -1087,7 +1063,7 @@ async def test_apply_status_analyzer_terminal_tracks_analysis_completed() -> Non
 
 async def test_apply_status_import_terminal_tracks_the_importer_plugin() -> None:
     """Name the builtin importer plugin and provider on the import event."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     plugins = FakePluginRepository()
     plugin = await plugins.create(
         Plugin(
@@ -1123,7 +1099,7 @@ async def test_apply_status_import_terminal_tracks_the_importer_plugin() -> None
 
 async def test_apply_status_evaluator_terminal_hides_the_custom_plugin_name() -> None:
     """Report a custom evaluator plugin as custom without its name."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     plugins = FakePluginRepository()
     plugin = await plugins.create(
         Plugin(
@@ -1152,20 +1128,13 @@ async def test_apply_status_evaluator_terminal_hides_the_custom_plugin_name() ->
 
 async def test_apply_status_agent_terminal_tracks_nothing() -> None:
     """Skip tracking when an agent task turns terminal."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, _ = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     task = await create_agent_task(tasks, job.id)
     await create_agent_task(tasks, job.id)
-    now = datetime.now(UTC)
-    claimed = await transitions.apply_status(
-        task, partial(Task.claim, worker_id=uuid.uuid4(), now=now)
-    )
-    started = await transitions.apply_status(claimed, partial(Task.start, now=now))
 
-    completed = await transitions.apply_status(
-        started, partial(Task.complete, result=None, now=now)
-    )
+    completed = await _complete_task(transitions, task, result=None)
 
     assert completed.status is TaskStatus.COMPLETED
     assert analytics.tracked == []
@@ -1173,7 +1142,7 @@ async def test_apply_status_agent_terminal_tracks_nothing() -> None:
 
 async def test_advance_job_settlement_tracks_job_completed() -> None:
     """Track a job_completed event carrying task_count once every task drains."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, _ = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     import_task = await create_import_task(tasks, job.id)
@@ -1219,7 +1188,7 @@ async def test_second_of_two_sibling_tasks_settles_the_job() -> None:
 
 async def test_apply_status_non_terminal_writes_track_nothing() -> None:
     """Skip tracking when a transition leaves the task non-terminal."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     transitions, tasks, jobs, _ = _build_transitions(analytics)
     job = await create_job(jobs, ACTOR.account.id)
     task = await create_import_task(tasks, job.id)

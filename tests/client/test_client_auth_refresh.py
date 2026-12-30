@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from device_fakes import FakeDeviceRepository, build_device_auth_app
+from device_fakes import build_device_auth_app
 from fastapi import HTTPException, status
 
 from conftest import recording_asgi_api_client
@@ -32,6 +32,7 @@ from kitaru.server.domain.keys import generate_secret, hash_secret
 from kitaru_test_support import (
     FakeAccountRepository,
     FakeApiKeyRepository,
+    FakeDeviceRepository,
     create_api_key,
 )
 

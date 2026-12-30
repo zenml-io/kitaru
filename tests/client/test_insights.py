@@ -18,9 +18,9 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
+from client_helpers import create_sdk_agent as _make_agent
 
 from conftest import asgi_api_client
-from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp, NotFilter
 from kitaru.api_models.v1.insight import (
     InsightFinding,
@@ -83,14 +83,6 @@ async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     override_idempotency(app, ACCOUNT)
     async with asgi_api_client(app) as client:
         yield client
-
-
-async def _make_agent(api_client: KitaruAPIClient) -> uuid.UUID:
-    """Create an agent through the SDK."""
-    agent = await api_client.agents.create(
-        AgentCreateRequest(name=f"assistant-{uuid.uuid4().hex[:8]}")
-    )
-    return agent.id
 
 
 def _insight_input(

@@ -15,13 +15,12 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
+from tests.cli._helpers import StubModel, install_asset_client
 
 from kitaru.api_models.v1.experiment import (
     ExperimentCreateRequest,
@@ -29,27 +28,9 @@ from kitaru.api_models.v1.experiment import (
     ExperimentUpdateRequest,
 )
 from kitaru.cli import app as app_module
-from kitaru.cli import experiments, invocation_context
+from kitaru.cli import experiments
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
-
-
-@dataclass
-class StubModel:
-    """Small response exposing the Pydantic serialization surface."""
-
-    id: uuid.UUID
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def __getattr__(self, name: str) -> Any:
-        try:
-            return self.values[name]
-        except KeyError as error:
-            raise AttributeError(name) from error
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        assert mode == "json"
-        return {"id": str(self.id), **self.values}
 
 
 class StubExperimentClient:
@@ -80,7 +61,6 @@ class StubExperimentClient:
         self.evaluator_lookups = 0
         self.experiment_lookups = 0
         self.create_calls: list[ExperimentCreateRequest] = []
-        self.create_idempotency_keys: list[str | None] = []
         self.list_calls: list[ExperimentListParams] = []
         self.update_calls: list[tuple[uuid.UUID, ExperimentUpdateRequest]] = []
         self.deleted: list[uuid.UUID] = []
@@ -141,8 +121,8 @@ class StubExperimentClient:
         async def create(
             self, request: ExperimentCreateRequest, idempotency_key: str | None = None
         ) -> StubModel:
+            del idempotency_key
             self.owner.create_calls.append(request)
-            self.owner.create_idempotency_keys.append(idempotency_key)
             return self.owner.experiment
 
         async def get(self, experiment_id: uuid.UUID) -> StubModel:
@@ -492,14 +472,7 @@ async def test_delete_requires_force_before_network_access() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubExperimentClient:
     """Route public CLI invocations through one recording client."""
-    client = StubExperimentClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
+    return install_asset_client(monkeypatch, StubExperimentClient())
 
 
 def test_public_experiment_argv_covers_all_crud_commands(

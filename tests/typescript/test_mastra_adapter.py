@@ -4,25 +4,33 @@ import asyncio
 import importlib
 import json
 import os
-import socket
 import subprocess
-import sys
 import uuid
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-import uvicorn
+from tests.typescript._server import network_server
 
-from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeType
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
+
+EXPECTED_EVALUATIONS = {
+    "decision_structure",
+    "side_effect_safety",
+    "trace_completeness",
+}
+EXPECTED_MANIFEST_OPERATIONS = {
+    "create_agent",
+    "create_agent_version",
+    "create_evaluator",
+    "upload_evaluator_source",
+    "create_evaluator_version",
+    "create_initial_job",
+    "create_replay",
+}
 
 
 @pytest.mark.parametrize(
@@ -34,45 +42,6 @@ def test_mastra_demo_rejects_a_baseline_without_text(outputs: object) -> None:
 
     with pytest.raises(RuntimeError, match="baseline session"):
         demo._require_nonempty_text(outputs)
-
-
-def _available_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-@asynccontextmanager
-async def _network_server() -> AsyncGenerator[str]:
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    settings = db_settings()
-    await DatabaseService.create_db(settings)
-    port = _available_port()
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(settings),
-            host="127.0.0.1",
-            port=port,
-            lifespan="on",
-            log_level="error",
-        )
-    )
-    task = asyncio.create_task(server.serve())
-    try:
-        try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    if task.done():
-                        task.result()
-                    await asyncio.sleep(0.01)
-        except TimeoutError as exc:
-            raise RuntimeError("Timed out starting the Kitaru test server") from exc
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        await task
-        await drop_test_database(settings)
 
 
 @pytest.fixture(scope="module")
@@ -156,7 +125,7 @@ async def test_stream_persists_completed_tools_and_observable_abort(
 ) -> None:
     """Prove a real server persists completed and observably aborted streams."""
     async with (
-        _network_server() as api_url,
+        network_server() as api_url,
         KitaruAPIClient(base_url=api_url) as client,
     ):
         agent = await client.agents.create(
@@ -237,12 +206,11 @@ async def test_worker_records_and_history_replays_compiled_mastra(
     tmp_path: Path,
 ) -> None:
     """Prove worker, Node/Mastra, history replay, overrides, and scoring."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     demo = importlib.import_module("examples.typescript.mastra_support_triage.demo")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     state_root = tmp_path / ".state"
 
-    async with _network_server() as api_url:
+    async with network_server() as api_url:
         result = await demo.run_demo(
             api_url=api_url,
             state_dir=state_root,
@@ -266,6 +234,9 @@ async def test_worker_records_and_history_replays_compiled_mastra(
     assert all(
         len(path.read_text(encoding="utf-8").splitlines()) == 1 for path in outboxes
     )
+    assert {evaluation.name for evaluation in result.evaluations} == (
+        EXPECTED_EVALUATIONS
+    )
     assert all(evaluation.passed is True for evaluation in result.evaluations)
     assert (
         sum(node.node_type is NodeType.LLM_CALL for node in result.initial_nodes) >= 2
@@ -283,6 +254,11 @@ async def test_worker_records_and_history_replays_compiled_mastra(
     assert all(manifest["schema_version"] == 1 for manifest in manifests)
     assert all(manifest["status"] == "completed" for manifest in manifests)
     assert all(manifest["cancellations"] == [] for manifest in manifests)
+    assert all(
+        {operation["kind"] for operation in manifest["operations"]}
+        == EXPECTED_MANIFEST_OPERATIONS
+        for manifest in manifests
+    )
     assert all(
         operation["state"] == "committed"
         for manifest in manifests

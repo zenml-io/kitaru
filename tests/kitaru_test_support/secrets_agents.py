@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
 
-from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.tag import TagResourceType
 from kitaru.server.application.models.agent import AgentFilter
 from kitaru.server.application.models.agent_version import AgentVersionFilter
@@ -45,8 +44,8 @@ from kitaru.server.domain.secret import (
     SecretInUse,
     SecretNotFound,
 )
-from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.common import (
+    _build_tag_resolver,
     _evaluate_filter_expression,
     _paginate_fake,
     _renewed_timestamp,
@@ -675,30 +674,6 @@ class FakeAgentVersionRepository:
             raise AgentVersionNotFound(agent_version_id)
         return agent_version.agent_id
 
-    def _agent_version_ids_tagged(self, tag_name: str) -> set[uuid.UUID]:
-        """Resolve the ids of agent versions linked to a tag by name.
-
-        Args:
-            tag_name: Name of the tag to resolve.
-
-        Returns:
-            Ids of agent versions linked to the tag.
-        """
-        if self._tags is None:
-            return set()
-        tag_id = next(
-            (tag.id for tag in self._tags._tags.values() if tag.name == tag_name),
-            None,
-        )
-        if tag_id is None:
-            return set()
-        return {
-            link.resource_id
-            for link in self._tags._links.values()
-            if link.tag_id == tag_id
-            and link.resource_type == TagResourceType.AGENT_VERSION
-        }
-
     async def query(
         self, agent_version_filter: AgentVersionFilter
     ) -> tuple[list[AgentVersion], str | None]:
@@ -718,7 +693,9 @@ class FakeAgentVersionRepository:
                 if version.agent_id == agent_version_filter.agent_id
             ]
         if agent_version_filter.expression is not None:
-            resolvers = {"tag": self._evaluate_tag_condition}
+            resolvers = {
+                "tag": _build_tag_resolver(self._tags, TagResourceType.AGENT_VERSION)
+            }
             versions = [
                 version
                 for version in versions
@@ -728,23 +705,6 @@ class FakeAgentVersionRepository:
             ]
         page, next_cursor = _paginate_fake(versions, agent_version_filter)
         return [version.model_copy() for version in page], next_cursor
-
-    def _evaluate_tag_condition(
-        self, agent_version: AgentVersion, condition: FilterCondition
-    ) -> bool:
-        """Evaluate a tag filter condition against an agent version.
-
-        Args:
-            agent_version: Agent version to evaluate.
-            condition: Validated tag condition.
-
-        Returns:
-            Whether the agent version has a matching tag.
-        """
-        names = condition.value if condition.op is FilterOp.IN else (condition.value,)
-        return any(
-            agent_version.id in self._agent_version_ids_tagged(name) for name in names
-        )
 
     async def update(self, agent_version: AgentVersion) -> AgentVersion:
         """Persist changes to an existing agent version.

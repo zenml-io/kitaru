@@ -1,22 +1,14 @@
 """Cross-language proof for the compiled Vercel AI SDK support-triage example."""
 
-import asyncio
 import importlib
-import socket
 import subprocess
-import sys
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-import uvicorn
+from tests.typescript._server import network_server
 
-from conftest import db_settings, drop_test_database, postgres_available
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.api_models.v1.session_node import NodeType, SessionNodeResponse
-from kitaru.server.api.app import create_app
-from kitaru.server.database.service import DatabaseService
 
 EXPECTED_EVALUATIONS = {
     "decision_structure",
@@ -36,45 +28,6 @@ def test_vercel_demo_rejects_a_baseline_without_text(outputs: object) -> None:
 
     with pytest.raises(RuntimeError, match="baseline session"):
         demo._require_nonempty_text(outputs)
-
-
-def _available_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-@asynccontextmanager
-async def _network_server() -> AsyncGenerator[str]:
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    settings = db_settings()
-    await DatabaseService.create_db(settings)
-    port = _available_port()
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(settings),
-            host="127.0.0.1",
-            port=port,
-            lifespan="on",
-            log_level="error",
-        )
-    )
-    task = asyncio.create_task(server.serve())
-    try:
-        try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    if task.done():
-                        task.result()
-                    await asyncio.sleep(0.01)
-        except TimeoutError as exc:
-            raise RuntimeError("Timed out starting the Kitaru test server") from exc
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        await task
-        await drop_test_database(settings)
 
 
 def _tool_names(nodes: list[SessionNodeResponse]) -> set[str | None]:
@@ -100,10 +53,9 @@ async def test_worker_records_and_history_replays_compiled_vercel_ai(
             cwd=repo_root,
             check=True,
         )
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     demo = importlib.import_module("examples.typescript.vercel_ai_support_triage.demo")
 
-    async with _network_server() as api_url:
+    async with network_server() as api_url:
         result = await demo.run_demo(
             api_url=api_url,
             state_dir=tmp_path,

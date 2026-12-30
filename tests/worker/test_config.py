@@ -145,10 +145,10 @@ def test_metadata_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.metadata == {"region": "eu-west-1"}
 
 
-def test_config_is_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_is_frozen() -> None:
     """The config cannot be mutated after construction."""
     config = WorkerConfig()
-    with pytest.raises(Exception):  # noqa: B017 - pydantic raises ValidationError
+    with pytest.raises(ValidationError):
         config.concurrency = 5  # ty: ignore[invalid-assignment]
 
 

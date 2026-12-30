@@ -16,12 +16,11 @@
 import json
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+from _helpers import raw_session as _raw_session
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, lifespan_client
 from kitaru.api_models.v1.insight import InsightFinding, TextArtifact
@@ -49,8 +48,6 @@ from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
-from kitaru.server.api.config import APISettings
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.agent_version import AgentVersion
 from kitaru.server.domain.blob import Blob, BlobStorageBackend
 from kitaru.server.domain.cohort import Cohort
@@ -74,30 +71,6 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
     async with lifespan_client(db_settings()) as client:
         yield client
-
-
-@asynccontextmanager
-async def _raw_session(
-    settings: APISettings,
-) -> AsyncGenerator[AsyncSession, None]:
-    """Open a session bound to the same database a lifespan_client migrated.
-
-    Args:
-        settings: Settings naming the database, matching the ones passed to
-            lifespan_client.
-
-    Yields:
-        Session on the shared database.
-    """
-    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-    try:
-        session_factory = async_sessionmaker(
-            bind=engine, class_=AsyncSession, expire_on_commit=False
-        )
-        async with session_factory() as session:
-            yield session
-    finally:
-        await engine.dispose()
 
 
 @pytest.fixture

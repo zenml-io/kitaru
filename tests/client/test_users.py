@@ -18,7 +18,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from conftest import asgi_api_client, local_settings
+from conftest import asgi_api_client
 from kitaru.api_models.v1.account import (
     AccountResponse,
     UserActivationTokenResponse,
@@ -26,18 +26,9 @@ from kitaru.api_models.v1.account import (
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
-from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
-from kitaru.server.adapters.rest.dependencies import authorize, get_account_service
-from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.services.account_service import AccountService
-from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
-from kitaru_test_support import (
-    FakeAccountRepository,
-    FakePasswordHasher,
-    override_idempotency,
-)
+from kitaru_test_support import build_account_test_app
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True))
 
@@ -45,16 +36,7 @@ ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True
 @pytest.fixture
 async def api_client() -> AsyncGenerator[KitaruAPIClient, None]:
     """Provide an API client routed to the app with a fake-backed service."""
-    app = create_app(local_settings())
-    service = AccountService(
-        repository=FakeAccountRepository(),
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACTOR.account)
-    async with asgi_api_client(app) as client:
+    async with asgi_api_client(build_account_test_app(ACTOR)) as client:
         yield client
 
 

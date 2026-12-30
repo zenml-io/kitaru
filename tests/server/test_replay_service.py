@@ -15,9 +15,9 @@
 
 import json
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -85,29 +85,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -961,8 +938,11 @@ async def test_replay_agent_tasks_claim_only_their_scoped_version(
     ]
 
 
-def _replay_service_with_analytics(
-    services: ReplayServices, analytics: ServerAnalytics
+def _build_replay_service(
+    services: ReplayServices,
+    *,
+    analytics: ServerAnalytics | None = None,
+    payload_store: PayloadStore | None = None,
 ) -> ReplayService:
     return ReplayService(
         repository=services.replays,
@@ -976,27 +956,10 @@ def _replay_service_with_analytics(
         agent_version_repository=services.agent_versions,
         plugin_repository=services.plugins,
         connection_repository=services.connections,
-        payload_store=services.payload_store,
+        payload_store=(
+            payload_store if payload_store is not None else services.payload_store
+        ),
         analytics=analytics,
-    )
-
-
-def _replay_service_with_payload_store(
-    services: ReplayServices, payload_store: PayloadStore
-) -> ReplayService:
-    return ReplayService(
-        repository=services.replays,
-        experiment_repository=services.experiments,
-        experiment_run_repository=services.experiment_runs,
-        job_repository=services.jobs,
-        task_repository=services.tasks,
-        evaluation_repository=services.evaluations,
-        session_repository=services.sessions,
-        session_node_repository=services.session_nodes,
-        agent_version_repository=services.agent_versions,
-        plugin_repository=services.plugins,
-        connection_repository=services.connections,
-        payload_store=payload_store,
     )
 
 
@@ -1007,7 +970,7 @@ async def test_tool_lookup_hydrates_an_offloaded_output(
     fakes = build_payload_store(threshold_bytes=1024)
     blob_repository = fakes.blob_repository
     data_store = fakes.blob_data_store
-    service = _replay_service_with_payload_store(services, fakes.store)
+    service = _build_replay_service(services, payload_store=fakes.store)
     agent_version = await _agent_version(services)
     baseline = await _session(services, agent_version)
     replay_id = await _replay_with_history_scope(
@@ -1048,8 +1011,8 @@ async def test_create_replay_tracks_replay_created(services: ReplayServices) -> 
     agent_version = await _agent_version(services)
     await _evaluator(services)
     baseline = await _session(services, agent_version)
-    analytics = _RecordingAnalytics()
-    service = _replay_service_with_analytics(services, analytics)
+    analytics = RecordingAnalytics()
+    service = _build_replay_service(services, analytics=analytics)
 
     await service.create_replay(
         ReplayCreate(

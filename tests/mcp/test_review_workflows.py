@@ -5,9 +5,10 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx
 import pytest
@@ -248,42 +249,25 @@ async def test_review_get_routes_to_the_selected_resource(kind: str) -> None:
     assert calls == [kind]
 
 
-async def test_review_annotation_list_routes_to_annotations() -> None:
+@pytest.mark.parametrize(
+    ("kind", "resource_attr"),
+    [("annotation", "annotations"), ("insight", "insights")],
+)
+async def test_review_list_routes_to_resource(
+    kind: Literal["annotation", "insight"], resource_attr: str
+) -> None:
     calls: list[object] = []
 
-    async def list_annotations(params: object) -> Page[Any]:
+    async def list_items(params: object) -> Page[Any]:
         calls.append(params)
         return Page(items=[], next_cursor=None)
 
-    client = SimpleNamespace(
-        annotations=SimpleNamespace(list=list_annotations),
-    )
+    client = SimpleNamespace(**{resource_attr: SimpleNamespace(list=list_items)})
     result = cast(
         PageData,
         await handle_review_read(
             _get_state(client),
-            ReviewList(operation="list", kind="annotation", size=3),
-        ),
-    )
-    assert len(calls) == 1
-    assert result.page.size == 3
-
-
-async def test_review_insight_list_routes_to_insights() -> None:
-    calls: list[object] = []
-
-    async def list_insights(params: object) -> Page[Any]:
-        calls.append(params)
-        return Page(items=[], next_cursor=None)
-
-    client = SimpleNamespace(
-        insights=SimpleNamespace(list=list_insights),
-    )
-    result = cast(
-        PageData,
-        await handle_review_read(
-            _get_state(client),
-            ReviewList(operation="list", kind="insight", size=3),
+            ReviewList(operation="list", kind=kind, size=3),
         ),
     )
     assert len(calls) == 1
@@ -1602,15 +1586,66 @@ async def test_evaluation_start_protocol_returns_typed_receipt() -> None:
     assert receipt["result"]["id"] == str(job_id)
 
 
-def test_evaluator_version_sources_require_existing_blob_or_pinned_package() -> None:
-    adapter = TypeAdapter(EvaluatorsManageRequest)
-    script = EvaluatorVersionCreate(
+@dataclass(frozen=True)
+class _PluginManageSpec:
+    kind: str
+    resource_attr: str
+    id_field: str
+    entrypoint: str
+    sample_name: str
+    sample_team: str
+    manage_request_type: Any
+    create_model: Any
+    update_model: Any
+    version_create_model: Any
+    version_update_model: Any
+    handler: Callable[[MCPServerState, Any], Awaitable[object]]
+
+
+_PLUGIN_MANAGE_SPECS = (
+    _PluginManageSpec(
+        kind="evaluator",
+        resource_attr="evaluators",
+        id_field="evaluator_id",
+        entrypoint="evaluate",
+        sample_name="accuracy",
+        sample_team="evals",
+        manage_request_type=EvaluatorsManageRequest,
+        create_model=EvaluatorCreate,
+        update_model=EvaluatorUpdate,
+        version_create_model=EvaluatorVersionCreate,
+        version_update_model=EvaluatorVersionUpdate,
+        handler=handle_evaluators_manage,
+    ),
+    _PluginManageSpec(
+        kind="analyzer",
+        resource_attr="analyzers",
+        id_field="analyzer_id",
+        entrypoint="analyze",
+        sample_name="clustering",
+        sample_team="insights",
+        manage_request_type=AnalyzersManageRequest,
+        create_model=AnalyzerCreate,
+        update_model=AnalyzerUpdate,
+        version_create_model=AnalyzerVersionCreate,
+        version_update_model=AnalyzerVersionUpdate,
+        handler=handle_analyzers_manage,
+    ),
+)
+
+
+@pytest.mark.parametrize("spec", _PLUGIN_MANAGE_SPECS, ids=lambda spec: spec.kind)
+def test_plugin_version_sources_require_existing_blob_or_pinned_package(
+    spec: _PluginManageSpec,
+) -> None:
+    adapter = TypeAdapter(spec.manage_request_type)
+    script = spec.version_create_model(
         operation="create_version",
-        evaluator_id=uuid.uuid4(),
+        **{spec.id_field: uuid.uuid4()},
         source={
             "type": "script",
             "blob_id": uuid.uuid4(),
-            "entrypoint": "evaluate",
+            "entrypoint": spec.entrypoint,
         },
     )
     assert script.source.type == "script"
@@ -1618,49 +1653,52 @@ def test_evaluator_version_sources_require_existing_blob_or_pinned_package() -> 
         adapter.validate_python(
             {
                 "operation": "create_version",
-                "evaluator_id": uuid.uuid4(),
+                spec.id_field: uuid.uuid4(),
                 "source": {
                     "type": "package",
                     "requirement": "example>=1",
-                    "entrypoint": "example:evaluate",
+                    "entrypoint": f"example:{spec.entrypoint}",
                 },
             }
         )
 
 
-def test_evaluator_updates_require_explicit_non_conflicting_changes() -> None:
-    evaluator_id = uuid.uuid4()
+@pytest.mark.parametrize("spec", _PLUGIN_MANAGE_SPECS, ids=lambda spec: spec.kind)
+def test_plugin_updates_require_explicit_non_conflicting_changes(
+    spec: _PluginManageSpec,
+) -> None:
+    item_id = uuid.uuid4()
+    id_kwarg = {spec.id_field: item_id}
 
     with pytest.raises(ValidationError, match="change at least one"):
-        EvaluatorUpdate(operation="update", evaluator_id=evaluator_id)
+        spec.update_model(operation="update", **id_kwarg)
     with pytest.raises(ValidationError, match="metadata cannot be null"):
-        EvaluatorUpdate(operation="update", evaluator_id=evaluator_id, metadata=None)
+        spec.update_model(operation="update", **id_kwarg, metadata=None)
     with pytest.raises(ValidationError, match="cannot be null without"):
-        EvaluatorUpdate(
-            operation="update", evaluator_id=evaluator_id, connection_schema=None
-        )
+        spec.update_model(operation="update", **id_kwarg, connection_schema=None)
     with pytest.raises(ValidationError, match="conflict"):
-        EvaluatorUpdate(
+        spec.update_model(
             operation="update",
-            evaluator_id=evaluator_id,
+            **id_kwarg,
             connection_schema={"type": "object"},
             clear_connection_schema=True,
         )
     with pytest.raises(ValidationError, match="exactly one"):
-        EvaluatorVersionUpdate(
-            operation="update_version", evaluator_id=evaluator_id, version=1
-        )
+        spec.version_update_model(operation="update_version", **id_kwarg, version=1)
     with pytest.raises(ValidationError, match="exactly one"):
-        EvaluatorVersionUpdate(
+        spec.version_update_model(
             operation="update_version",
-            evaluator_id=evaluator_id,
+            **id_kwarg,
             version=1,
             display_version="stable",
             clear_display_version=True,
         )
 
 
-async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
+@pytest.mark.parametrize("spec", _PLUGIN_MANAGE_SPECS, ids=lambda spec: spec.kind)
+async def test_plugin_management_uses_only_typed_sdk_mutations(
+    spec: _PluginManageSpec,
+) -> None:
     calls: list[tuple[str, object]] = []
     create_idempotency_keys: list[str | None] = []
     create_version_idempotency_keys: list[str | None] = []
@@ -1686,61 +1724,63 @@ async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
         return SimpleNamespace()
 
     client = SimpleNamespace(
-        evaluators=SimpleNamespace(
-            create=create,
-            update=update,
-            create_version=create_version,
-            update_version=update_version,
-        )
+        **{
+            spec.resource_attr: SimpleNamespace(
+                create=create,
+                update=update,
+                create_version=create_version,
+                update_version=update_version,
+            )
+        }
     )
     state = _get_state(client)
-    await handle_evaluators_manage(
+    await spec.handler(
         state,
-        EvaluatorCreate(
+        spec.create_model(
             operation="create",
-            name="accuracy",
+            name=spec.sample_name,
             provider="langfuse",
             connection_schema={"type": "object"},
-            idempotency_key="retry-evaluator-1",
+            idempotency_key=f"retry-{spec.kind}-1",
         ),
     )
-    await handle_evaluators_manage(
+    await spec.handler(
         state,
-        EvaluatorUpdate(
+        spec.update_model(
             operation="update",
-            evaluator_id=uuid.uuid4(),
+            **{spec.id_field: uuid.uuid4()},
             description=None,
             clear_description=True,
-            metadata={"team": "evals"},
+            metadata={"team": spec.sample_team},
             connection_schema={"type": "object"},
         ),
     )
-    await handle_evaluators_manage(
+    await spec.handler(
         state,
-        EvaluatorUpdate(
+        spec.update_model(
             operation="update",
-            evaluator_id=uuid.uuid4(),
+            **{spec.id_field: uuid.uuid4()},
             clear_connection_schema=True,
         ),
     )
-    await handle_evaluators_manage(
+    await spec.handler(
         state,
-        EvaluatorVersionCreate(
+        spec.version_create_model(
             operation="create_version",
-            evaluator_id=uuid.uuid4(),
+            **{spec.id_field: uuid.uuid4()},
             source={
                 "type": "package",
                 "requirement": "example==1.2.3",
-                "entrypoint": "example:evaluate",
+                "entrypoint": f"example:{spec.entrypoint}",
             },
-            idempotency_key="retry-evaluator-version-1",
+            idempotency_key=f"retry-{spec.kind}-version-1",
         ),
     )
-    await handle_evaluators_manage(
+    await spec.handler(
         state,
-        EvaluatorVersionUpdate(
+        spec.version_update_model(
             operation="update_version",
-            evaluator_id=uuid.uuid4(),
+            **{spec.id_field: uuid.uuid4()},
             version=2,
             display_version=None,
             clear_display_version=True,
@@ -1754,7 +1794,7 @@ async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
         "update_version",
     ]
     assert cast(Any, calls[0][1]).model_dump(exclude_unset=True) == {
-        "name": "accuracy",
+        "name": spec.sample_name,
         "description": None,
         "provider": "langfuse",
         "metadata": {},
@@ -1762,7 +1802,7 @@ async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
     }
     assert cast(Any, calls[1][1]).model_dump(exclude_unset=True) == {
         "description": None,
-        "metadata": {"team": "evals"},
+        "metadata": {"team": spec.sample_team},
         "connection_schema": {"type": "object"},
     }
     assert cast(Any, calls[2][1]).model_dump(exclude_unset=True) == {
@@ -1771,194 +1811,19 @@ async def test_evaluator_management_uses_only_typed_sdk_mutations() -> None:
     assert cast(Any, calls[3][1]).source.model_dump(mode="json") == {
         "type": "package",
         "requirement": "example==1.2.3",
-        "entrypoint": "example:evaluate",
+        "entrypoint": f"example:{spec.entrypoint}",
     }
     assert cast(Any, calls[4][1]).model_dump(exclude_unset=True) == {
         "display_version": None
     }
-    assert create_idempotency_keys == ["retry-evaluator-1"]
-    assert create_version_idempotency_keys == ["retry-evaluator-version-1"]
+    assert create_idempotency_keys == [f"retry-{spec.kind}-1"]
+    assert create_version_idempotency_keys == [f"retry-{spec.kind}-version-1"]
 
 
-def test_analyzer_version_sources_require_existing_blob_or_pinned_package() -> None:
-    adapter = TypeAdapter(AnalyzersManageRequest)
-    script = AnalyzerVersionCreate(
-        operation="create_version",
-        analyzer_id=uuid.uuid4(),
-        source={
-            "type": "script",
-            "blob_id": uuid.uuid4(),
-            "entrypoint": "analyze",
-        },
-    )
-    assert script.source.type == "script"
-    with pytest.raises(ValidationError, match="exactly pinned"):
-        adapter.validate_python(
-            {
-                "operation": "create_version",
-                "analyzer_id": uuid.uuid4(),
-                "source": {
-                    "type": "package",
-                    "requirement": "example>=1",
-                    "entrypoint": "example:analyze",
-                },
-            }
-        )
-
-
-def test_analyzer_updates_require_explicit_non_conflicting_changes() -> None:
-    analyzer_id = uuid.uuid4()
-
-    with pytest.raises(ValidationError, match="change at least one"):
-        AnalyzerUpdate(operation="update", analyzer_id=analyzer_id)
-    with pytest.raises(ValidationError, match="metadata cannot be null"):
-        AnalyzerUpdate(operation="update", analyzer_id=analyzer_id, metadata=None)
-    with pytest.raises(ValidationError, match="cannot be null without"):
-        AnalyzerUpdate(
-            operation="update", analyzer_id=analyzer_id, connection_schema=None
-        )
-    with pytest.raises(ValidationError, match="conflict"):
-        AnalyzerUpdate(
-            operation="update",
-            analyzer_id=analyzer_id,
-            connection_schema={"type": "object"},
-            clear_connection_schema=True,
-        )
-    with pytest.raises(ValidationError, match="exactly one"):
-        AnalyzerVersionUpdate(
-            operation="update_version", analyzer_id=analyzer_id, version=1
-        )
-    with pytest.raises(ValidationError, match="exactly one"):
-        AnalyzerVersionUpdate(
-            operation="update_version",
-            analyzer_id=analyzer_id,
-            version=1,
-            display_version="stable",
-            clear_display_version=True,
-        )
-
-
-async def test_analyzer_management_uses_only_typed_sdk_mutations() -> None:
-    calls: list[tuple[str, object]] = []
-    create_idempotency_keys: list[str | None] = []
-    create_version_idempotency_keys: list[str | None] = []
-
-    async def create(request: object, idempotency_key: str | None = None) -> object:
-        calls.append(("create", request))
-        create_idempotency_keys.append(idempotency_key)
-        return SimpleNamespace()
-
-    async def update(_id: uuid.UUID, request: object) -> object:
-        calls.append(("update", request))
-        return SimpleNamespace()
-
-    async def create_version(
-        _id: uuid.UUID, request: object, idempotency_key: str | None = None
-    ) -> object:
-        calls.append(("create_version", request))
-        create_version_idempotency_keys.append(idempotency_key)
-        return SimpleNamespace()
-
-    async def update_version(_id: uuid.UUID, _version: int, request: object) -> object:
-        calls.append(("update_version", request))
-        return SimpleNamespace()
-
-    client = SimpleNamespace(
-        analyzers=SimpleNamespace(
-            create=create,
-            update=update,
-            create_version=create_version,
-            update_version=update_version,
-        )
-    )
-    state = _get_state(client)
-    await handle_analyzers_manage(
-        state,
-        AnalyzerCreate(
-            operation="create",
-            name="clustering",
-            provider="langfuse",
-            connection_schema={"type": "object"},
-            idempotency_key="retry-analyzer-1",
-        ),
-    )
-    await handle_analyzers_manage(
-        state,
-        AnalyzerUpdate(
-            operation="update",
-            analyzer_id=uuid.uuid4(),
-            description=None,
-            clear_description=True,
-            metadata={"team": "insights"},
-            connection_schema={"type": "object"},
-        ),
-    )
-    await handle_analyzers_manage(
-        state,
-        AnalyzerUpdate(
-            operation="update",
-            analyzer_id=uuid.uuid4(),
-            clear_connection_schema=True,
-        ),
-    )
-    await handle_analyzers_manage(
-        state,
-        AnalyzerVersionCreate(
-            operation="create_version",
-            analyzer_id=uuid.uuid4(),
-            source={
-                "type": "package",
-                "requirement": "example==1.2.3",
-                "entrypoint": "example:analyze",
-            },
-            idempotency_key="retry-analyzer-version-1",
-        ),
-    )
-    await handle_analyzers_manage(
-        state,
-        AnalyzerVersionUpdate(
-            operation="update_version",
-            analyzer_id=uuid.uuid4(),
-            version=2,
-            display_version=None,
-            clear_display_version=True,
-        ),
-    )
-    assert [name for name, _ in calls] == [
-        "create",
-        "update",
-        "update",
-        "create_version",
-        "update_version",
-    ]
-    assert cast(Any, calls[0][1]).model_dump(exclude_unset=True) == {
-        "name": "clustering",
-        "description": None,
-        "provider": "langfuse",
-        "metadata": {},
-        "connection_schema": {"type": "object"},
-    }
-    assert cast(Any, calls[1][1]).model_dump(exclude_unset=True) == {
-        "description": None,
-        "metadata": {"team": "insights"},
-        "connection_schema": {"type": "object"},
-    }
-    assert cast(Any, calls[2][1]).model_dump(exclude_unset=True) == {
-        "connection_schema": None,
-    }
-    assert cast(Any, calls[3][1]).source.model_dump(mode="json") == {
-        "type": "package",
-        "requirement": "example==1.2.3",
-        "entrypoint": "example:analyze",
-    }
-    assert cast(Any, calls[4][1]).model_dump(exclude_unset=True) == {
-        "display_version": None
-    }
-    assert create_idempotency_keys == ["retry-analyzer-1"]
-    assert create_version_idempotency_keys == ["retry-analyzer-version-1"]
-
-
-async def test_script_evaluator_version_requires_existing_exact_blob() -> None:
+@pytest.mark.parametrize("spec", _PLUGIN_MANAGE_SPECS, ids=lambda spec: spec.kind)
+async def test_script_plugin_version_requires_existing_exact_blob(
+    spec: _PluginManageSpec,
+) -> None:
     blob_id = uuid.uuid4()
     calls: list[str] = []
 
@@ -1974,24 +1839,27 @@ async def test_script_evaluator_version_requires_existing_exact_blob() -> None:
 
     client = SimpleNamespace(
         blobs=SimpleNamespace(get=get_blob),
-        evaluators=SimpleNamespace(create_version=create_version),
+        **{spec.resource_attr: SimpleNamespace(create_version=create_version)},
     )
-    await handle_evaluators_manage(
+    await spec.handler(
         _get_state(client),
-        EvaluatorVersionCreate(
+        spec.version_create_model(
             operation="create_version",
-            evaluator_id=uuid.uuid4(),
+            **{spec.id_field: uuid.uuid4()},
             source={
                 "type": "script",
                 "blob_id": blob_id,
-                "entrypoint": "evaluate",
+                "entrypoint": spec.entrypoint,
             },
         ),
     )
     assert calls == ["blob", "create_version"]
 
 
-async def test_script_evaluator_version_rejects_mismatched_blob() -> None:
+@pytest.mark.parametrize("spec", _PLUGIN_MANAGE_SPECS, ids=lambda spec: spec.kind)
+async def test_script_plugin_version_rejects_mismatched_blob(
+    spec: _PluginManageSpec,
+) -> None:
     blob_id = uuid.uuid4()
     create_calls: list[object] = []
 
@@ -2004,82 +1872,18 @@ async def test_script_evaluator_version_rejects_mismatched_blob() -> None:
 
     client = SimpleNamespace(
         blobs=SimpleNamespace(get=get_blob),
-        evaluators=SimpleNamespace(create_version=create_version),
+        **{spec.resource_attr: SimpleNamespace(create_version=create_version)},
     )
     with pytest.raises(MCPToolError, match="different blob"):
-        await handle_evaluators_manage(
+        await spec.handler(
             _get_state(client),
-            EvaluatorVersionCreate(
+            spec.version_create_model(
                 operation="create_version",
-                evaluator_id=uuid.uuid4(),
+                **{spec.id_field: uuid.uuid4()},
                 source={
                     "type": "script",
                     "blob_id": blob_id,
-                    "entrypoint": "evaluate",
-                },
-            ),
-        )
-    assert create_calls == []
-
-
-async def test_script_analyzer_version_requires_existing_exact_blob() -> None:
-    blob_id = uuid.uuid4()
-    calls: list[str] = []
-
-    async def get_blob(item_id: uuid.UUID) -> object:
-        calls.append("blob")
-        return SimpleNamespace(id=item_id)
-
-    async def create_version(
-        _id: uuid.UUID, _request: object, idempotency_key: str | None = None
-    ) -> object:
-        calls.append("create_version")
-        return SimpleNamespace()
-
-    client = SimpleNamespace(
-        blobs=SimpleNamespace(get=get_blob),
-        analyzers=SimpleNamespace(create_version=create_version),
-    )
-    await handle_analyzers_manage(
-        _get_state(client),
-        AnalyzerVersionCreate(
-            operation="create_version",
-            analyzer_id=uuid.uuid4(),
-            source={
-                "type": "script",
-                "blob_id": blob_id,
-                "entrypoint": "analyze",
-            },
-        ),
-    )
-    assert calls == ["blob", "create_version"]
-
-
-async def test_script_analyzer_version_rejects_mismatched_blob() -> None:
-    blob_id = uuid.uuid4()
-    create_calls: list[object] = []
-
-    async def get_blob(_item_id: uuid.UUID) -> object:
-        return SimpleNamespace(id=uuid.uuid4())
-
-    async def create_version(_id: uuid.UUID, request: object) -> object:
-        create_calls.append(request)
-        return SimpleNamespace()
-
-    client = SimpleNamespace(
-        blobs=SimpleNamespace(get=get_blob),
-        analyzers=SimpleNamespace(create_version=create_version),
-    )
-    with pytest.raises(MCPToolError, match="different blob"):
-        await handle_analyzers_manage(
-            _get_state(client),
-            AnalyzerVersionCreate(
-                operation="create_version",
-                analyzer_id=uuid.uuid4(),
-                source={
-                    "type": "script",
-                    "blob_id": blob_id,
-                    "entrypoint": "analyze",
+                    "entrypoint": spec.entrypoint,
                 },
             ),
         )

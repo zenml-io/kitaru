@@ -454,7 +454,7 @@ async def test_claim_pending_orders_by_id_and_locks_rows(setup: Setup) -> None:
 
 async def test_claim_pending_kind_filter(setup: Setup) -> None:
     """Claim respects a kind-scoped worker."""
-    agent_task = await setup.tasks.create(_agent_task(setup))
+    await setup.tasks.create(_agent_task(setup))
     import_task = await setup.tasks.create(
         ImportTask(job_id=setup.job_id, import_id=uuid.uuid4())
     )
@@ -465,7 +465,6 @@ async def test_claim_pending_kind_filter(setup: Setup) -> None:
         datetime.now(UTC),
     )
     assert [task.id for task in claimed] == [import_task.id]
-    assert agent_task.id != import_task.id
 
 
 async def test_claim_pending_required_selector(setup: Setup) -> None:

@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Reusable isolation and failure receipts for generated API sequences."""
 
+import os
 import re
 import uuid
 from collections.abc import AsyncGenerator, Generator, Iterable
@@ -22,6 +23,7 @@ from types import TracebackType
 from typing import Any
 
 import httpx
+import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 from conftest import lifespan_client, local_settings
@@ -384,3 +386,16 @@ def annotate_sequence_failure(receipt: SequenceReceipt) -> Generator[None]:
             raise
         exc.add_note(f"Sequence receipt:\n{receipt.serialize()}")
         raise
+
+
+def get_positive_int(name: str, default: int, *, maximum: int | None = None) -> int:
+    """Read a positive bounded integer from the environment."""
+    raw_value = os.environ.get(name, str(default))
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise pytest.UsageError(f"{name} must be a positive integer") from exc
+    if value < 1 or (maximum is not None and value > maximum):
+        bound = f" no greater than {maximum}" if maximum is not None else ""
+        raise pytest.UsageError(f"{name} must be a positive integer{bound}")
+    return value

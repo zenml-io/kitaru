@@ -138,10 +138,12 @@ async def test_manual_setup_and_opt_out_send_nothing(
 async def test_unreachable_analytics_server_does_not_fail_setup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Swallow delivery failures."""
+    """Swallow delivery failures after attempting the analytics request."""
     monkeypatch.setenv("KITARU_INSTALL_METHOD", "script")
+    attempts: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
         raise httpx.ConnectError("unreachable", request=request)
 
     client = AnalyticsClient()
@@ -150,3 +152,5 @@ async def test_unreachable_analytics_server_does_not_fail_setup(
     )
 
     await report_install("user", client)
+
+    assert len(attempts) == 1

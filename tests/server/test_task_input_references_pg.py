@@ -55,7 +55,6 @@ class Setup:
 
     session: AsyncSession
     engine: AsyncEngine
-    owner_id: uuid.UUID
     agent_id: uuid.UUID
     agent_version_id: uuid.UUID
     session_id: uuid.UUID
@@ -89,7 +88,6 @@ async def setup() -> AsyncGenerator[Setup, None]:
         yield Setup(
             session=session,
             engine=engine,
-            owner_id=owner.id,
             agent_id=agent.id,
             agent_version_id=version.id,
             session_id=stored.id,

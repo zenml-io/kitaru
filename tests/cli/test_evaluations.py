@@ -16,30 +16,26 @@
 import json
 import traceback
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import (
+    BatchEvaluationClient,
+    build_evaluator_task,
+    build_job,
+    capture_output_context,
+    install_asset_client,
+)
 
-from kitaru.api_models.v1.evaluation import (
-    EvaluationBatchCreateRequest,
-    EvaluationListParams,
-)
+from kitaru.api_models.v1.evaluation import EvaluationListParams
 from kitaru.api_models.v1.filter import FilterCondition
-from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
-from kitaru.api_models.v1.session import SessionListParams
-from kitaru.api_models.v1.task import (
-    TaskKind,
-    TaskOnFailure,
-    TaskResponse,
-    TaskStatus,
-)
+from kitaru.api_models.v1.job import JobKind, JobStatus
+from kitaru.api_models.v1.task import TaskStatus
 from kitaru.cli import app as app_module
-from kitaru.cli import evaluations, invocation_context, registration, session_selection
+from kitaru.cli import evaluations, registration, session_selection
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
@@ -121,11 +117,7 @@ def test_evaluation_list_argv_uses_shared_list_options(
     resource = StubEvaluations()
     client = SimpleNamespace(evaluations=resource)
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -157,11 +149,7 @@ def test_evaluation_get_argv_uses_exact_uuid(
     resource = StubEvaluations()
     client = SimpleNamespace(evaluations=resource)
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert app_module.main(["evaluation", "get", str(resource.evaluation.id)]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -180,85 +168,25 @@ def test_invalid_evaluation_uuid_reports_the_full_command(capsys) -> None:
     assert payload["error"]["kind"] == "invalid_arguments"
 
 
-def _job(status: JobStatus = JobStatus.PENDING) -> JobResponse:
-    """Build one job response for evaluation creation tests."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=uuid.uuid4(),
-        owner_id=uuid.uuid4(),
-        created=now,
-        updated=now,
-        kind=JobKind.EVALUATION,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=now
-        if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-        else None,
-        error="evaluation failed" if status is JobStatus.FAILED else None,
-    )
-
-
-def _task(
-    job: JobResponse,
-    session_id: uuid.UUID,
-    evaluator_version_id: uuid.UUID,
-    *,
-    status: TaskStatus = TaskStatus.COMPLETED,
-    result: Any = None,
-) -> TaskResponse:
-    """Build one evaluator task response with exact pair identity."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return TaskResponse(
-        id=uuid.uuid4(),
-        job_id=job.id,
-        kind=TaskKind.EVALUATOR,
-        status=status,
-        on_failure=TaskOnFailure.CONTINUE,
-        attempt=1,
-        labels={},
-        plugin_version_id=evaluator_version_id,
-        input_session_id=session_id,
-        error="scoring failed" if status in evaluations._FAILED_TASK_STATUSES else None,
-        result=result,
-        created=now,
-        updated=now,
-    )
-
-
-class StubEvaluationClient:
+class StubEvaluationClient(BatchEvaluationClient):
     """Protocol-shaped client recording exact evaluation requests."""
 
     def __init__(self, *, create_error: Exception | None = None) -> None:
-        self.quality = SimpleNamespace(
-            id=uuid.uuid4(), name="quality", latest_version=2
+        self.job = build_job(kind=JobKind.EVALUATION, failed_error="evaluation failed")
+        super().__init__(
+            info_pair_limit=100,
+            fail_on_request_index=0 if create_error is not None else None,
+            failure_error=create_error,
+            evaluator_specs=(("quality", 2), ("judge", 1)),
+            fixed_job=self.job,
         )
-        self.quality_version = SimpleNamespace(
-            id=uuid.uuid4(), evaluator_id=self.quality.id, version=2
-        )
-        self.judge = SimpleNamespace(id=uuid.uuid4(), name="judge", latest_version=1)
-        self.judge_version = SimpleNamespace(
-            id=uuid.uuid4(), evaluator_id=self.judge.id, version=1
-        )
+        self.quality = self.evaluator_records[0]
+        self.quality_version = self.evaluator_versions[self.quality.id]
+        self.judge = self.evaluator_records[1]
+        self.judge_version = self.evaluator_versions[self.judge.id]
         self.connection = SimpleNamespace(id=uuid.uuid4(), name="model-provider-prod")
-        self.job = _job()
-        self.requests: list[EvaluationBatchCreateRequest] = []
-        self.create_idempotency_keys: list[str | None] = []
-        self.create_error = create_error
-        self.evaluators = self._Evaluators(self)
-        self.evaluations = self._Evaluations(self)
         self.connections = self._Connections(self)
         self.selected_sessions = [SimpleNamespace(id=uuid.uuid4())]
-        self.sessions = self._Sessions(self)
-        self.info = self._Info()
-
-    class _Info:
-        def __init__(self, evaluation_pair_limit: int | None = 100) -> None:
-            self.evaluation_pair_limit = evaluation_pair_limit
-            self.calls = 0
-
-        async def get(self) -> Any:
-            self.calls += 1
-            return SimpleNamespace(evaluation_pair_limit=self.evaluation_pair_limit)
 
     class _Connections:
         def __init__(self, owner: "StubEvaluationClient") -> None:
@@ -267,65 +195,6 @@ class StubEvaluationClient:
         async def list(self, params: Any) -> Any:
             assert params.size == 2
             return SimpleNamespace(items=[self.owner.connection], next_cursor=None)
-
-    class _Sessions:
-        def __init__(self, owner: "StubEvaluationClient") -> None:
-            self.owner = owner
-            self.params: SessionListParams | None = None
-
-        async def iter(self, params):
-            self.params = params
-            for session in self.owner.selected_sessions:
-                yield session
-
-    class _Evaluators:
-        def __init__(self, owner: "StubEvaluationClient") -> None:
-            self.owner = owner
-
-        async def iter(self):
-            yield self.owner.quality
-            yield self.owner.judge
-
-        async def list(self, params: Any) -> Any:
-            assert params.size == 2
-            return SimpleNamespace(
-                items=[self.owner.quality, self.owner.judge], next_cursor=None
-            )
-
-        async def get(self, parent_id: uuid.UUID) -> Any:
-            if parent_id == self.owner.quality.id:
-                return self.owner.quality
-            if parent_id == self.owner.judge.id:
-                return self.owner.judge
-            raise AssertionError(f"Unexpected evaluator ID: {parent_id}")
-
-        async def get_version(self, parent_id: uuid.UUID, version: int) -> Any:
-            if (parent_id, version) == (
-                self.owner.quality.id,
-                self.owner.quality_version.version,
-            ):
-                return self.owner.quality_version
-            if (parent_id, version) == (
-                self.owner.judge.id,
-                self.owner.judge_version.version,
-            ):
-                return self.owner.judge_version
-            raise AssertionError(f"Unexpected evaluator version: {parent_id}@{version}")
-
-    class _Evaluations:
-        def __init__(self, owner: "StubEvaluationClient") -> None:
-            self.owner = owner
-
-        async def create(
-            self,
-            request: EvaluationBatchCreateRequest,
-            idempotency_key: str | None = None,
-        ) -> JobResponse:
-            self.owner.requests.append(request)
-            self.owner.create_idempotency_keys.append(idempotency_key)
-            if self.owner.create_error is not None:
-                raise self.owner.create_error
-            return self.owner.job
 
 
 async def test_resolve_evaluator_configs_pins_latest_and_returns_identities() -> None:
@@ -733,15 +602,17 @@ async def test_waited_evaluation_returns_sorted_task_receipt_without_aggregation
     """Waited success validates, sorts, and exposes exact task result lookups."""
     client = StubEvaluationClient()
     session_ids = [uuid.uuid4(), uuid.uuid4()]
-    terminal = _job(JobStatus.COMPLETED)
+    terminal = build_job(
+        JobStatus.COMPLETED, kind=JobKind.EVALUATION, failed_error="evaluation failed"
+    )
     tasks = [
-        _task(
+        build_evaluator_task(
             terminal,
             session_ids[1],
             client.quality_version.id,
             result=[{"name": "quality", "score": 0.2, "passed": False}],
         ),
-        _task(
+        build_evaluator_task(
             terminal,
             session_ids[0],
             client.quality_version.id,
@@ -811,30 +682,32 @@ async def test_waited_evaluation_returns_sorted_task_receipt_without_aggregation
 
 
 @pytest.mark.parametrize(
-    ("job_status", "failed_status", "error_kind"),
+    ("job_status", "failed_status", "error_kind", "exit_code"),
     [
-        (JobStatus.FAILED, TaskStatus.FAILED, "remote_failed"),
-        (JobStatus.CANCELED, TaskStatus.CANCELED, "remote_canceled"),
+        (JobStatus.FAILED, TaskStatus.FAILED, "remote_failed", 8),
+        (JobStatus.CANCELED, TaskStatus.CANCELED, "remote_canceled", 9),
     ],
 )
 def test_terminal_evaluation_preserves_partial_and_canceled_outcomes(
-    monkeypatch: pytest.MonkeyPatch,
     job_status: JobStatus,
     failed_status: TaskStatus,
     error_kind: str,
+    exit_code: int,
 ) -> None:
     """Successful siblings and failed/canceled task diagnostics remain in errors."""
     client = StubEvaluationClient()
-    job = _job(job_status)
+    job = build_job(
+        job_status, kind=JobKind.EVALUATION, failed_error="evaluation failed"
+    )
     session_ids = [uuid.uuid4(), uuid.uuid4()]
     tasks = [
-        _task(
+        build_evaluator_task(
             job,
             session_ids[0],
             client.quality_version.id,
             result=[{"name": "quality", "score": 1.0, "passed": True}],
         ),
-        _task(
+        build_evaluator_task(
             job,
             session_ids[1],
             client.quality_version.id,
@@ -842,12 +715,10 @@ def test_terminal_evaluation_preserves_partial_and_canceled_outcomes(
         ),
     ]
 
-    def terminal_job_error(job: JobResponse, receipt: dict[str, Any]) -> CLIError:
-        return CLIError(error_kind, "remote outcome", details={"receipt": receipt})
-
-    monkeypatch.setattr(evaluations.receipts, "terminal_job_error", terminal_job_error)
-
-    with pytest.raises(CLIError) as error:
+    with (
+        capture_output_context("session.evaluate", mode="jsonl") as (stdout, _),
+        pytest.raises(CLIError) as error,
+    ):
         evaluations._terminal_evaluation_result(
             job,
             tasks,
@@ -857,7 +728,9 @@ def test_terminal_evaluation_preserves_partial_and_canceled_outcomes(
         )
 
     assert error.value.kind == error_kind
+    assert error.value.exit_code == exit_code
     receipt = error.value.details["receipt"]
+    assert json.loads(stdout.getvalue())["event"] == "terminal"
     assert len(receipt["tasks"]) == 2
     assert receipt["summary"]["completed_tasks"] == 1
     expected_failed = 1 if failed_status is TaskStatus.FAILED else 0
@@ -873,9 +746,11 @@ def test_terminal_evaluation_rejects_malformed_task_contract(
 ) -> None:
     """Wrong pair sets and malformed completed outputs are internal errors."""
     client = StubEvaluationClient()
-    job = _job(JobStatus.COMPLETED)
+    job = build_job(
+        JobStatus.COMPLETED, kind=JobKind.EVALUATION, failed_error="evaluation failed"
+    )
     session_id = uuid.uuid4()
-    task = _task(
+    task = build_evaluator_task(
         job,
         session_id,
         client.quality_version.id,
@@ -886,7 +761,7 @@ def test_terminal_evaluation_rejects_malformed_task_contract(
         tasks = []
     elif malformation == "wrong_pair":
         tasks = [
-            _task(
+            build_evaluator_task(
                 job,
                 uuid.uuid4(),
                 client.quality_version.id,
@@ -920,11 +795,7 @@ def test_session_evaluate_argv_registers_streaming_created_receipt(
     sessions_file = tmp_path / "sessions.txt"
     sessions_file.write_text(f"{from_file}\n", encoding="utf-8")
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(
@@ -962,11 +833,7 @@ def test_session_evaluate_maps_server_pair_limit_without_batching(
         create_error=APIError(422, "Evaluation request holds 101 pairs, the cap is 100")
     )
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(

@@ -17,7 +17,6 @@ import json
 import traceback
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +24,7 @@ from typing import Any
 
 import httpx
 import pytest
+from tests.cli._helpers import StubModel, build_job, build_task
 
 from kitaru.api_models.v1.imports import (
     ApiImportSource,
@@ -51,34 +51,9 @@ from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
 
-@dataclass
-class StubModel:
-    """Small response exposing the Pydantic serialization surface."""
-
-    id: uuid.UUID
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def model_dump(self, *, mode: str) -> dict[str, Any]:
-        assert mode == "json"
-        return {"id": str(self.id), **self.values}
-
-
 def _job(status: JobStatus = JobStatus.PENDING) -> JobResponse:
     """Build one job response for import tests."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=uuid.uuid4(),
-        owner_id=uuid.uuid4(),
-        created=now,
-        updated=now,
-        kind=JobKind.IMPORT,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=now
-        if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-        else None,
-        error="import failed" if status is JobStatus.FAILED else None,
-    )
+    return build_job(status, kind=JobKind.IMPORT, failed_error="import failed")
 
 
 def _task(
@@ -89,19 +64,15 @@ def _task(
     result: Any = None,
 ) -> TaskResponse:
     """Build one terminal task response for import tests."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return TaskResponse(
-        id=uuid.uuid4(),
-        job_id=job.id,
+    return build_task(
+        job,
         kind=kind,
         status=status,
         on_failure=TaskOnFailure.ABORT,
         attempt=1,
-        labels={},
-        error="parser crashed" if status is TaskStatus.FAILED else None,
+        failed_error="parser crashed",
+        failed_statuses=(TaskStatus.FAILED,),
         result=result,
-        created=now,
-        updated=now,
     )
 
 
@@ -153,7 +124,6 @@ class StubImportClient:
         )
         self.uploads: list[tuple[bytes, str, str | None]] = []
         self.requests: list[Any] = []
-        self.create_idempotency_keys: list[str | None] = []
         self.lookup_calls: list[str] = []
         self.job_get_calls: list[uuid.UUID] = []
         self.create_error = create_error
@@ -180,10 +150,6 @@ class StubImportClient:
         def __init__(self, owner: "StubImportClient") -> None:
             self.owner = owner
 
-        async def iter(self):
-            self.owner.lookup_calls.append("importer")
-            yield self.owner.importer
-
         async def list(self, params: Any) -> Any:
             assert params.size == 2
             self.owner.lookup_calls.append("importer")
@@ -206,10 +172,6 @@ class StubImportClient:
     class _Agents:
         def __init__(self, owner: "StubImportClient") -> None:
             self.owner = owner
-
-        async def iter(self):
-            self.owner.lookup_calls.append("agent")
-            yield self.owner.agent
 
         async def list(self, params: Any) -> Any:
             assert params.size == 2
@@ -265,8 +227,8 @@ class StubImportClient:
         async def create(
             self, request: Any, idempotency_key: str | None = None
         ) -> ImportResponse:
+            del idempotency_key
             self.owner.requests.append(request)
-            self.owner.create_idempotency_keys.append(idempotency_key)
             if self.owner.create_error is not None:
                 raise self.owner.create_error
             return self.owner.import_response
@@ -639,10 +601,20 @@ async def test_session_import_rejects_server_oversize_before_read_or_upload(
     payload.write_bytes(b"too large")
     client = StubImportClient()
     client.info.max_blob_size_bytes = 3
+    original_open = Path.open
+    original_read_bytes = Path.read_bytes
+
+    def unexpected_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == payload:
+            raise AssertionError("oversized payload was opened")
+        return original_open(self, *args, **kwargs)
 
     def unexpected_read(self: Path) -> bytes:
-        raise AssertionError("oversized payload was read")
+        if self == payload:
+            raise AssertionError("oversized payload was read")
+        return original_read_bytes(self)
 
+    monkeypatch.setattr(Path, "open", unexpected_open)
     monkeypatch.setattr(Path, "read_bytes", unexpected_read)
     with pytest.raises(CLIError, match="Split the payload"):
         await sessions.import_sessions(
@@ -953,10 +925,31 @@ async def test_session_import_forwards_analyzer_connections(tmp_path: Path) -> N
     }
 
 
-async def test_session_import_rejects_evaluator_params_without_evaluator(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "orphan_option",
+    [
+        pytest.param(
+            {"evaluator_params": ['quality@3={"threshold": 0.8}']},
+            id="evaluator-params",
+        ),
+        pytest.param(
+            {"evaluator_connections": ["quality@3=langfuse-prod"]},
+            id="evaluator-connections",
+        ),
+        pytest.param(
+            {"analyzer_params": ['clustering@2={"min_size": 5}']},
+            id="analyzer-params",
+        ),
+        pytest.param(
+            {"analyzer_connections": ["clustering@2=langfuse-prod"]},
+            id="analyzer-connections",
+        ),
+    ],
+)
+async def test_session_import_rejects_orphan_plugin_options(
+    tmp_path: Path, orphan_option: dict[str, Any]
 ) -> None:
-    """Evaluator parameters without a selected evaluator fail before upload."""
+    """Plugin params and connections without a matching plugin fail before upload."""
     payload = tmp_path / "input.jsonl"
     payload.write_bytes(b'{"x":1}')
     client = StubImportClient()
@@ -968,89 +961,11 @@ async def test_session_import_rejects_evaluator_params_without_evaluator(
             importer="jsonl@2",
             agent="assistant@3",
             params=None,
-            evaluator_params=['quality@3={"threshold": 0.8}'],
             media_type="application/jsonl",
             wait=False,
             interval=None,
             timeout=None,
-        )
-
-    assert error.value.kind == "invalid_arguments"
-    assert client.uploads == []
-
-
-async def test_session_import_rejects_evaluator_connection_without_evaluator(
-    tmp_path: Path,
-) -> None:
-    """Evaluator connections require a selected evaluator token."""
-    payload = tmp_path / "input.jsonl"
-    payload.write_bytes(b'{"x":1}')
-    client = StubImportClient()
-
-    with pytest.raises(CLIError) as error:
-        await sessions.import_sessions(
-            client,
-            payload,
-            importer="jsonl@2",
-            agent="assistant@3",
-            params=None,
-            evaluator_connections=["quality@3=langfuse-prod"],
-            media_type="application/jsonl",
-            wait=False,
-            interval=None,
-            timeout=None,
-        )
-
-    assert error.value.kind == "invalid_arguments"
-    assert client.uploads == []
-
-
-async def test_session_import_rejects_analyzer_params_without_analyzer(
-    tmp_path: Path,
-) -> None:
-    """Analyzer parameters without a selected analyzer fail before upload."""
-    payload = tmp_path / "input.jsonl"
-    payload.write_bytes(b'{"x":1}')
-    client = StubImportClient()
-
-    with pytest.raises(CLIError) as error:
-        await sessions.import_sessions(
-            client,
-            payload,
-            importer="jsonl@2",
-            agent="assistant@3",
-            params=None,
-            analyzer_params=['clustering@2={"min_size": 5}'],
-            media_type="application/jsonl",
-            wait=False,
-            interval=None,
-            timeout=None,
-        )
-
-    assert error.value.kind == "invalid_arguments"
-    assert client.uploads == []
-
-
-async def test_session_import_rejects_analyzer_connection_without_analyzer(
-    tmp_path: Path,
-) -> None:
-    """Analyzer connections require a selected analyzer token."""
-    payload = tmp_path / "input.jsonl"
-    payload.write_bytes(b'{"x":1}')
-    client = StubImportClient()
-
-    with pytest.raises(CLIError) as error:
-        await sessions.import_sessions(
-            client,
-            payload,
-            importer="jsonl@2",
-            agent="assistant@3",
-            params=None,
-            analyzer_connections=["clustering@2=langfuse-prod"],
-            media_type="application/jsonl",
-            wait=False,
-            interval=None,
-            timeout=None,
+            **orphan_option,
         )
 
     assert error.value.kind == "invalid_arguments"

@@ -67,7 +67,6 @@ from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
 )
 from kitaru.server.adapters.db.repositories.tag_repository import SQLTagRepository
-from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.application.interfaces.cohort_repository import CohortRepository
 from kitaru.server.application.interfaces.cohort_version_repository import (
     CohortVersionRepository,
@@ -84,7 +83,6 @@ from kitaru.server.application.interfaces.session_repository import (
     SessionRepository,
 )
 from kitaru.server.application.interfaces.tag_repository import TagRepository
-from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.models.session import SessionFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent, AgentNotFound
@@ -128,7 +126,6 @@ from kitaru_test_support import (
     FakeReplayRepository,
     FakeSessionRepository,
     FakeTagRepository,
-    FakeTaskRepository,
 )
 
 Setup = tuple[
@@ -283,44 +280,6 @@ async def replay_setup(
             owner.id,
             agent.id,
             config.id,
-        )
-
-
-TaskSetup = tuple[
-    SessionRepository, TaskRepository, JobRepository, uuid.UUID, uuid.UUID, uuid.UUID
-]
-
-
-@pytest.fixture(params=["fake", "postgres"])
-async def task_setup(request: pytest.FixtureRequest) -> AsyncGenerator[TaskSetup, None]:
-    """Provide a session repository and its task collaborators.
-
-    Yields the repository wired to a task repository sharing its backend, a
-    job repository, an owner id, an agent id, and an agent version id.
-    """
-    if request.param == "fake":
-        sessions = FakeSessionRepository()
-        tasks = FakeTaskRepository(sessions=sessions)
-        jobs = FakeJobRepository(tasks=tasks)
-        yield sessions, tasks, jobs, uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        return
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
-        accounts = SQLAccountRepository(session)
-        owner = await accounts.create(Account(name="owner"))
-        agents = SQLAgentRepository(session)
-        agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
-        agent_version = await SQLAgentVersionRepository(session).create(
-            AgentVersion(owner_id=owner.id, agent_id=agent.id)
-        )
-        yield (
-            SQLSessionRepository(session, engine),
-            SQLTaskRepository(session),
-            SQLJobRepository(session),
-            owner.id,
-            agent.id,
-            agent_version.id,
         )
 
 

@@ -6,6 +6,7 @@
 import json
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from mcp.types import CallToolResult, TextContent
 from mcp_fakes import NullClient, build_server_context
 
@@ -13,8 +14,17 @@ from kitaru.feedback import MAX_URL_LENGTH, SKILLS_ISSUE_URL
 from kitaru.mcp.settings import CapabilityMode
 
 
-async def test_draft_returns_a_prefilled_issue_link() -> None:
-    server, context = build_server_context(NullClient(), mode=CapabilityMode.READ_ONLY)
+@pytest.mark.parametrize(
+    ("mode", "expected_mode"),
+    [
+        (CapabilityMode.READ_ONLY, "read-only"),
+        (CapabilityMode.STANDARD, "standard"),
+    ],
+)
+async def test_draft_returns_a_prefilled_issue_link(
+    mode: CapabilityMode, expected_mode: str
+) -> None:
+    server, context = build_server_context(NullClient(), mode=mode)
     result = await server.call_tool(
         "kitaru_feedback_draft",
         {
@@ -38,7 +48,7 @@ async def test_draft_returns_a_prefilled_issue_link() -> None:
     query = parse_qs(urlsplit(data["issue_url"]).query)
     assert query["title"] == ["MCP feedback: session_read drops tool errors"]
     assert query["body"] == [data["body"]]
-    assert data["body"].endswith(", mode `read-only`")
+    assert data["body"].endswith(f", mode `{expected_mode}`")
 
 
 async def test_draft_routes_skills_target_to_kitaru_skills() -> None:

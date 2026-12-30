@@ -13,12 +13,12 @@
 #  permissions and limitations under the License.
 """Contract tests for investigation repositories."""
 
-import itertools
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
 import pytest
+from _helpers import make_session_id_factory
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.annotation import AnnotationSelector
@@ -29,7 +29,6 @@ from kitaru.api_models.v1.investigation import (
     InvestigationSessionVerdict,
     InvestigationStatus,
 )
-from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
@@ -55,7 +54,6 @@ from kitaru.server.domain.investigation import (
     InvestigationSession,
     InvestigationSessionNotFound,
 )
-from kitaru.server.domain.session import Session
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support import (
     FakeInvestigationRepository,
@@ -103,18 +101,9 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
         sessions_repository = SQLSessionRepository(session, engine)
-        session_numbers = itertools.count(1)
-
-        async def make_session_id() -> uuid.UUID:
-            created = await sessions_repository.create(
-                Session(
-                    owner_id=owner.id,
-                    agent_id=agent.id,
-                    number=next(session_numbers),
-                    origin=SessionOrigin.RECORDED,
-                )
-            )
-            return created.id
+        make_session_id = make_session_id_factory(
+            sessions_repository, owner.id, agent.id
+        )
 
         async def make_agent_id() -> uuid.UUID:
             created = await agents.create(

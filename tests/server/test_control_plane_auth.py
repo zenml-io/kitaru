@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _helpers import RecordingAnalytics
 
 from conftest import control_plane_settings
 from kitaru.analytics.events import AnalyticsEvent
@@ -45,56 +46,6 @@ SERVER_ID = uuid.uuid4()
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
 )
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.identified: list[tuple[uuid.UUID, dict[str, Any]]] = []
-        self.tracked: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
-        self.aliased: list[tuple[uuid.UUID, uuid.UUID]] = []
-        self.workspaces: list[WorkspaceIdentity] = []
-
-    def set_workspace(self, workspace: WorkspaceIdentity) -> None:
-        """Record the workspace instead of buffering it."""
-        self.workspaces.append(workspace)
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
-
-    def identify(
-        self, user_id: uuid.UUID, traits: dict[str, Any] | None = None
-    ) -> None:
-        """Record an identify call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            traits: User traits.
-        """
-        self.identified.append((user_id, traits or {}))
-
-    def alias(self, user_id: uuid.UUID, previous_id: uuid.UUID) -> None:
-        """Record an alias call instead of buffering it.
-
-        Args:
-            user_id: User id the alias points to.
-            previous_id: User id the events were recorded under.
-        """
-        self.aliased.append((user_id, previous_id))
 
 
 @pytest.fixture
@@ -285,7 +236,7 @@ async def test_authenticate_keeps_the_stored_workspace_when_a_reported_name_is_i
     The stored workspace and the analytics context stay as they were, with or
     without a workspace stored.
     """
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     server_settings = CountingServerSettingsRepository()
     authenticator, client = build_authenticator(
         account_repository,
@@ -596,7 +547,7 @@ async def test_authenticate_new_account_identifies_and_aliases(
     account_repository: FakeAccountRepository,
 ) -> None:
     """Identify a mirrored account and alias it to the control plane user."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     user = control_plane_user()
     authenticator, _ = build_authenticator(account_repository, user, analytics)
 
@@ -625,7 +576,7 @@ async def test_authenticate_existing_account_does_not_identify(
     account_repository: FakeAccountRepository,
 ) -> None:
     """Skip identify and alias when the account already mirrors the user."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     external_id = uuid.uuid4()
     await account_repository.create(
         Account(external_id=external_id, name="alice", email="alice@example.com")
@@ -644,7 +595,7 @@ async def test_authenticate_service_account_identifies_the_flag(
     account_repository: FakeAccountRepository,
 ) -> None:
     """Carry the service account flag into the mirrored account's traits."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     user = control_plane_user(is_service_account=True)
     authenticator, _ = build_authenticator(account_repository, user, analytics)
 

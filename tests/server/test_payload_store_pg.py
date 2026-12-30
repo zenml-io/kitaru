@@ -150,7 +150,6 @@ async def test_offload_stores_one_row_per_new_content_and_media_type(
 async def test_offload_registers_new_blobs_in_one_statement(
     database: tuple[AsyncSession, AsyncEngine],
 ) -> None:
-    """Register every new blob of a batch with one INSERT and no savepoints."""
     session, engine = database
     owner = await SQLAccountRepository(session).create(Account(name="owner"))
     store = _build_store(session)

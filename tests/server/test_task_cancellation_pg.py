@@ -152,6 +152,48 @@ async def _wait_for_lock_wait(
         blocked.set()
 
 
+async def _seed_running_job_with_two_tasks(
+    seed_session: AsyncSession,
+) -> tuple[Account, Worker, Job]:
+    """Seed an owner, agent, version, worker, running job, and two running tasks."""
+    now = datetime.now(UTC)
+    owner = await SQLAccountRepository(seed_session).create(Account(name="owner"))
+    agent = await SQLAgentRepository(seed_session).create(
+        Agent(owner_id=owner.id, name="agent")
+    )
+    agent_version = await SQLAgentVersionRepository(seed_session).create(
+        AgentVersion(owner_id=owner.id, agent_id=agent.id)
+    )
+    worker = await SQLWorkerRepository(seed_session).register(
+        Worker(
+            owner_id=owner.id,
+            name="worker",
+            scope=UNSCOPED_WORKER_SCOPE,
+            runtime=WorkerRuntime(platform="bare"),
+            last_seen_at=now,
+        )
+    )
+    job = await SQLJobRepository(seed_session).create(
+        Job(owner_id=owner.id, kind=JobKind.REPLAY, status=JobStatus.RUNNING)
+    )
+    for task_id in (TASK_LOW_ID, TASK_HIGH_ID):
+        await SQLTaskRepository(seed_session).create(
+            AgentTask(
+                id=task_id,
+                job_id=job.id,
+                agent_version_id=agent_version.id,
+                status=TaskStatus.RUNNING,
+                attempt=1,
+                worker_id=worker.id,
+                claimed_at=now,
+                heartbeat_at=now,
+                started_at=now,
+            )
+        )
+    await seed_session.commit()
+    return owner, worker, job
+
+
 async def test_hard_failure_report_survives_concurrent_job_cancel() -> None:
     """A worker reporting an aborting hard failure survives a concurrent cancel.
 
@@ -168,41 +210,7 @@ async def test_hard_failure_report_survives_concurrent_job_cancel() -> None:
         pytest.skip("PostgreSQL is not reachable")
 
     async with pg_session_with_engine() as (seed_session, engine):
-        now = datetime.now(UTC)
-        owner = await SQLAccountRepository(seed_session).create(Account(name="owner"))
-        agent = await SQLAgentRepository(seed_session).create(
-            Agent(owner_id=owner.id, name="agent")
-        )
-        agent_version = await SQLAgentVersionRepository(seed_session).create(
-            AgentVersion(owner_id=owner.id, agent_id=agent.id)
-        )
-        worker = await SQLWorkerRepository(seed_session).register(
-            Worker(
-                owner_id=owner.id,
-                name="worker",
-                scope=UNSCOPED_WORKER_SCOPE,
-                runtime=WorkerRuntime(platform="bare"),
-                last_seen_at=now,
-            )
-        )
-        job = await SQLJobRepository(seed_session).create(
-            Job(owner_id=owner.id, kind=JobKind.REPLAY, status=JobStatus.RUNNING)
-        )
-        for task_id in (TASK_LOW_ID, TASK_HIGH_ID):
-            await SQLTaskRepository(seed_session).create(
-                AgentTask(
-                    id=task_id,
-                    job_id=job.id,
-                    agent_version_id=agent_version.id,
-                    status=TaskStatus.RUNNING,
-                    attempt=1,
-                    worker_id=worker.id,
-                    claimed_at=now,
-                    heartbeat_at=now,
-                    started_at=now,
-                )
-            )
-        await seed_session.commit()
+        owner, worker, job = await _seed_running_job_with_two_tasks(seed_session)
 
         session_factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False
@@ -501,41 +509,7 @@ async def test_job_cancel_survives_concurrent_job_delete(
         pytest.skip("PostgreSQL is not reachable")
 
     async with pg_session_with_engine() as (seed_session, engine):
-        now = datetime.now(UTC)
-        owner = await SQLAccountRepository(seed_session).create(Account(name="owner"))
-        agent = await SQLAgentRepository(seed_session).create(
-            Agent(owner_id=owner.id, name="agent")
-        )
-        agent_version = await SQLAgentVersionRepository(seed_session).create(
-            AgentVersion(owner_id=owner.id, agent_id=agent.id)
-        )
-        worker = await SQLWorkerRepository(seed_session).register(
-            Worker(
-                owner_id=owner.id,
-                name="worker",
-                scope=UNSCOPED_WORKER_SCOPE,
-                runtime=WorkerRuntime(platform="bare"),
-                last_seen_at=now,
-            )
-        )
-        job = await SQLJobRepository(seed_session).create(
-            Job(owner_id=owner.id, kind=JobKind.REPLAY, status=JobStatus.RUNNING)
-        )
-        for task_id in (TASK_LOW_ID, TASK_HIGH_ID):
-            await SQLTaskRepository(seed_session).create(
-                AgentTask(
-                    id=task_id,
-                    job_id=job.id,
-                    agent_version_id=agent_version.id,
-                    status=TaskStatus.RUNNING,
-                    attempt=1,
-                    worker_id=worker.id,
-                    claimed_at=now,
-                    heartbeat_at=now,
-                    started_at=now,
-                )
-            )
-        await seed_session.commit()
+        _, _, job = await _seed_running_job_with_two_tasks(seed_session)
 
         session_factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False

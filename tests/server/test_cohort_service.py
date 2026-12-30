@@ -14,9 +14,9 @@
 """Tests for cohort use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -27,7 +27,6 @@ from kitaru.server.application.models.cohort import (
     CohortUpdate,
 )
 from kitaru.server.application.services.cohort_service import CohortService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ValidationError
@@ -45,29 +44,6 @@ from kitaru_test_support import (
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -315,7 +291,7 @@ async def test_create_cohort_tracks_cohort_created(
     agent_id: uuid.UUID,
 ) -> None:
     """Fire COHORT_CREATED with no properties beyond the commons."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = CohortService(
         repository=cohort_repository,
         agent_repository=agent_repository,

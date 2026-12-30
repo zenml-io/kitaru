@@ -7,13 +7,13 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.cli._helpers import build_job, build_task, install_asset_client
 
 from kitaru.api_models.v1.analysis import AnalysisCreateRequest
 from kitaru.api_models.v1.filter import OrFilter
@@ -24,47 +24,11 @@ from kitaru.api_models.v1.imports import (
     ImportResponse,
 )
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
-from kitaru.api_models.v1.task import TaskKind, TaskOnFailure, TaskResponse, TaskStatus
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
 from kitaru.cli import app as app_module
-from kitaru.cli import imports, invocation_context
+from kitaru.cli import imports
 from kitaru.cli.output import CLIError
 from kitaru.cli.session_selection import FILTER_IN_VALUE_LIMIT, build_session_filter
-
-
-def _job(status: JobStatus = JobStatus.PENDING) -> JobResponse:
-    """Build one analysis job response."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=uuid.uuid4(),
-        owner_id=uuid.uuid4(),
-        created=now,
-        updated=now,
-        kind=JobKind.ANALYSIS,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=now
-        if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-        else None,
-        error="analysis failed" if status is JobStatus.FAILED else None,
-    )
-
-
-def _task(job: JobResponse, status: TaskStatus = TaskStatus.COMPLETED) -> TaskResponse:
-    """Build one terminal analysis task response."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return TaskResponse(
-        id=uuid.uuid4(),
-        job_id=job.id,
-        kind=TaskKind.ANALYZER,
-        status=status,
-        on_failure=TaskOnFailure.CONTINUE,
-        attempt=1,
-        labels={},
-        error="analyzer crashed" if status is TaskStatus.FAILED else None,
-        result=None,
-        created=now,
-        updated=now,
-    )
 
 
 class StubImportClient:
@@ -98,7 +62,7 @@ class StubImportClient:
             id=uuid.uuid4(), analyzer_id=self.analyzer.id, version=2
         )
         self.connection = SimpleNamespace(id=uuid.uuid4(), name="openai-prod")
-        self.job = _job()
+        self.job = build_job(kind=JobKind.ANALYSIS, failed_error="analysis failed")
         self.list_calls: list[ImportListParams] = []
         self.get_calls: list[uuid.UUID] = []
         self.analyze_calls: list[
@@ -202,14 +166,7 @@ async def test_list_and_get_preserve_sdk_results() -> None:
 @pytest.fixture
 def argv_client(monkeypatch: pytest.MonkeyPatch) -> StubImportClient:
     """Route public import commands through one recording client."""
-    client = StubImportClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
+    return install_asset_client(monkeypatch, StubImportClient())
 
 
 def test_public_import_argv_covers_all_leaves(
@@ -331,8 +288,10 @@ async def test_analyze_waits_for_terminal_tasks(
     """Analyze with --wait maps the settled tasks to a terminal receipt."""
     client = StubImportClient()
     events: list[tuple[str, Any]] = []
-    job = _job(JobStatus.COMPLETED)
-    task = _task(job)
+    job = build_job(
+        JobStatus.COMPLETED, kind=JobKind.ANALYSIS, failed_error="analysis failed"
+    )
+    task = build_task(job, kind=TaskKind.ANALYZER, failed_error="analyzer crashed")
 
     async def wait_for_terminal_tasks(*args: Any, **kwargs: Any) -> Any:
         assert args[1] == client.job.id
@@ -372,9 +331,15 @@ async def test_analyze_reports_a_skipped_task(
 ) -> None:
     """Analyze with --wait reports a skipped analyzer task as skipped."""
     client = StubImportClient()
-    events: list[tuple[str, Any]] = []
-    job = _job(JobStatus.COMPLETED)
-    task = _task(job, status=TaskStatus.SKIPPED)
+    job = build_job(
+        JobStatus.COMPLETED, kind=JobKind.ANALYSIS, failed_error="analysis failed"
+    )
+    task = build_task(
+        job,
+        kind=TaskKind.ANALYZER,
+        status=TaskStatus.SKIPPED,
+        failed_error="analyzer crashed",
+    )
 
     async def wait_for_terminal_tasks(*args: Any, **kwargs: Any) -> Any:
         assert args[1] == client.job.id
@@ -383,9 +348,7 @@ async def test_analyze_reports_a_skipped_task(
     monkeypatch.setattr(
         imports.receipts, "wait_for_terminal_tasks", wait_for_terminal_tasks
     )
-    monkeypatch.setattr(
-        imports, "emit_event", lambda event, item: events.append((event, item))
-    )
+    monkeypatch.setattr(imports, "emit_event", lambda _event, _item: None)
 
     result = await imports.analyze_import(
         client,
@@ -410,8 +373,15 @@ async def test_analyze_raises_for_a_failed_job(
 ) -> None:
     """Analyze with --wait raises a remote failure for a failed job."""
     client = StubImportClient()
-    job = _job(JobStatus.FAILED)
-    task = _task(job, status=TaskStatus.FAILED)
+    job = build_job(
+        JobStatus.FAILED, kind=JobKind.ANALYSIS, failed_error="analysis failed"
+    )
+    task = build_task(
+        job,
+        kind=TaskKind.ANALYZER,
+        status=TaskStatus.FAILED,
+        failed_error="analyzer crashed",
+    )
 
     async def wait_for_terminal_tasks(*args: Any, **kwargs: Any) -> Any:
         return job, [task]

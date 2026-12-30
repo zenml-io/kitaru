@@ -30,7 +30,6 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PackagePluginSource, PluginKind
 from kitaru_test_support import (
-    FakeExperimentRepository,
     FakePluginRepository,
     ReplayServices,
     build_replay_services,
@@ -55,12 +54,6 @@ def services() -> ReplayServices:
 def plugin_repository(services: ReplayServices) -> FakePluginRepository:
     """Provide the fake plugin repository backing the app."""
     return services.plugins
-
-
-@pytest.fixture
-def experiment_repository(services: ReplayServices) -> FakeExperimentRepository:
-    """Provide the fake experiment repository backing the app."""
-    return services.experiments
 
 
 @pytest.fixture

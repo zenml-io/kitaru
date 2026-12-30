@@ -44,8 +44,8 @@ _ACTOR = AuthContext(
 )
 
 
-def test_422_responses_document_the_string_error_body() -> None:
-    """Document the validation error body on every operation that declares 422."""
+def _openapi_schema() -> dict[str, Any]:
+    """Generate the application's OpenAPI schema with test settings."""
     app = create_app(
         APISettings(
             DB_HOST="localhost",
@@ -53,7 +53,12 @@ def test_422_responses_document_the_string_error_body() -> None:
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
         )
     )
-    schema = app.openapi()
+    return app.openapi()
+
+
+def test_422_responses_document_the_string_error_body() -> None:
+    """Document the validation error body on every operation that declares 422."""
+    schema = _openapi_schema()
     assert "ValidationErrorBody" in schema["components"]["schemas"]
     assert "ValidationErrorItem" in schema["components"]["schemas"]
     checked = 0
@@ -121,27 +126,13 @@ def test_validation_error_item_matches_fastapi_schema() -> None:
 
 def test_fastapi_auto_422_is_suppressed() -> None:
     """Keep FastAPI's auto-generated HTTPValidationError out of the schema."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    schema = app.openapi()
+    schema = _openapi_schema()
     assert "HTTPValidationError" not in schema["components"]["schemas"]
 
 
 def test_declared_error_statuses() -> None:
     """Document the common error statuses on every router except auth and info."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    schema = app.openapi()
+    schema = _openapi_schema()
     error_ref = {"$ref": "#/components/schemas/ErrorBody"}
     excluded_paths = {
         "/api/v1/info",
@@ -175,14 +166,7 @@ def test_declared_error_statuses() -> None:
 
 def test_response_schemas_declare_no_write_only_fields() -> None:
     """Keep write-only secret markers out of every schema a response can carry."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    schema = app.openapi()
+    schema = _openapi_schema()
     schemas = schema["components"]["schemas"]
     response_schema_names: set[str] = set()
 

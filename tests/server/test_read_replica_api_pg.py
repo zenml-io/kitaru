@@ -41,18 +41,6 @@ from kitaru.server.database.service import DatabaseService
 _probe_router = APIRouter(route_class=KitaruAPIRoute)
 
 
-async def _probe_response(actor: AuthContext) -> dict[str, str]:
-    """Return the probe's fixed status body for an authenticated actor.
-
-    Args:
-        actor: Resolved auth context.
-
-    Returns:
-        A fixed status body.
-    """
-    return {"status": "ok"}
-
-
 @_probe_router.get("/api/v1/__test__/normal")
 async def _normal_probe(
     actor: Annotated[AuthContext, Depends(authorize)],
@@ -65,7 +53,8 @@ async def _normal_probe(
     Returns:
         A fixed status body.
     """
-    return await _probe_response(actor)
+    _ = actor
+    return {"status": "ok"}
 
 
 @_probe_router.get("/api/v1/__test__/read-only")
@@ -81,7 +70,8 @@ async def _read_only_probe(
     Returns:
         A fixed status body.
     """
-    return await _probe_response(actor)
+    _ = actor
+    return {"status": "ok"}
 
 
 async def test_read_engine_rejects_writes_at_the_database() -> None:

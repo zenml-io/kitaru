@@ -25,15 +25,12 @@ from kitaru_test_support.accounts import (
     override_idempotency,
 )
 from kitaru_test_support.blobs_plugins import (
-    DEFAULT_MAX_BLOB_SIZE_BYTES,
     DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES,
-    BlobServiceFakes,
     FakeBlobDataStore,
     FakeBlobRepository,
     FakeEphemeralWorkers,
     FakePluginRepository,
     PayloadStoreFakes,
-    build_blob_service,
     build_payload_store,
     create_blob,
     create_plugin,
@@ -55,7 +52,6 @@ from kitaru_test_support.common import (
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
     FakeExperimentRunRepository,
-    create_evaluation,
     create_experiment_run,
 )
 from kitaru_test_support.experiments_replays import (
@@ -96,11 +92,13 @@ from kitaru_test_support.services import (
     JobAndTaskServices,
     ReplayServices,
     TaskSubstrate,
+    build_account_test_app,
     build_cohort_test_app,
     build_job_and_task_services,
     build_replay_services,
     build_task_actor,
     build_worker_actor,
+    seed_replay_baseline_session,
 )
 from kitaru_test_support.session_nodes import (
     FakeSessionNodeRepository,
@@ -114,10 +112,8 @@ from kitaru_test_support.sessions import (
 )
 
 __all__ = [
-    "DEFAULT_MAX_BLOB_SIZE_BYTES",
     "DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES",
     "UNSCOPED_WORKER_SCOPE",
-    "BlobServiceFakes",
     "FakeAccountRepository",
     "FakeAgentRepository",
     "FakeAgentVersionRepository",
@@ -154,7 +150,7 @@ __all__ = [
     "PayloadStoreFakes",
     "ReplayServices",
     "TaskSubstrate",
-    "build_blob_service",
+    "build_account_test_app",
     "build_cohort_test_app",
     "build_job_and_task_services",
     "build_payload_store",
@@ -172,7 +168,6 @@ __all__ = [
     "create_cohort_version",
     "create_connection",
     "create_device",
-    "create_evaluation",
     "create_evaluation_task",
     "create_experiment",
     "create_experiment_run",
@@ -189,4 +184,5 @@ __all__ = [
     "marked_idempotent_routes",
     "mint_worker_token",
     "override_idempotency",
+    "seed_replay_baseline_session",
 ]

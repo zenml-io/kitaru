@@ -15,7 +15,9 @@
 
 import uuid
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 from kitaru.api_models.v1.base import Page
@@ -48,8 +50,26 @@ from kitaru.api_models.v1.worker import (
     WorkerScope,
 )
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.worker.blob_cache import BlobCache
+from kitaru.worker.context import ExecutionContext
 
 OWNER_ID = uuid.uuid4()
+
+
+def _pop_response(
+    queue: deque[Any],
+    *,
+    default_factory: Callable[[], Any] | None = None,
+    missing_message: str = "No scripted response",
+) -> Any:
+    if not queue:
+        if default_factory is not None:
+            return default_factory()
+        raise AssertionError(missing_message)
+    result = queue.popleft()
+    if isinstance(result, BaseException):
+        raise result
+    return result
 
 
 def _now() -> datetime:
@@ -136,9 +156,6 @@ def make_evaluator_spec(
     task_id: uuid.UUID,
     plugin: ScriptPluginSpec | PackagePluginSpec,
     timeout_seconds: int = 30,
-    input_session_id: uuid.UUID | None = None,
-    extra_env: dict[str, str] | None = None,
-    secret_env: dict[str, str] | None = None,
 ) -> TaskSpecResponse:
     """Build an evaluator task spec.
 
@@ -146,9 +163,6 @@ def make_evaluator_spec(
         task_id: Task the spec belongs to.
         plugin: Evaluator plugin to load.
         timeout_seconds: Process timeout.
-        input_session_id: Session being scored.
-        extra_env: Creator-set environment extras.
-        secret_env: Secrets merged into the process environment.
 
     Returns:
         Evaluator task spec.
@@ -158,13 +172,13 @@ def make_evaluator_spec(
         kind=TaskKind.EVALUATOR,
         timeout_seconds=timeout_seconds,
         run=None,
-        env=extra_env or {},
-        secret_env=secret_env or {},
+        env={},
+        secret_env={},
         details=EvaluationTaskDetails(
             evaluator_name="quality",
             params={},
             plugin=plugin,
-            input_session_id=input_session_id or uuid.uuid4(),
+            input_session_id=uuid.uuid4(),
         ),
     )
 
@@ -174,9 +188,6 @@ def make_importer_spec(
     plugin: ScriptPluginSpec | PackagePluginSpec,
     source: ImportSourceSpec,
     timeout_seconds: int = 30,
-    agent_id: uuid.UUID | None = None,
-    extra_env: dict[str, str] | None = None,
-    secret_env: dict[str, str] | None = None,
 ) -> TaskSpecResponse:
     """Build an importer task spec.
 
@@ -185,9 +196,6 @@ def make_importer_spec(
         plugin: Importer plugin to load.
         source: Where the payload comes from.
         timeout_seconds: Process timeout.
-        agent_id: Agent imported sessions are created under.
-        extra_env: Creator-set environment extras.
-        secret_env: Secrets merged into the process environment.
 
     Returns:
         Importer task spec.
@@ -197,12 +205,12 @@ def make_importer_spec(
         kind=TaskKind.IMPORTER,
         timeout_seconds=timeout_seconds,
         run=None,
-        env=extra_env or {},
-        secret_env=secret_env or {},
+        env={},
+        secret_env={},
         details=ImportTaskDetails(
             plugin=plugin,
             source=source,
-            agent_id=agent_id or uuid.uuid4(),
+            agent_id=uuid.uuid4(),
             params={},
         ),
     )
@@ -211,22 +219,12 @@ def make_importer_spec(
 def make_analyzer_spec(
     task_id: uuid.UUID,
     plugin: ScriptPluginSpec | PackagePluginSpec,
-    timeout_seconds: int = 30,
-    agent_id: uuid.UUID | None = None,
-    import_id: uuid.UUID | None = None,
-    extra_env: dict[str, str] | None = None,
-    secret_env: dict[str, str] | None = None,
 ) -> TaskSpecResponse:
     """Build an analyzer task spec.
 
     Args:
         task_id: Task the spec belongs to.
         plugin: Analyzer plugin to load.
-        timeout_seconds: Process timeout.
-        agent_id: Agent the insights belong to.
-        import_id: Import whose sessions are analyzed.
-        extra_env: Creator-set environment extras.
-        secret_env: Secrets merged into the process environment.
 
     Returns:
         Analyzer task spec.
@@ -234,16 +232,16 @@ def make_analyzer_spec(
     return TaskSpecResponse(
         task_id=task_id,
         kind=TaskKind.ANALYZER,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=30,
         run=None,
-        env=extra_env or {},
-        secret_env=secret_env or {},
+        env={},
+        secret_env={},
         details=AnalysisTaskDetails(
             analyzer_name="insight",
             params={},
             plugin=plugin,
-            agent_id=agent_id or uuid.uuid4(),
-            import_id=import_id or uuid.uuid4(),
+            agent_id=uuid.uuid4(),
+            import_id=uuid.uuid4(),
         ),
     )
 
@@ -394,12 +392,10 @@ class FakeWorkersResource:
     async def heartbeat(self, worker_id: uuid.UUID, request: Any) -> Any:
         """Record the request and return or raise the next scripted result."""
         self.heartbeats.append((worker_id, request))
-        if self.heartbeat_responses:
-            result = self.heartbeat_responses.popleft()
-            if isinstance(result, BaseException):
-                raise result
-            return result
-        return WorkerHeartbeatResponse(cancel_task_ids=[])
+        return _pop_response(
+            self.heartbeat_responses,
+            default_factory=lambda: WorkerHeartbeatResponse(cancel_task_ids=[]),
+        )
 
 
 class FakeTasksResource:
@@ -417,32 +413,26 @@ class FakeTasksResource:
     async def claim(self, request: Any) -> TaskClaimResponse:
         """Record the request and return the next scripted claim result."""
         self.claim_calls.append(request)
-        if not self.claim_responses:
-            return TaskClaimResponse(tasks=[])
-        result = self.claim_responses.popleft()
-        if isinstance(result, BaseException):
-            raise result
-        return result
+        return _pop_response(
+            self.claim_responses,
+            default_factory=lambda: TaskClaimResponse(tasks=[]),
+        )
 
     async def update(self, task_id: uuid.UUID, request: Any) -> TaskResponse:
         """Record the request and return the next scripted update result."""
         self.update_calls.append((task_id, request))
-        if not self.update_responses:
-            raise AssertionError(f"No scripted update response for task {task_id}")
-        result = self.update_responses.popleft()
-        if isinstance(result, BaseException):
-            raise result
-        return result
+        return _pop_response(
+            self.update_responses,
+            missing_message=f"No scripted update response for task {task_id}",
+        )
 
     async def get(self, task_id: uuid.UUID) -> TaskResponse:
         """Record the call and return the next scripted task."""
         self.get_calls.append(task_id)
-        if not self.get_responses:
-            raise AssertionError(f"No scripted get response for task {task_id}")
-        result = self.get_responses.popleft()
-        if isinstance(result, BaseException):
-            raise result
-        return result
+        return _pop_response(
+            self.get_responses,
+            missing_message=f"No scripted get response for task {task_id}",
+        )
 
 
 class FakeJobsResource:
@@ -456,12 +446,10 @@ class FakeJobsResource:
     async def get(self, job_id: uuid.UUID) -> JobResponse:
         """Record the call and return the next scripted job."""
         self.get_calls.append(job_id)
-        if not self.get_responses:
-            raise AssertionError(f"No scripted job response for {job_id}")
-        result = self.get_responses.popleft()
-        if isinstance(result, BaseException):
-            raise result
-        return result
+        return _pop_response(
+            self.get_responses,
+            missing_message=f"No scripted job response for {job_id}",
+        )
 
 
 class FakeSessionsResource:
@@ -475,12 +463,10 @@ class FakeSessionsResource:
     async def list(self, params: Any = None) -> Page[SessionResponse]:
         """Record the call and return the next scripted list result."""
         self.list_calls.append(params)
-        if not self.list_responses:
-            raise AssertionError("No scripted list response for sessions")
-        result = self.list_responses.popleft()
-        if isinstance(result, BaseException):
-            raise result
-        return result
+        return _pop_response(
+            self.list_responses,
+            missing_message="No scripted list response for sessions",
+        )
 
 
 class FakeBlobsResource:
@@ -532,3 +518,14 @@ class FakeKitaruAPIClient:
 def as_client(fake: FakeKitaruAPIClient) -> KitaruAPIClient:
     """Type a fake as the real client for constructor signatures."""
     return cast(KitaruAPIClient, fake)
+
+
+def make_execution_context(
+    tmp_path: Path, client: FakeKitaruAPIClient
+) -> ExecutionContext:
+    """Build an ExecutionContext backed by temporary caches and a fake client."""
+    return ExecutionContext(
+        client=as_client(client),
+        blob_cache=BlobCache(tmp_path / "blobs"),
+        payload_cache=BlobCache(tmp_path / "payloads"),
+    )

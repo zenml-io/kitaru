@@ -184,7 +184,7 @@ async def create_evaluator_version(
 
 async def store_linked_evaluation(
     services: ReplayServices,
-    replay_id: uuid.UUID,
+    replay_id: uuid.UUID | None,
     session_id: uuid.UUID,
     name: str,
     data_type: EvaluationDataType,
@@ -196,7 +196,7 @@ async def store_linked_evaluation(
     max_score: float | None = None,
     target_score: float | None = None,
 ) -> None:
-    """Store an evaluator-produced evaluation and link it to a replay."""
+    """Store an evaluator-produced evaluation, optionally linked to a replay."""
     evaluation = Evaluation(
         owner_id=ACCOUNT.id,
         evaluator_version_id=evaluator_version_id,
@@ -213,23 +213,3 @@ async def store_linked_evaluation(
     await services.evaluations.create_task_evaluations(
         [evaluation], replay_id=replay_id
     )
-
-
-async def store_standalone_evaluation(
-    services: ReplayServices,
-    session_id: uuid.UUID,
-    name: str,
-    data_type: EvaluationDataType,
-    evaluator_version_id: uuid.UUID,
-    score: float | bool | None = None,
-) -> None:
-    """Store an evaluator-produced evaluation that is not linked to a replay."""
-    evaluation = Evaluation(
-        owner_id=ACCOUNT.id,
-        evaluator_version_id=evaluator_version_id,
-        session_id=session_id,
-        name=name,
-        data_type=data_type,
-        score=score,
-    )
-    await services.evaluations.create_task_evaluations([evaluation], replay_id=None)

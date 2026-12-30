@@ -47,8 +47,9 @@ def build_server_context(
     Pass `settings` when a handler reads more than the capability mode, such
     as the viewers folder; the handlers then see the same settings.
     """
-    state = MCPServerState(settings or MCPSettings(), cast(Any, client))
-    server = create_server(settings or MCPSettings(mode=mode))
+    effective_settings = settings or MCPSettings(mode=mode)
+    state = MCPServerState(effective_settings, cast(Any, client))
+    server = create_server(effective_settings)
     request_context = ServerRequestContext(
         session=cast(Any, None),
         lifespan_context=state,

@@ -14,7 +14,7 @@
 """Contract tests for agent repositories."""
 
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 
 import pytest
 
@@ -24,13 +24,7 @@ from kitaru.server.adapters.db.repositories.account_repository import (
     SQLAccountRepository,
 )
 from kitaru.server.adapters.db.repositories.agent_repository import SQLAgentRepository
-from kitaru.server.adapters.db.repositories.agent_version_repository import (
-    SQLAgentVersionRepository,
-)
 from kitaru.server.application.interfaces.agent_repository import AgentRepository
-from kitaru.server.application.interfaces.agent_version_repository import (
-    AgentVersionRepository,
-)
 from kitaru.server.application.models.agent import AgentFilter
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import (
@@ -39,40 +33,28 @@ from kitaru.server.domain.agent import (
     DuplicateAgentName,
 )
 from kitaru.server.filtering import FilterCondition
-from kitaru_test_support import (
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-)
+from kitaru_test_support import FakeAgentRepository
 
-Setup = tuple[AgentRepository, uuid.UUID, Callable[[], AgentVersionRepository]]
+Setup = tuple[AgentRepository, uuid.UUID]
 
 
 @pytest.fixture(params=["fake", "postgres"])
 async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
-    """Provide each agent repository implementation and its collaborators.
-
-    Yields the repository, an owner id, and a version repository factory
-    sharing the same backing store.
-    """
+    """Provide each agent repository implementation and an owner id."""
     if request.param == "fake":
-        agents = FakeAgentRepository()
-        yield agents, uuid.uuid4(), lambda: FakeAgentVersionRepository(agents)
+        yield FakeAgentRepository(), uuid.uuid4()
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     async with pg_session() as session:
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
-        yield (
-            SQLAgentRepository(session),
-            owner.id,
-            lambda: SQLAgentVersionRepository(session),
-        )
+        yield SQLAgentRepository(session), owner.id
 
 
 async def test_create_sets_timestamps(setup: Setup) -> None:
     """Store a new agent with both timestamps set."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     agent = await repository.create(
         Agent(owner_id=owner_id, name="assistant", description="Helps")
     )
@@ -86,7 +68,7 @@ async def test_create_sets_timestamps(setup: Setup) -> None:
 
 async def test_create_duplicate_name(setup: Setup) -> None:
     """Reject a second agent with the same name."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     await repository.create(Agent(owner_id=owner_id, name="assistant"))
     with pytest.raises(
         DuplicateAgentName, match="Agent name 'assistant' is already registered"
@@ -96,7 +78,7 @@ async def test_create_duplicate_name(setup: Setup) -> None:
 
 async def test_create_after_duplicate_failure(setup: Setup) -> None:
     """Keep the repository usable after a duplicate name failure."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     await repository.create(Agent(owner_id=owner_id, name="assistant"))
     with pytest.raises(DuplicateAgentName):
         await repository.create(Agent(owner_id=owner_id, name="assistant"))
@@ -106,7 +88,7 @@ async def test_create_after_duplicate_failure(setup: Setup) -> None:
 
 async def test_create_reuses_deleted_agent_name(setup: Setup) -> None:
     """Accept the name of an agent marked deleted for a new agent."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     deleted = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     await repository.mark_deleted(deleted.id)
     agent = await repository.create(Agent(owner_id=owner_id, name="assistant"))
@@ -115,7 +97,7 @@ async def test_create_reuses_deleted_agent_name(setup: Setup) -> None:
 
 async def test_get(setup: Setup) -> None:
     """Load a stored agent by id."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     created = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     loaded = await repository.get(created.id)
     assert loaded == created
@@ -123,7 +105,7 @@ async def test_get(setup: Setup) -> None:
 
 async def test_get_not_found(setup: Setup) -> None:
     """Raise for an unknown agent id."""
-    repository, _, _ = setup
+    repository, _ = setup
     missing_id = uuid.uuid4()
     with pytest.raises(AgentNotFound, match=f"Agent {missing_id} was not found"):
         await repository.get(missing_id)
@@ -131,10 +113,10 @@ async def test_get_not_found(setup: Setup) -> None:
 
 async def test_query(setup: Setup) -> None:
     """Query agents newest-first with filters."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     assistant = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     await repository.create(Agent(owner_id=owner_id, name="reviewer"))
-    triager = await repository.create(Agent(owner_id=owner_id, name="triager"))
+    await repository.create(Agent(owner_id=owner_id, name="triager"))
 
     agents, next_cursor = await repository.query(AgentFilter())
     assert next_cursor is None
@@ -156,12 +138,10 @@ async def test_query(setup: Setup) -> None:
     assert next_cursor is None
     assert agents == []
 
-    assert triager.name == "triager"
-
 
 async def test_query_walks_pages(setup: Setup) -> None:
     """Walk every page via next_cursor without duplicates or gaps."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     created = [
         await repository.create(Agent(owner_id=owner_id, name=f"agent-{i}"))
         for i in range(5)
@@ -183,7 +163,7 @@ async def test_query_walks_pages(setup: Setup) -> None:
 
 async def test_update(setup: Setup) -> None:
     """Persist field changes and renew the updated timestamp."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     created = await repository.create(
         Agent(owner_id=owner_id, name="assistant", description="Helps")
     )
@@ -202,7 +182,7 @@ async def test_update(setup: Setup) -> None:
 
 async def test_update_not_found(setup: Setup) -> None:
     """Raise for an unknown agent id."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     agent = Agent(owner_id=owner_id, name="assistant")
     with pytest.raises(AgentNotFound, match=f"Agent {agent.id} was not found"):
         await repository.update(agent)
@@ -210,7 +190,7 @@ async def test_update_not_found(setup: Setup) -> None:
 
 async def test_update_duplicate_name(setup: Setup) -> None:
     """Reject renaming an agent to a registered name."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     await repository.create(Agent(owner_id=owner_id, name="assistant"))
     reviewer = await repository.create(Agent(owner_id=owner_id, name="reviewer"))
     reviewer.name = "assistant"
@@ -222,7 +202,7 @@ async def test_update_duplicate_name(setup: Setup) -> None:
 
 async def test_update_reuses_deleted_agent_name(setup: Setup) -> None:
     """Accept the name of an agent marked deleted when renaming another."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     deleted = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     await repository.mark_deleted(deleted.id)
     reviewer = await repository.create(Agent(owner_id=owner_id, name="reviewer"))
@@ -233,7 +213,7 @@ async def test_update_reuses_deleted_agent_name(setup: Setup) -> None:
 
 async def test_mark_deleted_hides_agent(setup: Setup) -> None:
     """Hide a marked agent from get and query."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     created = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     await repository.mark_deleted(created.id)
     with pytest.raises(AgentNotFound, match=f"Agent {created.id} was not found"):
@@ -245,7 +225,7 @@ async def test_mark_deleted_hides_agent(setup: Setup) -> None:
 
 async def test_mark_deleted_already_deleted(setup: Setup) -> None:
     """Raise for an agent already marked deleted."""
-    repository, owner_id, _ = setup
+    repository, owner_id = setup
     created = await repository.create(Agent(owner_id=owner_id, name="assistant"))
     await repository.mark_deleted(created.id)
     with pytest.raises(AgentNotFound, match=f"Agent {created.id} was not found"):
@@ -254,7 +234,7 @@ async def test_mark_deleted_already_deleted(setup: Setup) -> None:
 
 async def test_mark_deleted_not_found(setup: Setup) -> None:
     """Raise for an unknown agent id."""
-    repository, _, _ = setup
+    repository, _ = setup
     missing_id = uuid.uuid4()
     with pytest.raises(AgentNotFound, match=f"Agent {missing_id} was not found"):
         await repository.mark_deleted(missing_id)

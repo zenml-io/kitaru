@@ -15,7 +15,8 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.experiment_run import ExperimentRunStatus
@@ -24,7 +25,6 @@ from kitaru.server.application.events import ReplaysSettled
 from kitaru.server.application.services.run_finalization import (
     finalize_runs_if_drained,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.experiment_run import ExperimentRun
 from kitaru_test_support import (
     FakeExperimentRunRepository,
@@ -33,29 +33,6 @@ from kitaru_test_support import (
 )
 
 OWNER_ID = uuid.uuid4()
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 async def _drained_run(
@@ -95,7 +72,7 @@ async def test_finalize_runs_if_drained_tracks_experiment_run_completed() -> Non
     event, _ = await _drained_run(
         run_repository, replay_repository, ReplayStatus.COMPLETED
     )
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
 
     await finalize_runs_if_drained(
         event,

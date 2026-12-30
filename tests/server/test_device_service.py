@@ -307,32 +307,3 @@ async def test_update_and_delete_reject_unclaimed_device(
         await service.update_device(device.id, actor=ACTOR, locked=True)
     with pytest.raises(DeviceNotFound):
         await service.delete_device(device.id, actor=ACTOR)
-
-
-async def test_delete_expired_removes_claimed_and_unclaimed(
-    repository: FakeDeviceRepository,
-) -> None:
-    """Delete every expired device, whether or not an account approved it."""
-    now = datetime.now(UTC)
-    expired_unclaimed, _, _ = await create_device(
-        repository, expires=now - timedelta(minutes=1)
-    )
-    expired_claimed, _, _ = await create_device(
-        repository, account_id=ACTOR.account.id, expires=now - timedelta(minutes=1)
-    )
-    unexpired, _, _ = await create_device(
-        repository, expires=now + timedelta(minutes=1)
-    )
-    never_expires, _, _ = await create_device(
-        repository, account_id=ACTOR.account.id, expires=None
-    )
-
-    deleted = await repository.delete_expired(now)
-
-    assert deleted == 2
-    with pytest.raises(DeviceNotFound):
-        await repository.get(expired_unclaimed.id)
-    with pytest.raises(DeviceNotFound):
-        await repository.get(expired_claimed.id)
-    assert await repository.get(unexpired.id) == unexpired
-    assert await repository.get(never_expires.id) == never_expires

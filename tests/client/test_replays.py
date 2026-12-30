@@ -26,7 +26,6 @@ from kitaru.api_models.v1.replay import (
     ReplayResponse,
     ToolLookupRequest,
 )
-from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.server.adapters.rest.dependencies import (
@@ -38,17 +37,11 @@ from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
-from kitaru.server.domain.agent_version import RunSpec
-from kitaru.server.domain.plugin import PluginKind, ScriptPluginSource
 from kitaru_test_support import (
     ReplayServices,
     build_replay_services,
-    create_agent,
-    create_agent_version,
-    create_blob,
-    create_plugin,
-    create_session,
     override_idempotency,
+    seed_replay_baseline_session,
 )
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
@@ -81,32 +74,7 @@ async def api_client(services: ReplayServices) -> AsyncGenerator[KitaruAPIClient
 @pytest.fixture
 async def baseline_session_id(services: ReplayServices) -> uuid.UUID:
     """Provide a recorded session with a runnable agent version to replay."""
-    agent = await create_agent(services.agents, ACCOUNT.id)
-    version = await create_agent_version(
-        services.agent_versions,
-        agent_id=agent.id,
-        owner_id=ACCOUNT.id,
-        run_spec=RunSpec(command="run.sh"),
-    )
-    plugin = await create_plugin(
-        services.plugins, ACCOUNT.id, kind=PluginKind.EVALUATOR, name="accuracy"
-    )
-    blob = await create_blob(services.blobs, ACCOUNT.id, content=b"score")
-    await services.plugins.create_version(
-        plugin.id,
-        ScriptPluginSource(blob_id=blob.id, entrypoint="score"),
-        display_version=None,
-    )
-    session = await create_session(
-        services.sessions,
-        ACCOUNT.id,
-        agent_id=agent.id,
-        agent_version_id=version.id,
-        origin=SessionOrigin.RECORDED,
-        status=SessionStatus.COMPLETED,
-        inputs={"q": "hi"},
-    )
-    return session.id
+    return await seed_replay_baseline_session(services, ACCOUNT.id)
 
 
 @pytest.fixture

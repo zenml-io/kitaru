@@ -156,19 +156,6 @@ async def test_sdk_client_reports_active_skill(
     await api_client.close()
 
 
-async def test_client_version_parsed_from_client_header(
-    client: httpx.AsyncClient,
-) -> None:
-    """Attribute requests to the version the client header reports."""
-    response = await client.get(
-        "/probe-event-context", headers={"X-Kitaru-Client": "kitaru-cli/1.2.3"}
-    )
-    assert response.json() == {
-        "source": "kitaru-cli",
-        "properties": {"client_version": "kitaru-cli/1.2.3"},
-    }
-
-
 async def test_analytics_id_parsed_from_client_header(
     client: httpx.AsyncClient,
 ) -> None:

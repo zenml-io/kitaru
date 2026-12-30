@@ -39,7 +39,15 @@ ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 
 
 @pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
+def repository() -> FakeApiKeyRepository:
+    """Provide the fake API key repository backing the app."""
+    return FakeApiKeyRepository()
+
+
+@pytest.fixture
+async def client(
+    repository: FakeApiKeyRepository,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with a fake-backed API key service."""
     app = create_app(
         APISettings(
@@ -48,7 +56,7 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
             JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
         )
     )
-    service = ApiKeyService(repository=FakeApiKeyRepository())
+    service = ApiKeyService(repository=repository)
     app.dependency_overrides[get_api_key_service] = lambda: service
     app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
     override_idempotency(app, ACCOUNT)
@@ -233,11 +241,17 @@ async def test_rotate_api_key(client: httpx.AsyncClient) -> None:
     assert body["last_rotated"] is not None
 
 
-async def test_rotate_api_key_default_retain_period(client: httpx.AsyncClient) -> None:
+async def test_rotate_api_key_default_retain_period(
+    client: httpx.AsyncClient, repository: FakeApiKeyRepository
+) -> None:
     """Default retain_period_minutes to zero for an empty rotate body."""
     created = (await client.post("/api/v1/api-keys", json={"name": "ci"})).json()
     response = await client.post(f"/api/v1/api-keys/{created['id']}/rotate", json={})
     assert response.status_code == 200
+    stored = await repository.get(uuid.UUID(created["id"]))
+    assert stored.retain_period_minutes == 0
+    assert stored.last_rotated is not None
+    assert not stored.is_previous_key_valid(stored.last_rotated)
 
 
 async def test_rotate_api_key_not_found(client: httpx.AsyncClient) -> None:

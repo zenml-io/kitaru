@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from _helpers import make_session_id_factory
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
@@ -94,16 +95,7 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
             )
             return config.id
 
-        async def make_session_id() -> uuid.UUID:
-            created = await sessions.create(
-                Session(
-                    owner_id=owner_id,
-                    agent_id=uuid.uuid4(),
-                    number=1,
-                    origin=SessionOrigin.RECORDED,
-                )
-            )
-            return created.id
+        make_session_id = make_session_id_factory(sessions, owner_id)
 
         yield (
             FakeReplayRepository(),
@@ -331,7 +323,7 @@ async def test_query_filters_by_status(setup: Setup) -> None:
     """Filter replays by status."""
     repository, owner_id, make_job_id, make_config_id, make_session_id = setup
     config_id = await make_config_id()
-    pending = await repository.create(
+    await repository.create(
         Replay(
             owner_id=owner_id,
             job_id=await make_job_id(),
@@ -359,7 +351,6 @@ async def test_query_filters_by_status(setup: Setup) -> None:
     )
     assert next_cursor is None
     assert [replay.id for replay in replays] == [evaluating.id]
-    _ = pending
 
 
 async def test_exists_for_replay_config(setup: Setup) -> None:

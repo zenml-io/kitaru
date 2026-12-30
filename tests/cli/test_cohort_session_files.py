@@ -20,7 +20,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from tests.cli.test_cohorts import StubCohortClient, StubModel
+from tests.cli._helpers import StubModel
+from tests.cli.test_cohorts import StubCohortClient
+from tests.cli.test_cohorts import argv_client as argv_client
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.agent import AgentCreateRequest
@@ -29,21 +31,6 @@ from kitaru.cli import app as app_module
 from kitaru.cli import cohorts, invocation_context
 from kitaru.cli.output import CLIError
 from kitaru_test_support import build_cohort_test_app
-
-
-@pytest.fixture
-def argv_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> StubCohortClient:
-    """Route public CLI invocations through one recording client."""
-    client = StubCohortClient()
-
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
-    return client
 
 
 async def test_cohort_create_retry_hint_uses_sessions_file_when_provided(

@@ -23,7 +23,6 @@ from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
 from kitaru.server.application.models.worker import EphemeralWorkerSpec
 from kitaru.server.application.payload_store import PayloadStore
-from kitaru.server.application.services.blob_service import BlobService
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.blob import (
     Blob,
@@ -298,33 +297,6 @@ async def create_blob(
 
 
 DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES = 20 * 1024
-DEFAULT_MAX_BLOB_SIZE_BYTES = 100 * 1024 * 1024
-
-
-class BlobServiceFakes(NamedTuple):
-    """Blob service backed by fresh fake blob storage."""
-
-    service: BlobService
-    blob_repository: FakeBlobRepository
-    blob_data_store: FakeBlobDataStore
-
-
-def build_blob_service() -> BlobServiceFakes:
-    """Build a blob service backed by fresh fake blob storage.
-
-    Returns:
-        Blob service bound to fresh fakes, and the fakes themselves.
-    """
-    blob_repository = FakeBlobRepository()
-    blob_data_store = FakeBlobDataStore()
-    service = BlobService(
-        repository=blob_repository,
-        data_stores=BlobDataStores(
-            {BlobStorageBackend.DATABASE: blob_data_store}, BlobStorageBackend.DATABASE
-        ),
-        max_size_bytes=DEFAULT_MAX_BLOB_SIZE_BYTES,
-    )
-    return BlobServiceFakes(service, blob_repository, blob_data_store)
 
 
 class PayloadStoreFakes(NamedTuple):

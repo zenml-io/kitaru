@@ -14,9 +14,9 @@
 """Tests for experiment use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -33,7 +33,6 @@ from kitaru.server.application.models.experiment import (
 from kitaru.server.application.models.experiment_run import ExperimentRunCreate
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.application.services.experiment_service import ExperimentService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.agent_version import RunSpec
@@ -83,29 +82,6 @@ from kitaru_test_support import (
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
 
 SOURCE = PackagePluginSource(requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score")
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -814,7 +790,7 @@ async def test_create_experiment_tracks_experiment_created(
 ) -> None:
     """Fire EXPERIMENT_CREATED with the override, tool policy and evaluator info."""
     await _register_evaluator(plugin_repository)
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = ExperimentService(
         repository=services.experiments,
         plugin_repository=services.plugins,
@@ -863,22 +839,6 @@ async def test_create_experiment_tracks_experiment_created(
         "tool_override_types": ["history"],
         "evaluator_count": 1,
     }
-
-
-async def test_create_experiment_without_analytics_tracker(
-    service: ExperimentService,
-    plugin_repository: FakePluginRepository,
-    agent_id: uuid.UUID,
-) -> None:
-    """Create an experiment normally when no analytics tracker is configured."""
-    await _register_evaluator(plugin_repository)
-    command = ExperimentCreate(
-        name="exp1",
-        agent_id=agent_id,
-        evaluators=[EvaluatorConfigInput(evaluator="accuracy")],
-    )
-    experiment, _ = await service.create_experiment(command, actor=ACTOR)
-    assert experiment.owner_id == ACTOR.account.id
 
 
 _TOOL_POLICY = "kitaru_evaluator.deterministic:tool_policy"

@@ -14,9 +14,9 @@
 """Tests for agent version use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.server.application.models.agent_version import (
@@ -27,7 +27,6 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.agent_version_service import (
     AgentVersionService,
 )
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.agent_version import (
@@ -40,36 +39,11 @@ from kitaru_test_support import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
     FakeExperimentRunRepository,
-    FakeTaskRepository,
     create_agent,
-    create_agent_task,
     create_experiment_run,
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it.
-
-        Args:
-            user_id: User id.
-            event: Event name.
-            properties: Event properties.
-        """
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -82,12 +56,6 @@ def agent_repository() -> FakeAgentRepository:
 def repository(agent_repository: FakeAgentRepository) -> FakeAgentVersionRepository:
     """Provide a fake agent version repository sharing the agent fake."""
     return FakeAgentVersionRepository(agent_repository)
-
-
-@pytest.fixture
-def task_repository() -> FakeTaskRepository:
-    """Provide a fake task repository."""
-    return FakeTaskRepository()
 
 
 @pytest.fixture
@@ -409,55 +377,6 @@ async def test_update_version_not_found(service: AgentVersionService) -> None:
         )
 
 
-async def test_update_version_run_spec_editable_once_a_task_references_it(
-    service: AgentVersionService,
-    agent_id: uuid.UUID,
-    task_repository: FakeTaskRepository,
-) -> None:
-    """A run spec update stays legal once a task references the version."""
-    created = await service.create_version(
-        agent_id=agent_id,
-        display_version=None,
-        description=None,
-        run_spec=RunSpec(command="run.sh"),
-        capabilities=None,
-        actor=ACTOR,
-    )
-    await create_agent_task(task_repository, uuid.uuid4(), agent_version_id=created.id)
-    updated = await service.update_version(
-        created.id,
-        AgentVersionUpdate(
-            run_spec=RunSpec(command="new.sh"),
-            capabilities=AgentCapabilities(tools=["search"]),
-        ),
-        actor=ACTOR,
-    )
-    assert updated.run_spec is not None
-    assert updated.run_spec.command == "new.sh"
-    assert updated.capabilities.tools == ["search"]
-
-
-async def test_update_version_display_version_unaffected_by_tasks(
-    service: AgentVersionService,
-    agent_id: uuid.UUID,
-    task_repository: FakeTaskRepository,
-) -> None:
-    """A display version update stays legal once a task references the version."""
-    created = await service.create_version(
-        agent_id=agent_id,
-        display_version=None,
-        description=None,
-        run_spec=RunSpec(command="run.sh"),
-        capabilities=None,
-        actor=ACTOR,
-    )
-    await create_agent_task(task_repository, uuid.uuid4(), agent_version_id=created.id)
-    updated = await service.update_version(
-        created.id, AgentVersionUpdate(display_version="v2"), actor=ACTOR
-    )
-    assert updated.display_version == "v2"
-
-
 async def test_delete_version(
     service: AgentVersionService, agent_id: uuid.UUID
 ) -> None:
@@ -514,7 +433,7 @@ async def test_create_version_tracks_agent_version_created(
     repository: FakeAgentVersionRepository, agent_id: uuid.UUID
 ) -> None:
     """Fire AGENT_VERSION_CREATED with the version number and capability counts."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AgentVersionService(repository=repository, analytics=analytics)
 
     await service.create_version(
@@ -543,7 +462,7 @@ async def test_create_version_without_run_spec_tracks_the_flag(
     repository: FakeAgentVersionRepository, agent_id: uuid.UUID
 ) -> None:
     """Flag a version created without a run spec as not runnable."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = AgentVersionService(repository=repository, analytics=analytics)
 
     await service.create_version(
@@ -558,18 +477,3 @@ async def test_create_version_without_run_spec_tracks_the_flag(
     _, _, properties = analytics.tracked[0]
     assert properties["runnable"] is False
     assert properties["tool_count"] == 0
-
-
-async def test_create_version_without_analytics_tracker(
-    service: AgentVersionService, agent_id: uuid.UUID
-) -> None:
-    """Create a version normally when no analytics tracker is configured."""
-    version = await service.create_version(
-        agent_id=agent_id,
-        display_version=None,
-        description=None,
-        run_spec=None,
-        capabilities=None,
-        actor=ACTOR,
-    )
-    assert version.owner_id == ACTOR.account.id

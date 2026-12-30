@@ -18,23 +18,11 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+from _helpers import account_api_client
 
-from conftest import local_settings
-from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
-from kitaru.server.adapters.rest.dependencies import (
-    authorize,
-    get_account_service,
-)
-from kitaru.server.api.app import create_app
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.services.account_service import AccountService
-from kitaru.server.application.services.permission_service import PermissionService
 from kitaru.server.domain.account import Account
-from kitaru_test_support import (
-    FakeAccountRepository,
-    FakePasswordHasher,
-    override_idempotency,
-)
+from kitaru_test_support import FakeAccountRepository
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="admin", is_admin=True))
 NON_ADMIN_ACTOR = AuthContext(
@@ -45,34 +33,14 @@ NON_ADMIN_ACTOR = AuthContext(
 @pytest.fixture
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with a fake-backed account service."""
-    app = create_app(local_settings())
-    service = AccountService(
-        repository=FakeAccountRepository(),
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(ACTOR) as client:
         yield client
 
 
 @pytest.fixture
 async def non_admin_client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app authorized as a non-admin account."""
-    app = create_app(local_settings())
-    service = AccountService(
-        repository=FakeAccountRepository(),
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: NON_ADMIN_ACTOR
-    override_idempotency(app, NON_ADMIN_ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(NON_ADMIN_ACTOR) as client:
         yield client
 
 
@@ -81,40 +49,20 @@ async def non_admin_client_with_target() -> AsyncGenerator[
     tuple[httpx.AsyncClient, uuid.UUID], None
 ]:
     """Provide a non-admin-authorized client plus a pre-seeded target account id."""
-    app = create_app(local_settings())
     repository = FakeAccountRepository()
     target = await repository.create(Account(name="bob"))
-    service = AccountService(
-        repository=repository,
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: NON_ADMIN_ACTOR
-    override_idempotency(app, NON_ADMIN_ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(NON_ADMIN_ACTOR, repository=repository) as client:
         yield client, target.id
 
 
 @pytest.fixture
 async def self_client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client authorized as an account present in the store."""
-    app = create_app(local_settings())
     repository = FakeAccountRepository()
     await repository.create(
         ACTOR.account.model_copy(update={"password_hash": "hashed:old"})
     )
-    service = AccountService(
-        repository=repository,
-        password_hasher=FakePasswordHasher(),
-        permission_service=PermissionService(AdminFlagPermissionProvider()),
-    )
-    app.dependency_overrides[get_account_service] = lambda: service
-    app.dependency_overrides[authorize] = lambda: ACTOR
-    override_idempotency(app, ACTOR.account)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with account_api_client(ACTOR, repository=repository) as client:
         yield client
 
 
@@ -395,16 +343,23 @@ async def test_deactivate_own_user_forbidden(
     assert response.json() == {"detail": "Accounts cannot deactivate themselves"}
 
 
-async def test_activate_user_is_unauthenticated(
-    client: httpx.AsyncClient,
-) -> None:
-    """Reach the activate route without a credential."""
-    created = (await client.post("/api/v1/users", json={"name": "alice"})).json()
-    response = await client.post(
-        f"/api/v1/users/{created['id']}/activate",
-        json={"activation_token": created["activation_token"], "password": "secret"},
-    )
+async def test_activate_user_is_unauthenticated() -> None:
+    """Reach the activate route without a credential or auth override."""
+    repository = FakeAccountRepository()
+    async with account_api_client(ACTOR, repository=repository) as admin_client:
+        created = (
+            await admin_client.post("/api/v1/users", json={"name": "alice"})
+        ).json()
+    async with account_api_client(actor=None, repository=repository) as unauth_client:
+        response = await unauth_client.post(
+            f"/api/v1/users/{created['id']}/activate",
+            json={
+                "activation_token": created["activation_token"],
+                "password": "secret",
+            },
+        )
     assert response.status_code == 200
+    assert response.json()["active"] is True
 
 
 async def test_create_user_forbidden_for_non_admin(

@@ -23,10 +23,10 @@ from pathlib import Path
 import pytest
 from fakes import (
     FakeKitaruAPIClient,
-    as_client,
     make_agent_spec,
     make_analyzer_spec,
     make_evaluator_spec,
+    make_execution_context,
     make_importer_spec,
 )
 
@@ -39,21 +39,11 @@ from kitaru.api_models.v1.task import (
     ScriptPluginSpec,
     TaskKind,
 )
-from kitaru.worker.blob_cache import BlobCache
-from kitaru.worker.context import ExecutionContext
 from kitaru.worker.handlers import HANDLERS
 from kitaru.worker.handlers.agent import MAX_INPUTS_ENV_BYTES, AgentHandler
 from kitaru.worker.handlers.analysis import AnalysisHandler
 from kitaru.worker.handlers.evaluation import EvaluationHandler
 from kitaru.worker.handlers.imports import ImportHandler
-
-
-def _ctx(tmp_path: Path, client: FakeKitaruAPIClient) -> ExecutionContext:
-    return ExecutionContext(
-        client=as_client(client),
-        blob_cache=BlobCache(tmp_path / "blobs"),
-        payload_cache=BlobCache(tmp_path / "payloads"),
-    )
 
 
 def _digest(content: bytes) -> str:
@@ -76,7 +66,7 @@ async def test_agent_handler_builds_command_and_working_dir(tmp_path: Path) -> N
     spec = make_agent_spec(
         task_id, command="run.sh --flag", working_dir="/srv/agent", inputs={"a": 1}
     )
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
 
     process = await AgentHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -93,7 +83,7 @@ async def test_agent_handler_omits_inputs_over_the_env_byte_threshold(
     task_id = uuid.uuid4()
     huge_inputs = {"payload": "x" * (MAX_INPUTS_ENV_BYTES + 100)}
     spec = make_agent_spec(task_id, inputs=huge_inputs)
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
 
     process = await AgentHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -109,7 +99,7 @@ async def test_agent_handler_merges_extras_and_secrets(tmp_path: Path) -> None:
         extra_env={"KITARU_SESSION_NAME": "run-1"},
         secret_env={"PROVIDER_KEY": "secret"},
     )
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
 
     process = await AgentHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -126,7 +116,7 @@ async def test_agent_handler_sets_the_replay_id_from_the_details(
     task_id = uuid.uuid4()
     replay_id = uuid.uuid4()
     spec = make_agent_spec(task_id, replay_id=replay_id)
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
 
     process = await AgentHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -139,7 +129,7 @@ async def test_agent_handler_omits_the_replay_id_without_one(
     """A task outside a replay gets no replay id variable."""
     task_id = uuid.uuid4()
     spec = make_agent_spec(task_id)
-    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+    ctx = make_execution_context(tmp_path, FakeKitaruAPIClient())
 
     process = await AgentHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -159,7 +149,7 @@ async def test_evaluation_handler_script_plugin_materializes_and_sets_path(
 
     client = FakeKitaruAPIClient()
     client.blobs.content[blob_id] = content
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await EvaluationHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -192,7 +182,7 @@ async def test_evaluation_handler_package_plugin_skips_materialization(
     task_id = uuid.uuid4()
     spec = make_evaluator_spec(task_id, plugin=plugin)
     client = FakeKitaruAPIClient()
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await EvaluationHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -221,7 +211,7 @@ async def test_evaluation_handler_reuses_cached_plugin(tmp_path: Path) -> None:
     blob_id = uuid.uuid4()
     plugin = ScriptPluginSpec(entrypoint="evaluate", blob_id=blob_id, sha256=digest)
     client = FakeKitaruAPIClient()
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     await ctx.blob_cache.put(digest, content)
 
     task_id = uuid.uuid4()
@@ -244,7 +234,7 @@ async def test_analysis_handler_script_plugin_materializes_and_sets_path(
 
     client = FakeKitaruAPIClient()
     client.blobs.content[blob_id] = content
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await AnalysisHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -277,7 +267,7 @@ async def test_analysis_handler_package_plugin_skips_materialization(
     task_id = uuid.uuid4()
     spec = make_analyzer_spec(task_id, plugin=plugin)
     client = FakeKitaruAPIClient()
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await AnalysisHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -327,7 +317,10 @@ async def test_analysis_handler_always_uses_exact_package_requirement(
         spec.details.params = {"observe": True}
 
     process = await AnalysisHandler().prepare(
-        _ctx(tmp_path, FakeKitaruAPIClient()), task_id, spec, "task-token"
+        make_execution_context(tmp_path, FakeKitaruAPIClient()),
+        task_id,
+        spec,
+        "task-token",
     )
     assert process.command[0] == "uv"
     dependencies = [
@@ -345,7 +338,7 @@ async def test_analysis_handler_reuses_cached_plugin(tmp_path: Path) -> None:
     blob_id = uuid.uuid4()
     plugin = ScriptPluginSpec(entrypoint="analyze", blob_id=blob_id, sha256=digest)
     client = FakeKitaruAPIClient()
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
     await ctx.blob_cache.put(digest, content)
 
     task_id = uuid.uuid4()
@@ -376,7 +369,7 @@ async def test_import_handler_script_plugin_materializes_code_and_payload(
     client = FakeKitaruAPIClient()
     client.blobs.content[code_blob_id] = code_content
     client.blobs.content[payload_blob_id] = payload_content
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await ImportHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -405,7 +398,7 @@ async def test_import_handler_package_plugin_materializes_only_the_payload(
 
     client = FakeKitaruAPIClient()
     client.blobs.content[payload_blob_id] = payload_content
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await ImportHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -444,7 +437,7 @@ async def test_import_handler_api_source_script_plugin_materializes_only_the_plu
 
     client = FakeKitaruAPIClient()
     client.blobs.content[code_blob_id] = code_content
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await ImportHandler().prepare(ctx, task_id, spec, "task-token")
 
@@ -463,7 +456,7 @@ async def test_import_handler_api_source_package_plugin_materializes_nothing(
     spec = make_importer_spec(task_id, plugin=plugin, source=source)
 
     client = FakeKitaruAPIClient()
-    ctx = _ctx(tmp_path, client)
+    ctx = make_execution_context(tmp_path, client)
 
     process = await ImportHandler().prepare(ctx, task_id, spec, "task-token")
 

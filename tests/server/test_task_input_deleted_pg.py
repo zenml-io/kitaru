@@ -15,44 +15,23 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
+from _helpers import assert_no_server_error
+from _helpers import raw_session as _raw_session
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from conftest import db_settings, lifespan_client
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.api.config import APISettings
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.task import EvaluationTask
 
 RUNTIME = {"platform": "bare"}
 RACERS = 10
-
-
-def assert_no_server_error(responses: list[httpx.Response]) -> None:
-    """Fail with the response bodies when any racer got a server error.
-
-    Args:
-        responses: Responses collected from a race.
-    """
-    failures = [
-        (
-            response.request.method,
-            str(response.request.url),
-            response.status_code,
-            response.text,
-        )
-        for response in responses
-        if response.status_code >= 500
-    ]
-    assert not failures, failures
 
 
 def _bearer(token: str) -> dict[str, str]:
@@ -223,30 +202,6 @@ async def _claim_all(
     )
     assert response.status_code == 200, response.text
     return response.json()["tasks"]
-
-
-@asynccontextmanager
-async def _raw_session(
-    settings: APISettings,
-) -> AsyncGenerator[AsyncSession, None]:
-    """Open a session bound to the same database a lifespan_client migrated.
-
-    Args:
-        settings: Settings naming the database, matching the ones passed to
-            lifespan_client.
-
-    Yields:
-        Session on the shared database.
-    """
-    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-    try:
-        session_factory = async_sessionmaker(
-            bind=engine, class_=AsyncSession, expire_on_commit=False
-        )
-        async with session_factory() as session:
-            yield session
-    finally:
-        await engine.dispose()
 
 
 async def _raw_evaluator_job(
@@ -532,12 +487,6 @@ async def test_worker_calls_after_input_deleted_mid_flight_never_5xx() -> None:
         )
 
         assert_no_server_error(list(calls.values()))
-        for label, response in calls.items():
-            assert response.status_code < 500, (
-                label,
-                response.status_code,
-                response.text,
-            )
 
         # Recorded, exact status per call. The task outlives its input, so the
         # worker still owns it and reports on it as usual. Only the spec, which

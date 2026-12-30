@@ -21,31 +21,27 @@ from typing import Any
 
 import httpx
 import pytest
+from _helpers import session_api_client
 
 from conftest import local_settings, stub_auth_session
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.auth.jwt import TaskSubject
 from kitaru.server.adapters.rest.dependencies import (
-    authorize,
-    authorize_with_task,
     get_auth_service,
     get_auth_session,
     get_evaluation_service,
     get_idempotency_key_repository,
     get_session_node_service,
     get_session_service,
-    get_tag_service,
 )
 from kitaru.server.api.app import create_app
-from kitaru.server.api.config import APISettings
-from kitaru.server.application.models.auth import AuthContext, GrantKind
+from kitaru.server.application.models.auth import GrantKind
 from kitaru.server.application.services.evaluation_service import EvaluationService
 from kitaru.server.application.services.session_node_service import (
     SessionNodeService,
 )
 from kitaru.server.application.services.session_service import SessionService
-from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     FakeAgentRepository,
@@ -67,7 +63,6 @@ from kitaru_test_support import (
     create_cohort,
     create_cohort_version,
     create_session,
-    override_idempotency,
 )
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
@@ -150,41 +145,15 @@ async def client(
     agent_version_repository: FakeAgentVersionRepository,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app with fake-backed session services."""
-    app = create_app(
-        APISettings(
-            DB_HOST="localhost",
-            SECRET_ENCRYPTION_KEY="test-encryption-key",
-            JWT_SIGNING_KEY="test-signing-key-0123456789abcdef",
-        )
-    )
-    payload_store = build_payload_store().store
-    session_service = SessionService(
-        repository=session_repository,
+    async with session_api_client(
+        ACCOUNT,
+        session_repository=session_repository,
+        node_repository=node_repository,
+        tag_repository=tag_repository,
+        evaluation_repository=evaluation_repository,
         task_repository=task_repository,
         agent_version_repository=agent_version_repository,
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        payload_store=payload_store,
-    )
-    node_service = SessionNodeService(
-        repository=node_repository,
-        session_repository=session_repository,
-        task_repository=task_repository,
-        payload_store=payload_store,
-    )
-    tag_service = TagService(repository=tag_repository)
-    evaluation_service = EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
-    )
-    app.dependency_overrides[get_session_service] = lambda: session_service
-    app.dependency_overrides[get_session_node_service] = lambda: node_service
-    app.dependency_overrides[get_tag_service] = lambda: tag_service
-    app.dependency_overrides[get_evaluation_service] = lambda: evaluation_service
-    app.dependency_overrides[authorize] = lambda: AuthContext(account=ACCOUNT)
-    app.dependency_overrides[authorize_with_task] = lambda: AuthContext(account=ACCOUNT)
-    override_idempotency(app, ACCOUNT)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    ) as client:
         yield client
 
 

@@ -41,31 +41,13 @@ from kitaru.server.adapters.rest.dependencies import (
     get_worker_service,
 )
 from kitaru.server.api.app import create_app
-from kitaru.server.application.events import EventDispatcher
 from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.models.task import TaskPolicy
-from kitaru.server.application.services.task_service import TaskService
-from kitaru.server.application.services.task_spec import TaskSpecBuilder
-from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     UNSCOPED_WORKER_SCOPE,
-    FakeAccountRepository,
-    FakeAgentRepository,
-    FakeAgentVersionRepository,
-    FakeApiKeyRepository,
-    FakeBlobRepository,
-    FakeConnectionRepository,
-    FakeImportRepository,
-    FakeJobRepository,
-    FakePasswordHasher,
-    FakePluginRepository,
-    FakeReplayRepository,
-    FakeSecretRepository,
-    FakeSessionRepository,
-    FakeTaskRepository,
-    FakeWorkerRepository,
+    JobAndTaskServices,
+    build_job_and_task_services,
     create_agent_task,
     create_job,
     mint_worker_token,
@@ -75,44 +57,9 @@ RUNTIME = WorkerRuntime(platform="bare")
 
 
 @pytest.fixture
-def account_repository() -> FakeAccountRepository:
-    """Provide a fake account repository."""
-    return FakeAccountRepository()
-
-
-@pytest.fixture
-async def account(account_repository: FakeAccountRepository) -> Account:
-    """Provide a stored account workers and jobs are owned by."""
-    return await account_repository.create(Account(name="ann"))
-
-
-@pytest.fixture
-def auth_service(account_repository: FakeAccountRepository) -> AuthService:
-    """Provide an authentication service backed by the fake account repository."""
-    return AuthService(
-        settings=local_settings(),
-        account_repository=account_repository,
-        api_key_repository=FakeApiKeyRepository(),
-        password_hasher=FakePasswordHasher(),
-    )
-
-
-@pytest.fixture
-def worker_repository() -> FakeWorkerRepository:
-    """Provide the fake worker repository backing the app."""
-    return FakeWorkerRepository()
-
-
-@pytest.fixture
-def task_repository() -> FakeTaskRepository:
-    """Provide the fake task repository backing the app."""
-    return FakeTaskRepository(sessions=FakeSessionRepository())
-
-
-@pytest.fixture
-def job_repository(task_repository: FakeTaskRepository) -> FakeJobRepository:
-    """Provide the fake job repository backing the app."""
-    return FakeJobRepository(tasks=task_repository)
+def services() -> JobAndTaskServices:
+    """Provide fake-backed job and task services."""
+    return build_job_and_task_services()
 
 
 @pytest.fixture
@@ -123,49 +70,18 @@ async def account_token(auth_service: AuthService, account: Account) -> str:
 
 @pytest.fixture
 async def api_client(
-    worker_repository: FakeWorkerRepository,
-    task_repository: FakeTaskRepository,
-    job_repository: FakeJobRepository,
+    services: JobAndTaskServices,
     auth_service: AuthService,
     account_token: str,
 ) -> AsyncGenerator[KitaruAPIClient, None]:
     """Provide an API client authenticated as the fixture account by default."""
     app = create_app(local_settings())
-    service = WorkerService(
-        repository=worker_repository,
+    worker_service = WorkerService(
+        repository=services.workers,
         liveness_timeout_seconds=local_settings().WORKER_LIVENESS_TIMEOUT_SECONDS,
     )
-    agents = FakeAgentRepository()
-    transitions = TaskTransitions(
-        task_repository=task_repository,
-        job_repository=job_repository,
-        dispatcher=EventDispatcher(),
-    )
-    task_policy = TaskPolicy()
-    sessions = FakeSessionRepository()
-    spec_builder = TaskSpecBuilder(
-        agent_version_repository=FakeAgentVersionRepository(agents),
-        plugin_repository=FakePluginRepository(),
-        blob_repository=FakeBlobRepository(),
-        secret_repository=FakeSecretRepository(),
-        replay_repository=FakeReplayRepository(),
-        import_repository=FakeImportRepository(),
-        connection_repository=FakeConnectionRepository(),
-        session_repository=sessions,
-        policy=task_policy,
-    )
-    task_service = TaskService(
-        repository=task_repository,
-        worker_repository=worker_repository,
-        session_repository=sessions,
-        job_repository=job_repository,
-        replay_repository=FakeReplayRepository(),
-        spec_builder=spec_builder,
-        transitions=transitions,
-        policy=task_policy,
-    )
-    app.dependency_overrides[get_worker_service] = lambda: service
-    app.dependency_overrides[get_task_service] = lambda: task_service
+    app.dependency_overrides[get_worker_service] = lambda: worker_service
+    app.dependency_overrides[get_task_service] = lambda: services.task_service
     app.dependency_overrides[get_auth_service] = lambda: auth_service
     app.dependency_overrides[get_auth_session] = stub_auth_session
     client = asgi_api_client(app, api_key=account_token)
@@ -296,8 +212,7 @@ async def test_delete(api_client: KitaruAPIClient) -> None:
 
 async def test_heartbeat(
     api_client: KitaruAPIClient,
-    job_repository: FakeJobRepository,
-    task_repository: FakeTaskRepository,
+    services: JobAndTaskServices,
     auth_service: AuthService,
     account: Account,
 ) -> None:
@@ -308,10 +223,10 @@ async def test_heartbeat(
         )
     )
     worker = created.worker
-    job = await create_job(job_repository, account.id)
-    task = await create_agent_task(task_repository, job.id)
+    job = await create_job(services.jobs, account.id)
+    task = await create_agent_task(services.tasks, job.id)
     task.claim(worker.id, datetime.now(UTC))
-    await task_repository.update(task)
+    await services.tasks.update(task)
 
     worker_client = api_client.with_token(
         mint_worker_token(auth_service, worker.id, account)

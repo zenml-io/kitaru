@@ -15,24 +15,22 @@
 
 import json
 import uuid
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-
-from kitaru.api_models.v1.evaluation import EvaluationBatchCreateRequest
-from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
-from kitaru.api_models.v1.task import (
-    TaskKind,
-    TaskOnFailure,
-    TaskResponse,
-    TaskStatus,
+from tests.cli._helpers import (
+    BatchEvaluationClient,
+    build_evaluator_task,
+    build_job,
+    install_asset_client,
 )
+
+from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
+from kitaru.api_models.v1.task import TaskResponse, TaskStatus
 from kitaru.cli import app as app_module
-from kitaru.cli import evaluations, invocation_context
+from kitaru.cli import evaluations
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
@@ -43,153 +41,15 @@ def _make_job(
     job_id: uuid.UUID | None = None,
 ) -> JobResponse:
     """Build one evaluation job response."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return JobResponse(
-        id=job_id or uuid.uuid4(),
-        owner_id=uuid.uuid4(),
-        created=now,
-        updated=now,
+    return build_job(
+        status,
         kind=JobKind.EVALUATION,
-        status=status,
-        started_at=now if status is not JobStatus.PENDING else None,
-        ended_at=now
-        if status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}
-        else None,
-        error="evaluation failed" if status is JobStatus.FAILED else None,
+        job_id=job_id,
+        failed_error="evaluation failed",
     )
 
 
-def _make_task(
-    job: JobResponse,
-    session_id: uuid.UUID,
-    evaluator_version_id: uuid.UUID,
-    *,
-    status: TaskStatus = TaskStatus.COMPLETED,
-    result: Any = None,
-) -> TaskResponse:
-    """Build one evaluator task response for a concrete (session, version) pair."""
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return TaskResponse(
-        id=uuid.uuid4(),
-        job_id=job.id,
-        kind=TaskKind.EVALUATOR,
-        status=status,
-        on_failure=TaskOnFailure.CONTINUE,
-        attempt=1,
-        labels={},
-        plugin_version_id=evaluator_version_id,
-        input_session_id=session_id,
-        error="scoring failed" if status is TaskStatus.FAILED else None,
-        result=result,
-        created=now,
-        updated=now,
-    )
-
-
-class BatchEvaluationClient:
-    """Client fake supporting configurable caps, multi-job creation, and failures."""
-
-    def __init__(
-        self,
-        *,
-        info_pair_limit: int | None = 100,
-        server_enforced_cap: int | None = None,
-        fail_on_request_index: int | None = None,
-        failure_error: Exception | None = None,
-        evaluator_names: tuple[str, ...] = ("quality", "judge", "tone"),
-    ) -> None:
-        self.info_pair_limit = info_pair_limit
-        self.server_enforced_cap = server_enforced_cap
-        self.fail_on_request_index = fail_on_request_index
-        self.failure_error = failure_error
-        self.evaluator_records = [
-            SimpleNamespace(id=uuid.uuid4(), name=name, latest_version=1)
-            for name in evaluator_names
-        ]
-        self.evaluator_versions = {
-            record.id: SimpleNamespace(
-                id=uuid.uuid4(), evaluator_id=record.id, version=1
-            )
-            for record in self.evaluator_records
-        }
-        self.requests: list[EvaluationBatchCreateRequest] = []
-        self.create_idempotency_keys: list[str | None] = []
-        self.created_jobs: list[JobResponse] = []
-        self.selected_sessions: list[SimpleNamespace] = []
-
-        self.info = self._Info(self)
-        self.evaluators = self._Evaluators(self)
-        self.evaluations = self._Evaluations(self)
-        self.sessions = self._Sessions(self)
-
-    class _Info:
-        def __init__(self, owner: "BatchEvaluationClient") -> None:
-            self.owner = owner
-            self.calls = 0
-
-        async def get(self) -> Any:
-            self.calls += 1
-            return SimpleNamespace(evaluation_pair_limit=self.owner.info_pair_limit)
-
-    class _Sessions:
-        def __init__(self, owner: "BatchEvaluationClient") -> None:
-            self.owner = owner
-
-        async def iter(self, _params: Any):
-            for session in self.owner.selected_sessions:
-                yield session
-
-    class _Evaluators:
-        def __init__(self, owner: "BatchEvaluationClient") -> None:
-            self.owner = owner
-
-        async def list(self, _params: Any) -> Any:
-            return SimpleNamespace(items=self.owner.evaluator_records, next_cursor=None)
-
-        async def get(self, parent_id: uuid.UUID) -> Any:
-            for record in self.owner.evaluator_records:
-                if record.id == parent_id:
-                    return record
-            raise AssertionError(f"Unexpected evaluator ID: {parent_id}")
-
-        async def get_version(self, parent_id: uuid.UUID, version: int) -> Any:
-            record = self.owner.evaluator_versions[parent_id]
-            assert record.version == version
-            return record
-
-    class _Evaluations:
-        def __init__(self, owner: "BatchEvaluationClient") -> None:
-            self.owner = owner
-
-        async def create(
-            self,
-            request: EvaluationBatchCreateRequest,
-            idempotency_key: str | None = None,
-        ) -> JobResponse:
-            call_index = len(self.owner.requests)
-            self.owner.requests.append(request)
-            self.owner.create_idempotency_keys.append(idempotency_key)
-
-            pairs = len(request.input_session_ids) * len(request.evaluators)
-            if (
-                self.owner.server_enforced_cap is not None
-                and pairs > self.owner.server_enforced_cap
-            ):
-                raise APIError(
-                    422,
-                    f"Evaluation request holds {pairs} pairs, the cap is "
-                    f"{self.owner.server_enforced_cap}",
-                )
-            if (
-                self.owner.fail_on_request_index is not None
-                and call_index == self.owner.fail_on_request_index
-            ):
-                raise self.owner.failure_error or APIError(
-                    500, "temporary server failure"
-                )
-            job = _make_job()
-            self.owner.created_jobs.append(job)
-            return job
+_make_task = build_evaluator_task
 
 
 async def test_single_batch_at_exact_cap_preserves_legacy_shape() -> None:
@@ -733,11 +593,7 @@ def test_session_evaluate_cli_multi_batch_json_and_text_end_to_end(
     client = BatchEvaluationClient(info_pair_limit=2)
     client.selected_sessions = [SimpleNamespace(id=uuid.uuid4()) for _ in range(5)]
 
-    @asynccontextmanager
-    async def fake_open_client():
-        yield client
-
-    monkeypatch.setattr(invocation_context, "open_asset_client", fake_open_client)
+    install_asset_client(monkeypatch, client)
 
     assert (
         app_module.main(

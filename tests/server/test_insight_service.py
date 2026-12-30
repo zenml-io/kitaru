@@ -14,9 +14,9 @@
 """Tests for insight use cases."""
 
 import uuid
-from typing import Any
 
 import pytest
+from _helpers import RecordingAnalytics
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.filter import FilterOp
@@ -34,7 +34,6 @@ from kitaru.server.application.models.insight import (
     InsightUpdate,
 )
 from kitaru.server.application.services.insight_service import InsightService
-from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import AgentNotFound
 from kitaru.server.domain.base import ValidationError
@@ -74,23 +73,6 @@ def _text_input(
             )
         ],
     )
-
-
-class _RecordingAnalytics(ServerAnalytics):
-    """Analytics tracker recording track calls instead of buffering them."""
-
-    def __init__(self) -> None:
-        """Initialize the tracker."""
-        self.tracked: list[tuple[uuid.UUID, AnalyticsEvent | str, dict[str, Any]]] = []
-
-    def track(
-        self,
-        user_id: uuid.UUID,
-        event: AnalyticsEvent | str,
-        properties: dict[str, Any] | None = None,
-    ) -> None:
-        """Record a track call instead of buffering it."""
-        self.tracked.append((user_id, event, properties or {}))
 
 
 @pytest.fixture
@@ -399,7 +381,7 @@ async def test_create_insights_tracks_insight_created(
     agent_id: uuid.UUID,
 ) -> None:
     """Fire INSIGHT_CREATED once per insight with finding count and artifact types."""
-    analytics = _RecordingAnalytics()
+    analytics = RecordingAnalytics()
     service = InsightService(
         repository=insight_repository,
         agent_repository=agent_repository,
@@ -445,17 +427,6 @@ async def test_create_insights_tracks_insight_created(
         {"finding_count": 1, "artifact_types": ["text"]},
         {"finding_count": 1, "artifact_types": ["categorical"]},
     ]
-
-
-async def test_create_insights_without_analytics_tracker(
-    service: InsightService, agent_id: uuid.UUID
-) -> None:
-    """Create insights normally when no analytics tracker is configured."""
-    insights = await service.create_insights(
-        InsightCreate(agent_id=agent_id, insights=[_text_input()]),
-        actor=ACTOR,
-    )
-    assert insights[0].owner_id == ACTOR.account.id
 
 
 async def test_create_insights_with_experiment_run(

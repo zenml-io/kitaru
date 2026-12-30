@@ -17,7 +17,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from device_fakes import FakeDeviceRepository, build_device_auth_app
+from device_fakes import build_device_auth_app
 
 from conftest import asgi_api_client
 from kitaru.api_models.v1.auth import DeviceAuthorizationResponse
@@ -30,6 +30,7 @@ from kitaru.server.domain.account import Account
 from kitaru_test_support import (
     FakeAccountRepository,
     FakeApiKeyRepository,
+    FakeDeviceRepository,
     create_api_key,
 )
 

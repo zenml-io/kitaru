@@ -135,6 +135,24 @@ def test_device_prompt_uses_the_complete_verification_url(
     ]
 
 
+def login_kwargs(tmp_path: Path, **overrides: object) -> dict[str, Any]:
+    """Build non-interactive self-hosted login arguments."""
+    kwargs: dict[str, Any] = {
+        "server": "https://api.example.com",
+        "local": False,
+        "username": None,
+        "password_stdin": False,
+        "api_key_stdin": False,
+        "credential_store": CredentialStore(tmp_path / "credentials.json"),
+        "timeout": 30,
+        "non_interactive": True,
+        "no_browser": True,
+        "stdin": io.StringIO(),
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
 def managed_workspace(
     *, status: str = "available", server_url: str | None = "https://managed.example.com"
 ) -> ControlPlaneWorkspace:
@@ -191,16 +209,12 @@ async def test_bare_login_connects_to_the_browser_selected_managed_workspace(
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: client)
 
     result = await auth.login(
-        server=None,
-        local=False,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=False,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=False,
-        no_browser=True,
-        stdin=io.StringIO(),
+        **login_kwargs(
+            tmp_path,
+            server=None,
+            credential_store=credential_store,
+            non_interactive=False,
+        )
     )
 
     assert calls[0] == (MANAGED_CLOUD_API_URL, credential_store, 30)
@@ -234,18 +248,7 @@ async def test_bare_login_rejects_non_interactive_use_before_connecting(
     )
 
     with pytest.raises(CLIError) as raised:
-        await auth.login(
-            server=None,
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=CredentialStore(tmp_path / "credentials.json"),
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO(),
-        )
+        await auth.login(**login_kwargs(tmp_path, server=None))
 
     assert raised.value.kind == "interaction_required"
     assert "interactive terminal" in str(raised.value.hint)
@@ -287,18 +290,7 @@ async def test_bare_login_rejects_a_mismatched_workspace_server(
     set_server_url("https://existing.example.com")
 
     with pytest.raises(CLIError) as raised:
-        await auth.login(
-            server=None,
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=CredentialStore(tmp_path / "credentials.json"),
-            timeout=30,
-            non_interactive=False,
-            no_browser=True,
-            stdin=io.StringIO(),
-        )
+        await auth.login(**login_kwargs(tmp_path, server=None, non_interactive=False))
 
     assert raised.value.kind == "invalid_configuration"
     assert "inconsistent Kitaru connection details" in raised.value.message
@@ -328,18 +320,7 @@ async def test_bare_login_requires_the_browser_to_select_a_workspace(
     set_server_url("https://existing.example.com")
 
     with pytest.raises(CLIError) as raised:
-        await auth.login(
-            server=None,
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=CredentialStore(tmp_path / "credentials.json"),
-            timeout=30,
-            non_interactive=False,
-            no_browser=True,
-            stdin=io.StringIO(),
-        )
+        await auth.login(**login_kwargs(tmp_path, server=None, non_interactive=False))
 
     assert raised.value.kind == "invalid_configuration"
     assert "without a selected Kitaru workspace" in raised.value.message
@@ -403,16 +384,7 @@ async def test_login_explains_when_kitaru_is_not_available(
 
     with pytest.raises(CLIError) as raised:
         await auth.login(
-            server=server,
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=credential_store,
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO(),
+            **login_kwargs(tmp_path, server=server, credential_store=credential_store)
         )
 
     assert raised.value.kind == "invalid_configuration"
@@ -440,16 +412,13 @@ async def test_api_key_is_validated_before_replacing_stored_credential(
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: rejected)
     with pytest.raises(AuthenticationError):
         await auth.login(
-            server=server,
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=True,
-            credential_store=credential_store,
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO("KITKEY_rejected\n"),
+            **login_kwargs(
+                tmp_path,
+                server=server,
+                api_key_stdin=True,
+                credential_store=credential_store,
+                stdin=io.StringIO("KITKEY_rejected\n"),
+            )
         )
 
     assert rejected.closed is True
@@ -467,16 +436,13 @@ async def test_valid_api_key_is_stored_and_selects_its_server(
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: client)
 
     result = await auth.login(
-        server="https://api.example.com/",
-        local=False,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=True,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=True,
-        no_browser=True,
-        stdin=io.StringIO("KITKEY_valid\n"),
+        **login_kwargs(
+            tmp_path,
+            server="https://api.example.com/",
+            api_key_stdin=True,
+            credential_store=credential_store,
+            stdin=io.StringIO("KITKEY_valid\n"),
+        )
     )
 
     stored = credential_store.get("https://api.example.com")
@@ -498,16 +464,11 @@ async def test_no_auth_login_stores_only_the_selected_target(
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: client)
 
     result = await auth.login(
-        server="https://public.example.com",
-        local=False,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=False,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=True,
-        no_browser=True,
-        stdin=io.StringIO(),
+        **login_kwargs(
+            tmp_path,
+            server="https://public.example.com",
+            credential_store=credential_store,
+        )
     )
 
     assert result.item["authentication"] == "not_required"
@@ -554,18 +515,16 @@ async def test_local_login_starts_runtime_before_selecting_target(
     client = FakeClient(AuthScheme.NONE)
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: client)
     result = await auth.login(
-        server=None,
-        local=True,
-        upgrade=upgrade,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=False,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=False,
-        no_browser=False,
-        stdin=io.StringIO(),
-        package_version="0.21.0",
+        **login_kwargs(
+            tmp_path,
+            server=None,
+            local=True,
+            upgrade=upgrade,
+            credential_store=credential_store,
+            non_interactive=False,
+            no_browser=False,
+            package_version="0.21.0",
+        )
     )
 
     progress = captured.pop("progress")
@@ -620,18 +579,16 @@ async def test_custom_local_port_selects_and_opens_dynamic_url(
     monkeypatch.setattr(auth, "KitaruAPIClient", build_client)
 
     result = await auth.login(
-        server=None,
-        local=True,
-        port=9010,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=False,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=False,
-        no_browser=False,
-        stdin=io.StringIO(),
-        package_version="0.21.0",
+        **login_kwargs(
+            tmp_path,
+            server=None,
+            local=True,
+            port=9010,
+            credential_store=credential_store,
+            non_interactive=False,
+            no_browser=False,
+            package_version="0.21.0",
+        )
     )
 
     assert clients == ["http://localhost:9010"]
@@ -644,17 +601,7 @@ async def test_port_requires_local_login(tmp_path) -> None:
     """A host port cannot be combined with a managed server login."""
     with pytest.raises(CLIError) as raised:
         await auth.login(
-            server="https://managed.example.com",
-            local=False,
-            port=9010,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=CredentialStore(tmp_path / "credentials.json"),
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO(),
+            **login_kwargs(tmp_path, server="https://managed.example.com", port=9010)
         )
 
     assert raised.value.kind == "invalid_arguments"
@@ -676,17 +623,13 @@ async def test_failed_local_start_does_not_replace_selected_target(
     monkeypatch.setattr(auth.local_runtime, "start_local_runtime", fail_start)
     with pytest.raises(CLIError, match="unhealthy"):
         await auth.login(
-            server=None,
-            local=True,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=credential_store,
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO(),
-            package_version="0.21.0",
+            **login_kwargs(
+                tmp_path,
+                server=None,
+                local=True,
+                credential_store=credential_store,
+                package_version="0.21.0",
+            )
         )
 
     assert get_server_url() == "https://existing.example.com"
@@ -723,16 +666,13 @@ async def test_control_plane_api_key_reuses_login_helper(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(auth, "control_plane_login", fake_control_plane_login)
     result = await auth.login(
-        server="https://managed.example.com",
-        local=False,
-        username=None,
-        password_stdin=False,
-        api_key_stdin=True,
-        credential_store=credential_store,
-        timeout=30,
-        non_interactive=True,
-        no_browser=True,
-        stdin=io.StringIO("ZENPROKEY_valid\n"),
+        **login_kwargs(
+            tmp_path,
+            server="https://managed.example.com",
+            api_key_stdin=True,
+            credential_store=credential_store,
+            stdin=io.StringIO("ZENPROKEY_valid\n"),
+        )
     )
 
     assert captured["api_key"] == "ZENPROKEY_valid"
@@ -859,40 +799,11 @@ async def test_non_interactive_device_login_fails_without_mutation(
     monkeypatch.setattr(auth, "KitaruAPIClient", lambda **_: client)
 
     with pytest.raises(CLIError) as raised:
-        await auth.login(
-            server="https://api.example.com",
-            local=False,
-            username=None,
-            password_stdin=False,
-            api_key_stdin=False,
-            credential_store=credential_store,
-            timeout=30,
-            non_interactive=True,
-            no_browser=True,
-            stdin=io.StringIO(),
-        )
+        await auth.login(**login_kwargs(tmp_path, credential_store=credential_store))
 
     assert raised.value.kind == "interaction_required"
     assert credential_store.list() == []
     assert client.closed is True
-
-
-def login_kwargs(tmp_path: Path, **overrides: object) -> dict[str, Any]:
-    """Build non-interactive self-hosted login arguments."""
-    kwargs: dict[str, Any] = {
-        "server": "https://api.example.com",
-        "local": False,
-        "username": None,
-        "password_stdin": False,
-        "api_key_stdin": False,
-        "credential_store": CredentialStore(tmp_path / "credentials.json"),
-        "timeout": 30,
-        "non_interactive": True,
-        "no_browser": True,
-        "stdin": io.StringIO(),
-    }
-    kwargs.update(overrides)
-    return kwargs
 
 
 @pytest.mark.parametrize(
