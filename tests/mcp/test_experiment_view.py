@@ -30,6 +30,7 @@ from kitaru.api_models.v1.experiment_run import (
 from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.mcp.apps import (
     CALIBRATION_VIEW_URI,
+    CALIBRATION_WINDOW_URI,
     EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
     SESSION_VIEWER_URI,
@@ -880,12 +881,14 @@ def test_every_view_is_listed_for_hosts_to_register() -> None:
         SESSION_VIEWER_URI,
         EXPERIMENT_VIEW_URI,
         CALIBRATION_VIEW_URI,
+        CALIBRATION_WINDOW_URI,
     }
     assert [uri.rsplit("/", 1)[1] for uri in views] == [
         "failure-matrix.html",
         "session-viewer.html",
         "experiment-view.html",
         "calibration-view.html",
+        "calibration-window.html",
     ]
     view = views[EXPERIMENT_VIEW_URI]
     assert (view.name, view.title) == ("experiment_view", "Experiment view")

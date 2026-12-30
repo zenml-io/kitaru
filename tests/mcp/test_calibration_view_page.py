@@ -40,7 +40,7 @@ def test_hosted_handshake_prefixing_host_args_and_safe_handoff(
     assert hosted["protocolVersion"] == "2026-01-26"
     assert hosted["brandHref"].rstrip("/") == "https://kitaru.example.com"
     assert hosted["dataToolNames"] == ["labs__kitaru_calibration_data"]
-    assert hosted["writeToolNames"] == ["labs__kitaru_calibration_write"]
+    assert hosted["writeToolNames"] == ["labs__kitaru_calibration_view_write"]
     assert hosted["allCarryWorkspace"] is True
     assert hosted["acceptRequest"] == {
         "operation": "accept_version",

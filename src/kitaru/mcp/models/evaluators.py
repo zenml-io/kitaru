@@ -161,6 +161,15 @@ class EvaluatorDraftAction(MCPModel):
     evaluator_id: uuid.UUID
     version: int = Field(ge=1)
     source: PluginSource | None = None
+    script: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Full new script text, uploaded for you, instead of source. Start "
+            "from kitaru_registry_read get_version_script. When its SPEC "
+            "changed, pass spec too: the script's SPEC is not read."
+        ),
+    )
     spec: dict[str, JsonValue] | None = None
     description: str | None = None
     note: str | None = Field(default=None, min_length=1, max_length=4000)
@@ -176,14 +185,21 @@ class EvaluatorDraftAction(MCPModel):
         # be cleared, so only a value counts for them.
         edits = (
             self.source is not None
+            or self.script is not None
             or self.spec is not None
             or "description" in self.model_fields_set
         )
+        if self.source is not None and self.script is not None:
+            raise ValueError("give source or script, not both")
         if self.operation == "update_draft" and not edits:
-            raise ValueError("update_draft must change source, spec, or description")
+            raise ValueError(
+                "update_draft must change source, script, spec, or description"
+            )
         writes = self.operation in ("create_draft", "update_draft")
         if not writes and edits:
-            raise ValueError(f"{self.operation} takes no source, spec, or description")
+            raise ValueError(
+                f"{self.operation} takes no source, script, spec, or description"
+            )
         if self.rollback and self.operation != "accept_version":
             raise ValueError("only accept_version takes rollback")
         if self.note is not None and self.operation not in (

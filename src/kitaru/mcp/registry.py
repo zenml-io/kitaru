@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
 from kitaru.mcp.apps import (
     CALIBRATION_VIEW_URI,
+    CALIBRATION_WINDOW_URI,
     EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
     SESSION_VIEWER_URI,
@@ -35,6 +36,13 @@ from kitaru.mcp.errors import (
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.activity import ActivityReadRequest
 from kitaru.mcp.models.analyzers import AnalyzersManageRequest
+from kitaru.mcp.models.calibration import (
+    CalibrationPageRead,
+    CalibrationPageResult,
+    CalibrationPageWrite,
+    CalibrationWindowRequest,
+    CalibrationWindowResult,
+)
 from kitaru.mcp.models.calibration_view import (
     CalibrationDataRequest,
     CalibrationDataResult,
@@ -102,10 +110,17 @@ from kitaru.mcp.redaction import to_json_data
 from kitaru.mcp.settings import CapabilityMode
 from kitaru.mcp.tools.activity import handle_activity_read
 from kitaru.mcp.tools.analyzers import handle_analyzers_manage
+from kitaru.mcp.tools.calibration import (
+    handle_calibration_read,
+    handle_calibration_window,
+    handle_calibration_write,
+)
 from kitaru.mcp.tools.calibration_view import (
     handle_calibration_data,
     handle_calibration_view,
-    handle_calibration_write,
+)
+from kitaru.mcp.tools.calibration_view import (
+    handle_calibration_write as handle_calibration_view_write,
 )
 from kitaru.mcp.tools.cohorts import handle_cohorts_manage
 from kitaru.mcp.tools.connections import (
@@ -158,6 +173,8 @@ class ToolSpec:
         meta: MCP `_meta` for the tool, if any.
         needs_server: Whether `run` uses the state's Kitaru client. A tool
             that does not runs without a server connection or sign-in.
+        needs_apps: Whether the tool refuses a client that says it cannot show
+            MCP Apps views, which would offer an app-only tool to the model.
     """
 
     name: str
@@ -169,6 +186,7 @@ class ToolSpec:
     run: ToolHandler
     meta: dict[str, Any] | None = None
     needs_server: bool = True
+    needs_apps: bool = False
 
     def validate_request(self, request: object) -> Any:
         """Validate a raw `request` argument into `request_type`.
@@ -282,7 +300,7 @@ def _annotations(
 
 
 _APP_ONLY_CALIBRATION_TOOLS = frozenset(
-    {"kitaru_calibration_data", "kitaru_calibration_write"}
+    {"kitaru_calibration_data", "kitaru_calibration_view_write"}
 )
 
 
@@ -310,6 +328,14 @@ def _get_tool_function(spec: ToolSpec) -> Callable[..., Awaitable[CallToolResult
                     ),
                 )
             )
+        # A stateless request can leave the client's capabilities out.
+        if (
+            spec.needs_apps
+            and context.client_capabilities is not None
+            and not client_supports_apps(context)
+        ):
+            refusal = MCPToolError("unsupported", "Only a Kitaru view can call this.")
+            return protocol_result(error_result(spec.result_type, refusal))
         state = cast(MCPServerState, context.request_context.lifespan_context)
         return await invoke_tool(spec, state, request)
 
@@ -588,6 +614,39 @@ TOOL_SPECS = (
         meta=ui_meta(CALIBRATION_VIEW_URI, visibility=["app"]),
     ),
     ToolSpec(
+        name="kitaru_calibration_window",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=_describe(
+            """
+        Open an evaluator in Kitaru's own page, where the person calibrates it.
+
+        They label sessions, confirm labels you proposed, read where the evaluator
+        disagrees with the labels, and keep or use a new version. Set `calibrate`
+        to open the calibration steps right away. The page saves to Kitaru and can
+        send you a message asking for labels or a new version; read the state back
+        with `kitaru_registry_read`.
+        """
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=CalibrationWindowRequest,
+        result_type=CalibrationWindowResult,
+        run=handle_calibration_window,
+        meta=ui_meta(CALIBRATION_WINDOW_URI),
+    ),
+    ToolSpec(
+        name="kitaru_calibration_read",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description="Pass one read of the calibration page to Kitaru.",
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=CalibrationPageRead,
+        result_type=CalibrationPageResult,
+        run=handle_calibration_read,
+        # Only the page calls this and `kitaru_calibration_write`: they show the
+        # Test labels agents must not see, and save labels as the person's.
+        meta=ui_meta(CALIBRATION_WINDOW_URI, visibility=["app"]),
+        needs_apps=True,
+    ),
+    ToolSpec(
         name="kitaru_cohorts_manage",
         minimum_mode=CapabilityMode.STANDARD,
         description=(
@@ -688,7 +747,7 @@ TOOL_SPECS = (
         meta=ui_meta(SESSION_VIEWER_URI, visibility=["app"]),
     ),
     ToolSpec(
-        name="kitaru_calibration_write",
+        name="kitaru_calibration_view_write",
         minimum_mode=CapabilityMode.STANDARD,
         description=(
             "Save a reviewer's calibration confirmation, human label, label "
@@ -698,10 +757,21 @@ TOOL_SPECS = (
         annotations=_annotations(read_only=False, destructive=False, idempotent=False),
         request_type=CalibrationWriteRequest,
         result_type=CalibrationWriteResult,
-        run=handle_calibration_write,
+        run=handle_calibration_view_write,
         # Human-driven mutations triggered only by explicit UI clicks in the
         # calibration workbench; hosts keep this out of the model's tools.
         meta=ui_meta(CALIBRATION_VIEW_URI, visibility=["app"]),
+    ),
+    ToolSpec(
+        name="kitaru_calibration_write",
+        minimum_mode=CapabilityMode.STANDARD,
+        description="Pass one change made in the calibration page to Kitaru.",
+        annotations=_annotations(read_only=False, destructive=False, idempotent=False),
+        request_type=CalibrationPageWrite,
+        result_type=CalibrationPageResult,
+        run=handle_calibration_write,
+        meta=ui_meta(CALIBRATION_WINDOW_URI, visibility=["app"]),
+        needs_apps=True,
     ),
     ToolSpec(
         name="kitaru_workflow_cancel",

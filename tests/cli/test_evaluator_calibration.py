@@ -229,6 +229,7 @@ def _run(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]
         ({"passed": False}, EvaluationResult(name="r", value="refund")),
         ({"value": "refund"}, EvaluationResult(name="r", value="refund")),
         ({"value": "refund"}, EvaluationResult(name="r", value="reject")),
+        ({"value": "Blue hat"}, EvaluationResult(name="r", value="blue  hat ")),
         ({"score": 0.5, "tolerance": 0.1}, EvaluationResult(name="r", score=0.55)),
         ({"score": 0.5}, EvaluationResult(name="r", score=0.55)),
         ({"score": 0.8, "tolerance": 0.1}, EvaluationResult(name="r", score=0.7)),
@@ -640,8 +641,12 @@ def test_calibration_run_warns_when_nothing_scores_unscored_labels(
     assert bool(payload["warnings"]) is warned
 
 
+@pytest.mark.parametrize("split", ["train", "validation"])
 def test_calibration_local_scores_a_script_on_one_set(
-    client: StubClient, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    client: StubClient,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    split: str,
 ) -> None:
     """Run a local file in a child process and compare its results."""
     passing, failing, broken = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -693,7 +698,7 @@ def test_calibration_local_scores_a_script_on_one_set(
             "--entrypoint",
             "evaluate",
             "--split",
-            "train",
+            split,
             "--params",
             '{"threshold": 2}',
         ],
@@ -704,13 +709,57 @@ def test_calibration_local_scores_a_script_on_one_set(
     item = payload["item"]
     assert (item["matches"], item["compared"], item["errors"]) == (1, 2, 1)
     assert item["agreement"] == 0.5
-    assert [row["agreement"] for row in item["rows"]] == ["mismatch", None, "match"]
-    assert item["rows"][1]["error"] is not None
+    # Validation shows which sessions broke, never which labels were wrong.
+    held_out = split == "validation"
+    assert [row["agreement"] for row in item["rows"]] == (
+        [None] if held_out else ["mismatch", None, "match"]
+    )
+    assert [row["error"] is not None for row in item["rows"]].count(True) == 1
+    assert ("validation_mistakes_withheld" in item) is held_out
     filter_ = client.evaluators.list_params[0].filter.model_dump(
         mode="json", by_alias=True
     )
-    assert {"field": "split", "op": "eq", "value": "train"} in filter_["and"]
+    assert {"field": "split", "op": "eq", "value": split} in filter_["and"]
     assert {"field": "status", "op": "eq", "value": "confirmed"} in filter_["and"]
+
+
+@pytest.mark.parametrize("split", ["train", "validation"])
+def test_calibration_get_hides_validation_mistakes(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    split: str,
+) -> None:
+    """Print the validation counts without the labels a version got wrong."""
+    rows = [
+        {"agreement": "mismatch"},
+        {"agreement": None, "compared_agreement": "mismatch"},
+        {"agreement": "match"},
+    ]
+    calibration = _calibration(ExpectationSplit(split)).model_copy(
+        update={
+            "rows": [
+                SimpleNamespace(model_dump=lambda mode, row=row: row) for row in rows
+            ]
+        }
+    )
+
+    async def get_calibration(*args: Any, **kwargs: Any) -> Any:
+        return calibration
+
+    monkeypatch.setattr(client.evaluators, "get_calibration", get_calibration)
+
+    code, payload = _run(
+        ["evaluator", "calibration", "get", "returns-policy@2", "--split", split],
+        capsys,
+    )
+
+    assert code == 0, payload
+    held_out = split == "validation"
+    withheld = [{"agreement": None, "compared_agreement": None}]
+    assert payload["item"]["rows"] == (withheld if held_out else rows)
+    assert payload["item"]["summary"]["labeled"] > 0
+    assert ("validation_mistakes_withheld" in payload["item"]) is held_out
 
 
 @pytest.mark.parametrize(

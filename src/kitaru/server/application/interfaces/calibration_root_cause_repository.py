@@ -197,6 +197,14 @@ class CalibrationRootCauseRepository(Protocol):
         """
         ...
 
+    async def lock_changes(self, evaluator_id: uuid.UUID) -> None:
+        """Lock the change lines of an evaluator's versions until commit.
+
+        Args:
+            evaluator_id: Id of the evaluator.
+        """
+        ...
+
     async def list_root_cause_changes(
         self, root_cause_id: uuid.UUID
     ) -> list[EvaluatorVersionChange]:

@@ -210,7 +210,7 @@ const out = {};
   await new Promise((r) => setTimeout(r, 25));
   // Send teardown request and confirm acknowledgement
   receive({ id: 999, method: "ui/resource-teardown", params: {} });
-  const writeCalls = sent.filter((m) => m.method === "tools/call" && m.params.name.includes("calibration_write"));
+  const writeCalls = sent.filter((m) => m.method === "tools/call" && m.params.name.includes("calibration_view_write"));
   const messages = sent.filter((m) => m.method === "ui/message").map((m) => m.params.content[0].text);
   const contexts = sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
   const teardownAck = sent.find((m) => m.id === 999);

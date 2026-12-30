@@ -34,6 +34,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
     is_within_tolerance,
+    normalize_label,
 )
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.job import JobStatus
@@ -42,7 +43,10 @@ from kitaru.api_models.v1.task import TaskResponse, TaskStatus
 from kitaru.cli import files, invocation_context, receipts, registration, scaffold
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.client.held_out import TEST_RESULTS_IN_UI_ONLY
+from kitaru.client.held_out import (
+    TEST_RESULTS_IN_UI_ONLY,
+    withhold_validation_mistakes,
+)
 from kitaru.task.evaluator import SessionView
 
 _LABEL = "Evaluator"
@@ -208,9 +212,10 @@ def get_split_calibration(
 
     Returns:
         The set's summary, change counts, per-version summaries, and rows.
+        Validation rows leave out the compared labels.
     """
     [current] = calibration.splits
-    return {
+    item = {
         "version": calibration.version,
         "compared_version": calibration.compared_version,
         "split": split.value,
@@ -224,6 +229,8 @@ def get_split_calibration(
         else None,
         "difference": current.difference,
         "labels_needed": current.labels_needed,
+        "root_causes": [cause.model_dump(mode="json") for cause in current.root_causes],
+        "unassigned_disagreements": current.unassigned_disagreements,
         "versions": [
             {
                 "version": version.version,
@@ -235,6 +242,7 @@ def get_split_calibration(
         "rows": [row.model_dump(mode="json") for row in calibration.rows],
         "truncated": calibration.truncated,
     }
+    return withhold_validation_mistakes(item, split)
 
 
 async def get_calibration(
@@ -418,7 +426,7 @@ def get_agreement(
     if expectation.passed is not None and verdict is not None:
         agrees = expectation.passed == verdict
     elif expectation.value is not None and result.get("value") is not None:
-        agrees = expectation.value == result["value"]
+        agrees = normalize_label(expectation.value) == normalize_label(result["value"])
     elif (
         expectation.score is not None
         and score is not None
@@ -556,17 +564,20 @@ async def calibrate_local(
         )
     summary = summarize_local_calibration(expectations, outcome["sessions"])
     return CommandResult(
-        item={
-            "evaluator_id": str(evaluator.id),
-            "script": str(script),
-            "entrypoint": entrypoint,
-            "split": split.value,
-            **summary,
-            "compared_version": compare_to,
-            "compared_summary": compared_summary,
-            "stdout": outcome.get("stdout", ""),
-            "stderr": outcome.get("stderr", ""),
-        },
+        item=withhold_validation_mistakes(
+            {
+                "evaluator_id": str(evaluator.id),
+                "script": str(script),
+                "entrypoint": entrypoint,
+                "split": split.value,
+                **summary,
+                "compared_version": compare_to,
+                "compared_summary": compared_summary,
+                "stdout": outcome.get("stdout", ""),
+                "stderr": outcome.get("stderr", ""),
+            },
+            split,
+        ),
         warnings=[
             "This command executed local code in a child process; it is not a sandbox."
         ],

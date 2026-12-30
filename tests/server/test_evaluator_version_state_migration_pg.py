@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""PostgreSQL backfill and downgrade tests for migration 034."""
+"""PostgreSQL backfill and downgrade tests for migration 032."""
 
 import uuid
 
@@ -25,12 +25,12 @@ from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 
-STATE_REVISION = "034_calibration_workflow"
-PREVIOUS_REVISION = "033_evaluator_calibration"
+STATE_REVISION = "032_evaluator_calibration"
+PREVIOUS_REVISION = "031_server_workspace_identity"
 
 
 async def _insert_plugin(session: AsyncSession, kind: str, versions: int) -> uuid.UUID:
-    """Store a plugin with numbered versions the way a pre-034 server does."""
+    """Store a plugin with numbered versions the way a pre-032 server does."""
     plugin_id = uuid.uuid4()
     await session.execute(
         text(
@@ -91,7 +91,7 @@ async def test_upgrade_backfills_accepted_and_current_then_downgrades() -> None:
         assert current == {evaluator_id: 3, importer_id: 1, empty_id: 0}
         assert states == ["accepted"]
 
-        # A pre-034 server inserting during a rolling upgrade sets neither
+        # A pre-032 server inserting during a rolling upgrade sets neither
         # column: the default accepts the version and the trigger makes it
         # current, also on a plugin that already had versions. A spec-less
         # evaluator insert still gets migration 032's empty inferred spec.

@@ -56,6 +56,18 @@ def is_within_tolerance(expected: float, returned: float, tolerance: float) -> b
     )
 
 
+def normalize_label(label: str) -> str:
+    """Reduce a label to the form it is compared in.
+
+    Args:
+        label: Label as a person or an evaluator wrote it.
+
+    Returns:
+        Label without case, surrounding whitespace, and repeated whitespace.
+    """
+    return " ".join(label.split()).casefold()
+
+
 class ExpectationAgreement(StrEnum):
     """Agreement between an expectation and an evaluation."""
 

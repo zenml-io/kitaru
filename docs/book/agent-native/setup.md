@@ -128,6 +128,10 @@ Tools are gated by a **capability mode**, either `read-only` (the default), `sta
 | `kitaru_viewer_read` | read-only | Read a session, a viewer page, and further nodes for an open viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_experiment_view` | read-only | Show an experiment run's evaluation results, alone or compared with another run, as an interactive [experiment view](#experiment-view) |
 | `kitaru_experiment_data` | read-only | Read experiments, a run, or one replay's sessions and evaluations for an open experiment view; the view calls it, and hosts that support MCP Apps hide it from the assistant |
+| `kitaru_calibration_view` | read-only | Open the interactive calibration workbench for an evaluator |
+| `kitaru_calibration_data` | read-only | Read data for the open calibration workbench; only the app can call it |
+| `kitaru_calibration_window` | read-only | Open an evaluator in the [calibration page](#evaluator-calibration), where you label sessions and decide on versions |
+| `kitaru_calibration_read` | read-only | Read data for the open calibration page; the page calls it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_cohorts_manage` | standard | Create or update cohorts and cohort versions |
 | `kitaru_experiments_manage` | standard | Create or update experiments |
 | `kitaru_session_import` | standard | Import sessions from an already-uploaded blob |
@@ -136,6 +140,8 @@ Tools are gated by a **capability mode**, either `read-only` (the default), `sta
 | `kitaru_evaluators_manage` | standard | Create or update evaluators from an existing blob or pinned package |
 | `kitaru_connections_manage` | standard | Create or update [provider connections](../guides/provider-connections.md) and select provider defaults |
 | `kitaru_viewer_write` | standard | Save the notes, investigation answers, and verdicts a reviewer writes in a viewer; viewer pages call it, and hosts that support MCP Apps hide it from the assistant |
+| `kitaru_calibration_view_write` | standard | Save labels and version decisions from the interactive calibration workbench |
+| `kitaru_calibration_write` | standard | Save what you do in the calibration page; the page calls it, and hosts that support MCP Apps hide it from the assistant |
 | `kitaru_workflow_cancel` | destructive | Cancel a job or experiment run |
 | `kitaru_delete` | destructive | Delete a cohort, experiment, investigation, annotation, evaluator, version, connection, run, or tag; unlink an exact tag-resource tuple |
 
@@ -176,6 +182,10 @@ In hosts that support MCP Apps the result appears as an interactive view: the ru
 Ask your assistant to "open investigation `<id>` in the viewer" and it calls `kitaru_session_view`. In chat hosts that support MCP Apps and pass the viewer's tool calls on to the server, such as the ChatGPT desktop app, the session appears inside the conversation. The reviewer selects text or clicks an item to add a note, answers the investigation's questions, sets each session's verdict, and moves between sessions. Everything they save goes to Kitaru as ordinary annotations and verdicts, so the assistant reads them back with `kitaru_review_read`. Claude Code shows only the tool's text summary, or a frame that cannot load the session, so review from a chat host.
 
 The `viewer` argument picks the page: `default` shows any session as a list of steps, and a custom viewer is one HTML file in `~/.config/kitaru/viewers` (or the folder `--viewers-dir` or `KITARU_MCP_VIEWERS_DIR` names), drawn for one agent's domain. The `kitaru-trace-viewer` skill builds one from your sessions. Saving notes needs `standard` mode. See [Review sessions in a custom trace viewer](../guides/custom-trace-viewers.md).
+
+### Evaluator calibration
+
+Ask your assistant to "calibrate my `refund-review` evaluator" and it calls `kitaru_calibration_window`. In chat hosts that support MCP Apps, the evaluator's page from the Kitaru UI opens inside the conversation: label sessions, confirm the labels your assistant proposed, read where the evaluator disagrees with them, and keep or use a new version. Buttons that ask an agent for something, such as a new version, send that request as your message in the same chat. Labeling and deciding on versions need `standard` mode.
 
 ## Install the agent skills
 

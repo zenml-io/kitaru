@@ -10,6 +10,7 @@ from pathlib import Path
 
 _EXPECTED_FILES = (
     "kitaru/_ui/dist/index.html",
+    "kitaru/_ui/dist/mcp/calibration.html",
     "kitaru/_ui/bundle_manifest.json",
 )
 

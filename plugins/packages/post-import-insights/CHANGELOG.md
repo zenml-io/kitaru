@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Say how to fix a missing OpenAI key for insights: set `OPENAI_API_KEY` in your OpenAI connection or the worker's environment, then run the analysis again. Only the exception text changed; analyzer errors still arrive in worker output.
+
 ## 0.6.0 - 2026-11-30
 
 - Upgrade `kitaru/openai-session-findings` (`analyze_session_findings`) to emit one structured multi-finding `InsightInput` report per run instead of separate flat cards. Each verified finding includes a `RateArtifact` (`share_bar`), an ordered `StepStoryArtifact` linked to the example session and tool node (falling back to `TextArtifact` when no steps are returned), an `EvidenceArtifact` (`table`) with failing sessions plus up to two verified passing counterexamples, `check_first`, a self-contained `action.prompt` investigation briefing, and follow-up `suggested_questions`. When session transcripts exceed the reader prompt budget, the reader now inspects a targeted sample of failed/tool-error/outlier sessions paired with a deterministic random baseline sample and discloses the sample size in `coverage.caveats` while still verifying every check across all sessions via the OpenAI Decisions API.

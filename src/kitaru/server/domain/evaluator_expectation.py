@@ -30,6 +30,7 @@ from kitaru.api_models.v1.evaluator_expectation import (
     ExpectationSplit,
     ExpectationStatus,
     is_within_tolerance,
+    normalize_label,
 )
 from kitaru.server.domain.base import (
     ConflictError,
@@ -305,7 +306,9 @@ class EvaluatorExpectation(DomainModel):
         if channel is _Channel.VERDICT:
             agrees = self.passed == _get_verdict(evaluation)
         elif channel is _Channel.LABEL:
-            agrees = self.value == evaluation.value
+            assert self.value is not None
+            assert evaluation.value is not None
+            agrees = normalize_label(self.value) == normalize_label(evaluation.value)
         else:
             assert self.score is not None
             assert evaluation.score is not None
@@ -586,6 +589,34 @@ def _summarize_scores(
         )
 
 
+def _merge_label_spellings(
+    labels: dict[tuple[str, str], int],
+) -> dict[tuple[str, str], int]:
+    """Count labels that compare as equal under one spelling.
+
+    Args:
+        labels: Count per pair of expected and returned label.
+
+    Returns:
+        Count per pair, with each label in the first expected spelling, or
+        the first returned one for a label nobody expected.
+    """
+    spellings: dict[str, str] = {}
+    for label in [
+        *sorted(expected for expected, _ in labels),
+        *sorted(returned for _, returned in labels),
+    ]:
+        spellings.setdefault(normalize_label(label), label)
+    merged: dict[tuple[str, str], int] = {}
+    for (expected, returned), count in labels.items():
+        key = (
+            spellings[normalize_label(expected)],
+            spellings[normalize_label(returned)],
+        )
+        merged[key] = merged.get(key, 0) + count
+    return merged
+
+
 def _summarize_labels(
     summary: CalibrationSummary, labels: dict[tuple[str, str], int]
 ) -> None:
@@ -696,7 +727,7 @@ def summarize_calibration(
     summary.coverage = _ratio(summary.scored, summary.labeled)
     _summarize_verdicts(summary)
     _summarize_scores(summary, expected_scores, returned_scores)
-    _summarize_labels(summary, labels)
+    _summarize_labels(summary, _merge_label_spellings(labels))
     return summary
 
 

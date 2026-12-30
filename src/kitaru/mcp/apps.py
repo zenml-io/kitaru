@@ -12,10 +12,13 @@ from typing import Any
 
 from mcp.server.apps import Apps, ResourceCsp, Visibility
 
+from kitaru.mcp.calibration_page import load_calibration_page_html
+
 FAILURE_MATRIX_URI = "ui://kitaru/failure-matrix.html"
 SESSION_VIEWER_URI = "ui://kitaru/session-viewer.html"
 EXPERIMENT_VIEW_URI = "ui://kitaru/experiment-view.html"
 CALIBRATION_VIEW_URI = "ui://kitaru/calibration-view.html"
+CALIBRATION_WINDOW_URI = "ui://kitaru/calibration-window.html"
 
 
 def _get_logo_data_uri() -> str:
@@ -124,6 +127,14 @@ _VIEW_SPECS = (
         "versions.",
         load_calibration_view_html,
         ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
+    ),
+    ViewSpec(
+        CALIBRATION_WINDOW_URI,
+        "calibration_window_view",
+        "Evaluator calibration",
+        "The dashboard's evaluator page and calibration steps: label sessions, read "
+        "disagreements, and decide on versions.",
+        load_calibration_page_html,
     ),
 )
 _VIEWS = {view.uri: view for view in _VIEW_SPECS}

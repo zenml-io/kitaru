@@ -14,7 +14,9 @@ from calibration_view_fakes import (
     SESSION_TRAIN_ID,
     FakeCalibrationClient,
 )
+from mcp.server import MCPServer
 from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
+from mcp.server.mcpserver import Context
 from mcp.types import ClientCapabilities, TextContent
 from mcp_fakes import build_server_context
 
@@ -26,6 +28,7 @@ from kitaru.mcp.apps import (
     list_views,
     load_calibration_view_html,
 )
+from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.settings import CapabilityMode, MCPSettings
 from kitaru.mcp.tools.calibration_transcript import (
     build_session_transcript,
@@ -50,6 +53,17 @@ def _error(result: Any) -> dict[str, Any]:
 
 def _text(result: Any) -> str:
     return cast(TextContent, result.content[0]).text
+
+
+def _build_apps_context(
+    client: FakeCalibrationClient, *, settings: MCPSettings
+) -> tuple[MCPServer[MCPServerState], Context[MCPServerState, Any]]:
+    server, ctx = build_server_context(client, settings=settings)
+    session = cast(SimpleNamespace, ctx.request_context.session)
+    session.client_capabilities = ClientCapabilities(
+        extensions={EXTENSION_ID: {"mimeTypes": [APP_MIME_TYPE]}}
+    )
+    return server, ctx
 
 
 def test_calibration_view_registered_in_list_views_with_fonts_csp() -> None:
@@ -87,7 +101,7 @@ def test_semver_gating_requires_0_32_0(version: str | None, expected: bool) -> N
 
 async def test_calibration_view_gates_older_server_cleanly() -> None:
     client = FakeCalibrationClient(server_version="0.31.0")
-    server, ctx = build_server_context(
+    server, ctx = _build_apps_context(
         client, settings=MCPSettings(mode=CapabilityMode.STANDARD)
     )
 
@@ -166,7 +180,7 @@ async def test_hosted_readonly_copy_and_pro_context_envelope() -> None:
 
 async def test_calibration_data_loads_workbench_sessions_transcript_and_diff() -> None:
     client = FakeCalibrationClient(per_version_status_404=True)
-    server, ctx = build_server_context(
+    server, ctx = _build_apps_context(
         client, settings=MCPSettings(mode=CapabilityMode.READ_ONLY)
     )
 
@@ -264,13 +278,13 @@ async def test_calibration_data_loads_workbench_sessions_transcript_and_diff() -
 
 async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
     client = FakeCalibrationClient()
-    server, ctx = build_server_context(
+    server, ctx = _build_apps_context(
         client, settings=MCPSettings(mode=CapabilityMode.STANDARD)
     )
 
     confirmed = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "confirm_expectations",
@@ -285,7 +299,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
 
     saved = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "save_expectation",
@@ -304,7 +318,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
 
     # Hidden Test proposals cannot be rejected unseen (397508030).
     hidden_del = await server.call_tool(
-        "kitaru_calibration_write",
+        "kitaru_calibration_view_write",
         {
             "request": {
                 "operation": "delete_expectation",
@@ -319,7 +333,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
     # Confirmed human labels can be deleted.
     deleted = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "delete_expectation",
@@ -337,7 +351,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
         f"The current version of plugin '{EVALUATOR_ID}' is now 2, not 1."
     )
     stale = await server.call_tool(
-        "kitaru_calibration_write",
+        "kitaru_calibration_view_write",
         {
             "request": {
                 "operation": "accept_version",
@@ -355,7 +369,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
     client.accept_conflict_detail = None
     accepted = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "accept_version",
@@ -371,7 +385,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
 
     started = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "start_calibration_run",
@@ -387,7 +401,7 @@ async def test_calibration_write_human_actions_and_safety_boundaries() -> None:
 
     paused = _data(
         await server.call_tool(
-            "kitaru_calibration_write",
+            "kitaru_calibration_view_write",
             {
                 "request": {
                     "operation": "auto_run_action",
@@ -418,7 +432,7 @@ async def test_app_only_calibration_tools_refuse_non_apps_sessions() -> None:
     assert _error(data_res)["code"] == "permission_denied"
 
     write_res = await server.call_tool(
-        "kitaru_calibration_write",
+        "kitaru_calibration_view_write",
         {
             "request": {
                 "operation": "confirm_expectations",
@@ -459,7 +473,7 @@ async def test_headless_server_and_held_out_test_quality_withheld(
         status_unscored=0,
         status_proposed=0,
     )
-    server, ctx = build_server_context(
+    server, ctx = _build_apps_context(
         client, settings=MCPSettings(mode=CapabilityMode.STANDARD)
     )
 
@@ -498,12 +512,12 @@ async def test_headless_server_and_held_out_test_quality_withheld(
 
 async def test_save_expectation_patch_preserves_explicit_nulls() -> None:
     client = FakeCalibrationClient()
-    server, ctx = build_server_context(
+    server, ctx = _build_apps_context(
         client, settings=MCPSettings(mode=CapabilityMode.STANDARD)
     )
 
     await server.call_tool(
-        "kitaru_calibration_write",
+        "kitaru_calibration_view_write",
         {
             "request": {
                 "operation": "save_expectation",

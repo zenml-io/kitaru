@@ -9,11 +9,16 @@ import pytest
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.evaluator import EvaluatorVersionDecisionRequest
+from kitaru.api_models.v1.plugin import PackagePluginSource, ScriptPluginSource
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
+from kitaru.mcp.models.common import VersionScriptRead
 from kitaru.mcp.models.evaluators import EvaluatorDraftAction, EvaluatorVersionCreate
+from kitaru.mcp.models.registry import RegistryGetVersionScriptRequest
 from kitaru.mcp.settings import MCPSettings
 from kitaru.mcp.tools.evaluators import handle_evaluators_manage
+from kitaru.mcp.tools.registry import handle_registry_read
+from kitaru.mcp.tools.sources import get_script_source, upload_script
 from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 
@@ -279,7 +284,7 @@ async def test_version_decisions_call_their_endpoint(
             request: EvaluatorVersionDecisionRequest | None = None,
             **kwargs: object,
         ) -> object:
-            sent = request.model_dump(exclude_unset=True) if request else kwargs
+            sent = request.model_dump(exclude_none=True) if request else kwargs
             calls.append(f"{name}:{version}:{sent}")
             return SimpleNamespace()
 
@@ -363,4 +368,106 @@ def test_draft_action_rejects_invalid_fields(fields: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         EvaluatorDraftAction.model_validate(
             {"evaluator_id": uuid.uuid4(), "version": 2, **fields}
+        )
+
+
+def _get_script_client(
+    source: object,
+    uploads: list[bytes],
+    script: bytes = b"def judge():\n    return True\n",
+) -> object:
+    async def get_version(_id: uuid.UUID, _version: int) -> object:
+        return SimpleNamespace(source=source)
+
+    async def upload(content: bytes, *, media_type: str, filename: str) -> object:
+        uploads.append(content)
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def download(_id: uuid.UUID) -> bytes:
+        return script
+
+    async def create_version(
+        _id: uuid.UUID, request: Any, idempotency_key: str | None = None
+    ) -> object:
+        return request
+
+    async def get(evaluator_id: uuid.UUID) -> object:
+        return SimpleNamespace(id=evaluator_id, name="refund-review")
+
+    return SimpleNamespace(
+        blobs=SimpleNamespace(upload=upload, download=download),
+        evaluators=SimpleNamespace(
+            get=get, get_version=get_version, create_version=create_version
+        ),
+    )
+
+
+async def test_script_text_is_uploaded_with_the_versions_entrypoint() -> None:
+    uploads: list[bytes] = []
+    source = ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge")
+    script = await upload_script(
+        _get_state(_get_script_client(source, uploads)),
+        uuid.uuid4(),
+        1,
+        "def judge():\n    return False\n",
+    )
+    assert uploads == [b"def judge():\n    return False\n"]
+    assert script.entrypoint == "judge"
+    assert script.blob_id != source.blob_id
+
+
+async def test_invalid_script_text_is_not_uploaded() -> None:
+    uploads: list[bytes] = []
+    source = ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge")
+    with pytest.raises(MCPToolError, match="not valid Python"):
+        await upload_script(
+            _get_state(_get_script_client(source, uploads)), uuid.uuid4(), 1, "def ("
+        )
+    assert uploads == []
+
+
+async def test_version_script_is_read_with_its_entrypoint() -> None:
+    source = ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge")
+    result = await handle_registry_read(
+        _get_state(_get_script_client(source, [])),
+        RegistryGetVersionScriptRequest(
+            operation="get_version_script",
+            evaluator_reference=str(uuid.uuid4()),
+            version=1,
+        ),
+    )
+    assert isinstance(result, VersionScriptRead)
+    assert result.script == "def judge():\n    return True\n"
+    assert result.entrypoint == "judge"
+
+
+async def test_version_script_that_is_not_utf8_says_so() -> None:
+    source = ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge")
+    with pytest.raises(MCPToolError, match="not UTF-8 text"):
+        await handle_registry_read(
+            _get_state(_get_script_client(source, [], "# é".encode("latin-1"))),
+            RegistryGetVersionScriptRequest(
+                operation="get_version_script",
+                evaluator_reference=str(uuid.uuid4()),
+                version=1,
+            ),
+        )
+
+
+async def test_package_version_has_no_script() -> None:
+    package = PackagePluginSource(requirement="judge==1.0", entrypoint="judge:run")
+    with pytest.raises(MCPToolError, match="runs a package"):
+        await get_script_source(
+            _get_state(_get_script_client(package, [])), uuid.uuid4(), 1
+        )
+
+
+def test_draft_takes_a_source_or_a_script() -> None:
+    with pytest.raises(ValidationError, match="not both"):
+        EvaluatorDraftAction(
+            operation="create_draft",
+            evaluator_id=uuid.uuid4(),
+            version=1,
+            script="x = 1",
+            source=ScriptPluginSource(blob_id=uuid.uuid4(), entrypoint="judge"),
         )

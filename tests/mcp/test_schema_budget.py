@@ -17,6 +17,6 @@ def test_committed_schema_report_matches_public_sdk_registry() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert "read-only: 15 tools (11 model-visible)" in result.stdout
-    assert "standard: 25 tools (19 model-visible)" in result.stdout
-    assert "destructive: 27 tools (21 model-visible)" in result.stdout
+    assert "read-only: 17 tools (12 model-visible)" in result.stdout
+    assert "standard: 28 tools (20 model-visible)" in result.stdout
+    assert "destructive: 30 tools (22 model-visible)" in result.stdout

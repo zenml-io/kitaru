@@ -25,6 +25,7 @@ from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.importer import ImporterListParams
 from kitaru.api_models.v1.tag import TagListParams
 from kitaru.api_models.v1.worker import WorkerListParams
+from kitaru.client.held_out import withhold_validation_mistakes
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import (
@@ -37,6 +38,7 @@ from kitaru.mcp.models.common import (
     RegistryItem,
     RootCausePage,
     VersionChangesRead,
+    VersionScriptRead,
 )
 from kitaru.mcp.models.registry import (
     RegistryGetCalibrationRequest,
@@ -44,6 +46,7 @@ from kitaru.mcp.models.registry import (
     RegistryGetRequest,
     RegistryGetVersionChangesRequest,
     RegistryGetVersionRequest,
+    RegistryGetVersionScriptRequest,
     RegistryGetWorkerRequest,
     RegistryListCalibrationRunsRequest,
     RegistryListExpectationsRequest,
@@ -59,6 +62,7 @@ from kitaru.mcp.references import (
     resolve_plugin_version,
 )
 from kitaru.mcp.tools.params import build_list_params
+from kitaru.mcp.tools.sources import get_script_source
 
 
 async def handle_registry_read(
@@ -78,6 +82,8 @@ async def handle_registry_read(
         return await _list_root_causes(state, request)
     if isinstance(request, RegistryGetVersionChangesRequest):
         return await _get_version_changes(state, request)
+    if isinstance(request, RegistryGetVersionScriptRequest):
+        return await _get_version_script(state, request)
     if isinstance(request, RegistryGetWorkerRequest):
         return await client.workers.get(request.worker_id)
     if isinstance(request, RegistryGetRequest):
@@ -206,7 +212,8 @@ async def _get_calibration(
 ) -> CalibrationRead:
     """Read one train or validation calibration of an evaluator version.
 
-    Summaries of the test set are withheld.
+    Summaries of the test set are withheld, and so are the validation labels
+    the version got wrong.
     """
     evaluator = await resolve_parent(
         state.client, ParentKind.EVALUATOR, request.evaluator_reference
@@ -221,7 +228,11 @@ async def _get_calibration(
     # An agent that sees how its versions score on the held-out test set can
     # pick the one that fits it, which voids the test agreement.
     _withhold_test_results(dumped)
-    return CalibrationRead(calibration=dumped)
+    return CalibrationRead(
+        calibration=withhold_validation_mistakes(
+            dumped, ExpectationSplit(request.split)
+        )
+    )
 
 
 async def _list_calibration_runs(
@@ -286,6 +297,7 @@ async def _get_calibration_run(
         )
     ).model_dump(mode="json")
     _withhold_test_results(calibration)
+    calibration = withhold_validation_mistakes(calibration, run.split)
     changes = await resource.list_calibration_run_label_changes(
         evaluator.id, request.run_id
     )
@@ -330,6 +342,24 @@ async def _get_version_changes(
         evaluator.id, request.version
     )
     return VersionChangesRead(changes=changes.model_dump(mode="json"))
+
+
+async def _get_version_script(
+    state: MCPServerState, request: RegistryGetVersionScriptRequest
+) -> VersionScriptRead:
+    """Read the script of a script-backed evaluator version."""
+    evaluator = await resolve_parent(
+        state.client, ParentKind.EVALUATOR, request.evaluator_reference
+    )
+    source = await get_script_source(state, evaluator.id, request.version)
+    content = await state.client.blobs.download(source.blob_id)
+    try:
+        script = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise MCPToolError(
+            "unsupported", f"The script of version {request.version} is not UTF-8 text."
+        ) from error
+    return VersionScriptRead(script=script, entrypoint=source.entrypoint)
 
 
 async def _list_expectations(

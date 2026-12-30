@@ -234,6 +234,63 @@ async def test_get_calibration_withholds_test_set_summaries() -> None:
     assert calibration["test_results_withheld"] is True
 
 
+@pytest.mark.parametrize("split", ["train", "validation"])
+async def test_get_calibration_withholds_validation_mistakes(split: str) -> None:
+    """Give an agent the validation counts but not which labels were wrong."""
+
+    async def list_evaluators(params: Any) -> Any:
+        return SimpleNamespace(
+            items=[SimpleNamespace(id=EVALUATOR_ID, name="returns-policy")],
+            next_cursor=None,
+        )
+
+    rows = [
+        {"agreement": "mismatch"},
+        {"agreement": None, "compared_agreement": "mismatch"},
+        {"agreement": "match"},
+    ]
+    splits = [
+        {
+            "split": name,
+            "summary": {"matches": 6, "label_counts": [{"expected": "late"}]},
+            "root_causes": [{"title": "x"}],
+        }
+        for name in ("train", "validation")
+    ]
+
+    async def get_calibration(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(
+            model_dump=lambda mode: {"rows": rows, "splits": splits, "versions": []}
+        )
+
+    client = SimpleNamespace(
+        evaluators=SimpleNamespace(
+            list=list_evaluators, get_calibration=get_calibration
+        )
+    )
+    request = TypeAdapter(RegistryReadRequest).validate_python(
+        {
+            "operation": "get_calibration",
+            "evaluator_reference": "returns-policy",
+            "version": 2,
+            "split": split,
+        }
+    )
+
+    data = await handle_registry_read(_get_state(client), request)
+
+    calibration = to_json_data(data)["calibration"]
+    held_out = split == "validation"
+    withheld = [{"agreement": None, "compared_agreement": None}]
+    assert calibration["rows"] == (withheld if held_out else rows)
+    assert ("validation_mistakes_withheld" in calibration) is held_out
+    train, validation = calibration["splits"]
+    assert train["root_causes"] == [{"title": "x"}]
+    assert validation["root_causes"] == []
+    assert train["summary"]["label_counts"] == [{"expected": "late"}]
+    assert validation["summary"] == {"matches": 6, "label_counts": []}
+
+
 def test_get_calibration_rejects_the_test_set() -> None:
     """Refuse to read the held-out set's calibration."""
     with pytest.raises(ValidationError):
@@ -489,7 +546,9 @@ def _get_run_client(split: str) -> tuple[Any, list[Any]]:
         )
 
     async def get_calibration_run_calibration(*_: Any, **__: Any) -> Any:
-        return dumped({"rows": [{"expectation": {"passed": True}}]})
+        return dumped(
+            {"rows": [{"expectation": {"passed": True}, "agreement": "mismatch"}]}
+        )
 
     async def list_calibration_run_label_changes(*_: Any) -> Any:
         return dumped({"changes": [{"kind": "changed"}]})
@@ -541,9 +600,10 @@ async def test_list_calibration_runs_withholds_test_label_changes(split: str) ->
     assert (run["label_changes"] is None) is (split == "test")
 
 
-async def test_get_calibration_run_reads_a_train_run() -> None:
-    """Return a train run's rows and label changes."""
-    client, _ = _get_run_client("train")
+@pytest.mark.parametrize(("split", "rows"), [("train", 1), ("validation", 0)])
+async def test_get_calibration_run_reads_a_run(split: str, rows: int) -> None:
+    """Return a run's label changes, and its compared rows on train only."""
+    client, _ = _get_run_client(split)
     request = TypeAdapter(RegistryReadRequest).validate_python(
         {
             "operation": "get_calibration_run",
@@ -556,7 +616,7 @@ async def test_get_calibration_run_reads_a_train_run() -> None:
 
     envelope = success_result(RegistryReadResult, to_json_data(data))
     body = envelope.model_dump(mode="json")["data"]
-    assert body["calibration"]["rows"] == [{"expectation": {"passed": True}}]
+    assert len(body["calibration"]["rows"]) == rows
     assert body["label_changes"]["changes"] == [{"kind": "changed"}]
 
 
