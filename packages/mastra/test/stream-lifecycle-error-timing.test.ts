@@ -1,6 +1,8 @@
+import { KitaruClient } from "@zenml-io/kitaru";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { KitaruAgent } from "../src/index.js";
+import { streamWithRecording } from "../src/stream-recording.js";
 import type { RuntimeStreamOptions } from "../src/types.js";
 import { AGENT_ID, FakeAgent, installTestApi, textStep } from "./helpers.js";
 
@@ -81,5 +83,63 @@ describe("stream lifecycle error timing", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("marks native state as failed when a tripwire first surfaces in onFinish", async () => {
+    const api = installTestApi();
+    const client = new KitaruClient({
+      apiKey: "fixture",
+      apiUrl: "https://api.example",
+    });
+    const agent = Object.assign(new FakeAgent(), {
+      async stream(_messages: unknown, options: RuntimeStreamOptions = {}) {
+        await options.onFinish?.({
+          text: "",
+          tripwire: { reason: "Blocked at finish" },
+        });
+        return { text: "" };
+      },
+    });
+
+    await streamWithRecording({
+      adapterVersion: "0.0.0-test",
+      agent,
+      callerMessages: "hello",
+      callerOptions: {},
+      client,
+      options: {
+        agentId: AGENT_ID,
+        apiUrl: "https://api.example",
+        requestedModelId: "tripwire-model",
+      },
+      replay: {
+        effectiveInput: "hello",
+        effectiveRuntimeInput: "hello",
+        spec: undefined,
+      },
+      replayInput: "hello",
+      requestedModelId: "tripwire-model",
+      sessionName: "tripwire-finish",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stateful: {
+        input: "hello",
+        initialize: () => {},
+        takeRequest: () => undefined,
+        finish: async () => "hello",
+        release: async () => {},
+      },
+    });
+
+    await vi.waitFor(() => {
+      const patch = api.calls.find(
+        (call) => call.method === "PATCH" && call.body?.status === "failed",
+      );
+      expect(patch?.body).toMatchObject({
+        status: "failed",
+        metadata: {
+          mastra_native_state: "failed",
+        },
+      });
+    });
   });
 });

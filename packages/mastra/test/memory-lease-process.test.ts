@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { createFileMemoryAccess } from "./helpers/file-memory-access.js";
 
 const workerPath = fileURLToPath(
   new URL("./helpers/file-memory-worker.mjs", import.meta.url),
@@ -242,4 +243,21 @@ it("poisons every process when a fallback writer has no selector", async () => {
     name: "recovered",
     selector: other,
   });
+});
+
+it("handles markFinalizing after lease loss and acquires immediately at waitMs 0 when free", async () => {
+  root ??= await mkdtemp(join(tmpdir(), "kitaru-lease-"));
+  const access = createFileMemoryAccess(root);
+
+  const first = await access.acquire(thread, { waitMs: 0 });
+  expect(await first.verifyEligibility()).toBe(true);
+  await access.simulateLeaseLoss(thread);
+  await expect(first.markFinalizing?.()).resolves.toBeUndefined();
+  expect(await first.verifyEligibility()).toBe(false);
+  await first();
+
+  await access.resetAfterQuiescence(thread);
+  const second = await access.acquire(thread, { waitMs: 0 });
+  expect(await second.verifyEligibility()).toBe(true);
+  await second();
 });

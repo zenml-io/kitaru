@@ -434,3 +434,23 @@ export function hasApprovalResponse(messages: unknown): boolean {
       ),
   );
 }
+
+export function hasUnresolvedApprovalRequest(result: {
+  content: readonly {
+    approvalId?: string;
+    isAutomatic?: boolean;
+    type: string;
+  }[];
+}): boolean {
+  const resolvedApprovalIds = new Set(
+    result.content
+      .filter((part) => part.type === "tool-approval-response")
+      .map((part) => part.approvalId),
+  );
+  return result.content.some(
+    (part) =>
+      part.type === "tool-approval-request" &&
+      part.isAutomatic !== true &&
+      !resolvedApprovalIds.has(part.approvalId),
+  );
+}

@@ -29,7 +29,7 @@ const REPLAY_STATUSES = new Set([
 const TOOL_POLICY_TYPES = new Set(["history", "llm", "passthrough", "static"]);
 const TOOL_POLICY_ON_MISS = new Set(["error_result", "fail", "passthrough"]);
 const HISTORY_SCOPES = new Set(["agent", "baseline", "cohort_version"]);
-const TASK_KINDS = new Set(["agent", "evaluator", "importer"]);
+const TASK_KINDS = new Set(["agent", "evaluator", "importer", "analyzer"]);
 
 function requireString(
   value: Record<string, unknown>,
@@ -200,7 +200,9 @@ export function validateReplay(
     invalidResponse(method, path, status, "expected a replay object");
   }
   requireId(value, "id", method, path, status);
-  requireId(value, "job_id", method, path, status);
+  if (value.job_id !== undefined && value.job_id !== null) {
+    requireId(value, "job_id", method, path, status);
+  }
   requireId(value, "baseline_session_id", method, path, status);
   requireDiscriminator(value, "status", REPLAY_STATUSES, method, path, status);
   if (!isRecord(value.tool_policy)) {

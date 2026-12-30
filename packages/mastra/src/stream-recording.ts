@@ -562,12 +562,13 @@ async function recordedStreamWithRecording({
       await active.fail(getSafeStreamError(error));
       throw error;
     }
-    active.markNativeCompleted();
     const tripwire = getTripwireReason(event);
     if (tripwire) {
+      active.markNativeFailed();
       await active.fail(new Error(tripwire));
       return;
     }
+    active.markNativeCompleted();
     const rawSummary = runResultSummary(event, {
       structuredOutputField:
         effective.structuredOutput === undefined ? undefined : "object",

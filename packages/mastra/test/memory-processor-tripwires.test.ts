@@ -104,6 +104,9 @@ it.each(["processInput", "processInputStep"] as const)(
     const failed = api.calls.find(
       (call) => call.method === "PATCH" && call.body?.status === "failed",
     );
+    expect(failed?.body?.metadata).toMatchObject({
+      mastra_native_state: "failed",
+    });
     expect(String(failed?.body?.error)).toMatch(
       /; KITARU_RECORDING_INCOMPLETE:native_run_failed$/,
     );

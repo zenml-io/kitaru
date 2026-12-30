@@ -172,8 +172,7 @@ export function createFileMemoryAccess(
           if (exists(globalPoison)) return false;
           for (const dir of dirs) {
             if (exists(join(dir, "poison"))) return false;
-            if (readFileSync(join(dir, "owner"), "utf8") !== token)
-              return false;
+            if (readOptional(join(dir, "owner")) !== token) return false;
           }
           return true;
         });
@@ -183,8 +182,9 @@ export function createFileMemoryAccess(
         // later cooperative turn follows it whether or not it is finalizing.
         if (released || !owns) return;
         withScopes(selector, (dirs) => {
+          if (isPoisoned(dirs)) return;
           for (const dir of dirs)
-            if (readFileSync(join(dir, "owner"), "utf8") === token)
+            if (readOptional(join(dir, "owner")) === token)
               writeFileSync(join(dir, "finalizing"), token);
         });
       },
@@ -219,25 +219,23 @@ export function createFileMemoryAccess(
       while (true) {
         if (options.signal?.aborted)
           throw new Error("Source-thread lease wait cancelled.");
-        const status = withScopes(selector, (dirs) => {
+        const outcome = withScopes(selector, (dirs) => {
           if (isPoisoned(dirs)) {
             for (const dir of dirs)
               writeFileSync(join(dir, `turn-${token}`), "");
-            return "denied";
+            return { kind: "denied" as const };
           }
           // Turns overlapping a finalizing owner hold the selectors without
           // poison, so they keep a later turn out as well.
-          for (const dir of dirs)
-            if (exists(join(dir, "owner")) || activeTurns(dir).length > 0)
-              return "busy";
-          for (const dir of dirs)
-            writeFileSync(join(dir, "owner"), token, { flag: "wx" });
-          return "owned";
-        });
-        if (status === "owned") return makeLease(selector, token, true);
-        if (status === "denied") return makeLease(selector, token, false);
-        if (Date.now() >= deadline) {
-          const follows = withScopes(selector, (dirs) => {
+          const busy = dirs.some(
+            (dir) => exists(join(dir, "owner")) || activeTurns(dir).length > 0,
+          );
+          if (!busy) {
+            for (const dir of dirs)
+              writeFileSync(join(dir, "owner"), token, { flag: "wx" });
+            return { kind: "owned" as const };
+          }
+          if (Date.now() >= deadline) {
             // Poison exists only after an invalidating overlap, so without it
             // every non-owner turn already follows a finalizing holder.
             const follows =
@@ -248,10 +246,14 @@ export function createFileMemoryAccess(
               if (!follows) poison(dir, false);
               writeFileSync(join(dir, `turn-${token}`), "");
             }
-            return follows;
-          });
-          return makeLease(selector, token, false, follows);
-        }
+            return { kind: "timeout" as const, follows };
+          }
+          return { kind: "busy" as const };
+        });
+        if (outcome.kind === "owned") return makeLease(selector, token, true);
+        if (outcome.kind === "denied") return makeLease(selector, token, false);
+        if (outcome.kind === "timeout")
+          return makeLease(selector, token, false, outcome.follows);
         await pause(Math.min(5, deadline - Date.now()));
       }
     },

@@ -588,3 +588,73 @@ it.each([MASTRA_THREAD_ID_KEY, MASTRA_RESOURCE_ID_KEY, MASTRA_AUTH_TOKEN_KEY])(
     ).toBe(true);
   },
 );
+
+it("rejects workingMemory without explicit thread scope while allowing thread-scoped workingMemory", async () => {
+  const store = new InMemoryStore();
+  stores.push(store);
+  const domain = store.stores.memory;
+  if (!domain) throw new Error("Missing native memory domain");
+  const model = new MastraLanguageModelV2Mock({
+    provider: "fixture",
+    modelId: "actor",
+    doStream: async () => textStream("done"),
+  });
+
+  const runWithConfig = async (configuration: Record<string, unknown>) => {
+    const api = installTestApi();
+    const adapter = createMemoryReplayAgent(
+      ({ memory }) => ({
+        id: "wm-scope",
+        name: "WM Scope",
+        memory,
+        model,
+        instructions: "Answer",
+      }),
+      {
+        agentId: AGENT_ID,
+        apiUrl: "https://kitaru.invalid",
+        apiKey: "fixture",
+        requestedModelId: "fixture/actor",
+        sourceMemory: () => ({
+          settled: async () => {},
+          domain,
+          configuration,
+          exclusiveAccess: createProcessLocalMemoryAccess(),
+        }),
+        resolveModel: () => model,
+      },
+    );
+    const result = await adapter.stream("hello", {
+      memory: { thread: "wm-thread", resource: "wm-resource" },
+    });
+    await result.consumeStream();
+    let metadata: Record<string, unknown> | undefined;
+    await vi.waitFor(() => {
+      const patch = api.calls.find(
+        (call) => call.method === "PATCH" && call.body?.status === "completed",
+      );
+      expect(patch).toBeDefined();
+      metadata = patch?.body?.metadata as Record<string, unknown> | undefined;
+    });
+    return metadata;
+  };
+
+  expect(
+    await runWithConfig({
+      semanticRecall: false,
+      workingMemory: { enabled: true },
+    }),
+  ).toMatchObject({
+    mastra_replay_state: "ineligible",
+    mastra_replay_reason: "memory_config_unsupported",
+  });
+
+  expect(
+    await runWithConfig({
+      semanticRecall: false,
+      workingMemory: { enabled: true, scope: "thread" },
+    }),
+  ).toMatchObject({
+    mastra_replay_state: "eligible",
+  });
+});

@@ -37,6 +37,7 @@ import { ExecutionTickets } from "./tickets.js";
 import {
   assertSupportedReplayTools,
   hasApprovalResponse,
+  hasUnresolvedApprovalRequest,
   registerReplayTickets,
   wrapTools,
 } from "./tool-wrapper.js";
@@ -118,26 +119,6 @@ function applyOverride(
   if (override?.modelSettings) {
     Object.assign(settings, override.modelSettings);
   }
-}
-
-function hasUnresolvedApprovalRequest(result: {
-  content: readonly {
-    approvalId?: string;
-    isAutomatic?: boolean;
-    type: string;
-  }[];
-}): boolean {
-  const resolvedApprovalIds = new Set(
-    result.content
-      .filter((part) => part.type === "tool-approval-response")
-      .map((part) => part.approvalId),
-  );
-  return result.content.some(
-    (part) =>
-      part.type === "tool-approval-request" &&
-      part.isAutomatic !== true &&
-      !resolvedApprovalIds.has(part.approvalId),
-  );
 }
 
 function resultSummary(result: unknown, includeOutput: boolean): JsonValue {
