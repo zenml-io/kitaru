@@ -125,19 +125,6 @@ async def test_get_not_found(store: BlobDataStore) -> None:
         await store.get("a" * 64)
 
 
-async def test_delete(store: BlobDataStore) -> None:
-    """Delete stored content."""
-    await store.put("a" * 64, b"content")
-    await store.delete("a" * 64)
-    with pytest.raises(BlobContentNotFound):
-        await store.get("a" * 64)
-
-
-async def test_delete_missing_is_idempotent(store: BlobDataStore) -> None:
-    """Delete a hash with no stored content without raising."""
-    await store.delete("a" * 64)
-
-
 async def test_put_many_and_get_many(store: BlobDataStore) -> None:
     """Store multiple contents and load them back by hash in one call."""
     await store.put_many({"a" * 64: b"first", "b" * 64: b"second"})

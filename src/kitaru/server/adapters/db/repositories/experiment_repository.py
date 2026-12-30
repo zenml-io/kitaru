@@ -198,23 +198,6 @@ class SQLExperimentRepository(BaseSQLRepository[ExperimentORM]):
         await self._add(row)
         return row.to_domain()
 
-    async def _get_replay_config_row(self, config_id: uuid.UUID) -> ReplayConfigORM:
-        """Load a replay config row by id.
-
-        Args:
-            config_id: Id of the replay config.
-
-        Raises:
-            ReplayConfigNotFound: No replay config has this id.
-
-        Returns:
-            Stored row.
-        """
-        row = await self._session.get(ReplayConfigORM, config_id)
-        if row is None:
-            raise ReplayConfigNotFound(config_id)
-        return row
-
     async def get_replay_config(self, config_id: uuid.UUID) -> ReplayConfig:
         """Load a replay config by id.
 
@@ -227,7 +210,9 @@ class SQLExperimentRepository(BaseSQLRepository[ExperimentORM]):
         Returns:
             Stored replay config.
         """
-        row = await self._get_replay_config_row(config_id)
+        row = await self._session.get(ReplayConfigORM, config_id)
+        if row is None:
+            raise ReplayConfigNotFound(config_id)
         return row.to_domain()
 
     async def get_many_replay_configs(

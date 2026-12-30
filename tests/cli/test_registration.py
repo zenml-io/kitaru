@@ -258,17 +258,11 @@ async def test_registration_receipt_returns_fresh_parent(
 
 
 def test_agent_source_normalization_accepts_optional_commands() -> None:
-    """Agent registration allows omitting --command and rejects removed entrypoint."""
-    assert normalize_agent_source(command="run-agent --fast", entrypoint=None) == (
-        "run-agent --fast"
-    )
-    assert normalize_agent_source(command=None, entrypoint=None) is None
-    with pytest.raises(CLIError, match="not supported"):
-        normalize_agent_source(command=None, entrypoint="pkg.agent:run")
-    with pytest.raises(CLIError, match="not supported"):
-        normalize_agent_source(command="run", entrypoint="pkg.agent:run")
+    """Agent registration allows omitting --command and rejects blank commands."""
+    assert normalize_agent_source(command="run-agent --fast") == "run-agent --fast"
+    assert normalize_agent_source(command=None) is None
     with pytest.raises(CLIError, match="cannot be blank"):
-        normalize_agent_source(command="  ", entrypoint=None)
+        normalize_agent_source(command="  ")
 
 
 def test_plugin_source_validation_reads_script_once_and_requires_a_pin(

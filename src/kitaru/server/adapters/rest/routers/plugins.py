@@ -11,13 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Shared evaluator and importer route orchestration.
-
-Evaluators and importers are both plugin resources, one ``PluginService``
-bound to a different ``PluginKind``. The field-for-field mapping is
-identical modulo the response class, so both routers share these functions
-instead of duplicating them.
-"""
+"""Shared plugin route orchestration."""
 
 import uuid
 from typing import TypeVar

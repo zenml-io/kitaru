@@ -11,11 +11,11 @@ import json
 import re
 import shlex
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
@@ -56,12 +56,6 @@ from kitaru.cli.filters import (
     list_params as list_params,
 )
 from kitaru.cli.filters import (
-    list_validation_error as list_validation_error,
-)
-from kitaru.cli.filters import (
-    parse_filter_option as parse_filter_option,
-)
-from kitaru.cli.filters import (
     version_list_params as version_list_params,
 )
 from kitaru.cli.output import CLIError, CommandResult
@@ -71,8 +65,6 @@ from kitaru.cli.references import (
     resolve_parent_resource,
 )
 from kitaru.cli.registration_receipts import build_registration_result
-from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
-from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
 from kitaru.client.exceptions import (
@@ -367,39 +359,48 @@ def parse_tool_policy(value: str, *, option: str) -> ToolPolicy:
     return ToolPolicy.model_validate(parse_json_object(value, option=option))
 
 
-async def resolve_evaluator_configs(
-    client: Any,
-    evaluator_tokens: Sequence[str],
-    parameter_entries: Sequence[str],
-    connection_entries: Sequence[str] = (),
-) -> tuple[list[EvaluatorConfig], list[dict[str, Any]], list[uuid.UUID]]:
-    """Resolve exact evaluator configurations and bounded identities."""
-    if not evaluator_tokens:
-        raise CLIError("invalid_arguments", "Provide at least one --evaluator.")
-    if len(set(evaluator_tokens)) != len(evaluator_tokens):
-        raise CLIError("invalid_arguments", "Each --evaluator token must be unique.")
+_ConfigT = TypeVar("_ConfigT", EvaluatorConfig, AnalyzerConfig)
 
-    selected = set(evaluator_tokens)
+
+async def _resolve_plugin_configs(
+    client: Any,
+    *,
+    kind: Literal["evaluator", "analyzer"],
+    tokens: Sequence[str],
+    parameter_entries: Sequence[str],
+    connection_entries: Sequence[str],
+    build_config: Callable[[str, int, dict[str, Any], uuid.UUID | None], _ConfigT],
+) -> tuple[list[_ConfigT], list[dict[str, Any]], list[uuid.UUID]]:
+    """Resolve exact plugin configurations and bounded identities."""
+    option = f"--{kind}"
+    params_option = f"--{kind}-params"
+    connection_option = f"--{kind}-connection"
+    upper = kind.upper()
+    if not tokens:
+        raise CLIError("invalid_arguments", f"Provide at least one {option}.")
+    if len(set(tokens)) != len(tokens):
+        raise CLIError("invalid_arguments", f"Each {option} token must be unique.")
+
+    selected = set(tokens)
     params_by_token: dict[str, dict[str, Any]] = {}
     for entry in parameter_entries:
         token, separator, value = entry.partition("=")
         if not separator or not token:
             raise CLIError(
                 "invalid_arguments",
-                "--evaluator-params must be EVALUATOR@VERSION=JSON_OBJECT.",
+                f"{params_option} must be {upper}@VERSION=JSON_OBJECT.",
             )
         if token not in selected:
             raise CLIError(
                 "invalid_arguments",
-                f"--evaluator-params token {token!r} is not a selected evaluator.",
+                f"{params_option} token {token!r} is not a selected {kind}.",
             )
         if token in params_by_token:
             raise CLIError(
                 "invalid_arguments",
-                f"Parameters for evaluator token {token!r} were provided "
-                "more than once.",
+                f"Parameters for {kind} token {token!r} were provided more than once.",
             )
-        params_by_token[token] = parse_json_object(value, option="--evaluator-params")
+        params_by_token[token] = parse_json_object(value, option=params_option)
 
     connections_by_token: dict[str, Any] = {}
     for entry in connection_entries:
@@ -407,45 +408,44 @@ async def resolve_evaluator_configs(
         if not separator or not token or not reference:
             raise CLIError(
                 "invalid_arguments",
-                "--evaluator-connection must be EVALUATOR@VERSION=CONNECTION.",
+                f"{connection_option} must be {upper}@VERSION=CONNECTION.",
             )
         if token not in selected:
             raise CLIError(
                 "invalid_arguments",
-                f"--evaluator-connection token {token!r} is not a selected evaluator.",
+                f"{connection_option} token {token!r} is not a selected {kind}.",
             )
         if token in connections_by_token:
             raise CLIError(
                 "invalid_arguments",
-                f"Connection for evaluator token {token!r} was provided more than "
-                "once.",
+                f"Connection for {kind} token {token!r} was provided more than once.",
             )
         connections_by_token[token] = await resolve_asset(
             client.connections, reference, "Connection"
         )
 
-    configs: list[EvaluatorConfig] = []
+    resource = get_plugin_resource(client, kind)
+    label = kind.title()
+    configs: list[_ConfigT] = []
     identities: list[dict[str, Any]] = []
     version_ids: list[uuid.UUID] = []
     seen_versions: set[uuid.UUID] = set()
-    for token in evaluator_tokens:
-        parent, version = await get_plugin_version(
-            client.evaluators, token, "Evaluator"
-        )
+    for token in tokens:
+        parent, version = await get_plugin_version(resource, token, label)
         if version.id in seen_versions:
             raise CLIError(
                 "invalid_arguments",
-                "Different evaluator tokens resolved to the same evaluator version.",
+                f"Different {kind} tokens resolved to the same {kind} version.",
             )
         seen_versions.add(version.id)
         version_ids.append(version.id)
         connection = connections_by_token.get(token)
         configs.append(
-            EvaluatorConfig(
-                evaluator=parent.name,
-                version=version.version,
-                params=params_by_token.get(token, {}),
-                connection_id=None if connection is None else connection.id,
+            build_config(
+                parent.name,
+                version.version,
+                params_by_token.get(token, {}),
+                None if connection is None else connection.id,
             )
         )
         identity = {
@@ -461,6 +461,28 @@ async def resolve_evaluator_configs(
             }
         identities.append(identity)
     return configs, identities, version_ids
+
+
+async def resolve_evaluator_configs(
+    client: Any,
+    evaluator_tokens: Sequence[str],
+    parameter_entries: Sequence[str],
+    connection_entries: Sequence[str] = (),
+) -> tuple[list[EvaluatorConfig], list[dict[str, Any]], list[uuid.UUID]]:
+    """Resolve exact evaluator configurations and bounded identities."""
+    return await _resolve_plugin_configs(
+        client,
+        kind="evaluator",
+        tokens=evaluator_tokens,
+        parameter_entries=parameter_entries,
+        connection_entries=connection_entries,
+        build_config=lambda name, version, params, connection_id: EvaluatorConfig(
+            evaluator=name,
+            version=version,
+            params=params,
+            connection_id=connection_id,
+        ),
+    )
 
 
 async def resolve_analyzer_configs(
@@ -470,90 +492,19 @@ async def resolve_analyzer_configs(
     connection_entries: Sequence[str] = (),
 ) -> tuple[list[AnalyzerConfig], list[dict[str, Any]], list[uuid.UUID]]:
     """Resolve exact analyzer configurations and bounded identities."""
-    if not analyzer_tokens:
-        raise CLIError("invalid_arguments", "Provide at least one --analyzer.")
-    if len(set(analyzer_tokens)) != len(analyzer_tokens):
-        raise CLIError("invalid_arguments", "Each --analyzer token must be unique.")
-
-    selected = set(analyzer_tokens)
-    params_by_token: dict[str, dict[str, Any]] = {}
-    for entry in parameter_entries:
-        token, separator, value = entry.partition("=")
-        if not separator or not token:
-            raise CLIError(
-                "invalid_arguments",
-                "--analyzer-params must be ANALYZER@VERSION=JSON_OBJECT.",
-            )
-        if token not in selected:
-            raise CLIError(
-                "invalid_arguments",
-                f"--analyzer-params token {token!r} is not a selected analyzer.",
-            )
-        if token in params_by_token:
-            raise CLIError(
-                "invalid_arguments",
-                f"Parameters for analyzer token {token!r} were provided more than "
-                "once.",
-            )
-        params_by_token[token] = parse_json_object(value, option="--analyzer-params")
-
-    connections_by_token: dict[str, Any] = {}
-    for entry in connection_entries:
-        token, separator, reference = entry.partition("=")
-        if not separator or not token or not reference:
-            raise CLIError(
-                "invalid_arguments",
-                "--analyzer-connection must be ANALYZER@VERSION=CONNECTION.",
-            )
-        if token not in selected:
-            raise CLIError(
-                "invalid_arguments",
-                f"--analyzer-connection token {token!r} is not a selected analyzer.",
-            )
-        if token in connections_by_token:
-            raise CLIError(
-                "invalid_arguments",
-                f"Connection for analyzer token {token!r} was provided more than once.",
-            )
-        connections_by_token[token] = await resolve_asset(
-            client.connections, reference, "Connection"
-        )
-
-    configs: list[AnalyzerConfig] = []
-    identities: list[dict[str, Any]] = []
-    version_ids: list[uuid.UUID] = []
-    seen_versions: set[uuid.UUID] = set()
-    for token in analyzer_tokens:
-        parent, version = await get_plugin_version(client.analyzers, token, "Analyzer")
-        if version.id in seen_versions:
-            raise CLIError(
-                "invalid_arguments",
-                "Different analyzer tokens resolved to the same analyzer version.",
-            )
-        seen_versions.add(version.id)
-        version_ids.append(version.id)
-        connection = connections_by_token.get(token)
-        configs.append(
-            AnalyzerConfig(
-                analyzer=parent.name,
-                version=version.version,
-                params=params_by_token.get(token, {}),
-                connection_id=None if connection is None else connection.id,
-            )
-        )
-        identity = {
-            "id": str(parent.id),
-            "name": parent.name,
-            "version_id": str(version.id),
-            "version": version.version,
-        }
-        if connection is not None:
-            identity["connection"] = {
-                "id": str(connection.id),
-                "name": connection.name,
-            }
-        identities.append(identity)
-    return configs, identities, version_ids
+    return await _resolve_plugin_configs(
+        client,
+        kind="analyzer",
+        tokens=analyzer_tokens,
+        parameter_entries=parameter_entries,
+        connection_entries=connection_entries,
+        build_config=lambda name, version, params, connection_id: AnalyzerConfig(
+            analyzer=name,
+            version=version,
+            params=params,
+            connection_id=connection_id,
+        ),
+    )
 
 
 async def upload_plugin_source(

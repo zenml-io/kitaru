@@ -251,17 +251,3 @@ class TaskRepository(Protocol):
             Canceled tasks.
         """
         ...
-
-    async def get_scored_evaluator_version_ids(
-        self, input_session_id: uuid.UUID
-    ) -> set[uuid.UUID]:
-        """Read the evaluator versions that already completed against a session.
-
-        Args:
-            input_session_id: Id of the scored session.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session.
-        """
-        ...

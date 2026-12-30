@@ -17,17 +17,11 @@ import uuid
 
 from kitaru.api_models.v1.task import (
     AnalysisTaskDetails,
-    ScriptPluginSpec,
     TaskSpecResponse,
 )
 from kitaru.worker.context import ExecutionContext
-from kitaru.worker.handlers.base import materialize_blob
-from kitaru.worker.process import (
-    TaskProcess,
-    build_process_env,
-    get_python_run_argv,
-    parse_inline_dependencies,
-)
+from kitaru.worker.handlers.base import prepare_plugin_task_process
+from kitaru.worker.process import TaskProcess
 
 
 class AnalysisHandler:
@@ -52,22 +46,11 @@ class AnalysisHandler:
             Process running the analyzer plugin.
         """
         assert isinstance(spec.details, AnalysisTaskDetails)
-        plugin = spec.details.plugin
-        env = build_process_env(
-            task_id, {}, spec.env, spec.secret_env, token, spec.unset_env
-        )
-        if isinstance(plugin, ScriptPluginSpec):
-            path = await materialize_blob(
-                ctx, ctx.blob_cache, plugin.blob_id, plugin.sha256
-            )
-            env["KITARU_TASK_PLUGIN_PATH"] = str(path)
-            dependencies = parse_inline_dependencies(path)
-        else:
-            dependencies = [plugin.requirement]
-        argv = get_python_run_argv("kitaru.task", ["analyze"], dependencies)
-        return TaskProcess(
-            command=argv,
-            working_dir=None,
-            env=env,
-            timeout_seconds=spec.timeout_seconds,
+        return await prepare_plugin_task_process(
+            ctx,
+            task_id,
+            spec,
+            token,
+            plugin=spec.details.plugin,
+            subcommand="analyze",
         )

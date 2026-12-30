@@ -6,6 +6,7 @@
 import uuid
 from typing import Generic, Literal, TypeVar
 
+from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kitaru.api_models.v1.agent import AgentResponse
@@ -28,7 +29,11 @@ from kitaru.api_models.v1.investigation import (
     InvestigationSessionResponse,
 )
 from kitaru.api_models.v1.job import JobResponse
-from kitaru.api_models.v1.plugin import AnalyzerConfig
+from kitaru.api_models.v1.plugin import (
+    AnalyzerConfig,
+    PluginSource,
+    ScriptPluginSource,
+)
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayResponse
 from kitaru.api_models.v1.session import SessionDetailResponse, SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeResponse
@@ -41,6 +46,98 @@ class MCPModel(BaseModel):
     """Strict base for every MCP-owned model."""
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+def validate_sparse_update(
+    model: BaseModel,
+    *,
+    resource_label: str,
+    clearable: tuple[str, ...] = (),
+    non_nullable: tuple[str, ...] = (),
+) -> None:
+    """Validate clearable, non-nullable, and non-empty fields on a sparse update.
+
+    Args:
+        model: Update model instance being validated.
+        resource_label: Resource name used in the empty-update error message.
+        clearable: Field names paired with ``clear_<field>`` boolean flags.
+        non_nullable: Field names that cannot be explicitly set to ``None``.
+
+    Raises:
+        ValueError: A field is null without its clear flag, both set and
+            cleared, explicitly null despite being non-nullable, or no field
+            changed.
+    """
+    for field in clearable:
+        value = getattr(model, field)
+        clear = bool(getattr(model, f"clear_{field}"))
+        if field in model.model_fields_set and value is None and not clear:
+            raise ValueError(f"{field} cannot be null without clear_{field}")
+        if value is not None and clear:
+            raise ValueError(f"{field} and clear_{field} conflict")
+    for field in non_nullable:
+        if field in model.model_fields_set and getattr(model, field) is None:
+            raise ValueError(f"{field} cannot be null")
+    changed_fields = set(clearable) | set(non_nullable)
+    if not (changed_fields & model.model_fields_set) and not any(
+        bool(getattr(model, f"clear_{field}")) for field in clearable
+    ):
+        raise ValueError(f"{resource_label} update must change at least one field")
+
+
+def validate_display_version_update(
+    display_version: str | None, clear_display_version: bool
+) -> None:
+    """Validate that exactly one of display_version or clear_display_version is set.
+
+    Args:
+        display_version: Replacement display version string, if provided.
+        clear_display_version: Whether to clear the existing display version.
+
+    Raises:
+        ValueError: Both or neither of display_version and clear_display_version
+            were set.
+    """
+    if (display_version is None) == (not clear_display_version):
+        raise ValueError(
+            "exactly one of display_version or clear_display_version is required"
+        )
+
+
+def validate_plugin_source(value: PluginSource) -> PluginSource:
+    """Validate that a package plugin source uses one exact PEP 508 ``==`` pin.
+
+    Args:
+        value: Script or package plugin source.
+
+    Raises:
+        ValueError: A package requirement exceeds 255 characters, is not valid
+            PEP 508, or is not pinned with one exact ``==`` version specifier.
+
+    Returns:
+        Validated plugin source.
+    """
+    if isinstance(value, ScriptPluginSource):
+        return value
+    if len(value.requirement) > 255:
+        raise ValueError("package requirement must be at most 255 characters")
+    try:
+        parsed = Requirement(value.requirement)
+    except InvalidRequirement as error:
+        raise ValueError("package requirement must be valid PEP 508") from error
+    specifiers = list(parsed.specifier)
+    pinned = (
+        parsed.url is None
+        and parsed.marker is None
+        and len(specifiers) == 1
+        and specifiers[0].operator == "=="
+        and "*" not in specifiers[0].version
+    )
+    if not pinned:
+        raise ValueError(
+            "package requirement must be exactly pinned with one == version"
+        )
+    return value
 
 
 IDEMPOTENCY_KEY_DESCRIPTION = (

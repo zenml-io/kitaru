@@ -32,25 +32,6 @@ from kitaru.server.domain.plugin_compatibility import check_plugin_version_runna
 from kitaru.server.domain.task import RESERVED_LABEL_PREFIX
 
 
-async def resolve_plugin(
-    name: str, kind: PluginKind, repository: PluginRepository
-) -> Plugin:
-    """Resolve a plugin by kind and unique name.
-
-    Args:
-        name: Plugin name.
-        kind: Plugin kind.
-        repository: Plugin repository, queried for the given kind.
-
-    Raises:
-        PluginNotFound: No plugin has this kind and name.
-
-    Returns:
-        Resolved plugin.
-    """
-    return await repository.get_by_name(kind, name)
-
-
 async def resolve_plugin_version(
     plugin: Plugin,
     version: int | None,
@@ -138,7 +119,7 @@ async def resolve_plugin_config(
     Returns:
         Resolved plugin, version, connection id, and credential requirement.
     """
-    plugin = await resolve_plugin(name, kind, plugin_repository)
+    plugin = await plugin_repository.get_by_name(kind, name)
     plugin_version = await resolve_plugin_version(plugin, version, plugin_repository)
     check_plugin_version_runnable(plugin, plugin_version)
     connection_id, requires_credentials = await resolve_plugin_credentials(

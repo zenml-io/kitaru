@@ -39,8 +39,7 @@ from kitaru.cli.registration import (
     parse_env,
     resolve_asset,
 )
-from kitaru.cli.registration_spec import AgentParentSpec as AgentParentSpec
-from kitaru.cli.registration_spec import AgentRegistrationSpec as AgentRegistrationSpec
+from kitaru.cli.registration_spec import AgentRegistrationSpec
 from kitaru.client.exceptions import APIError, InvalidServerResponseError
 
 _RETENTION_COUNT_LIMIT = 1000
@@ -54,15 +53,8 @@ _RETENTION_QUERY_ERRORS = (
 )
 
 
-def normalize_agent_source(
-    *, command: str | None, entrypoint: str | None
-) -> str | None:
+def normalize_agent_source(*, command: str | None) -> str | None:
     """Validate an optional agent source and return the stored shell command."""
-    if entrypoint is not None:
-        raise CLIError(
-            "invalid_arguments",
-            "Agent --entrypoint is not supported; use --command.",
-        )
     if command is None:
         return None
     if not command.strip():
@@ -147,7 +139,6 @@ def build_agent_requests(
     name: str,
     *,
     command: str | None,
-    entrypoint: str | None,
     description: str | None,
     version_description: str | None,
     display_version: str | None,
@@ -160,7 +151,7 @@ def build_agent_requests(
     skills: list[str] | None,
 ) -> tuple[AgentCreateRequest, AgentVersionCreateRequest]:
     """Build direct agent parent and version requests."""
-    normalized_command = normalize_agent_source(command=command, entrypoint=entrypoint)
+    normalized_command = normalize_agent_source(command=command)
     run_spec_flags = _get_run_spec_flags(
         working_dir=working_dir,
         env=env,
@@ -200,7 +191,6 @@ def build_agent_requests(
 def build_agent_version_request(
     *,
     command: str | None,
-    entrypoint: str | None,
     description: str | None,
     display_version: str | None,
     working_dir: str | None,
@@ -215,7 +205,6 @@ def build_agent_version_request(
     _, request = build_agent_requests(
         "unused",
         command=command,
-        entrypoint=entrypoint,
         description=None,
         version_description=description,
         display_version=display_version,
@@ -283,7 +272,7 @@ async def update_agent_version(
             "Select at least one agent version update option or --spec.",
         )
 
-    normalized_command = normalize_agent_source(command=command, entrypoint=None)
+    normalized_command = normalize_agent_source(command=command)
     parsed_env = parse_env(env) if env is not None else None
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise CLIError("invalid_arguments", "--timeout-seconds must be positive.")

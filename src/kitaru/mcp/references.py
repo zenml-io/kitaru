@@ -6,7 +6,7 @@
 import uuid
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar
 
 from kitaru.api_models.v1.agent import AgentListParams, AgentResponse
 from kitaru.api_models.v1.analyzer import (
@@ -38,12 +38,6 @@ from kitaru.client.references import (
     NamedResource,
     resolve_named_resource,
 )
-from kitaru.client.resources.agents import AgentsResource
-from kitaru.client.resources.analyzers import AnalyzersResource
-from kitaru.client.resources.cohorts import CohortsResource
-from kitaru.client.resources.evaluators import EvaluatorsResource
-from kitaru.client.resources.experiments import ExperimentsResource
-from kitaru.client.resources.importers import ImportersResource
 
 if TYPE_CHECKING:
     from kitaru.client.api_client import KitaruAPIClient
@@ -89,14 +83,6 @@ ParentResponse = (
     | EvaluatorResponse
     | AnalyzerResponse
 )
-ParentResource = (
-    AgentsResource
-    | CohortsResource
-    | ExperimentsResource
-    | ImportersResource
-    | EvaluatorsResource
-    | AnalyzersResource
-)
 PluginVersionResponse = (
     ImporterVersionResponse | EvaluatorVersionResponse | AnalyzerVersionResponse
 )
@@ -109,20 +95,30 @@ async def resolve_parent(
     client: "KitaruAPIClient", kind: ParentKind, reference: str
 ) -> ParentResponse:
     """Resolve one parent with one direct get or one bounded list."""
-    resource: ParentResource
+    label = kind.value.title()
     if kind is ParentKind.AGENT:
-        resource = client.agents
-    elif kind is ParentKind.COHORT:
-        resource = client.cohorts
-    elif kind is ParentKind.EXPERIMENT:
-        resource = client.experiments
-    elif kind is ParentKind.IMPORTER:
-        resource = client.importers
-    elif kind is ParentKind.EVALUATOR:
-        resource = client.evaluators
-    else:
-        resource = client.analyzers
-    return await _resolve_parent_resource(resource, kind, reference)
+        return await _resolve_named(
+            client.agents, reference, label=label, params_type=AgentListParams
+        )
+    if kind is ParentKind.COHORT:
+        return await _resolve_named(
+            client.cohorts, reference, label=label, params_type=CohortListParams
+        )
+    if kind is ParentKind.EXPERIMENT:
+        return await _resolve_named(
+            client.experiments, reference, label=label, params_type=ExperimentListParams
+        )
+    if kind is ParentKind.IMPORTER:
+        return await _resolve_named(
+            client.importers, reference, label=label, params_type=ImporterListParams
+        )
+    if kind is ParentKind.EVALUATOR:
+        return await _resolve_named(
+            client.evaluators, reference, label=label, params_type=EvaluatorListParams
+        )
+    return await _resolve_named(
+        client.analyzers, reference, label=label, params_type=AnalyzerListParams
+    )
 
 
 async def resolve_connection(
@@ -149,53 +145,6 @@ async def resolve_plugin_version(
     if kind is PluginKind.EVALUATOR:
         return await client.evaluators.get_version(parent_id, version)
     return await client.analyzers.get_version(parent_id, version)
-
-
-async def _resolve_parent_resource(
-    resource: ParentResource, kind: ParentKind, reference: str
-) -> ParentResponse:
-    label = kind.value.title()
-    if kind is ParentKind.AGENT:
-        return await _resolve_named(
-            cast(AgentsResource, resource),
-            reference,
-            label=label,
-            params_type=AgentListParams,
-        )
-    if kind is ParentKind.COHORT:
-        return await _resolve_named(
-            cast(CohortsResource, resource),
-            reference,
-            label=label,
-            params_type=CohortListParams,
-        )
-    if kind is ParentKind.EXPERIMENT:
-        return await _resolve_named(
-            cast(ExperimentsResource, resource),
-            reference,
-            label=label,
-            params_type=ExperimentListParams,
-        )
-    if kind is ParentKind.IMPORTER:
-        return await _resolve_named(
-            cast(ImportersResource, resource),
-            reference,
-            label=label,
-            params_type=ImporterListParams,
-        )
-    if kind is ParentKind.EVALUATOR:
-        return await _resolve_named(
-            cast(EvaluatorsResource, resource),
-            reference,
-            label=label,
-            params_type=EvaluatorListParams,
-        )
-    return await _resolve_named(
-        cast(AnalyzersResource, resource),
-        reference,
-        label=label,
-        params_type=AnalyzerListParams,
-    )
 
 
 async def _resolve_named(

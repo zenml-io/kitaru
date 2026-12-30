@@ -196,7 +196,6 @@ async def agent_register(
         parent_request, version_request = agents.build_agent_requests(
             name,
             command=command,
-            entrypoint=None,
             description=description,
             version_description=version_description,
             display_version=display_version,
@@ -351,7 +350,6 @@ async def agent_version_register(
     else:
         request = agents.build_agent_version_request(
             command=command,
-            entrypoint=None,
             description=description,
             display_version=display_version,
             working_dir=working_dir,

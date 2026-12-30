@@ -686,26 +686,6 @@ class FakeTaskRepository:
             if task.job_id == job_id:
                 del self._tasks[task_id]
 
-    async def get_scored_evaluator_version_ids(
-        self, input_session_id: uuid.UUID
-    ) -> set[uuid.UUID]:
-        """Read the evaluator versions that already completed against a session.
-
-        Args:
-            input_session_id: Id of the scored session.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session.
-        """
-        return {
-            task.plugin_version_id
-            for task in self._tasks.values()
-            if isinstance(task, EvaluationTask)
-            and task.input_session_id == input_session_id
-            and task.status is TaskStatus.COMPLETED
-        }
-
 
 def _is_stale_before(task: Task, bound: datetime) -> bool:
     """Report whether a task last showed a sign of life before a bound.

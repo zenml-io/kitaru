@@ -212,7 +212,6 @@ class ExperimentService:
             self._plugin_repository,
             self._connection_repository,
             command.agent_id,
-            actor,
         )
         config = await self._create_replay_config(
             actor.account.id,
@@ -232,7 +231,7 @@ class ExperimentService:
             self._analytics.track(
                 actor.account.id,
                 AnalyticsEvent.EXPERIMENT_CREATED,
-                analytics_events.build_experiment_created_properties(config),
+                analytics_events.build_replay_config_properties(config),
             )
         return experiment, config
 
@@ -346,7 +345,6 @@ class ExperimentService:
                 self._plugin_repository,
                 self._connection_repository,
                 experiment.agent_id,
-                actor,
             )
         tool_policy = current_config.tool_policy
         if "tool_policy" in config_fields:

@@ -232,14 +232,6 @@ class FakeBlobDataStore:
             data_by_sha256[sha256] = data
         return data_by_sha256
 
-    async def delete(self, sha256: str) -> None:
-        """Delete content by its hash, idempotent on a missing hash.
-
-        Args:
-            sha256: Content hash.
-        """
-        self._content.pop(sha256, None)
-
 
 class FakeEphemeralWorkers:
     """In-memory ephemeral worker backend recording starts."""

@@ -21,7 +21,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from kitaru.api_models.v1.task import PluginSpec, ScriptPluginSpec
 from kitaru.source_refs import parse_source_ref
+from kitaru.task.task_io import get_required_env
 
 _SCRIPT_PLUGIN_MODULE_NAME = "kitaru._task_plugin"
 
@@ -128,3 +130,23 @@ def load_source_ref(ref: str, label: str) -> Any:
             f"Failed to import module '{module_name}': {exc}"
         ) from exc
     return get_module_attribute(module, attribute, label)
+
+
+def load_plugin_spec(plugin: PluginSpec, label: str) -> Any:
+    """Load the plugin entrypoint described by a task's plugin spec.
+
+    Args:
+        plugin: Script or package plugin specification.
+        label: Plugin kind, named in error messages.
+
+    Raises:
+        PluginLoadError: The plugin file or module fails to import, or the
+            entrypoint is missing.
+
+    Returns:
+        Resolved entrypoint.
+    """
+    if isinstance(plugin, ScriptPluginSpec):
+        path = Path(get_required_env("KITARU_TASK_PLUGIN_PATH"))
+        return load_plugin_entrypoint(path, plugin.entrypoint, label)
+    return load_source_ref(plugin.entrypoint, label)

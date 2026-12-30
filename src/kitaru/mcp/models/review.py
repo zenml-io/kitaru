@@ -26,6 +26,7 @@ from kitaru.mcp.models.common import (
     IDEMPOTENCY_KEY_DESCRIPTION,
     MCPModel,
     PageOptions,
+    validate_sparse_update,
 )
 
 ReviewKind = Literal["investigation", "annotation", "insight"]
@@ -95,22 +96,12 @@ class InvestigationUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "InvestigationUpdate":
-        if "name" in self.model_fields_set and self.name is None:
-            raise ValueError("name cannot be null")
-        if (
-            "description" in self.model_fields_set
-            and self.description is None
-            and not self.clear_description
-        ):
-            raise ValueError("description cannot be null without clear_description")
-        if self.description is not None and self.clear_description:
-            raise ValueError("description and clear_description conflict")
-        if "status" in self.model_fields_set and self.status is None:
-            raise ValueError("status cannot be null")
-        if not ({"name", "description", "status"} & self.model_fields_set) and not (
-            self.clear_description
-        ):
-            raise ValueError("investigation update must change at least one field")
+        validate_sparse_update(
+            self,
+            resource_label="investigation",
+            clearable=("description",),
+            non_nullable=("name", "status"),
+        )
         return self
 
 
@@ -156,22 +147,12 @@ class InsightUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "InsightUpdate":
-        if "title" in self.model_fields_set and self.title is None:
-            raise ValueError("title cannot be null")
-        if (
-            "summary" in self.model_fields_set
-            and self.summary is None
-            and not self.clear_summary
-        ):
-            raise ValueError("summary cannot be null without clear_summary")
-        if self.summary is not None and self.clear_summary:
-            raise ValueError("summary and clear_summary conflict")
-        if "status" in self.model_fields_set and self.status is None:
-            raise ValueError("status cannot be null")
-        if not ({"title", "summary", "status"} & self.model_fields_set) and not (
-            self.clear_summary
-        ):
-            raise ValueError("insight update must change at least one field")
+        validate_sparse_update(
+            self,
+            resource_label="insight",
+            clearable=("summary",),
+            non_nullable=("title", "status"),
+        )
         return self
 
 

@@ -31,7 +31,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
+from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.server.adapters.db.orm.base import (
     Base,
     TimestampMixin,
@@ -42,6 +42,8 @@ from kitaru.server.adapters.db.orm.orm_utils import (
     index_name,
     payload_from_columns,
     split_payload,
+    split_token_usage,
+    token_usage_from_columns,
     unique_constraint_name,
 )
 from kitaru.server.domain.payload import Payload, PayloadMediaType
@@ -205,7 +207,6 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Args:
             session: Session carrying the desired field values.
         """
-        tokens = session.tokens
         if "outputs" in session.model_fields_set:
             self.outputs, self.outputs_blob_id = split_payload(session.outputs)
         self.owner_id = session.owner_id
@@ -228,15 +229,13 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         self.framework = session.framework
         self.adapter_version = session.adapter_version
         self.cost = session.cost
-        self.input_tokens = tokens.input_tokens if tokens is not None else None
-        self.output_tokens = tokens.output_tokens if tokens is not None else None
-        self.cached_input_tokens = (
-            tokens.cached_input_tokens if tokens is not None else None
-        )
-        self.cache_write_input_tokens = (
-            tokens.cache_write_input_tokens if tokens is not None else None
-        )
-        self.reasoning_tokens = tokens.reasoning_tokens if tokens is not None else None
+        (
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.cache_write_input_tokens,
+            self.reasoning_tokens,
+        ) = split_token_usage(session.tokens)
         self.llm_call_count = session.llm_call_count
         self.tool_call_count = session.tool_call_count
 
@@ -254,26 +253,12 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Returns:
             Session with timestamps set.
         """
-        has_tokens = any(
-            value is not None
-            for value in (
-                self.input_tokens,
-                self.output_tokens,
-                self.cached_input_tokens,
-                self.cache_write_input_tokens,
-                self.reasoning_tokens,
-            )
-        )
-        tokens = (
-            TokenUsage(
-                input_tokens=self.input_tokens,
-                output_tokens=self.output_tokens,
-                cached_input_tokens=self.cached_input_tokens,
-                cache_write_input_tokens=self.cache_write_input_tokens,
-                reasoning_tokens=self.reasoning_tokens,
-            )
-            if has_tokens
-            else None
+        tokens = token_usage_from_columns(
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.cache_write_input_tokens,
+            self.reasoning_tokens,
         )
         payloads: _SessionPayloads = {}
         if "inputs" not in exclude:

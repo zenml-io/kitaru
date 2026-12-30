@@ -477,6 +477,37 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             by_id[session_id].tags.append(tag.to_domain())
         return sessions
 
+    async def _persist_update(
+        self, session: Session, *, update_inputs: bool = False
+    ) -> Session:
+        """Apply domain changes to an existing session row and hydrate tags.
+
+        Args:
+            session: Session with modified fields.
+            update_inputs: Whether to overwrite the inline/blob input columns.
+
+        Returns:
+            Stored session without payloads.
+        """
+        # Defer the payload columns because apply_domain writes them without
+        # ever reading them, so the deferred load never fires.
+        row = await self._get_row(session.id, deferred_columns=PAYLOAD_COLUMNS)
+        row.apply_domain(session)
+        if update_inputs:
+            row.inputs, row.inputs_blob_id = split_payload(session.inputs)
+        await self._flush(
+            {
+                SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT: lambda: (
+                    self._duplicate_external_id(session)
+                )
+            }
+        )
+        return (
+            await self._hydrate_tags(
+                [row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})]
+            )
+        )[0]
+
     async def update(self, session: Session) -> Session:
         """Persist changes to an existing session.
 
@@ -492,22 +523,7 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             Stored session with the updated timestamp renewed, without
             payloads.
         """
-        # Defer the payload columns because apply_domain writes them without
-        # ever reading them, so the deferred load never fires.
-        row = await self._get_row(session.id, deferred_columns=PAYLOAD_COLUMNS)
-        row.apply_domain(session)
-        await self._flush(
-            {
-                SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT: lambda: (
-                    self._duplicate_external_id(session)
-                )
-            }
-        )
-        return (
-            await self._hydrate_tags(
-                [row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})]
-            )
-        )[0]
+        return await self._persist_update(session)
 
     async def finalize_replay_inputs(self, session: Session) -> Session:
         """Persist final replay inputs with the terminal session transition.
@@ -518,21 +534,7 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
         Returns:
             Stored session without payloads.
         """
-        row = await self._get_row(session.id, deferred_columns=PAYLOAD_COLUMNS)
-        row.apply_domain(session)
-        row.inputs, row.inputs_blob_id = split_payload(session.inputs)
-        await self._flush(
-            {
-                SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT: lambda: (
-                    self._duplicate_external_id(session)
-                )
-            }
-        )
-        return (
-            await self._hydrate_tags(
-                [row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})]
-            )
-        )[0]
+        return await self._persist_update(session, update_inputs=True)
 
     async def delete(self, session_id: uuid.UUID) -> None:
         """Delete a session by id.

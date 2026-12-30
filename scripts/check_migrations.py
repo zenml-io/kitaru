@@ -22,10 +22,7 @@ from sqlalchemy.sql import text  # noqa: E402
 from kitaru.server.adapters.db.orm.base import Base  # noqa: E402
 from kitaru.server.config import Settings  # noqa: E402
 from kitaru.server.database import DatabaseService  # noqa: E402
-from kitaru.server.database.migrations.alembic import (  # noqa: E402
-    Alembic,
-    include_object,
-)
+from kitaru.server.database.migrations.alembic import Alembic  # noqa: E402
 
 ORM_DB = "kitaru_migration_check_orm"
 ALEMBIC_DB = "kitaru_migration_check_alembic"
@@ -113,7 +110,7 @@ def autogenerate_diffs(conn: Connection) -> list[Any]:
     """Return schema operations autogenerate would emit on the connection."""
     context = MigrationContext.configure(
         conn,
-        opts={"compare_type": True, "include_object": include_object},
+        opts={"compare_type": True},
     )
     return compare_metadata(context, Base.metadata)
 

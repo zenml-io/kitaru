@@ -436,7 +436,7 @@ class TaskService:
             transition = partial(Task.cancel, now=now)
         else:
             raise IllegalTaskStatusTransition(task_id, task.status, command.status)
-        return await self._apply_status(task, transition)
+        return await self._transitions.apply_status(task, transition)
 
     async def list_stale_task_ids(self, now: datetime) -> list[uuid.UUID]:
         """Read the ids of in-flight tasks that stopped heartbeating.
@@ -470,12 +470,12 @@ class TaskService:
         if task is None:
             return
         if task.cancel_requested_at is not None:
-            await self._apply_status(task, partial(Task.cancel, now=now))
+            await self._transitions.apply_status(task, partial(Task.cancel, now=now))
         elif task.attempt < self._policy.retry_limit:
             await self._unlink_result_session(task)
-            await self._apply_status(task, Task.requeue)
+            await self._transitions.apply_status(task, Task.requeue)
         else:
-            await self._apply_status(
+            await self._transitions.apply_status(
                 task,
                 partial(Task.abandon, error=stale_abandon_error(task.attempt), now=now),
             )
@@ -505,20 +505,6 @@ class TaskService:
             DBAPIError: Another transaction holds one of the task rows.
         """
         await self._transitions.request_jobs_cancel([job_id], nowait=True)
-
-    async def _apply_status(
-        self, task: Task, transition: Callable[[Task], None]
-    ) -> Task:
-        """Route a task transition through the single status write point.
-
-        Args:
-            task: Task to transition.
-            transition: Domain method application deciding the new status.
-
-        Returns:
-            Stored task carrying its new status.
-        """
-        return await self._transitions.apply_status(task, transition)
 
     def _with_staleness(self, task: Task, now: datetime) -> Task:
         """Return a task carrying the status the next sweep would write.

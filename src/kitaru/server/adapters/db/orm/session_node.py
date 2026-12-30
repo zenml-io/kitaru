@@ -33,7 +33,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from kitaru.api_models.v1.session import TokenUsage
 from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
 from kitaru.server.adapters.db.orm.base import (
     Base,
@@ -45,6 +44,8 @@ from kitaru.server.adapters.db.orm.orm_utils import (
     index_name,
     payload_from_columns,
     split_payload,
+    split_token_usage,
+    token_usage_from_columns,
     unique_constraint_name,
 )
 from kitaru.server.domain.payload import PayloadMediaType
@@ -186,7 +187,6 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Args:
             node: Session node carrying the desired field values.
         """
-        tokens = node.tokens
         inputs, inputs_blob_id = split_payload(node.inputs)
         outputs, outputs_blob_id = split_payload(node.outputs)
         attributes, attributes_blob_id = split_payload(node.attributes)
@@ -212,15 +212,13 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         self.requested_model = node.requested_model
         self.model = node.model
         self.model_provider = node.model_provider
-        self.input_tokens = tokens.input_tokens if tokens is not None else None
-        self.output_tokens = tokens.output_tokens if tokens is not None else None
-        self.cached_input_tokens = (
-            tokens.cached_input_tokens if tokens is not None else None
-        )
-        self.cache_write_input_tokens = (
-            tokens.cache_write_input_tokens if tokens is not None else None
-        )
-        self.reasoning_tokens = tokens.reasoning_tokens if tokens is not None else None
+        (
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.cache_write_input_tokens,
+            self.reasoning_tokens,
+        ) = split_token_usage(node.tokens)
         self.cost = node.cost
         self.model_params = node.model_params
         self.tool_name = node.tool_name
@@ -241,26 +239,12 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Returns:
             Session node with timestamps set.
         """
-        has_tokens = any(
-            value is not None
-            for value in (
-                self.input_tokens,
-                self.output_tokens,
-                self.cached_input_tokens,
-                self.cache_write_input_tokens,
-                self.reasoning_tokens,
-            )
-        )
-        tokens = (
-            TokenUsage(
-                input_tokens=self.input_tokens,
-                output_tokens=self.output_tokens,
-                cached_input_tokens=self.cached_input_tokens,
-                cache_write_input_tokens=self.cache_write_input_tokens,
-                reasoning_tokens=self.reasoning_tokens,
-            )
-            if has_tokens
-            else None
+        tokens = token_usage_from_columns(
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.cache_write_input_tokens,
+            self.reasoning_tokens,
         )
         return SessionNode(
             id=self.id,

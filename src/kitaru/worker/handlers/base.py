@@ -17,10 +17,15 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from kitaru.api_models.v1.task import TaskSpecResponse
+from kitaru.api_models.v1.task import PluginSpec, ScriptPluginSpec, TaskSpecResponse
 from kitaru.worker.blob_cache import BlobCache
 from kitaru.worker.context import ExecutionContext
-from kitaru.worker.process import TaskProcess
+from kitaru.worker.process import (
+    TaskProcess,
+    build_process_env,
+    get_python_run_argv,
+    parse_inline_dependencies,
+)
 
 
 class TaskHandler(Protocol):
@@ -66,3 +71,45 @@ async def materialize_blob(
         return cached
     content = await ctx.client.blobs.download(blob_id)
     return await cache.put(sha256, content)
+
+
+async def prepare_plugin_task_process(
+    ctx: ExecutionContext,
+    task_id: uuid.UUID,
+    spec: TaskSpecResponse,
+    token: str,
+    *,
+    plugin: PluginSpec,
+    subcommand: str,
+) -> TaskProcess:
+    """Build a ``kitaru.task`` process for a script or package plugin.
+
+    Args:
+        ctx: Execution context.
+        task_id: Id of the task being prepared.
+        spec: Execution spec of the task.
+        token: Bearer token scoped to this task and attempt.
+        plugin: Script or package plugin specification.
+        subcommand: Subcommand passed to ``kitaru.task``.
+
+    Returns:
+        Process ready to run the plugin task.
+    """
+    env = build_process_env(
+        task_id, {}, spec.env, spec.secret_env, token, spec.unset_env
+    )
+    if isinstance(plugin, ScriptPluginSpec):
+        path = await materialize_blob(
+            ctx, ctx.blob_cache, plugin.blob_id, plugin.sha256
+        )
+        env["KITARU_TASK_PLUGIN_PATH"] = str(path)
+        dependencies = parse_inline_dependencies(path)
+    else:
+        dependencies = [plugin.requirement]
+    argv = get_python_run_argv("kitaru.task", [subcommand], dependencies)
+    return TaskProcess(
+        command=argv,
+        working_dir=None,
+        env=env,
+        timeout_seconds=spec.timeout_seconds,
+    )

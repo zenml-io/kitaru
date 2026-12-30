@@ -139,7 +139,6 @@ async def _launch(
             tokens=tokens,
             output=output,
             machine=bool(machine),
-            non_interactive=non_interactive,
             debug=debug,
             traceback=traceback,
         )
@@ -152,7 +151,6 @@ async def _launch(
             tokens=tokens,
             output=output,
             machine=bool(machine),
-            non_interactive=non_interactive,
             debug=debug,
             traceback=traceback,
             exception=error,
@@ -176,7 +174,6 @@ async def _launch(
             tokens=tokens,
             output=output,
             machine=bool(machine),
-            non_interactive=non_interactive,
             debug=debug,
             traceback=traceback,
         )
@@ -204,7 +201,6 @@ async def _launch(
             tokens=tokens,
             output=output,
             machine=bool(machine),
-            non_interactive=non_interactive,
             debug=debug,
             traceback=traceback,
         )
@@ -264,7 +260,6 @@ def _emit_root_result(
             tokens=(),
             output=output,
             machine=machine,
-            non_interactive=False,
             debug=debug,
             traceback=traceback,
         )
@@ -366,7 +361,6 @@ def _emit_unparsed_error(
         tokens=tokens,
         output=output,
         machine="--machine" in tokens,
-        non_interactive="--non-interactive" in tokens,
         debug="--debug" in tokens,
         traceback="--traceback" in tokens,
         exception=exception,
@@ -380,7 +374,6 @@ def _emit_early_error(
     tokens: Sequence[str],
     output: OutputMode,
     machine: bool,
-    non_interactive: bool,
     debug: bool,
     traceback: bool,
     exception: BaseException | None = None,
@@ -540,12 +533,18 @@ def _get_transport_server_url(
     ).rstrip("/")
 
 
+_OUTPUT_MODES: dict[str, OutputMode] = {
+    "auto": "auto",
+    "text": "text",
+    "json": "json",
+    "jsonl": "jsonl",
+}
+
+
 def _extract_output(tokens: Sequence[str]) -> OutputMode:
     """Best-effort extraction of serialization mode for parser failures."""
     value = _extract_output_value(tokens)
-    if value in {"auto", "text", "json", "jsonl"}:
-        return value  # type: ignore[return-value]
-    return "auto"
+    return _OUTPUT_MODES.get(value, "auto") if value is not None else "auto"
 
 
 def _extract_output_value(tokens: Sequence[str]) -> str | None:

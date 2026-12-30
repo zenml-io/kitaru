@@ -15,7 +15,6 @@
 
 import logging
 import uuid
-from collections.abc import Mapping
 from importlib.metadata import version
 from typing import Any
 
@@ -201,9 +200,6 @@ class ControlPlaneClient:
         method: str,
         path: str,
         token: str | None = None,
-        query: Mapping[str, str | list[str]] | None = None,
-        json_body: object | None = None,
-        form_body: dict[str, str] | None = None,
     ) -> Any:
         """Run one control plane API request and decode its JSON response.
 
@@ -213,9 +209,6 @@ class ControlPlaneClient:
             method: HTTP method.
             path: Absolute API path.
             token: Optional bearer token.
-            query: Optional query parameters.
-            json_body: Optional JSON request body.
-            form_body: Optional form request body.
 
         Raises:
             ControlPlaneError: The request fails or returns invalid JSON.
@@ -223,7 +216,7 @@ class ControlPlaneClient:
         Returns:
             Decoded JSON response, or an empty object for empty responses.
         """
-        response = await self._send(method, path, token, query, json_body, form_body)
+        response = await self._send(method, path, token)
         if response.status_code >= 400:
             raise ControlPlaneError(
                 f"Control plane API returned HTTP {response.status_code}."
@@ -240,9 +233,6 @@ class ControlPlaneClient:
         method: str,
         path: str,
         token: str | None,
-        query: Mapping[str, str | list[str]] | None,
-        json_body: object | None,
-        form_body: dict[str, str] | None,
     ) -> httpx.Response:
         """Send one control plane API request.
 
@@ -250,9 +240,6 @@ class ControlPlaneClient:
             method: HTTP method.
             path: Absolute API path.
             token: Optional bearer token.
-            query: Optional query parameters.
-            json_body: Optional JSON request body.
-            form_body: Optional form request body.
 
         Raises:
             ControlPlaneError: The request could not be delivered.
@@ -265,10 +252,7 @@ class ControlPlaneClient:
             return await self._client.request(
                 method.upper(),
                 path,
-                params=query,
                 headers=headers,
-                json=json_body,
-                data=form_body,
             )
         except httpx.HTTPError as exc:
             raise ControlPlaneError("Control plane API request failed.") from exc

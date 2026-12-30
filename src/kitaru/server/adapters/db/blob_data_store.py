@@ -15,7 +15,7 @@
 
 from collections.abc import Mapping, Sequence
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -107,12 +107,3 @@ class DatabaseBlobDataStore:
             if sha256 not in data_by_sha256:
                 raise BlobContentNotFound(sha256)
         return data_by_sha256
-
-    async def delete(self, sha256: str) -> None:
-        """Delete content by its hash, idempotent on a missing hash.
-
-        Args:
-            sha256: Content hash.
-        """
-        statement = delete(BlobContentORM).where(BlobContentORM.sha256 == sha256)
-        await self._session.execute(statement)

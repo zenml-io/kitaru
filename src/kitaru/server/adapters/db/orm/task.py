@@ -253,34 +253,36 @@ class TaskORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "updated": self.updated,
         }
         kind = TaskKind(self.kind)
-        if kind is TaskKind.AGENT:
-            assert self.agent_version_id is not None
-            return AgentTask(
-                agent_version_id=self.agent_version_id, inputs=self.inputs, **shared
-            )
-        if kind is TaskKind.EVALUATOR:
-            assert self.plugin_version_id is not None
-            assert self.input_session_id is not None
-            return EvaluationTask(
-                plugin_version_id=self.plugin_version_id,
-                input_session_id=self.input_session_id,
-                connection_id=self.connection_id,
-                params=self.inputs if self.inputs is not None else {},
-                **shared,
-            )
-        if kind is TaskKind.IMPORTER:
-            assert self.import_id is not None
-            return ImportTask(import_id=self.import_id, **shared)
-        if kind is TaskKind.ANALYZER:
-            assert self.plugin_version_id is not None
-            assert self.agent_id is not None
-            return AnalysisTask(
-                plugin_version_id=self.plugin_version_id,
-                agent_id=self.agent_id,
-                import_id=self.import_id,
-                session_group_id=self.session_group_id,
-                connection_id=self.connection_id,
-                params=self.inputs if self.inputs is not None else {},
-                **shared,
-            )
-        raise ValueError(f"Unknown task kind '{self.kind}'")
+        match kind:
+            case TaskKind.AGENT:
+                assert self.agent_version_id is not None
+                return AgentTask(
+                    agent_version_id=self.agent_version_id,
+                    inputs=self.inputs,
+                    **shared,
+                )
+            case TaskKind.EVALUATOR:
+                assert self.plugin_version_id is not None
+                assert self.input_session_id is not None
+                return EvaluationTask(
+                    plugin_version_id=self.plugin_version_id,
+                    input_session_id=self.input_session_id,
+                    connection_id=self.connection_id,
+                    params=self.inputs if self.inputs is not None else {},
+                    **shared,
+                )
+            case TaskKind.IMPORTER:
+                assert self.import_id is not None
+                return ImportTask(import_id=self.import_id, **shared)
+            case TaskKind.ANALYZER:
+                assert self.plugin_version_id is not None
+                assert self.agent_id is not None
+                return AnalysisTask(
+                    plugin_version_id=self.plugin_version_id,
+                    agent_id=self.agent_id,
+                    import_id=self.import_id,
+                    session_group_id=self.session_group_id,
+                    connection_id=self.connection_id,
+                    params=self.inputs if self.inputs is not None else {},
+                    **shared,
+                )

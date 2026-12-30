@@ -11,13 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Shared evaluator and importer DTO conversions.
-
-Evaluators and importers are both plugin resources, one ``PluginService``
-bound to a different ``PluginKind``. The field-for-field mapping is
-identical modulo the response class, so both routers share these functions
-instead of duplicating them.
-"""
+"""Shared plugin DTO conversions."""
 
 from typing import Any, TypeVar
 
@@ -129,7 +123,8 @@ def plugin_to_response(
 
     Args:
         plugin: Stored plugin.
-        response_class: ``EvaluatorResponse`` or ``ImporterResponse``.
+        response_class: ``EvaluatorResponse``, ``ImporterResponse``, or
+            ``AnalyzerResponse``.
 
     Returns:
         Plugin response.
@@ -161,8 +156,8 @@ def plugin_version_to_response(
 
     Args:
         version: Stored plugin version.
-        response_class: ``EvaluatorVersionResponse`` or
-            ``ImporterVersionResponse``.
+        response_class: ``EvaluatorVersionResponse``,
+            ``ImporterVersionResponse``, or ``AnalyzerVersionResponse``.
 
     Returns:
         Plugin version response.

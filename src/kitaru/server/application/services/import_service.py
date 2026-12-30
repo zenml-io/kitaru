@@ -44,7 +44,6 @@ from kitaru.server.application.services.import_pipeline import (
 )
 from kitaru.server.application.services.plugin_resolution import (
     get_plugin_task_labels,
-    resolve_plugin,
     resolve_plugin_credentials,
     resolve_plugin_version,
 )
@@ -132,9 +131,7 @@ class ImportService:
         Returns:
             Created import.
         """
-        plugin = await resolve_plugin(
-            command.importer, PluginKind.IMPORTER, self._plugins
-        )
+        plugin = await self._plugins.get_by_name(PluginKind.IMPORTER, command.importer)
         plugin_version = await resolve_plugin_version(
             plugin, command.version, self._plugins
         )
@@ -159,10 +156,10 @@ class ImportService:
                 command.agent_version_id, agent.id, self._agent_versions
             )
         evaluators = await validate_evaluators(
-            command.evaluators, self._plugins, self._connections, agent.id, actor
+            command.evaluators, self._plugins, self._connections, agent.id
         )
         analyzers = await validate_analyzers(
-            command.analyzers, self._plugins, self._connections, actor
+            command.analyzers, self._plugins, self._connections
         )
         job = await self._jobs.create(
             Job(owner_id=actor.account.id, kind=JobKind.IMPORT)
@@ -224,14 +221,14 @@ class ImportService:
         """
         import_ = await self._repository.get(import_id)
         analyzers = await validate_analyzers(
-            command.analyzers, self._plugins, self._connections, actor
+            command.analyzers, self._plugins, self._connections
         )
         sessions = await query_evaluatable_sessions(import_.id, self._sessions)
         job = await self._jobs.create(
             Job(owner_id=actor.account.id, kind=JobKind.ANALYSIS)
         )
         # The job was just created in this call and cannot have settled yet, so
-        # the tasks skip add_tasks' settled check.
+        # the tasks skip add_task's settled check.
         tasks: list[Task] = [
             await build_analysis_task(
                 analyzer,

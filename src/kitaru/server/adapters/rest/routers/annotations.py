@@ -30,7 +30,6 @@ from kitaru.server.adapters.rest.dependencies import authorize, get_annotation_s
 from kitaru.server.adapters.rest.mapping.annotations import (
     annotation_list_params_to_filter,
     annotation_to_response,
-    annotation_update_to_value,
     investigation_answer_create_to_command,
     manual_annotation_create_to_command,
 )
@@ -151,8 +150,7 @@ async def update_annotation(
     Returns:
         Updated annotation.
     """
-    value = annotation_update_to_value(body)
-    annotation = await service.update_annotation(annotation_id, value, actor=actor)
+    annotation = await service.update_annotation(annotation_id, body.value, actor=actor)
     return annotation_to_response(annotation)
 
 

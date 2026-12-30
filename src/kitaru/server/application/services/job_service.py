@@ -82,57 +82,6 @@ def get_agent_task_labels(agent_version_id: uuid.UUID) -> dict[str, str]:
     return {AGENT_VERSION_LABEL: value, LEGACY_AGENT_VERSION_LABEL: value}
 
 
-async def add_tasks(
-    tasks: list[Task], repository: JobRepository, task_repository: TaskRepository
-) -> list[Task]:
-    """Append many tasks to an unsettled job under one job row lock.
-
-    Shared with the replay pipeline, which appends tasks to a replay's job
-    from outside the request that created it. Every task must belong to the
-    same job, so the settled check taken under the one lock covers all of
-    them.
-
-    Args:
-        tasks: Tasks to append, every one belonging to the same job.
-        repository: Job repository.
-        task_repository: Task repository.
-
-    Raises:
-        JobNotFound: No job has the tasks' job id.
-        JobAlreadySettled: The job already reached a terminal status.
-
-    Returns:
-        Created tasks, in the given order.
-    """
-    if not tasks:
-        return []
-    job = await repository.get(tasks[0].job_id, exclusive=True)
-    if job.settled:
-        raise JobAlreadySettled(job.id)
-    return [await task_repository.create(task) for task in tasks]
-
-
-async def add_task(
-    task: Task, repository: JobRepository, task_repository: TaskRepository
-) -> Task:
-    """Append a task to an unsettled job.
-
-    Args:
-        task: Task to append.
-        repository: Job repository.
-        task_repository: Task repository.
-
-    Raises:
-        JobNotFound: No job has the task's job id.
-        JobAlreadySettled: The job already reached a terminal status.
-
-    Returns:
-        Created task.
-    """
-    created = await add_tasks([task], repository, task_repository)
-    return created[0]
-
-
 class JobService:
     """Job use cases."""
 
@@ -325,7 +274,10 @@ class JobService:
         Returns:
             Created task.
         """
-        return await add_task(task, self._repository, self._tasks)
+        job = await self._repository.get(task.job_id, exclusive=True)
+        if job.settled:
+            raise JobAlreadySettled(job.id)
+        return await self._tasks.create(task)
 
     async def create_session_run(
         self, command: SessionRunCreate, actor: AuthContext
@@ -419,7 +371,6 @@ class JobService:
             self._plugins,
             self._connections,
             next(iter(agent_ids)),
-            actor,
         )
         job = await self.create_job(JobKind.EVALUATION, actor)
         # The job was just created in this call and cannot have settled yet, so
@@ -469,7 +420,7 @@ class JobService:
             Created job.
         """
         analyzers = await validate_analyzers(
-            command.analyzers, self._plugins, self._connections, actor
+            command.analyzers, self._plugins, self._connections
         )
         expression = AndExpression(
             operands=(
@@ -494,7 +445,7 @@ class JobService:
             job.id, [session.id for session in sessions]
         )
         # The job was just created in this call and cannot have settled yet, so
-        # the tasks skip add_tasks' settled check.
+        # the tasks skip add_task's settled check.
         tasks: list[Task] = [
             await build_analysis_task(
                 analyzer,

@@ -13,12 +13,9 @@
 #  permissions and limitations under the License.
 """Annotation DTO conversions."""
 
-from typing import Any
-
 from kitaru.api_models.v1.annotation import (
     AnnotationListParams,
     AnnotationResponse,
-    AnnotationUpdateRequest,
     InvestigationAnswerCreateRequest,
     ManualAnnotationCreateRequest,
 )
@@ -109,15 +106,3 @@ def annotation_list_params_to_filter(params: AnnotationListParams) -> Annotation
         size=params.size,
         sort=params.sort,
     )
-
-
-def annotation_update_to_value(body: AnnotationUpdateRequest) -> Any:
-    """Convert an annotation update request to its new domain value.
-
-    Args:
-        body: Annotation update request.
-
-    Returns:
-        New annotation value.
-    """
-    return body.value

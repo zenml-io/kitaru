@@ -33,7 +33,6 @@ from kitaru.server.domain.cohort_version import (
     CohortVersion,
     CohortVersionIdNotFound,
     CohortVersionInUse,
-    CohortVersionNotFound,
 )
 from kitaru.server.domain.worker import Worker, WorkerNotFound
 from kitaru.server.filtering import FilterCondition
@@ -370,25 +369,6 @@ class FakeCohortVersionRepository:
             raise CohortVersionIdNotFound(cohort_version_id)
         cohort = await self._cohorts.get(version.cohort_id)
         return cohort.agent_id
-
-    async def get_by_number(self, cohort_id: uuid.UUID, version: int) -> CohortVersion:
-        """Load a cohort version by cohort id and version number.
-
-        Args:
-            cohort_id: Id of the cohort.
-            version: Version number.
-
-        Raises:
-            CohortVersionNotFound: No version with this number exists for
-                this cohort.
-
-        Returns:
-            Stored cohort version.
-        """
-        for stored in self._versions.values():
-            if stored.cohort_id == cohort_id and stored.version == version:
-                return stored.model_copy()
-        raise CohortVersionNotFound(cohort_id, version)
 
     async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
         """Find the highest-numbered surviving version of a cohort.

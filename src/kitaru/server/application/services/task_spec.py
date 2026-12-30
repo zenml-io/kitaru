@@ -179,15 +179,15 @@ class TaskSpecBuilder:
         Returns:
             Execution spec.
         """
-        plugin_version = await self._plugins.get_version_by_id(task.plugin_version_id)
-        plugin = await self._plugins.get(plugin_version.plugin_id)
-        check_plugin_version_runnable(plugin, plugin_version)
-        try:
-            env, secret_env, unset_env = await self._get_connection_env(
-                plugin, task.connection_id, task.env
-            )
-        except ConnectionNotFound:
-            env, secret_env, unset_env = task.env, {}, []
+        (
+            plugin,
+            plugin_version,
+            env,
+            secret_env,
+            unset_env,
+        ) = await self._load_plugin_task_env(
+            task.plugin_version_id, task.connection_id, task.env
+        )
         baseline_context = None
         replay = await self._replays.get_by_result_session_id(task.input_session_id)
         if replay is not None:
@@ -243,7 +243,7 @@ class TaskSpecBuilder:
         )
         plugin = await self._plugins.get(plugin_version.plugin_id)
         check_plugin_version_runnable(plugin, plugin_version)
-        source = await self._import_source_spec(import_, plugin_version)
+        source = await self._import_source_spec(import_)
         env, secret_env, unset_env = await self._get_connection_env(
             plugin, import_.connection_id, task.env
         )
@@ -264,14 +264,11 @@ class TaskSpecBuilder:
             ),
         )
 
-    async def _import_source_spec(
-        self, import_: Import, plugin_version: PluginVersion
-    ) -> ImportSourceSpec:
+    async def _import_source_spec(self, import_: Import) -> ImportSourceSpec:
         """Convert an import's source into its spec form.
 
         Args:
             import_: Import.
-            plugin_version: Importer version the import runs.
 
         Raises:
             BlobNotFound: The payload names an unknown blob.
@@ -302,15 +299,15 @@ class TaskSpecBuilder:
         Returns:
             Execution spec.
         """
-        plugin_version = await self._plugins.get_version_by_id(task.plugin_version_id)
-        plugin = await self._plugins.get(plugin_version.plugin_id)
-        check_plugin_version_runnable(plugin, plugin_version)
-        try:
-            env, secret_env, unset_env = await self._get_connection_env(
-                plugin, task.connection_id, task.env
-            )
-        except ConnectionNotFound:
-            env, secret_env, unset_env = task.env, {}, []
+        (
+            plugin,
+            plugin_version,
+            env,
+            secret_env,
+            unset_env,
+        ) = await self._load_plugin_task_env(
+            task.plugin_version_id, task.connection_id, task.env
+        )
         return TaskSpec(
             task_id=task.id,
             kind=TaskKind.ANALYZER,
@@ -327,6 +324,41 @@ class TaskSpecBuilder:
                 session_group_id=task.session_group_id,
             ),
         )
+
+    async def _load_plugin_task_env(
+        self,
+        plugin_version_id: uuid.UUID,
+        connection_id: uuid.UUID | None,
+        task_env: dict[str, str],
+    ) -> tuple[Plugin, PluginVersion, dict[str, str], dict[str, str], list[str]]:
+        """Load a runnable plugin version and its connection environment.
+
+        Falls back to ``task_env`` with no secrets or unsets if the referenced
+        connection no longer exists.
+
+        Args:
+            plugin_version_id: Id of the plugin version to run.
+            connection_id: Optional connection id attached to the task.
+            task_env: Base environment values carried on the task.
+
+        Raises:
+            PluginVersionIdNotFound: No plugin version has this id.
+            IncompatiblePluginVersion: The plugin version cannot run on this
+                server.
+
+        Returns:
+            Plugin, plugin version, merged env, secret env, and unset keys.
+        """
+        plugin_version = await self._plugins.get_version_by_id(plugin_version_id)
+        plugin = await self._plugins.get(plugin_version.plugin_id)
+        check_plugin_version_runnable(plugin, plugin_version)
+        try:
+            env, secret_env, unset_env = await self._get_connection_env(
+                plugin, connection_id, task_env
+            )
+        except ConnectionNotFound:
+            env, secret_env, unset_env = task_env, {}, []
+        return plugin, plugin_version, env, secret_env, unset_env
 
     async def _get_connection_env(
         self,

@@ -216,13 +216,12 @@ class FakeInvestigationRepository:
             self._annotations.cascade_investigation_session_delete(cascaded_session_ids)
 
     async def get_session(
-        self, investigation_session_id: uuid.UUID, exclusive: bool = False
+        self, investigation_session_id: uuid.UUID
     ) -> InvestigationSession:
         """Load an investigation session by id.
 
         Args:
             investigation_session_id: Id of the investigation session.
-            exclusive: Ignored, the fake holds no rows to lock.
 
         Raises:
             InvestigationSessionNotFound: No investigation session has this
@@ -231,7 +230,6 @@ class FakeInvestigationRepository:
         Returns:
             Stored investigation session.
         """
-        _ = exclusive
         stored = self._sessions.get(investigation_session_id)
         if stored is None:
             raise InvestigationSessionNotFound(investigation_session_id)
@@ -241,14 +239,12 @@ class FakeInvestigationRepository:
         self,
         investigation_id: uuid.UUID,
         session_id: uuid.UUID,
-        exclusive: bool = False,
     ) -> InvestigationSession:
         """Load an investigation session by investigation id and session id.
 
         Args:
             investigation_id: Id of the investigation.
             session_id: Id of the linked session.
-            exclusive: Ignored, the fake holds no rows to lock.
 
         Raises:
             InvestigationSessionNotFound: No investigation session links this
@@ -257,7 +253,6 @@ class FakeInvestigationRepository:
         Returns:
             Stored investigation session.
         """
-        _ = exclusive
         for stored in self._sessions.values():
             if (
                 stored.investigation_id == investigation_id

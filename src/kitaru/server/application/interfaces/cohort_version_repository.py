@@ -79,22 +79,6 @@ class CohortVersionRepository(Protocol):
         """
         ...
 
-    async def get_by_number(self, cohort_id: uuid.UUID, version: int) -> CohortVersion:
-        """Load a cohort version by cohort id and version number.
-
-        Args:
-            cohort_id: Id of the cohort.
-            version: Version number.
-
-        Raises:
-            CohortVersionNotFound: No version with this number exists for
-                this cohort.
-
-        Returns:
-            Stored cohort version.
-        """
-        ...
-
     async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
         """Find the highest-numbered surviving version of a cohort.
 

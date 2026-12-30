@@ -36,7 +36,6 @@ class AllIds:
     """Sentinel for every id being allowed."""
 
 
-# Sentinel meaning every id is allowed.
 ALL_IDS = AllIds()
 
 AllowedIds = frozenset[uuid.UUID] | AllIds

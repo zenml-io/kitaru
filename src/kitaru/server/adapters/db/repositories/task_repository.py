@@ -610,23 +610,3 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             .order_by(TaskORM.id.asc())
         )
         return [row.to_domain() for row in rows]
-
-    async def get_scored_evaluator_version_ids(
-        self, input_session_id: uuid.UUID
-    ) -> set[uuid.UUID]:
-        """Read the evaluator versions that already completed against a session.
-
-        Args:
-            input_session_id: Id of the scored session.
-
-        Returns:
-            Plugin version ids of every completed evaluator task scoring the
-            session.
-        """
-        statement = select(TaskORM.plugin_version_id).where(
-            TaskORM.input_session_id == input_session_id,
-            TaskORM.status == TaskStatus.COMPLETED.value,
-            TaskORM.plugin_version_id.is_not(None),
-        )
-        rows = (await self._session.scalars(statement)).all()
-        return {row for row in rows if row is not None}

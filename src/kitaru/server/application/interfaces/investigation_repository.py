@@ -102,14 +102,12 @@ class InvestigationRepository(Protocol):
         ...
 
     async def get_session(
-        self, investigation_session_id: uuid.UUID, exclusive: bool = False
+        self, investigation_session_id: uuid.UUID
     ) -> InvestigationSession:
         """Load an investigation session by id.
 
         Args:
             investigation_session_id: Id of the investigation session.
-            exclusive: Whether to lock the row for the duration of the
-                transaction.
 
         Raises:
             InvestigationSessionNotFound: No investigation session has this
@@ -124,15 +122,12 @@ class InvestigationRepository(Protocol):
         self,
         investigation_id: uuid.UUID,
         session_id: uuid.UUID,
-        exclusive: bool = False,
     ) -> InvestigationSession:
         """Load an investigation session by investigation id and session id.
 
         Args:
             investigation_id: Id of the investigation.
             session_id: Id of the linked session.
-            exclusive: Whether to lock the row for the duration of the
-                transaction.
 
         Raises:
             InvestigationSessionNotFound: No investigation session links this

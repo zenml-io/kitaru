@@ -525,10 +525,6 @@ class Session(DomainModel):
                 or not mastra_replay_v3_complete(envelope)
             ):
                 raise SessionReplayFinalizationInvalid(self.id)
-            if mastra_replay_uses_observational_memory(envelope) and not isinstance(
-                envelope.get("omTape"), list
-            ):
-                raise SessionReplayFinalizationInvalid(self.id)
         return metadata
 
     def check_evaluate(self) -> None:

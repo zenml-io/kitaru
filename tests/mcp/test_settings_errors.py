@@ -248,10 +248,10 @@ def test_connection_requires_explicit_url_and_prefers_environment_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.raises(ConnectionConfigurationError, match="No Kitaru server"):
-        mcp_server.resolve_connection(MCPSettings())
+        mcp_connection.resolve_connection(MCPSettings().server_url)
     monkeypatch.setenv("KITARU_API_KEY", "KITKEY_secret")
-    connection = mcp_server.resolve_connection(
-        MCPSettings(server_url="https://example.test/root/")
+    connection = mcp_connection.resolve_connection(
+        MCPSettings(server_url="https://example.test/root/").server_url
     )
     assert connection.server_url == "https://example.test/root"
     assert connection.credential_source == "environment"

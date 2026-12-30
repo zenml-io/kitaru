@@ -204,7 +204,6 @@ class ReplayService:
             self._plugins,
             self._connections,
             baseline.agent_id,
-            actor,
         )
         config = ReplayConfig(
             owner_id=actor.account.id,
@@ -238,7 +237,7 @@ class ReplayService:
             self._analytics.track(
                 actor.account.id,
                 AnalyticsEvent.REPLAY_CREATED,
-                analytics_events.build_replay_created_properties(config),
+                analytics_events.build_replay_config_properties(config),
             )
         return (await self._bundle(replays))[0]
 

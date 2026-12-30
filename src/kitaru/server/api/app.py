@@ -138,15 +138,22 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
         app: FastAPI application that will serve the v1 API.
     """
 
-    @app.exception_handler(ForbiddenError)
-    async def forbidden(request: Request, exc: ForbiddenError) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=403, content={"detail": str(exc)})
+    def _register_status_handler(exc_type: type[DomainError], status_code: int) -> None:
+        @app.exception_handler(exc_type)
+        async def handle(request: Request, exc: DomainError) -> JSONResponse:
+            _ = request
+            return JSONResponse(status_code=status_code, content={"detail": str(exc)})
 
-    @app.exception_handler(NotFoundError)
-    async def not_found(request: Request, exc: NotFoundError) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=404, content={"detail": str(exc)})
+    for exc_type, status_code in (
+        (ForbiddenError, 403),
+        (NotFoundError, 404),
+        (UpgradeRequiredError, 426),
+        (PayloadTooLargeError, 413),
+        (ValidationError, 422),
+        (QueryTimeoutError, 503),
+        (DomainError, 500),
+    ):
+        _register_status_handler(exc_type, status_code)
 
     @app.exception_handler(ConflictError)
     async def conflict(request: Request, exc: ConflictError) -> JSONResponse:
@@ -155,35 +162,6 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
         if isinstance(exc, DuplicateSessionExternalId):
             content["code"] = "duplicate_session_external_id"
         return JSONResponse(status_code=409, content=content)
-
-    @app.exception_handler(UpgradeRequiredError)
-    async def upgrade_required(
-        request: Request, exc: UpgradeRequiredError
-    ) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=426, content={"detail": str(exc)})
-
-    @app.exception_handler(PayloadTooLargeError)
-    async def payload_too_large(
-        request: Request, exc: PayloadTooLargeError
-    ) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=413, content={"detail": str(exc)})
-
-    @app.exception_handler(ValidationError)
-    async def validation(request: Request, exc: ValidationError) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
-
-    @app.exception_handler(QueryTimeoutError)
-    async def query_timeout(request: Request, exc: QueryTimeoutError) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=503, content={"detail": str(exc)})
-
-    @app.exception_handler(DomainError)
-    async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
-        _ = request
-        return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
 def _register_request_validation_exception_handler(app: FastAPI) -> None:
