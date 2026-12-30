@@ -61,16 +61,8 @@ function looksLikeMarkdown(content) {
   );
 }
 
-function rewritePublicMarkdownLinks(content) {
-  // The site is served at the domain root (no /docs basePath), so root-relative
-  // links in the materialized markdown are already correct — no rewriting.
-  return content;
-}
-
 async function copyMarkdownFile(sourcePath, destinationPath) {
-  const content = rewritePublicMarkdownLinks(
-    await readFile(sourcePath, "utf8"),
-  );
+  const content = await readFile(sourcePath, "utf8");
   if (!looksLikeMarkdown(content)) {
     throw new Error(
       `Refusing to materialize non-markdown content from ${sourcePath}`,

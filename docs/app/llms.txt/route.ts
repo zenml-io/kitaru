@@ -59,27 +59,20 @@ const SECTION_ORDER = new Map(
 
 const TOP_LEVEL_ORDER = new Map([
   ["", 0],
-  ["getting-started", 10],
-  ["concepts", 20],
-  ["guides", 30],
-  ["deploy", 40],
-  ["stacks", 50],
-  ["agent-native", 60],
-  ["cli", 70],
-  ["reference", 80],
-  ["contributing", 90],
-  ["changelog", 100],
+  ["cli", 10],
+  ["reference", 20],
+  ["changelog", 30],
 ]);
 
 const FALLBACK_API_REFERENCE_LINKS: Link[] = [
   {
     title: "API Reference",
-    url: "/docs/api.md",
+    url: "/api.md",
     description: "High-level API reference entry point for Kitaru docs.",
   },
   {
     title: "Reference",
-    url: "/docs/reference.md",
+    url: "/reference.md",
     description:
       "Reference entry point for commands, SDK APIs, and generated reference material.",
   },
@@ -87,23 +80,6 @@ const FALLBACK_API_REFERENCE_LINKS: Link[] = [
 
 const PAGE_ORDER = new Map([
   ["/", 0],
-  ["/getting-started/installation", 10],
-  ["/getting-started/quickstart", 20],
-  ["/getting-started/deploy", 30],
-  ["/getting-started/examples", 40],
-  ["/getting-started/troubleshooting", 50],
-  ["/concepts", 10],
-  ["/concepts/harness-runtime-platform", 20],
-  ["/concepts/how-it-works", 30],
-  ["/concepts/flows", 40],
-  ["/concepts/checkpoints", 50],
-  ["/guides/configuration", 10],
-  ["/guides/authentication", 20],
-  ["/guides/deployments", 30],
-  ["/guides/llm-calls", 40],
-  ["/guides/artifacts", 50],
-  ["/guides/wait-and-resume", 60],
-  ["/guides/execution-management", 70],
   ["/cli", 10],
   ["/reference/python", 20],
 ]);
@@ -111,7 +87,7 @@ const PAGE_ORDER = new Map([
 function sectionForPage(page: DocsPage): SectionKey {
   const [topLevel, secondLevel] = page.slugs;
 
-  if (page.slugs.length === 0 || topLevel === "getting-started") {
+  if (page.slugs.length === 0) {
     return "gettingStarted";
   }
 
@@ -128,7 +104,7 @@ function sectionForPage(page: DocsPage): SectionKey {
       : "optional";
   }
 
-  if (topLevel === "contributing" || topLevel === "changelog") {
+  if (topLevel === "changelog") {
     return "optional";
   }
 

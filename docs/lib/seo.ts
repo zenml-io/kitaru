@@ -27,7 +27,3 @@ export function canonicalDocsPath(pageUrl: string): string {
 export function canonicalDocsUrl(pageUrl: string): string {
   return `${SITE_ORIGIN}${canonicalDocsPath(pageUrl)}`;
 }
-
-export function isRetiredRedirectedDocsPath(_pageUrl: string): boolean {
-  return false;
-}

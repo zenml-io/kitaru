@@ -11,26 +11,6 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
-import {
-  AgentHarnessPlatformOverviewDiagram,
-  BuyerMatrixDiagram,
-  CheckpointReplayDiagram,
-  ComponentsDiagram,
-  CredentialProxyDiagram,
-  DurableAgentReplayDiagram,
-  ExecutionArchitectureDiagram,
-  FailedCheckpointDiagram,
-  FlowShapeDiagram,
-  GatewayStackDiagram,
-  HarnessRuntimePlatformDiagram,
-  HitlPauseResumeDiagram,
-  SandboxBoundaryDiagram,
-  SandboxReplaySideEffectsDiagram,
-  ServiceCallPathsDiagram,
-  SkillProcedureFlowDiagram,
-  ThreePlanesDiagram,
-  WaitResumeDiagram,
-} from "@/components/diagrams";
 import { PySourceCode } from "@/components/py-source-code";
 
 export function getMDXComponents(components?: MDXComponents): MDXComponents {
@@ -51,24 +31,6 @@ export function getMDXComponents(components?: MDXComponents): MDXComponents {
     Steps,
     Tab,
     Tabs,
-    FlowShapeDiagram,
-    CheckpointReplayDiagram,
-    WaitResumeDiagram,
-    ComponentsDiagram,
-    GatewayStackDiagram,
-    ExecutionArchitectureDiagram,
-    ThreePlanesDiagram,
-    FailedCheckpointDiagram,
-    HarnessRuntimePlatformDiagram,
-    BuyerMatrixDiagram,
-    AgentHarnessPlatformOverviewDiagram,
-    DurableAgentReplayDiagram,
-    SandboxBoundaryDiagram,
-    SandboxReplaySideEffectsDiagram,
-    CredentialProxyDiagram,
-    ServiceCallPathsDiagram,
-    SkillProcedureFlowDiagram,
-    HitlPauseResumeDiagram,
     ...components,
   };
 }
