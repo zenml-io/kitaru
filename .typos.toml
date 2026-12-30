@@ -37,6 +37,8 @@ prerendered = "prerendered"
 kitaru = "kitaru"
 fumapy = "fumapy"
 griffe = "griffe"
+# Hashi, the ZenML design system the MCP app kit follows
+hashi = "hashi"
 # British spelling in the actual workflow filename (image-optimiser.yml)
 optimiser = "optimiser"
 

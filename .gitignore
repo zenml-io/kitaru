@@ -13,6 +13,7 @@ helm/Chart.lock
 /examples/typescript/mastra_support_triage/node_modules/
 /examples/typescript/mastra_adaptive_conversation/node_modules/
 /examples/typescript/vercel_ai_support_triage/node_modules/
+/tests/mcp/node_modules/
 /packages/*/dist/
 /typescript-dist/
 

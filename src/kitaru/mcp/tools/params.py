@@ -8,11 +8,25 @@ from typing import TypeVar
 from pydantic import BaseModel, ValidationError
 
 from kitaru.api_models.v1.base import CursorParams
+from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.mcp.errors import map_exception
 
 ParamsT = TypeVar("ParamsT", bound=CursorParams)
 
 _LIST_FIELDS = frozenset({"cursor", "size", "sort", "filter"})
+
+
+def build_eq_filter(field: str, value: object) -> FilterCondition:
+    """Build an equality filter condition for a stringified identifier or value.
+
+    Args:
+        field: Filterable field name.
+        value: Expected field value.
+
+    Returns:
+        An equality filter condition.
+    """
+    return FilterCondition(field=field, op=FilterOp.EQ, value=str(value))
 
 
 def build_list_params(

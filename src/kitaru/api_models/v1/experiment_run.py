@@ -196,6 +196,17 @@ class EvaluationStats(ResponseModel):
     )
 
 
+class PairedEvaluationStats(ResponseModel):
+    """Paired evaluation stats."""
+
+    baseline: EvaluationStats = Field(
+        description="Baseline stats over replays scored on both sides."
+    )
+    result: EvaluationStats = Field(
+        description="Result stats over replays scored on both sides."
+    )
+
+
 class EvaluationAggregateResponse(ResponseModel):
     """Evaluation aggregate response."""
 
@@ -212,6 +223,10 @@ class EvaluationAggregateResponse(ResponseModel):
     data_type: EvaluationDataType = Field(description="Evaluation data type.")
     baseline: EvaluationStats = Field(description="Stats over the baseline sessions.")
     result: EvaluationStats = Field(description="Stats over the result sessions.")
+    paired: PairedEvaluationStats | None = Field(
+        default=None,
+        description="Stats over replays that hold an evaluation on both sides.",
+    )
     replays: list[ReplayEvaluationValues] = Field(
         description="Evaluation values of the 50 most recent replays, oldest first."
     )

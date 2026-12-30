@@ -59,6 +59,8 @@ EXPECTED = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_experiment_view",
+        "kitaru_experiment_data",
     ],
     CapabilityMode.STANDARD: [
         "kitaru_registry_read",
@@ -72,6 +74,8 @@ EXPECTED = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_experiment_view",
+        "kitaru_experiment_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -94,6 +98,8 @@ EXPECTED = {
         "kitaru_failure_matrix_cell",
         "kitaru_session_view",
         "kitaru_viewer_read",
+        "kitaru_experiment_view",
+        "kitaru_experiment_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -134,6 +140,8 @@ async def test_exact_capability_filtered_inventories_and_annotations() -> None:
                     "kitaru_failure_matrix_cell",
                     "kitaru_session_view",
                     "kitaru_viewer_read",
+                    "kitaru_experiment_view",
+                    "kitaru_experiment_data",
                 }
             )
 
