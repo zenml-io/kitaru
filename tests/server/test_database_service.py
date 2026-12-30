@@ -119,3 +119,51 @@ async def test_get_async_session_default_binds_to_the_primary_engine() -> None:
             assert session.get_bind() is database.engine.sync_engine
     finally:
         await database.cleanup()
+
+
+async def test_auxiliary_engine_uses_a_distinct_small_pool_and_disposes_on_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Out-of-band writes get their own small engine that cleanup disposes."""
+    from sqlalchemy.ext.asyncio import AsyncEngine
+    from sqlalchemy.pool import QueuePool
+
+    database = DatabaseService(local_settings())
+    disposed_engines: list[AsyncEngine] = []
+    original_dispose = AsyncEngine.dispose
+
+    async def recording_dispose(self: AsyncEngine, close: bool = True) -> None:
+        disposed_engines.append(self)
+        await original_dispose(self, close=close)
+
+    try:
+        assert database.auxiliary_engine is not database.engine
+        pool = database.auxiliary_engine.pool
+        assert isinstance(pool, QueuePool)
+        assert pool._pre_ping is True
+        assert pool.size() == 2
+        assert pool._max_overflow == 3
+        monkeypatch.setattr(AsyncEngine, "dispose", recording_dispose)
+        await database.cleanup()
+        assert database.engine in disposed_engines
+        assert database.auxiliary_engine in disposed_engines
+    finally:
+        monkeypatch.undo()
+        await database.cleanup()
+
+
+def test_app_configures_gzip_middleware_at_compresslevel_4() -> None:
+    """Register GZipMiddleware at level 4 to avoid level-9 CPU overhead."""
+    from fastapi.middleware.gzip import GZipMiddleware
+
+    from kitaru.server.api.app import create_app
+
+    app = create_app(local_settings())
+    gzip_middlewares = [
+        middleware
+        for middleware in app.user_middleware
+        if middleware.cls is GZipMiddleware
+    ]
+    assert len(gzip_middlewares) == 1
+    assert gzip_middlewares[0].kwargs["minimum_size"] == 1024
+    assert gzip_middlewares[0].kwargs["compresslevel"] == 4

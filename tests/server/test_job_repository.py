@@ -248,3 +248,36 @@ async def test_delete_not_found(setup: Setup) -> None:
     missing_id = uuid.uuid4()
     with pytest.raises(JobNotFound, match=f"Job {missing_id} was not found"):
         await repository.delete(missing_id)
+
+
+async def test_start_pending_moves_only_pending_jobs_to_running(setup: Setup) -> None:
+    """Bulk-start moves pending jobs to running and leaves other statuses alone."""
+    repository, owner_id = setup
+    pending_a = await repository.create(_job(owner_id, status=JobStatus.PENDING))
+    pending_b = await repository.create(_job(owner_id, status=JobStatus.PENDING))
+    earlier = datetime.now(UTC) - timedelta(minutes=5)
+    running = _job(owner_id, status=JobStatus.RUNNING)
+    running.started_at = earlier
+    stored_running = await repository.create(running)
+    completed = await repository.create(_job(owner_id, status=JobStatus.COMPLETED))
+
+    started_at = datetime.now(UTC)
+    await repository.start_pending(
+        [pending_b.id, pending_a.id, stored_running.id, completed.id, uuid.uuid4()],
+        started_at,
+    )
+
+    loaded_a = await repository.get(pending_a.id)
+    loaded_b = await repository.get(pending_b.id)
+    loaded_running = await repository.get(stored_running.id)
+    loaded_completed = await repository.get(completed.id)
+
+    assert loaded_a.status is JobStatus.RUNNING
+    assert loaded_a.started_at == started_at
+    assert loaded_b.status is JobStatus.RUNNING
+    assert loaded_b.started_at == started_at
+    assert loaded_running.status is JobStatus.RUNNING
+    assert loaded_running.started_at == earlier
+    assert loaded_completed.status is JobStatus.COMPLETED
+
+    await repository.start_pending([], started_at)

@@ -42,6 +42,12 @@ _DRIVER = "postgresql+asyncpg"
 # Query parameters that configure SSL directly on a database URL.
 _SSL_QUERY_KEYS = {"ssl", "sslmode", "sslcert", "sslkey", "sslrootcert"}
 
+# Small dedicated pool for short-lived out-of-band transactions (session number
+# allocation, device auth attempt recording) so a request never checks out two
+# connections from the primary pool at the same time.
+_AUXILIARY_POOL_SIZE = 2
+_AUXILIARY_MAX_OVERFLOW = 3
+
 
 class DatabaseService:
     """Manage the Kitaru database engine and schema lifecycle."""
@@ -55,6 +61,7 @@ class DatabaseService:
         self.settings = settings or get_settings()
         logger.info("Initializing async database engine.")
         self.engine = self.create_async_engine(self.settings)
+        self.auxiliary_engine = self.create_auxiliary_async_engine(self.settings)
         self.read_engine = self.create_read_async_engine(self.settings) or self.engine
         self._session_factory = self._build_session_factory(self.engine)
         self._read_session_factory = (
@@ -67,6 +74,7 @@ class DatabaseService:
     async def cleanup(self) -> None:
         """Release database engine resources."""
         await self.engine.dispose()
+        await self.auxiliary_engine.dispose()
         if self.read_engine is not self.engine:
             await self.read_engine.dispose()
 
@@ -221,6 +229,23 @@ class DatabaseService:
         )
 
     @classmethod
+    def create_auxiliary_async_engine(cls, settings: Settings) -> AsyncEngine:
+        """Create the dedicated engine for out-of-band auxiliary transactions.
+
+        Args:
+            settings: Database connection settings.
+
+        Returns:
+            Configured asynchronous database engine with its own small pool.
+        """
+        return cls._create_engine_for_uri(
+            cls.generate_database_uri(settings),
+            settings,
+            pool_size=_AUXILIARY_POOL_SIZE,
+            max_overflow=_AUXILIARY_MAX_OVERFLOW,
+        )
+
+    @classmethod
     def create_read_async_engine(cls, settings: Settings) -> AsyncEngine | None:
         """Create the read-replica database engine when one is configured.
 
@@ -242,6 +267,8 @@ class DatabaseService:
         uri: sqlalchemy.engine.url.URL,
         settings: Settings,
         read_only: bool = False,
+        pool_size: int | None = None,
+        max_overflow: int | None = None,
     ) -> AsyncEngine:
         """Create an async engine bound to the given connection URL.
 
@@ -250,6 +277,8 @@ class DatabaseService:
             settings: Database connection settings supplying pool and SSL
                 options.
             read_only: Reject data-changing statements on every connection.
+            pool_size: Override the base connection pool size.
+            max_overflow: Override the overflow connection pool size.
 
         Returns:
             Configured asynchronous database engine.
@@ -257,8 +286,10 @@ class DatabaseService:
         return create_async_engine(
             uri,
             connect_args={"ssl": cls._build_ssl_context(settings)},
-            pool_size=settings.DB_POOL_SIZE,
-            max_overflow=settings.DB_MAX_OVERFLOW,
+            pool_size=settings.DB_POOL_SIZE if pool_size is None else pool_size,
+            max_overflow=(
+                settings.DB_MAX_OVERFLOW if max_overflow is None else max_overflow
+            ),
             pool_timeout=settings.DB_POOL_TIMEOUT_SECONDS,
             # Liveness-check a pooled connection on checkout so a connection the
             # database dropped while idle is transparently replaced rather than

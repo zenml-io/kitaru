@@ -14,6 +14,7 @@
 """Import repository interface."""
 
 import uuid
+from collections.abc import Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.imports import ImportFilter
@@ -45,6 +46,19 @@ class ImportRepository(Protocol):
 
         Returns:
             Stored import.
+        """
+        ...
+
+    async def get_many(
+        self, import_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Import]:
+        """Bulk-load imports by id, keyed by id, missing ids omitted.
+
+        Args:
+            import_ids: Ids of the imports to load.
+
+        Returns:
+            Stored imports keyed by id.
         """
         ...
 

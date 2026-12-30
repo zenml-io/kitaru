@@ -433,6 +433,24 @@ class FakePluginRepository:
             raise PluginNotFound(plugin_id)
         return plugin.model_copy()
 
+    async def get_many(
+        self, plugin_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Plugin]:
+        """Bulk-load plugins by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_ids: Ids of the plugins to load.
+
+        Returns:
+            Stored plugins keyed by id.
+        """
+        wanted = set(plugin_ids)
+        return {
+            plugin_id: plugin.model_copy()
+            for plugin_id, plugin in self._plugins.items()
+            if plugin_id in wanted
+        }
+
     async def get_by_name(self, kind: PluginKind, name: str) -> Plugin:
         """Load a plugin by kind and name.
 
@@ -599,6 +617,24 @@ class FakePluginRepository:
         if stored is None:
             raise PluginVersionIdNotFound(plugin_version_id)
         return stored.model_copy()
+
+    async def get_many_versions_by_ids(
+        self, plugin_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, PluginVersion]:
+        """Bulk-load plugin versions by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_version_ids: Ids of the plugin versions to load.
+
+        Returns:
+            Stored plugin versions keyed by id.
+        """
+        wanted = set(plugin_version_ids)
+        return {
+            version_id: version.model_copy()
+            for version_id, version in self._versions.items()
+            if version_id in wanted
+        }
 
     async def query_versions(
         self, version_filter: PluginVersionFilter

@@ -54,8 +54,11 @@ class BlobService:
 
         The content is hashed and buffered chunk by chunk, so the cap holds
         the whole way through and the buffer is used directly for the store
-        put without a second read. The put runs before the registry write,
-        so a failed request orphans content instead of dangling a ref.
+        put without a second read. An existing registry entry for the
+        ``(sha256, media_type)`` pair returns early without re-writing content.
+        For new uploads, the put runs before the registry write so a failed
+        request orphans content instead of dangling a ref, and concurrent
+        identical uploads deduplicate safely at registry creation.
 
         Args:
             content: Upload content, read in chunks.
@@ -78,6 +81,11 @@ class BlobService:
             hasher.update(chunk)
             buffer.extend(chunk)
         sha256 = hasher.hexdigest()
+        existing = (await self._repository.get_many_by_sha256s([sha256])).get(
+            (sha256, media_type)
+        )
+        if existing is not None:
+            return existing, False
         await self._data_stores.get_write_store().put(sha256, bytes(buffer))
         blob = Blob(
             owner_id=actor.account.id,

@@ -318,7 +318,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
                     id=job_id,
                     owner_id=owner.id,
                     kind=JobKind.REPLAY,
-                    status=JobStatus.RUNNING,
+                    status=JobStatus.PENDING,
                 )
             )
         await seed_session.commit()
@@ -328,7 +328,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
         )
         canceler_past_task_statements = asyncio.Event()
         tasks_appended = asyncio.Event()
-        claimer_locked_first_job = asyncio.Event()
+        claimer_locked_jobs = asyncio.Event()
         canceler_blocked = asyncio.Event()
 
         real_cancel_pending = SQLTaskRepository.cancel_pending
@@ -343,17 +343,18 @@ async def test_job_cancel_survives_concurrent_task_claim(
 
         monkeypatch.setattr(SQLTaskRepository, "cancel_pending", paused_cancel_pending)
 
-        real_start_job = TaskTransitions.start_job
-        started_job_ids: list[uuid.UUID] = []
+        real_start_jobs = TaskTransitions.start_jobs
+        started_job_batches: list[list[uuid.UUID]] = []
 
-        async def paused_start_job(self: TaskTransitions, job_id: uuid.UUID) -> None:
-            await real_start_job(self, job_id)
-            started_job_ids.append(job_id)
-            if len(started_job_ids) == 1:
-                claimer_locked_first_job.set()
-                await asyncio.wait_for(canceler_blocked.wait(), timeout=20)
+        async def paused_start_jobs(
+            self: TaskTransitions, job_ids: Sequence[uuid.UUID]
+        ) -> None:
+            await real_start_jobs(self, job_ids)
+            started_job_batches.append(list(job_ids))
+            claimer_locked_jobs.set()
+            await asyncio.wait_for(canceler_blocked.wait(), timeout=20)
 
-        monkeypatch.setattr(TaskTransitions, "start_job", paused_start_job)
+        monkeypatch.setattr(TaskTransitions, "start_jobs", paused_start_jobs)
 
         async def cancel_jobs() -> str:
             async with session_factory() as session:
@@ -403,7 +404,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
             await append_session.commit()
 
         claimer = asyncio.create_task(claim_tasks())
-        await asyncio.wait_for(claimer_locked_first_job.wait(), timeout=20)
+        await asyncio.wait_for(claimer_locked_jobs.wait(), timeout=20)
         tasks_appended.set()
         monitor = asyncio.create_task(
             _wait_for_lock_wait(session_factory, canceler_blocked)
@@ -412,6 +413,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
         results = await asyncio.wait_for(
             asyncio.gather(canceler, claimer, monitor), timeout=30
         )
+        assert started_job_batches == [[JOB_LOW_ID, JOB_HIGH_ID]]
         assert results[:2] == ["ok", "ok:2"]
 
         async with session_factory() as verify_session:

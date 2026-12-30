@@ -14,6 +14,7 @@
 """Plugin and plugin version repository interface."""
 
 import uuid
+from collections.abc import Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.plugin import PluginFilter, PluginVersionFilter
@@ -49,6 +50,19 @@ class PluginRepository(Protocol):
 
         Returns:
             Stored plugin.
+        """
+        ...
+
+    async def get_many(
+        self, plugin_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Plugin]:
+        """Bulk-load plugins by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_ids: Ids of the plugins to load.
+
+        Returns:
+            Stored plugins keyed by id.
         """
         ...
 
@@ -156,6 +170,19 @@ class PluginRepository(Protocol):
 
         Returns:
             Stored plugin version.
+        """
+        ...
+
+    async def get_many_versions_by_ids(
+        self, plugin_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, PluginVersion]:
+        """Bulk-load plugin versions by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_version_ids: Ids of the plugin versions to load.
+
+        Returns:
+            Stored plugin versions keyed by id.
         """
         ...
 

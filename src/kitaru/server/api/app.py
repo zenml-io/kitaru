@@ -325,6 +325,9 @@ def create_app(settings: APISettings) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         database = DatabaseService(settings)
         instrument_engine(database.engine)
+        instrument_engine(database.auxiliary_engine)
+        if database.read_engine is not database.engine:
+            instrument_engine(database.read_engine)
         if not settings.SKIP_DB_MIGRATION:
             await database.create_db_and_tables()
         app.state.database = database
@@ -396,7 +399,7 @@ def create_app(settings: APISettings) -> FastAPI:
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
     )
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,

@@ -74,6 +74,9 @@ TASK_PENDING_AGENT_VERSION_INDEX = index_name("task", ["agent_version_id", "id"]
 TASK_STALENESS_INDEX = index_name("task", ["heartbeat_at", "claimed_at"])
 
 TERMINAL_STATUS_VALUES = [status.value for status in TERMINAL_TASK_STATUSES]
+NON_TERMINAL_STATUS_VALUES = [
+    status.value for status in TaskStatus if status not in TERMINAL_TASK_STATUSES
+]
 
 PENDING_PREDICATE = "status = 'pending'"
 IN_FLIGHT_PREDICATE = "status IN ('claimed', 'running')"

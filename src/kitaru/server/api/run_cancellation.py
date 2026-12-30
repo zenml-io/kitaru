@@ -69,7 +69,7 @@ async def cancel_run(
     """
     async for session in database.get_async_session():
         try:
-            service = _build_service(session, database.engine, analytics)
+            service = _build_service(session, database.auxiliary_engine, analytics)
             await service.mark_run_canceling(experiment_run_id, actor=actor)
             await session.commit()
         except Exception:
@@ -78,7 +78,7 @@ async def cancel_run(
 
     async for session in database.get_async_session():
         try:
-            service = _build_service(session, database.engine, analytics)
+            service = _build_service(session, database.auxiliary_engine, analytics)
             result = await service.cancel_run_jobs(experiment_run_id, actor=actor)
             await session.commit()
             return result

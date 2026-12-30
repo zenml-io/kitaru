@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Content-addressed payload store."""
 
+import copy
 import hashlib
 import json
 import uuid
@@ -175,22 +176,30 @@ class PayloadStore:
         if not candidates:
             return
 
-        registry = await self._repository.get_many(
-            [blob_id for _, blob_id in candidates]
-        )
+        unique_blob_ids = list(dict.fromkeys(blob_id for _, blob_id in candidates))
+        registry = await self._repository.get_many(unique_blob_ids)
 
-        blobs_by_backend: dict[BlobStorageBackend, list[Blob]] = {}
-        for _, blob_id in candidates:
-            blob = registry[blob_id]
-            blobs_by_backend.setdefault(blob.stored_in, []).append(blob)
+        sha256s_by_backend: dict[BlobStorageBackend, list[str]] = {}
+        for blob in registry.values():
+            sha256s_by_backend.setdefault(blob.stored_in, []).append(blob.sha256)
 
         data_by_sha256: dict[str, bytes] = {}
-        for backend, blobs in blobs_by_backend.items():
+        for backend, sha256s in sha256s_by_backend.items():
             store = self._data_stores.get_store(backend)
-            data_by_sha256.update(await store.get_many([blob.sha256 for blob in blobs]))
+            unique_sha256s = list(dict.fromkeys(sha256s))
+            data_by_sha256.update(await store.get_many(unique_sha256s))
 
+        deserialized_by_key: dict[tuple[str, str], tuple[Any, PayloadMediaType]] = {}
         for payload, blob_id in candidates:
             blob = registry[blob_id]
-            payload.value, payload.media_type = _deserialize(
-                blob, data_by_sha256[blob.sha256]
-            )
+            key = (blob.sha256, blob.media_type)
+            if key not in deserialized_by_key:
+                value, media_type = _deserialize(blob, data_by_sha256[blob.sha256])
+                deserialized_by_key[key] = (value, media_type)
+                payload.value, payload.media_type = value, media_type
+            else:
+                value, media_type = deserialized_by_key[key]
+                payload.value = (
+                    copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+                )
+                payload.media_type = media_type

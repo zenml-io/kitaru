@@ -14,7 +14,7 @@
 """SQL import repository."""
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import select
 
@@ -79,6 +79,20 @@ class SQLImportRepository(BaseSQLRepository[ImportORM]):
         """
         row = await self._get_row(import_id)
         return row.to_domain()
+
+    async def get_many(
+        self, import_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Import]:
+        """Bulk-load imports by id, keyed by id, missing ids omitted.
+
+        Args:
+            import_ids: Ids of the imports to load.
+
+        Returns:
+            Stored imports keyed by id.
+        """
+        rows = await self._load_by_ids(list(import_ids))
+        return {import_id: row.to_domain() for import_id, row in rows.items()}
 
     async def get_by_job_id(self, job_id: uuid.UUID) -> Import | None:
         """Load the import owning a job, if any.

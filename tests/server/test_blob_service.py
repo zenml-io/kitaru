@@ -110,6 +110,37 @@ async def test_upload_blob_dedup(service: BlobService) -> None:
     assert second.sha256 == first.sha256
 
 
+async def test_upload_blob_dedup_skips_data_store_put(
+    service: BlobService, data_store: FakeBlobDataStore
+) -> None:
+    """Skip writing bytes to the data store when (sha256, media_type) already exists."""
+    put_calls: list[str] = []
+    original_put = data_store.put
+
+    async def recording_put(sha256: str, data: bytes) -> None:
+        put_calls.append(sha256)
+        await original_put(sha256, data)
+
+    data_store.put = recording_put  # type: ignore[method-assign]
+
+    first, created_first = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="text/plain", actor=ACTOR
+    )
+    second, created_second = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="text/plain", actor=ACTOR
+    )
+    third, created_third = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="application/json", actor=ACTOR
+    )
+
+    assert created_first is True
+    assert created_second is False
+    assert second.id == first.id
+    assert created_third is True
+    assert third.id != first.id
+    assert put_calls == [first.sha256, third.sha256]
+
+
 async def test_upload_blob_streams_in_chunks(
     service: BlobService, data_store: FakeBlobDataStore
 ) -> None:

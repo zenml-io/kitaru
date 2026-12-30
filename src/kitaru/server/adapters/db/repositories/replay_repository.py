@@ -188,6 +188,30 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         rows = (await self._session.scalars(statement)).all()
         return {row.job_id: row.to_domain() for row in rows if row.job_id is not None}
 
+    async def get_many_by_result_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Replay]:
+        """Bulk-load the replay that produced each session, keyed by session id.
+
+        Args:
+            session_ids: Ids of the produced sessions.
+
+        Returns:
+            Replays keyed by result session id, sessions not produced by a
+            replay omitted.
+        """
+        if not session_ids:
+            return {}
+        statement = select(ReplayORM).where(
+            ReplayORM.result_session_id.in_(list(session_ids))
+        )
+        rows = (await self._session.scalars(statement)).all()
+        return {
+            row.result_session_id: row.to_domain()
+            for row in rows
+            if row.result_session_id is not None
+        }
+
     async def query(
         self, replay_filter: ReplayFilter
     ) -> tuple[list[Replay], str | None]:

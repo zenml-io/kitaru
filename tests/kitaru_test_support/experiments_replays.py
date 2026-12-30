@@ -462,6 +462,26 @@ class FakeReplayRepository:
             if replay.job_id is not None and replay.job_id in job_id_set
         }
 
+    async def get_many_by_result_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Replay]:
+        """Bulk-load the replay that produced each session, keyed by session id.
+
+        Args:
+            session_ids: Ids of the produced sessions.
+
+        Returns:
+            Replays keyed by result session id, sessions not produced by a
+            replay omitted.
+        """
+        session_id_set = set(session_ids)
+        return {
+            replay.result_session_id: replay.model_copy()
+            for replay in self._replays.values()
+            if replay.result_session_id is not None
+            and replay.result_session_id in session_id_set
+        }
+
     async def query(
         self, replay_filter: ReplayFilter
     ) -> tuple[list[Replay], str | None]:
@@ -698,6 +718,24 @@ class FakeImportRepository:
         if import_ is None:
             raise ImportNotFound(import_id)
         return import_.model_copy()
+
+    async def get_many(
+        self, import_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Import]:
+        """Bulk-load imports by id, keyed by id, missing ids omitted.
+
+        Args:
+            import_ids: Ids of the imports to load.
+
+        Returns:
+            Stored imports keyed by id.
+        """
+        wanted = set(import_ids)
+        return {
+            import_id: import_.model_copy()
+            for import_id, import_ in self._imports.items()
+            if import_id in wanted
+        }
 
     async def get_by_job_id(self, job_id: uuid.UUID) -> Import | None:
         """Load the import owning a job, if any.

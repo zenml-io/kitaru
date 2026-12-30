@@ -105,6 +105,20 @@ class ReplayRepository(Protocol):
         """
         ...
 
+    async def get_many_by_result_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Replay]:
+        """Bulk-load the replay that produced each session, keyed by session id.
+
+        Args:
+            session_ids: Ids of the produced sessions.
+
+        Returns:
+            Replays keyed by result session id, sessions not produced by a
+            replay omitted.
+        """
+        ...
+
     async def query(
         self, replay_filter: ReplayFilter
     ) -> tuple[list[Replay], str | None]:

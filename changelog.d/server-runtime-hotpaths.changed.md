@@ -1,0 +1,4 @@
+- Routed out-of-band session-number allocation and failed device-auth attempt writes through a dedicated auxiliary database engine pool to eliminate connection-pool self-deadlocks under concurrent writes.
+- Batched job startup and execution-spec resource prefetching in `TaskService.claim_tasks` so claiming a batch of tasks runs in O(1) SQL queries instead of O(N).
+- Replaced full-job task scans in `TaskTransitions.advance_job` with an indexed `EXISTS` check (`TaskRepository.has_non_terminal`) so intermediate task completions no longer hydrate every sibling task under the job row lock.
+- Deduplicated blob uploads before writing content, deduplicated blob ids, SHA-256 fetches, and deserialization in `PayloadStore.resolve`, and lowered `GZipMiddleware` compression level to 4.
