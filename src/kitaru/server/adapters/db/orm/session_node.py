@@ -67,6 +67,11 @@ SESSION_NODE_CACHE_KEY_INDEX = index_name("session_node", ["cache_key"])
 SESSION_NODE_POSITION_INDEX = index_name(
     "session_node", ["session_id", "started_at", "id"]
 )
+SESSION_NODE_INPUTS_BLOB_ID_INDEX = index_name("session_node", ["inputs_blob_id"])
+SESSION_NODE_OUTPUTS_BLOB_ID_INDEX = index_name("session_node", ["outputs_blob_id"])
+SESSION_NODE_ATTRIBUTES_BLOB_ID_INDEX = index_name(
+    "session_node", ["attributes_blob_id"]
+)
 
 NODE_TYPE_LENGTH = 32
 NODE_STATUS_LENGTH = 32
@@ -114,6 +119,21 @@ class SessionNodeORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "session_id",
             "started_at",
             "id",
+        ),
+        Index(
+            SESSION_NODE_INPUTS_BLOB_ID_INDEX,
+            "inputs_blob_id",
+            postgresql_where=text("inputs_blob_id IS NOT NULL"),
+        ),
+        Index(
+            SESSION_NODE_OUTPUTS_BLOB_ID_INDEX,
+            "outputs_blob_id",
+            postgresql_where=text("outputs_blob_id IS NOT NULL"),
+        ),
+        Index(
+            SESSION_NODE_ATTRIBUTES_BLOB_ID_INDEX,
+            "attributes_blob_id",
+            postgresql_where=text("attributes_blob_id IS NOT NULL"),
         ),
     )
 

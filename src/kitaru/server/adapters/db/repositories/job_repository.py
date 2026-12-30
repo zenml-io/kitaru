@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from sqlalchemy import not_, or_, select
+from sqlalchemy import literal_column, not_, or_, select
 
 from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.task import TaskStatus
@@ -36,7 +36,14 @@ JOB_FILTER_BINDINGS: Mapping[str, FilterBinding] = {
     "status": JobORM.status,
 }
 
-TERMINAL_JOB_STATUS_VALUES = [status.value for status in TERMINAL_JOB_STATUSES]
+TERMINAL_JOB_STATUS_VALUES = [
+    status.value for status in JobStatus if status in TERMINAL_JOB_STATUSES
+]
+# Inline literals rather than bound parameters so Postgres proves the partial
+# index predicate on ix_job_cancel_requested_at even under generic cached plans.
+_TERMINAL_JOB_STATUS_LITERALS = tuple(
+    literal_column(f"'{status}'") for status in TERMINAL_JOB_STATUS_VALUES
+)
 
 
 class SQLJobRepository(BaseSQLRepository[JobORM]):
@@ -176,7 +183,7 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
             select(JobORM.id)
             .where(
                 JobORM.cancel_requested_at.is_not(None),
-                not_(JobORM.status.in_(TERMINAL_JOB_STATUS_VALUES)),
+                JobORM.status.not_in(_TERMINAL_JOB_STATUS_LITERALS),
                 owing.exists(),
             )
             .order_by(JobORM.id.asc())

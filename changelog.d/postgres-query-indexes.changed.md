@@ -1,0 +1,1 @@
+- Updated PostgreSQL session sort, foreign-key, and job cancel-sweep indexes in Alembic revision `032_postgres_query_indexes` to avoid sequential scans on descending `started_at` session queries, blob/investigation/worker/replay deletes, and cancel-propagation sweeps.

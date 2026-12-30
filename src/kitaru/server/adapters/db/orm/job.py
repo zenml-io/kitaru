@@ -35,10 +35,13 @@ JOB_OWNER_ID_FOREIGN_KEY = foreign_key_name("job", ["owner_id"])
 JOB_KIND_INDEX = index_name("job", ["kind"])
 JOB_STATUS_INDEX = index_name("job", ["status"])
 # Partial index covering the sweep's cancel propagation scan, which reads only
-# the few jobs a cancel request ever reached.
+# unsettled jobs a cancel request reached.
 JOB_CANCEL_REQUESTED_AT_INDEX = index_name("job", ["cancel_requested_at"])
 
-CANCEL_REQUESTED_PREDICATE = "cancel_requested_at IS NOT NULL"
+CANCEL_REQUESTED_PREDICATE = (
+    "cancel_requested_at IS NOT NULL "
+    "AND status NOT IN ('completed', 'failed', 'canceled')"
+)
 
 
 class JobORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):

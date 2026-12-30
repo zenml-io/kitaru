@@ -16,7 +16,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKeyConstraint, Index, Text, UniqueConstraint
+from sqlalchemy import ForeignKeyConstraint, Index, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,6 +45,7 @@ IMPORT_CONNECTION_ID_FOREIGN_KEY = foreign_key_name("import", ["connection_id"])
 IMPORT_PAYLOAD_BLOB_ID_FOREIGN_KEY = foreign_key_name("import", ["payload_blob_id"])
 IMPORT_JOB_ID_UNIQUE_CONSTRAINT = unique_constraint_name("import", ["job_id"])
 IMPORT_AGENT_ID_INDEX = index_name("import", ["agent_id"])
+IMPORT_PAYLOAD_BLOB_ID_INDEX = index_name("import", ["payload_blob_id"])
 
 
 class ImportORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -87,6 +88,11 @@ class ImportORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         UniqueConstraint("job_id", name=IMPORT_JOB_ID_UNIQUE_CONSTRAINT),
         Index(IMPORT_AGENT_ID_INDEX, "agent_id"),
+        Index(
+            IMPORT_PAYLOAD_BLOB_ID_INDEX,
+            "payload_blob_id",
+            postgresql_where=text("payload_blob_id IS NOT NULL"),
+        ),
     )
 
     owner_id: Mapped[uuid.UUID]

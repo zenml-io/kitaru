@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
 )
+from sqlalchemy.sql.elements import ColumnClause, UnaryExpression
 
 import kitaru.server.adapters.db.orm  # noqa: F401  Registers every ORM table.
 from kitaru.server.adapters.db.orm.base import Base
@@ -38,16 +39,31 @@ MIN_NAMED_OBJECT_COUNT = 150
 NamedObject = Index | UniqueConstraint | ForeignKeyConstraint | CheckConstraint
 
 
-def _get_expected_name(table: Table, item: NamedObject) -> str:
-    columns = [column.name for column in item.columns]
+def _extract_index_column_names(index: Index) -> list[str]:
+    """Return column names when every index entry is a column or sort modifier."""
+    columns: list[str] = []
+    for expression in index.expressions:
+        while isinstance(expression, UnaryExpression):
+            expression = expression.element
+        if not isinstance(expression, ColumnClause):
+            return []
+        columns.append(expression.name)
+    return columns
+
+
+def _get_expected_name(table: Table, item: NamedObject) -> tuple[str, bool]:
+    if isinstance(item, Index):
+        columns = _extract_index_column_names(item)
+    else:
+        columns = [column.name for column in item.columns]
     if isinstance(item, ForeignKeyConstraint):
-        return foreign_key_name(table.name, columns)
+        return foreign_key_name(table.name, columns), bool(columns)
     if isinstance(item, CheckConstraint):
-        return check_constraint_name(table.name, columns)
+        return check_constraint_name(table.name, columns), bool(columns)
     # A unique Index enforces conditional uniqueness, so it shares the uq_ name.
     if isinstance(item, UniqueConstraint) or item.unique:
-        return unique_constraint_name(table.name, columns)
-    return index_name(table.name, columns)
+        return unique_constraint_name(table.name, columns), bool(columns)
+    return index_name(table.name, columns), bool(columns)
 
 
 def test_constraint_names_come_from_orm_utils() -> None:
@@ -61,11 +77,11 @@ def test_constraint_names_come_from_orm_utils() -> None:
     assert len(items) >= MIN_NAMED_OBJECT_COUNT
     mismatched = set()
     for table, item in items:
-        expected = _get_expected_name(table, item)
+        expected, has_exact_columns = _get_expected_name(table, item)
         name = str(item.name)
         # Expression indexes and check constraints expose no plain columns, so
         # only the table prefix can be derived for them.
-        matches = name == expected if item.columns else name.startswith(expected)
+        matches = name == expected if has_exact_columns else name.startswith(expected)
         if not matches:
             mismatched.add(f"{table.name}: {name} (expected {expected})")
     assert not mismatched, (
