@@ -295,7 +295,9 @@ async def _list_root_rows(
         last_row = rows[-1]
         next_cursor = (str(last_row["start_timestamp"]), str(last_row["trace_id"]))
         if next_cursor == cursor:
-            break
+            raise RuntimeError(
+                "Logfire trace listing pagination repeated its cursor without progress"
+            )
         cursor = next_cursor
     return roots
 

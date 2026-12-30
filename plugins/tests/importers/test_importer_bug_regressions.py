@@ -383,6 +383,17 @@ def test_mlflow_reasoning_selectors_avoid_duplicates_on_nested_blocks() -> None:
             ]
         }
     ) == ["/reasoning/0/text", "/reasoning/1/text"]
+    assert _reasoning_selectors(
+        {"reasoning": [{"type": "reasoning", "text": "step 1"}, "step 2"]}
+    ) == ["/reasoning/0/text", "/reasoning/1"]
+    assert _reasoning_selectors(
+        {
+            "reasoning": {
+                "content": "summary",
+                "details": [{"type": "reasoning", "text": "detail"}],
+            }
+        }
+    ) == ["/reasoning/details/0/text", "/reasoning/content"]
     assert _reasoning_selectors({"reasoning_content": "plain reasoning"}) == [
         "/reasoning_content"
     ]

@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- Bound Harbor `steps/` parent-directory detection to directories inside the collected root so trials placed under an external `steps/` folder retain their `result.json` metadata.
+- Bound Harbor `steps/` parent-directory detection to directories inside the collected root so trials placed under an external `steps/` folder retain their `result.json` metadata and trial-prefixed source IDs (re-importing such previously affected trials uses the corrected trial-prefixed external ID).
 
 ### Release context
 

@@ -36,6 +36,8 @@ from kitaru.api_models.v1.session import SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedNode, ImportedSession
 
+from ._reasoning import collect_reasoning_selectors
+
 MAX_PARENT_DEPTH = 64
 _SESSION_METADATA_KEY = "mlflow.trace.session"
 _DEFAULT_JOIN_PATHS = (
@@ -685,41 +687,9 @@ def _system_prompt_selector(value: Any) -> str | None:
 
 def _reasoning_selectors(value: Any) -> list[str]:
     """Return the JSON Pointers selecting visible reasoning in a provider payload."""
-    found: list[str] = []
-
-    def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
-        if depth > 12:
-            return
-        if isinstance(item, list):
-            for index, child in enumerate(item):
-                _collect(child, _child_selector(selector, index), depth + 1)
-            return
-        if not isinstance(item, dict):
-            return
-        kind_value = item.get("type")
-        kind = str(kind_value).lower().replace("_", "-") if kind_value else ""
-        if kind in {"reasoning", "thinking"}:
-            for key in ("thinking", "text", "content", "summary"):
-                if key in item and (
-                    match := _content_match(
-                        item[key], _child_selector(selector, key), depth + 1
-                    )
-                ):
-                    found.append(match.selector)
-                    break
-            return
-        for key, child in item.items():
-            sub, before = _child_selector(selector, key), len(found)
-            _collect(child, sub, depth + 1)
-            if (
-                key in {"reasoning", "reasoning_content"}
-                and len(found) == before
-                and (match := _content_match(child, sub, depth + 1))
-            ):
-                found.append(match.selector)
-
-    _collect(value)
-    return found
+    return collect_reasoning_selectors(
+        value, child_selector=_child_selector, content_match=_content_match
+    )
 
 
 def _link_spans(trace: _Trace, warnings: list[str]) -> list[_Span]:
