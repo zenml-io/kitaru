@@ -115,14 +115,12 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
         return row.to_domain(*counts.get(row.id, (0, 0)))
 
     async def _get_session_row(
-        self, investigation_session_id: uuid.UUID, exclusive: bool = False
+        self, investigation_session_id: uuid.UUID
     ) -> InvestigationSessionORM:
         """Load an investigation session row by id.
 
         Args:
             investigation_session_id: Id of the investigation session.
-            exclusive: Whether to lock the row for the duration of the
-                transaction.
 
         Raises:
             InvestigationSessionNotFound: No investigation session has this
@@ -131,9 +129,7 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
         Returns:
             Stored investigation session row.
         """
-        row = await self._session.get(
-            InvestigationSessionORM, investigation_session_id, with_for_update=exclusive
-        )
+        row = await self._session.get(InvestigationSessionORM, investigation_session_id)
         if row is None:
             raise InvestigationSessionNotFound(investigation_session_id)
         return row
@@ -251,14 +247,12 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
         await self._delete_row(investigation_id)
 
     async def get_session(
-        self, investigation_session_id: uuid.UUID, exclusive: bool = False
+        self, investigation_session_id: uuid.UUID
     ) -> InvestigationSession:
         """Load an investigation session by id.
 
         Args:
             investigation_session_id: Id of the investigation session.
-            exclusive: Whether to lock the row for the duration of the
-                transaction.
 
         Raises:
             InvestigationSessionNotFound: No investigation session has this
@@ -267,22 +261,19 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
         Returns:
             Stored investigation session.
         """
-        row = await self._get_session_row(investigation_session_id, exclusive=exclusive)
+        row = await self._get_session_row(investigation_session_id)
         return row.to_domain()
 
     async def get_session_by_session_id(
         self,
         investigation_id: uuid.UUID,
         session_id: uuid.UUID,
-        exclusive: bool = False,
     ) -> InvestigationSession:
         """Load an investigation session by investigation id and session id.
 
         Args:
             investigation_id: Id of the investigation.
             session_id: Id of the linked session.
-            exclusive: Whether to lock the row for the duration of the
-                transaction.
 
         Raises:
             InvestigationSessionNotFound: No investigation session links this
@@ -295,8 +286,6 @@ class SQLInvestigationRepository(BaseSQLRepository[InvestigationORM]):
             InvestigationSessionORM.investigation_id == investigation_id,
             InvestigationSessionORM.session_id == session_id,
         )
-        if exclusive:
-            statement = statement.with_for_update()
         row = (await self._session.scalars(statement)).one_or_none()
         if row is None:
             raise InvestigationSessionNotFound(session_id)

@@ -336,19 +336,3 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
             )
             for run_id, tally in tallies.items()
         }
-
-    async def exists_for_replay_config(self, replay_config_id: uuid.UUID) -> bool:
-        """Report whether any replay references a replay config.
-
-        Args:
-            replay_config_id: Id of the replay config.
-
-        Returns:
-            Whether a replay references the replay config.
-        """
-        statement = select(
-            select(ReplayORM.id)
-            .where(ReplayORM.replay_config_id == replay_config_id)
-            .exists()
-        )
-        return bool(await self._session.scalar(statement))

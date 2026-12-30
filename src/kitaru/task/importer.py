@@ -57,11 +57,10 @@ from kitaru.api_models.v1.task import (
     ApiImportSourceSpec,
     BlobImportSourceSpec,
     ImportTaskDetails,
-    ScriptPluginSpec,
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
-from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
+from kitaru.task.plugins import PluginLoadError, load_plugin_spec
 from kitaru.task.task_io import get_required_env, write_task_result
 
 __all__ = [
@@ -355,6 +354,45 @@ async def _close(iterator: Iterator[T] | AsyncIterator[T]) -> None:
         iterator.close()
 
 
+async def _iter_plugin_stream(
+    start: Callable[[], Iterator[T] | AsyncIterator[T]],
+    *,
+    label: str,
+    expected_types: tuple[type[object], ...],
+    expected_label: str,
+    passthrough_import_error: bool = False,
+) -> AsyncGenerator[T, None]:
+    """Advance a sync or async plugin iterator one item at a time."""
+    try:
+        result = start()
+        iterator = result if isinstance(result, AsyncIterator) else iter(result)
+    except Exception as exc:
+        if passthrough_import_error and isinstance(exc, SessionImportError):
+            raise
+        raise SessionImportError(
+            f"{label} raised an error: {type(exc).__name__}: {exc}"
+        ) from exc
+    try:
+        while True:
+            try:
+                item = await _advance(iterator)
+            except StopAsyncIteration:
+                return
+            except Exception as exc:
+                if passthrough_import_error and isinstance(exc, SessionImportError):
+                    raise
+                raise SessionImportError(
+                    f"{label} raised an error: {type(exc).__name__}: {exc}"
+                ) from exc
+            if not isinstance(item, expected_types):
+                raise SessionImportError(
+                    f"{label} yielded an item that is not {expected_label}: {item!r}"
+                )
+            yield item
+    finally:
+        await _close(iterator)
+
+
 async def call_parser(
     parser: Parser, payload: bytes, params: dict[str, Any]
 ) -> AsyncGenerator[ImportedItem, None]:
@@ -376,31 +414,16 @@ async def call_parser(
     Yields:
         Imported items.
     """
-    try:
-        result = parser(payload, params)
-        iterator = result if isinstance(result, AsyncIterator) else iter(result)
-    except Exception as exc:
-        raise SessionImportError(
-            f"Parser raised an error: {type(exc).__name__}: {exc}"
-        ) from exc
-    try:
-        while True:
-            try:
-                item = await _advance(iterator)
-            except StopAsyncIteration:
-                return
-            except Exception as exc:
-                raise SessionImportError(
-                    f"Parser raised an error: {type(exc).__name__}: {exc}"
-                ) from exc
-            if not isinstance(item, ImportedSession | ImportFailure):
-                raise SessionImportError(
-                    f"Parser yielded an item that is not an ImportedSession or "
-                    f"ImportFailure: {item!r}"
-                )
+    async with aclosing(
+        _iter_plugin_stream(
+            lambda: parser(payload, params),
+            label="Parser",
+            expected_types=(ImportedSession, ImportFailure),
+            expected_label="an ImportedSession or ImportFailure",
+        )
+    ) as items:
+        async for item in items:
             yield item
-    finally:
-        await _close(iterator)
 
 
 async def call_fetcher(
@@ -425,34 +448,17 @@ async def call_fetcher(
     Yields:
         Fetched payloads.
     """
-    try:
-        result = fetcher(query)
-        iterator = result if isinstance(result, AsyncIterator) else iter(result)
-    except SessionImportError:
-        raise
-    except Exception as exc:
-        raise SessionImportError(
-            f"Fetcher raised an error: {type(exc).__name__}: {exc}"
-        ) from exc
-    try:
-        while True:
-            try:
-                payload = await _advance(iterator)
-            except StopAsyncIteration:
-                return
-            except SessionImportError:
-                raise
-            except Exception as exc:
-                raise SessionImportError(
-                    f"Fetcher raised an error: {type(exc).__name__}: {exc}"
-                ) from exc
-            if not isinstance(payload, bytes):
-                raise SessionImportError(
-                    f"Fetcher yielded an item that is not bytes: {payload!r}"
-                )
+    async with aclosing(
+        _iter_plugin_stream(
+            lambda: fetcher(query),
+            label="Fetcher",
+            expected_types=(bytes,),
+            expected_label="bytes",
+            passthrough_import_error=True,
+        )
+    ) as payloads:
+        async for payload in payloads:
             yield payload
-    finally:
-        await _close(iterator)
 
 
 def session_request(
@@ -655,11 +661,7 @@ def _resolve_importer(details: ImportTaskDetails) -> tuple[Parser, Fetcher | Non
         Parser and fetcher, None when the importer only parses uploads.
     """
     try:
-        if isinstance(details.plugin, ScriptPluginSpec):
-            path = Path(get_required_env("KITARU_TASK_PLUGIN_PATH"))
-            entrypoint = load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
-        else:
-            entrypoint = load_source_ref(details.plugin.entrypoint, _LABEL)
+        entrypoint = load_plugin_spec(details.plugin, _LABEL)
     except PluginLoadError as exc:
         raise SessionImportError(str(exc)) from exc
     if isinstance(entrypoint, FetchingImporter):

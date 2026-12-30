@@ -56,18 +56,9 @@ def api_key_to_issued_response(api_key: ApiKey, key: str) -> ApiKeyIssuedRespons
     Returns:
         API key response with the plaintext key.
     """
-    assert api_key.created is not None
-    assert api_key.updated is not None
     return ApiKeyIssuedResponse(
-        id=api_key.id,
-        owner_id=api_key.owner_id,
-        name=api_key.name,
-        active=api_key.active,
+        **api_key_to_response(api_key).model_dump(),
         key=key,
-        last_used=api_key.last_used,
-        last_rotated=api_key.last_rotated,
-        created=api_key.created,
-        updated=api_key.updated,
     )
 
 

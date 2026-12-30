@@ -53,6 +53,7 @@ from kitaru.api_models.v1.task import (
 from kitaru.server.domain.agent_version import RunSpec
 from kitaru.server.domain.plugin import PluginKind
 from kitaru.task import evaluator as evaluator_module
+from kitaru.task import plugins as plugins_module
 from kitaru.task.evaluator import EvaluationError, SessionView, call_evaluator, run
 from kitaru_test_support import (
     create_agent_task,
@@ -300,9 +301,7 @@ async def test_run_fetches_the_session_and_its_nodes_in_one_call(
         assert params == {"threshold": 0.5}
         return EvaluationResult(name="quality", score=1.0)
 
-    monkeypatch.setattr(
-        evaluator_module, "load_source_ref", lambda ref, label: evaluate
-    )
+    monkeypatch.setattr(plugins_module, "load_source_ref", lambda ref, label: evaluate)
     monkeypatch.setattr(evaluator_module, "write_task_result", captured.append)
 
     await evaluator_module.run(client, str(task_id))

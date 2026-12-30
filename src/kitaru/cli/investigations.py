@@ -15,8 +15,9 @@
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -40,6 +41,7 @@ from kitaru.client.dashboard_urls import get_investigation_review_page_url
 from kitaru.client.exceptions import APIError
 
 _INVESTIGATION_LOOKUP_LIMIT = 10
+_ParsedValueT = TypeVar("_ParsedValueT")
 
 
 def _describe_investigation_match(item: Any) -> tuple[dict[str, str], str]:
@@ -215,35 +217,40 @@ def _parse_session_key_token(token: str, *, option: str) -> tuple[uuid.UUID, str
     return session_id, key
 
 
-def _parse_session_questions(
-    entries: list[str], selected_session_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, dict[str, str]]:
-    """Parse ``SESSION:KEY=QUESTION`` questions for selected sessions."""
+def _parse_session_keyed_entries(
+    entries: list[str],
+    selected_session_ids: list[uuid.UUID],
+    *,
+    option: str,
+    value_label: str,
+    parse_value: Callable[[str], _ParsedValueT],
+) -> dict[uuid.UUID, dict[str, _ParsedValueT]]:
+    """Parse ``SESSION:KEY=VALUE`` options for selected sessions."""
     selected = set(selected_session_ids)
-    questions: dict[uuid.UUID, dict[str, str]] = {}
+    parsed: dict[uuid.UUID, dict[str, _ParsedValueT]] = {}
     for entry in entries:
-        token, separator, question = entry.partition("=")
+        token, separator, raw_value = entry.partition("=")
         if not separator:
             raise CLIError(
                 "invalid_arguments",
-                "--session-question must be SESSION:KEY=QUESTION.",
+                f"{option} must be SESSION:KEY={value_label}.",
             )
-        session_id, key = _parse_session_key_token(token, option="--session-question")
+        session_id, key = _parse_session_key_token(token, option=option)
         if session_id not in selected:
             raise CLIError(
                 "invalid_arguments",
-                f"Session {session_id} from --session-question must also be "
+                f"Session {session_id} from {option} must also be "
                 "selected with --session.",
             )
-        session_questions = questions.setdefault(session_id, {})
-        if key in session_questions:
+        session_entries = parsed.setdefault(session_id, {})
+        if key in session_entries:
             raise CLIError(
                 "invalid_arguments",
-                f"Each --session-question key must be unique per session; "
+                f"Each {option} key must be unique per session; "
                 f"repeated {key} for session {session_id}.",
             )
-        session_questions[key] = question
-    return questions
+        session_entries[key] = parse_value(raw_value)
+    return parsed
 
 
 def _parse_highlights(
@@ -261,39 +268,6 @@ def _parse_highlights(
     return [InvestigationSessionHighlight.model_validate(item) for item in parsed]
 
 
-def _parse_session_highlights(
-    entries: list[str], selected_session_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, dict[str, list[InvestigationSessionHighlight]]]:
-    """Parse ``SESSION:KEY=JSON_ARRAY`` highlights for selected sessions."""
-    selected = set(selected_session_ids)
-    highlights: dict[uuid.UUID, dict[str, list[InvestigationSessionHighlight]]] = {}
-    for entry in entries:
-        token, separator, payload = entry.partition("=")
-        if not separator:
-            raise CLIError(
-                "invalid_arguments",
-                "--session-highlights must be SESSION:KEY=JSON_ARRAY.",
-            )
-        session_id, key = _parse_session_key_token(token, option="--session-highlights")
-        if session_id not in selected:
-            raise CLIError(
-                "invalid_arguments",
-                f"Session {session_id} from --session-highlights must also be "
-                "selected with --session.",
-            )
-        session_highlights = highlights.setdefault(session_id, {})
-        if key in session_highlights:
-            raise CLIError(
-                "invalid_arguments",
-                f"Each --session-highlights key must be unique per session; "
-                f"repeated {key} for session {session_id}.",
-            )
-        session_highlights[key] = _parse_highlights(
-            payload, option="--session-highlights"
-        )
-    return highlights
-
-
 async def create_investigation(
     client: Any,
     name: str,
@@ -308,8 +282,22 @@ async def create_investigation(
     """Create an investigation with linked sessions."""
     if len(set(session_ids)) != len(session_ids):
         raise CLIError("invalid_arguments", "Each --session value must be unique.")
-    parsed_questions = _parse_session_questions(session_questions, session_ids)
-    parsed_highlights = _parse_session_highlights(session_highlights, session_ids)
+    parsed_questions = _parse_session_keyed_entries(
+        session_questions,
+        session_ids,
+        option="--session-question",
+        value_label="QUESTION",
+        parse_value=lambda value: value,
+    )
+    parsed_highlights = _parse_session_keyed_entries(
+        session_highlights,
+        session_ids,
+        option="--session-highlights",
+        value_label="JSON_ARRAY",
+        parse_value=lambda value: _parse_highlights(
+            value, option="--session-highlights"
+        ),
+    )
     for session_id, keyed_highlights in parsed_highlights.items():
         unmatched = set(keyed_highlights) - set(parsed_questions.get(session_id, {}))
         if unmatched:

@@ -42,7 +42,6 @@ from kitaru.server.domain.cohort_version import (
     CohortVersion,
     CohortVersionIdNotFound,
     CohortVersionInUse,
-    CohortVersionNotFound,
 )
 from kitaru.server.domain.session import SessionNotFound
 
@@ -153,28 +152,6 @@ class SQLCohortVersionRepository(BaseSQLRepository[CohortVersionORM]):
         if row is None:
             raise CohortVersionIdNotFound(cohort_version_id)
         return row[0]
-
-    async def get_by_number(self, cohort_id: uuid.UUID, version: int) -> CohortVersion:
-        """Load a cohort version by cohort id and version number.
-
-        Args:
-            cohort_id: Id of the cohort.
-            version: Version number.
-
-        Raises:
-            CohortVersionNotFound: No version with this number exists for
-                this cohort.
-
-        Returns:
-            Stored cohort version.
-        """
-        statement = select(CohortVersionORM).where(
-            CohortVersionORM.cohort_id == cohort_id, CohortVersionORM.version == version
-        )
-        row = (await self._session.scalars(statement)).one_or_none()
-        if row is None:
-            raise CohortVersionNotFound(cohort_id, version)
-        return row.to_domain()
 
     async def find_latest(self, cohort_id: uuid.UUID) -> CohortVersion | None:
         """Find the highest-numbered surviving version of a cohort.

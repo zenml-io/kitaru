@@ -67,14 +67,6 @@ class BlobDataStore(Protocol):
         """
         ...
 
-    async def delete(self, sha256: str) -> None:
-        """Delete content by its hash, idempotent on a missing hash.
-
-        Args:
-            sha256: Content hash.
-        """
-        ...
-
 
 class BlobDataStores:
     """Blob content stores keyed by backend, with one active for writes."""

@@ -106,22 +106,7 @@ def get_kitaru_skill_status(
     installations: list[SkillInstallation] = []
 
     for scope, host, directory in locations:
-        try:
-            children = sorted(directory.iterdir(), key=lambda path: path.name)
-        except OSError:
-            continue
-        for child in children:
-            name = _get_skill_name(child / "SKILL.md")
-            if name is None or not name.startswith(_KITARU_SKILL_PREFIX):
-                continue
-            installations.append(
-                {
-                    "name": name,
-                    "scope": scope,
-                    "host": host,
-                    "path": str(child),
-                }
-            )
+        installations.extend(_scan_skill_directory(directory, scope=scope, host=host))
 
     plugin_installations, plugin_locations = _get_claude_plugin_installations(
         current, user_home
@@ -190,6 +175,30 @@ def _is_git_root(path: Path) -> bool:
         return False
 
 
+def _scan_skill_directory(
+    directory: Path, *, scope: SkillScope, host: SkillHost
+) -> list[SkillInstallation]:
+    """Scan one skills directory for valid Kitaru skill installations."""
+    try:
+        children = sorted(directory.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    installations: list[SkillInstallation] = []
+    for child in children:
+        name = _get_skill_name(child / "SKILL.md")
+        if name is None or not name.startswith(_KITARU_SKILL_PREFIX):
+            continue
+        installations.append(
+            {
+                "name": name,
+                "scope": scope,
+                "host": host,
+                "path": str(child),
+            }
+        )
+    return installations
+
+
 def _get_skill_name(path: Path) -> str | None:
     """Read a valid skill name from bounded YAML frontmatter."""
     try:
@@ -197,20 +206,11 @@ def _get_skill_name(path: Path) -> str | None:
             return None
     except OSError:
         return None
-    document = _read_skill_frontmatter(path)
-    if document is None:
-        return None
-    lines = document.splitlines()
-    if not lines or lines[0].strip() != "---":
+    frontmatter = _read_skill_frontmatter(path)
+    if frontmatter is None:
         return None
     try:
-        closing_line = next(
-            index for index, line in enumerate(lines[1:], start=1) if line == "---"
-        )
-    except StopIteration:
-        return None
-    try:
-        metadata = yaml.safe_load("\n".join(lines[1:closing_line]))
+        metadata = yaml.safe_load(frontmatter)
     except (yaml.YAMLError, RecursionError):
         return None
     if not isinstance(metadata, dict):
@@ -229,7 +229,7 @@ def _get_skill_name(path: Path) -> str | None:
 
 
 def _read_skill_frontmatter(path: Path) -> str | None:
-    """Read complete YAML frontmatter within the skill metadata byte limit."""
+    """Read the inner YAML frontmatter block within the metadata byte limit."""
     contents = _read_regular_bytes(
         path,
         max_bytes=_MAX_SKILL_DOCUMENT_BYTES,
@@ -240,12 +240,10 @@ def _read_skill_frontmatter(path: Path) -> str | None:
     lines = contents.splitlines(keepends=True)
     if not lines or lines[0].strip() != b"---":
         return None
-    frontmatter_bytes = len(lines[0])
-    for line in lines[1:]:
-        frontmatter_bytes += len(line)
+    for index, line in enumerate(lines[1:], start=1):
         if line.rstrip(b"\r\n") == b"---":
             try:
-                return contents[:frontmatter_bytes].decode("utf-8")
+                return b"".join(lines[1:index]).decode("utf-8")
             except UnicodeError:
                 return None
     return None
@@ -337,24 +335,9 @@ def _get_claude_plugin_installations(
         if directory_key in seen_directories:
             continue
         seen_directories.add(directory_key)
-        try:
-            skill_directories = sorted(
-                skills_directory.iterdir(), key=lambda path: path.name
-            )
-        except OSError:
-            continue
-        for skill_directory in skill_directories:
-            name = _get_skill_name(skill_directory / "SKILL.md")
-            if name is None or not name.startswith(_KITARU_SKILL_PREFIX):
-                continue
-            installations.append(
-                {
-                    "name": name,
-                    "scope": scope,
-                    "host": "claude",
-                    "path": str(skill_directory),
-                }
-            )
+        installations.extend(
+            _scan_skill_directory(skills_directory, scope=scope, host="claude")
+        )
     return installations, list(dict.fromkeys(checked))
 
 

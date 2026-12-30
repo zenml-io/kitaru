@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Value formatters for curated CLI human views."""
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -127,8 +128,17 @@ def format_evaluation_aggregates(value: Any) -> str:
     return "\n\n".join(summaries)
 
 
-def format_analyzer_tasks(value: Any) -> str:
-    """Format settled analyzer task summaries as concise one-line entries."""
+def _format_follow_up_tasks(
+    value: Any,
+    *,
+    label_key: str,
+    count_key: str,
+    singular: str,
+    plural: str,
+    format_suffix: Callable[[dict[str, Any]], str],
+    include_reason: bool = False,
+) -> str:
+    """Format settled follow-up task summaries as concise one-line entries."""
     if not isinstance(value, list) or not value:
         return "-"
     lines: list[str] = []
@@ -136,26 +146,50 @@ def format_analyzer_tasks(value: Any) -> str:
         if not isinstance(task, dict):
             lines.append(str(task))
             continue
-        label = task.get("analyzer") or task.get("id") or "-"
+        label = task.get(label_key) or task.get("id") or "-"
         status = task.get("status") or "-"
         detail: str | None = None
         if task.get("skip_reason"):
             detail = str(task["skip_reason"])
         elif task.get("error"):
             detail = str(task["error"])
-        elif task.get("insight_count") is not None:
-            count = task["insight_count"]
-            noun = "insight" if count == 1 else "insights"
+        elif task.get(count_key) is not None:
+            count = task[count_key]
+            noun = singular if count == 1 else plural
             detail = f"{count} {noun}"
-            if task.get("reason"):
+            if include_reason and task.get("reason"):
                 detail += f": {task['reason']}"
         summary = f"{label}: {status}"
         if detail:
             summary += f" ({detail})"
-        if task.get("analyzer") and task.get("id"):
-            summary += f" [{task['id']}]"
+        summary += format_suffix(task)
         lines.append(summary)
     return "\n".join(lines)
+
+
+def _format_evaluator_task_suffix(task: dict[str, Any]) -> str:
+    """Format optional session and task reference labels for an evaluator task."""
+    refs: list[str] = []
+    if task.get("input_session_id"):
+        refs.append(f"session {task['input_session_id']}")
+    if task.get("evaluator") and task.get("id"):
+        refs.append(f"task {task['id']}")
+    return f" [{', '.join(refs)}]" if refs else ""
+
+
+def format_analyzer_tasks(value: Any) -> str:
+    """Format settled analyzer task summaries as concise one-line entries."""
+    return _format_follow_up_tasks(
+        value,
+        label_key="analyzer",
+        count_key="insight_count",
+        singular="insight",
+        plural="insights",
+        include_reason=True,
+        format_suffix=lambda task: (
+            f" [{task['id']}]" if task.get("analyzer") and task.get("id") else ""
+        ),
+    )
 
 
 def format_evaluator_summary(value: Any) -> str:
@@ -183,33 +217,11 @@ def format_evaluator_summary(value: Any) -> str:
 
 def format_evaluator_tasks(value: Any) -> str:
     """Format settled evaluator task summaries as concise one-line entries."""
-    if not isinstance(value, list) or not value:
-        return "-"
-    lines: list[str] = []
-    for task in value:
-        if not isinstance(task, dict):
-            lines.append(str(task))
-            continue
-        label = task.get("evaluator") or task.get("id") or "-"
-        status = task.get("status") or "-"
-        detail: str | None = None
-        if task.get("skip_reason"):
-            detail = str(task["skip_reason"])
-        elif task.get("error"):
-            detail = str(task["error"])
-        elif task.get("evaluation_count") is not None:
-            count = task["evaluation_count"]
-            noun = "evaluation" if count == 1 else "evaluations"
-            detail = f"{count} {noun}"
-        summary = f"{label}: {status}"
-        if detail:
-            summary += f" ({detail})"
-        refs: list[str] = []
-        if task.get("input_session_id"):
-            refs.append(f"session {task['input_session_id']}")
-        if task.get("evaluator") and task.get("id"):
-            refs.append(f"task {task['id']}")
-        if refs:
-            summary += f" [{', '.join(refs)}]"
-        lines.append(summary)
-    return "\n".join(lines)
+    return _format_follow_up_tasks(
+        value,
+        label_key="evaluator",
+        count_key="evaluation_count",
+        singular="evaluation",
+        plural="evaluations",
+        format_suffix=_format_evaluator_task_suffix,
+    )

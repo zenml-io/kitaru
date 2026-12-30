@@ -20,12 +20,10 @@ from typing import Any
 
 from kitaru.api_models.v1.cohort import (
     CohortCreateRequest,
-    CohortResponse,
     CohortUpdateRequest,
 )
 from kitaru.api_models.v1.cohort_version import (
     CohortVersionCreateRequest,
-    CohortVersionResponse,
     CohortVersionUpdateRequest,
 )
 from kitaru.cli.links import resolve_dashboard_links
@@ -39,9 +37,7 @@ from kitaru.cli.registration import (
 )
 from kitaru.cli.registration_receipts import refresh_parent_after_version
 from kitaru.cli.session_selection import (
-    get_cohort_version as resolve_cohort_version,
-)
-from kitaru.cli.session_selection import (
+    get_cohort_version,
     parse_session_uuid_file,
     select_session_ids,
 )
@@ -54,6 +50,24 @@ _COHORT_REFRESH_WARNING = (
     "to at least the confirmed version. Do not retry cohort creation; "
     "read the cohort to obtain its current state."
 )
+
+
+async def _resolve_cohort_links(
+    client: Any, cohort: Any, *, outcome: str
+) -> tuple[dict[str, str], list[str]]:
+    """Resolve the cohort dashboard link with a consistent fallback warning."""
+    return await resolve_dashboard_links(
+        client,
+        lambda base: {
+            "dashboard": get_cohort_url(
+                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+            )
+        },
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            f"request failed. {outcome}"
+        ),
+    )
 
 
 async def create_cohort(
@@ -111,17 +125,8 @@ async def create_cohort(
         idempotency_key=idempotency_key,
     )
     if selected_session_ids is None:
-        links, warnings = await resolve_dashboard_links(
-            client,
-            lambda base: {
-                "dashboard": get_cohort_url(
-                    base, agent_id=created_cohort.agent_id, cohort_id=created_cohort.id
-                )
-            },
-            warning=(
-                "Could not resolve a dashboard link because the server info "
-                "request failed. The cohort was created."
-            ),
+        links, warnings = await _resolve_cohort_links(
+            client, created_cohort, outcome="The cohort was created."
         )
         return CommandResult(
             item=created_cohort.model_dump(mode="json"),
@@ -169,17 +174,8 @@ async def create_cohort(
         version,
         warning=_COHORT_REFRESH_WARNING,
     )
-    links, link_warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=created_cohort.agent_id, cohort_id=created_cohort.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort was created."
-        ),
+    links, link_warnings = await _resolve_cohort_links(
+        client, created_cohort, outcome="The cohort was created."
     )
     return CommandResult(
         item={
@@ -209,17 +205,8 @@ async def list_cohorts(
 async def get_cohort(client: Any, reference: str) -> CommandResult:
     """Get one cohort by exact UUID or case-sensitive name."""
     cohort = await resolve_asset(client.cohorts, reference, "Cohort")
-    links, warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=cohort.agent_id, cohort_id=cohort.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort read succeeded."
-        ),
+    links, warnings = await _resolve_cohort_links(
+        client, cohort, outcome="The cohort read succeeded."
     )
     return CommandResult(
         item=cohort.model_dump(mode="json"),
@@ -257,17 +244,8 @@ async def update_cohort(
 
     cohort = await resolve_asset(client.cohorts, reference, "Cohort")
     updated = await client.cohorts.update(cohort.id, CohortUpdateRequest(**fields))
-    links, warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=updated.agent_id, cohort_id=updated.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort was updated."
-        ),
+    links, warnings = await _resolve_cohort_links(
+        client, updated, outcome="The cohort was updated."
     )
     return CommandResult(
         item=updated.model_dump(mode="json"),
@@ -366,17 +344,8 @@ async def create_cohort_version(
                 "No sessions were added or removed; the new version copies "
                 f"the membership of baseline {baseline_id}."
             )
-    links, link_warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=cohort.agent_id, cohort_id=cohort.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort version was created."
-        ),
+    links, link_warnings = await _resolve_cohort_links(
+        client, cohort, outcome="The cohort version was created."
     )
     return CommandResult(
         item=version.model_dump(mode="json"),
@@ -399,27 +368,11 @@ async def list_cohort_versions(
     return page_result(await client.cohorts.list_versions(cohort.id, params), size=size)
 
 
-async def get_cohort_version(
-    client: Any, reference: str
-) -> tuple[CohortResponse, CohortVersionResponse]:
-    """Resolve a cohort version by UUID or exact server-assigned version."""
-    return await resolve_cohort_version(client, reference)
-
-
 async def get_cohort_version_result(client: Any, reference: str) -> CommandResult:
     """Get one exact cohort version."""
     cohort, version = await get_cohort_version(client, reference)
-    links, warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=cohort.agent_id, cohort_id=cohort.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort version read succeeded."
-        ),
+    links, warnings = await _resolve_cohort_links(
+        client, cohort, outcome="The cohort version read succeeded."
     )
     return CommandResult(
         item=version.model_dump(mode="json"),
@@ -452,17 +405,8 @@ async def update_cohort_version(
         display_version=None if clear_display_version else display_version
     )
     updated = await client.cohort_versions.update(version.id, request)
-    links, warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {
-            "dashboard": get_cohort_url(
-                base, agent_id=cohort.agent_id, cohort_id=cohort.id
-            )
-        },
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The cohort version was updated."
-        ),
+    links, warnings = await _resolve_cohort_links(
+        client, cohort, outcome="The cohort version was updated."
     )
     return CommandResult(
         item=updated.model_dump(mode="json"),

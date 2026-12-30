@@ -16,16 +16,15 @@
 import inspect
 import uuid
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any
 
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.insight import InsightInput
 from kitaru.api_models.v1.session import SessionListParams
-from kitaru.api_models.v1.task import AnalysisTaskDetails, ScriptPluginSpec
+from kitaru.api_models.v1.task import AnalysisTaskDetails
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
-from kitaru.task.task_io import get_required_env, write_task_result
+from kitaru.task.plugins import PluginLoadError, load_plugin_spec
+from kitaru.task.task_io import write_task_result
 
 __all__ = [
     "AnalysisError",
@@ -98,10 +97,7 @@ def _resolve_analyzer(
         Analyzer callable.
     """
     try:
-        if isinstance(details.plugin, ScriptPluginSpec):
-            path = Path(get_required_env("KITARU_TASK_PLUGIN_PATH"))
-            return load_plugin_entrypoint(path, details.plugin.entrypoint, _LABEL)
-        return load_source_ref(details.plugin.entrypoint, _LABEL)
+        return load_plugin_spec(details.plugin, _LABEL)
     except PluginLoadError as exc:
         raise AnalysisError(str(exc)) from exc
 

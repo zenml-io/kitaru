@@ -19,18 +19,6 @@ from pydantic import Field
 
 from kitaru.api_models.v1.base import RequestModel, ResponseModel
 from kitaru.api_models.v1.evaluation import EvaluationResponse
-from kitaru.api_models.v1.experiment_run import (
-    EvaluationAggregateResponse as EvaluationAggregateResponse,
-)
-from kitaru.api_models.v1.experiment_run import (
-    EvaluationStats as EvaluationStats,
-)
-from kitaru.api_models.v1.experiment_run import (
-    EvaluationValue as EvaluationValue,
-)
-from kitaru.api_models.v1.experiment_run import (
-    ReplayEvaluationValues as ReplayEvaluationValues,
-)
 from kitaru.api_models.v1.session import SessionDetailResponse, SessionResponse
 
 

@@ -20,12 +20,12 @@ from typing import Any
 
 import sqlalchemy
 from alembic.config import Config
-from alembic.runtime.environment import EnvironmentContext, NameFilterType
+from alembic.runtime.environment import EnvironmentContext
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.sql.schema import MetaData, SchemaItem
+from sqlalchemy.sql.schema import MetaData
 
 # Register all ORM tables on Base.metadata for autogenerate.
 import kitaru.server.adapters.db.orm  # noqa: F401
@@ -33,33 +33,7 @@ from kitaru.server.adapters.db.orm.base import Base
 
 logger = logging.getLogger(__name__)
 
-exclude_tables: list[str] = []
-
 _RevIdType = str | Sequence[str]
-
-
-def include_object(
-    schema: SchemaItem,
-    name: str | None,
-    type_: NameFilterType,
-    *args: Any,
-    **kwargs: Any,
-) -> bool:
-    """Decide whether schema autogenerate should consider a database object.
-
-    Tables listed in ``exclude_tables`` are omitted from autogenerate output.
-
-    Args:
-        schema: Candidate schema object.
-        name: Object name when applicable.
-        type_: Object kind label (for example ``table``).
-        *args: Additional positional arguments from Alembic.
-        **kwargs: Additional keyword arguments from Alembic.
-
-    Returns:
-        ``False`` when the object is excluded, otherwise ``True``.
-    """
-    return not (type_ == "table" and name in exclude_tables)
 
 
 class Alembic:
@@ -139,7 +113,6 @@ class Alembic:
             self.environment_context.configure(
                 connection=conn,
                 target_metadata=self.metadata,
-                include_object=include_object,
                 compare_type=True,
                 render_as_batch=True,
                 **fn_context_args,
@@ -224,17 +197,6 @@ class Alembic:
         Raises:
             RuntimeError: More than one revision is stamped (ambiguous state).
         """
-        #
-        # We need to account for 2 distinct cases here:
-        #
-        # 1. the database is completely empty (not initialized). We don't need
-        # to involve alembic here, we can just create the tables from the ORM
-        # metadata and then only stamp the database with the latest revision.
-        #
-        # 2. the database is not empty and has been migrated with alembic
-        # before. This is the most common case. We just need to upgrade to the
-        # latest revision using alembic.
-        #
         revisions = await self.current_revisions()
         if len(revisions) >= 1:
             if len(revisions) > 1:

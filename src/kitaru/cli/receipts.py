@@ -158,12 +158,16 @@ def _get_task_sort_priority(status: TaskStatus) -> int:
     return 3
 
 
-def _summarize_analyzer_task(
+def _build_follow_up_task_entry(
     task: TaskResponse,
     *,
+    kind_label: str,
+    ref_key: str,
+    version_id_key: str,
     plugin_ref: str | None,
-) -> tuple[dict[str, Any], str | None, str | None]:
-    """Build a bounded summary, warning, and action for one analyzer task."""
+    target: str,
+) -> tuple[dict[str, Any], str | None]:
+    """Build common follow-up task summary fields and non-completed warnings."""
     error_text = truncate_diagnostic(task.error)
     entry: dict[str, Any] = {
         "id": str(task.id),
@@ -171,38 +175,55 @@ def _summarize_analyzer_task(
         "error": error_text,
     }
     if plugin_ref is not None:
-        entry["analyzer"] = plugin_ref
+        entry[ref_key] = plugin_ref
     if task.plugin_version_id is not None:
-        entry["analyzer_version_id"] = str(task.plugin_version_id)
+        entry[version_id_key] = str(task.plugin_version_id)
 
-    label = plugin_ref or f"task {task.id}"
     warning: str | None = None
-    next_action: str | None = None
-
     if task.status is TaskStatus.SKIPPED:
         skip_reason = _get_skip_reason(task)
         if skip_reason is not None:
             entry["skip_reason"] = skip_reason
-            warning = f"Analyzer {label} was skipped: {skip_reason}."
+            warning = f"{kind_label} {target} was skipped: {skip_reason}."
         else:
-            warning = f"Analyzer {label} was skipped."
-        if isinstance(task.result, Mapping):
-            eligible = task.result.get("eligible_sessions")
-            minimum = task.result.get("min_sessions")
-            if _is_plain_int(eligible) and _is_plain_int(minimum):
-                entry["eligible_sessions"] = eligible
-                entry["min_sessions"] = minimum
+            warning = f"{kind_label} {target} was skipped."
     elif task.status in _FAILED_TASK_STATUSES:
         verb = _format_failure_status(task.status)
         if error_text is not None:
-            warning = f"Analyzer {label} {verb}: {error_text}"
+            warning = f"{kind_label} {target} {verb}: {error_text}"
         else:
-            warning = f"Analyzer {label} {verb}."
+            warning = f"{kind_label} {target} {verb}."
     elif task.status is TaskStatus.CANCELED:
         if error_text is not None:
-            warning = f"Analyzer {label} was canceled: {error_text}"
+            warning = f"{kind_label} {target} was canceled: {error_text}"
         else:
-            warning = f"Analyzer {label} was canceled."
+            warning = f"{kind_label} {target} was canceled."
+    return entry, warning
+
+
+def _summarize_analyzer_task(
+    task: TaskResponse,
+    *,
+    plugin_ref: str | None,
+) -> tuple[dict[str, Any], str | None, str | None]:
+    """Build a bounded summary, warning, and action for one analyzer task."""
+    label = plugin_ref or f"task {task.id}"
+    entry, warning = _build_follow_up_task_entry(
+        task,
+        kind_label="Analyzer",
+        ref_key="analyzer",
+        version_id_key="analyzer_version_id",
+        plugin_ref=plugin_ref,
+        target=label,
+    )
+    next_action: str | None = None
+
+    if task.status is TaskStatus.SKIPPED and isinstance(task.result, Mapping):
+        eligible = task.result.get("eligible_sessions")
+        minimum = task.result.get("min_sessions")
+        if _is_plain_int(eligible) and _is_plain_int(minimum):
+            entry["eligible_sessions"] = eligible
+            entry["min_sessions"] = minimum
     elif task.status is TaskStatus.COMPLETED:
         insight_count, empty_reason = _get_analyzer_outcome_counts(task)
         if insight_count is not None:
@@ -228,46 +249,23 @@ def _summarize_evaluator_task(
     plugin_ref: str | None,
 ) -> tuple[dict[str, Any], str | None]:
     """Build a bounded summary and optional warning for one evaluator task."""
-    error_text = truncate_diagnostic(task.error)
-    entry: dict[str, Any] = {
-        "id": str(task.id),
-        "status": task.status.value,
-        "error": error_text,
-    }
-    if plugin_ref is not None:
-        entry["evaluator"] = plugin_ref
-    if task.plugin_version_id is not None:
-        entry["evaluator_version_id"] = str(task.plugin_version_id)
-    if task.input_session_id is not None:
-        entry["input_session_id"] = str(task.input_session_id)
-
     label = plugin_ref or f"task {task.id}"
     target = (
         f"{label} (session {task.input_session_id})"
         if task.input_session_id is not None
         else label
     )
-    warning: str | None = None
-
-    if task.status is TaskStatus.SKIPPED:
-        skip_reason = _get_skip_reason(task)
-        if skip_reason is not None:
-            entry["skip_reason"] = skip_reason
-            warning = f"Evaluator {target} was skipped: {skip_reason}."
-        else:
-            warning = f"Evaluator {target} was skipped."
-    elif task.status in _FAILED_TASK_STATUSES:
-        verb = _format_failure_status(task.status)
-        if error_text is not None:
-            warning = f"Evaluator {target} {verb}: {error_text}"
-        else:
-            warning = f"Evaluator {target} {verb}."
-    elif task.status is TaskStatus.CANCELED:
-        if error_text is not None:
-            warning = f"Evaluator {target} was canceled: {error_text}"
-        else:
-            warning = f"Evaluator {target} was canceled."
-    elif task.status is TaskStatus.COMPLETED and isinstance(task.result, list):
+    entry, warning = _build_follow_up_task_entry(
+        task,
+        kind_label="Evaluator",
+        ref_key="evaluator",
+        version_id_key="evaluator_version_id",
+        plugin_ref=plugin_ref,
+        target=target,
+    )
+    if task.input_session_id is not None:
+        entry["input_session_id"] = str(task.input_session_id)
+    if task.status is TaskStatus.COMPLETED and isinstance(task.result, list):
         entry["evaluation_count"] = len(task.result)
 
     return entry, warning

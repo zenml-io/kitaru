@@ -70,10 +70,6 @@ class McpLaunch:
     scope: Literal["project", "user"]
     project_dir: Path | None
 
-    def as_json(self) -> dict[str, Any]:
-        """Return the entry shape file-configured MCP clients expect."""
-        return {"command": self.command, "args": list(self.args)}
-
 
 @dataclass(frozen=True, slots=True)
 class ExtractedSkills:
@@ -164,7 +160,7 @@ async def setup(
                     }
                 }
             }
-            clients = detect_mcp_clients(current, user_home, launch)
+            clients = detect_mcp_clients(user_home, launch)
             registered = 0
             for client in clients:
                 step = await client.register(launch.command, mcp_args)
@@ -712,7 +708,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     return document
 
 
-def detect_mcp_clients(cwd: Path, home: Path, launch: McpLaunch) -> list[McpClient]:
+def detect_mcp_clients(home: Path, launch: McpLaunch) -> list[McpClient]:
     """Return every configurable MCP client found on this machine.
 
     Claude Code and Codex are detected by their CLIs. Cursor and Windsurf are

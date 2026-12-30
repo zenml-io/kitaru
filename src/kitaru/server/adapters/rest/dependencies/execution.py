@@ -348,7 +348,6 @@ def get_experiment_run_service(
         replay_repository=SQLReplayRepository(session),
         job_repository=SQLJobRepository(session),
         transitions=_build_task_transitions(session, engine, analytics),
-        analytics=analytics,
     )
 
 

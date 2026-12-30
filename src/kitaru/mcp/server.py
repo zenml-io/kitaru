@@ -16,8 +16,7 @@ from pydantic import ValidationError
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.mcp.apps import build_apps_extension
-from kitaru.mcp.connection import MCPConnection
-from kitaru.mcp.connection import resolve_connection as resolve_fixed_connection
+from kitaru.mcp.connection import MCPConnection, resolve_connection
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.redaction import redact
 from kitaru.mcp.registry import build_tools
@@ -67,7 +66,7 @@ def create_server(
 
 async def run_stdio(settings: MCPSettings) -> None:
     """Resolve one fixed connection and run protocol-only stdio."""
-    connection = resolve_connection(settings)
+    connection = resolve_connection(settings.server_url)
     logger.warning(
         "Kitaru MCP target=%s credential_source=%s",
         redact(connection.server_url),
@@ -75,11 +74,6 @@ async def run_stdio(settings: MCPSettings) -> None:
     )
     server = create_server(settings, connection)
     await server.run_stdio_async()
-
-
-def resolve_connection(settings: MCPSettings) -> MCPConnection:
-    """Resolve the fixed target and credential before protocol traffic."""
-    return resolve_fixed_connection(settings.server_url)
 
 
 def _build_client(settings: MCPSettings, connection: MCPConnection) -> KitaruAPIClient:

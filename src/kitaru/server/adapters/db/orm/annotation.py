@@ -72,30 +72,6 @@ class AnnotationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     value: Mapped[Any] = mapped_column(JSONB)
 
     @classmethod
-    def column_values(cls, annotation: Annotation) -> dict[str, object]:
-        """Map a domain annotation to its column values, id included.
-
-        Args:
-            annotation: Annotation to store.
-
-        Returns:
-            Column values keyed by column name.
-        """
-        return {
-            "id": annotation.id,
-            "owner_id": annotation.owner_id,
-            "session_id": annotation.session_id,
-            "investigation_session_id": annotation.investigation_session_id,
-            "question_key": annotation.question_key,
-            "selector": (
-                annotation.selector.model_dump(mode="json")
-                if annotation.selector is not None
-                else None
-            ),
-            "value": annotation.value,
-        }
-
-    @classmethod
     def from_domain(cls, annotation: Annotation) -> "AnnotationORM":
         """Build a row from a domain annotation.
 
@@ -105,7 +81,19 @@ class AnnotationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Returns:
             Row without timestamps set.
         """
-        return cls(**cls.column_values(annotation))
+        return cls(
+            id=annotation.id,
+            owner_id=annotation.owner_id,
+            session_id=annotation.session_id,
+            investigation_session_id=annotation.investigation_session_id,
+            question_key=annotation.question_key,
+            selector=(
+                annotation.selector.model_dump(mode="json")
+                if annotation.selector is not None
+                else None
+            ),
+            value=annotation.value,
+        )
 
     def to_domain(self) -> Annotation:
         """Build a domain annotation from this row.

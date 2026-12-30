@@ -292,7 +292,7 @@ def build_job_completed_properties(job: Job, tasks: list[Task]) -> dict[str, Any
     }
 
 
-def _replay_config_properties(config: ReplayConfig) -> dict[str, Any]:
+def build_replay_config_properties(config: ReplayConfig) -> dict[str, Any]:
     """Build the properties describing a replay config.
 
     Args:
@@ -318,30 +318,6 @@ def _replay_config_properties(config: ReplayConfig) -> dict[str, Any]:
         ),
         "evaluator_count": len(config.evaluators),
     }
-
-
-def build_replay_created_properties(config: ReplayConfig) -> dict[str, Any]:
-    """Build the properties of a replay creation.
-
-    Args:
-        config: Replay config of the replay.
-
-    Returns:
-        Event properties.
-    """
-    return _replay_config_properties(config)
-
-
-def build_experiment_created_properties(config: ReplayConfig) -> dict[str, Any]:
-    """Build the properties of an experiment creation.
-
-    Args:
-        config: Replay config of the experiment.
-
-    Returns:
-        Event properties.
-    """
-    return _replay_config_properties(config)
 
 
 def build_experiment_run_completed_properties(

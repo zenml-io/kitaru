@@ -16,6 +16,7 @@
 import uuid
 from typing import Any
 
+from kitaru.api_models.v1.session import TokenUsage
 from kitaru.server.domain.payload import Payload, PayloadMediaType
 
 # Postgres truncates identifiers to 63 bytes.
@@ -110,3 +111,65 @@ def payload_from_columns(
             case PayloadMediaType.JSON:
                 return Payload.from_json(inline)
     return None
+
+
+def split_token_usage(
+    tokens: TokenUsage | None,
+) -> tuple[int | None, int | None, int | None, int | None, int | None]:
+    """Flatten token usage into its five nullable column values.
+
+    Args:
+        tokens: Token usage to store, or ``None``.
+
+    Returns:
+        Input, output, cached input, cache write input, and reasoning token
+        counts, all ``None`` when ``tokens`` is ``None``.
+    """
+    if tokens is None:
+        return None, None, None, None, None
+    return (
+        tokens.input_tokens,
+        tokens.output_tokens,
+        tokens.cached_input_tokens,
+        tokens.cache_write_input_tokens,
+        tokens.reasoning_tokens,
+    )
+
+
+def token_usage_from_columns(
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cached_input_tokens: int | None,
+    cache_write_input_tokens: int | None,
+    reasoning_tokens: int | None,
+) -> TokenUsage | None:
+    """Rebuild token usage from its five nullable token columns.
+
+    Args:
+        input_tokens: Input token count column.
+        output_tokens: Output token count column.
+        cached_input_tokens: Cached input token count column.
+        cache_write_input_tokens: Cache write input token count column.
+        reasoning_tokens: Reasoning token count column.
+
+    Returns:
+        Token usage when any column is set, ``None`` when all five are null.
+    """
+    if all(
+        value is None
+        for value in (
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            cache_write_input_tokens,
+            reasoning_tokens,
+        )
+    ):
+        return None
+    return TokenUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached_input_tokens,
+        cache_write_input_tokens=cache_write_input_tokens,
+        reasoning_tokens=reasoning_tokens,
+    )

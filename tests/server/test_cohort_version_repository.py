@@ -60,7 +60,6 @@ from kitaru.server.domain.cohort_version import (
     CohortVersion,
     CohortVersionIdNotFound,
     CohortVersionInUse,
-    CohortVersionNotFound,
 )
 from kitaru.server.domain.experiment import Experiment
 from kitaru.server.domain.experiment_run import ExperimentRun
@@ -318,25 +317,6 @@ async def test_get_not_found(setup: Setup) -> None:
         CohortVersionIdNotFound, match=f"Cohort version {missing_id} was not found"
     ):
         await repository.get(missing_id)
-
-
-async def test_get_by_number(setup: Setup) -> None:
-    """Load a stored cohort version by cohort id and version number."""
-    repository, _, owner_id, cohort_id, _, _, _, _ = setup
-    created = await repository.create(
-        CohortVersion(owner_id=owner_id, cohort_id=cohort_id, session_count=0), []
-    )
-    loaded = await repository.get_by_number(cohort_id, created.version)
-    assert loaded == created
-
-
-async def test_get_by_number_not_found(setup: Setup) -> None:
-    """Raise for an unknown version number."""
-    repository, _, _, cohort_id, _, _, _, _ = setup
-    with pytest.raises(
-        CohortVersionNotFound, match=f"Version 1 of cohort {cohort_id} was not found"
-    ):
-        await repository.get_by_number(cohort_id, 1)
 
 
 async def test_query_scoped_to_cohort(setup: Setup) -> None:

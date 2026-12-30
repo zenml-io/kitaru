@@ -6,15 +6,17 @@
 import uuid
 from typing import Annotated, Literal
 
-from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import Field, field_validator, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
-from kitaru.api_models.v1.plugin import (
-    PluginSource,
-    ScriptPluginSource,
+from kitaru.api_models.v1.plugin import PluginSource
+from kitaru.mcp.models.common import (
+    IDEMPOTENCY_KEY_DESCRIPTION,
+    MCPModel,
+    validate_display_version_update,
+    validate_plugin_source,
+    validate_sparse_update,
 )
-from kitaru.mcp.models.common import IDEMPOTENCY_KEY_DESCRIPTION, MCPModel
 
 
 class EvaluatorCreate(MCPModel):
@@ -45,30 +47,12 @@ class EvaluatorUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "EvaluatorUpdate":
-        if (
-            "description" in self.model_fields_set
-            and self.description is None
-            and not self.clear_description
-        ):
-            raise ValueError("description cannot be null without clear_description")
-        if self.description is not None and self.clear_description:
-            raise ValueError("description and clear_description conflict")
-        if "metadata" in self.model_fields_set and self.metadata is None:
-            raise ValueError("metadata cannot be null")
-        if (
-            "connection_schema" in self.model_fields_set
-            and self.connection_schema is None
-            and not self.clear_connection_schema
-        ):
-            raise ValueError(
-                "connection_schema cannot be null without clear_connection_schema"
-            )
-        if self.connection_schema is not None and self.clear_connection_schema:
-            raise ValueError("connection_schema and clear_connection_schema conflict")
-        if not (
-            {"description", "metadata", "connection_schema"} & self.model_fields_set
-        ) and not (self.clear_description or self.clear_connection_schema):
-            raise ValueError("evaluator update must change at least one field")
+        validate_sparse_update(
+            self,
+            resource_label="evaluator",
+            clearable=("description", "connection_schema"),
+            non_nullable=("metadata",),
+        )
         return self
 
 
@@ -87,27 +71,7 @@ class EvaluatorVersionCreate(MCPModel):
     @field_validator("source")
     @classmethod
     def _validate_source(cls, value: PluginSource) -> PluginSource:
-        if isinstance(value, ScriptPluginSource):
-            return value
-        if len(value.requirement) > 255:
-            raise ValueError("package requirement must be at most 255 characters")
-        try:
-            parsed = Requirement(value.requirement)
-        except InvalidRequirement as error:
-            raise ValueError("package requirement must be valid PEP 508") from error
-        specifiers = list(parsed.specifier)
-        pinned = (
-            parsed.url is None
-            and parsed.marker is None
-            and len(specifiers) == 1
-            and specifiers[0].operator == "=="
-            and "*" not in specifiers[0].version
-        )
-        if not pinned:
-            raise ValueError(
-                "package requirement must be exactly pinned with one == version"
-            )
-        return value
+        return validate_plugin_source(value)
 
 
 class EvaluatorVersionUpdate(MCPModel):
@@ -121,10 +85,9 @@ class EvaluatorVersionUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "EvaluatorVersionUpdate":
-        if (self.display_version is None) == (not self.clear_display_version):
-            raise ValueError(
-                "exactly one of display_version or clear_display_version is required"
-            )
+        validate_display_version_update(
+            self.display_version, self.clear_display_version
+        )
         return self
 
 

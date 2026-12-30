@@ -584,6 +584,46 @@ class Task(DomainModel):
             preview.abandon(error=stale_abandon_error(self.attempt), now=now)
         return preview
 
+    def _check_named_result_list(
+        self,
+        result: Any,
+        model_class: type[EvaluationResult] | type[InsightInput],
+        item_label: str,
+        *,
+        allow_empty: bool,
+    ) -> None:
+        """Validate a list of uniquely named result entries.
+
+        Args:
+            result: Result the completion carries.
+            model_class: Pydantic model each entry must validate against.
+            item_label: Singular item noun used in error messages.
+            allow_empty: Whether an empty list is accepted.
+
+        Raises:
+            InvalidTaskResult: The result is not a valid list of entries or
+                two entries share a name.
+        """
+        if not isinstance(result, list) or (not allow_empty and not result):
+            qualifier = "" if allow_empty else "non-empty "
+            raise InvalidTaskResult(
+                f"Task {self.id} requires a {qualifier}list of {item_label} results"
+            )
+        names: set[str] = set()
+        for entry in result:
+            try:
+                parsed = model_class.model_validate(entry)
+            except pydantic.ValidationError as exc:
+                raise InvalidTaskResult(
+                    f"Task {self.id} carries an invalid {item_label} result: {exc}"
+                ) from exc
+            if parsed.name in names:
+                raise InvalidTaskResult(
+                    f"Task {self.id} carries the {item_label} name "
+                    f"'{parsed.name}' more than once"
+                )
+            names.add(parsed.name)
+
 
 class AgentTask(Task):
     """Agent task."""
@@ -628,24 +668,9 @@ class EvaluationTask(Task):
             InvalidTaskResult: The result is not a non-empty list of valid
                 evaluation results, or two results share a name.
         """
-        if not isinstance(result, list) or not result:
-            raise InvalidTaskResult(
-                f"Task {self.id} requires a non-empty list of evaluation results"
-            )
-        names: set[str] = set()
-        for entry in result:
-            try:
-                parsed = EvaluationResult.model_validate(entry)
-            except pydantic.ValidationError as exc:
-                raise InvalidTaskResult(
-                    f"Task {self.id} carries an invalid evaluation result: {exc}"
-                ) from exc
-            if parsed.name in names:
-                raise InvalidTaskResult(
-                    f"Task {self.id} carries the evaluation name "
-                    f"'{parsed.name}' more than once"
-                )
-            names.add(parsed.name)
+        self._check_named_result_list(
+            result, EvaluationResult, "evaluation", allow_empty=False
+        )
 
 
 class ImportTask(Task):
@@ -744,24 +769,7 @@ class AnalysisTask(Task):
             InvalidTaskResult: The result is not a list of valid
                 insight results, or two results share a name.
         """
-        if not isinstance(result, list):
-            raise InvalidTaskResult(
-                f"Task {self.id} requires a list of insight results"
-            )
-        names: set[str] = set()
-        for entry in result:
-            try:
-                parsed = InsightInput.model_validate(entry)
-            except pydantic.ValidationError as exc:
-                raise InvalidTaskResult(
-                    f"Task {self.id} carries an invalid insight result: {exc}"
-                ) from exc
-            if parsed.name in names:
-                raise InvalidTaskResult(
-                    f"Task {self.id} carries the insight name '{parsed.name}' more "
-                    "than once"
-                )
-            names.add(parsed.name)
+        self._check_named_result_list(result, InsightInput, "insight", allow_empty=True)
 
 
 class TaskRunSpec(FrozenModel):

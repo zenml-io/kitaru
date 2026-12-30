@@ -142,7 +142,7 @@ def map_exception(error: BaseException) -> MCPToolError:
         return MCPToolError(
             error.kind,
             error.message,
-            details=_details(error.details),
+            details=error.details,
             recovery=error.hint,
         )
     if isinstance(error, ReferenceResolutionError):
@@ -197,7 +197,3 @@ def map_exception(error: BaseException) -> MCPToolError:
     if isinstance(error, TimeoutError):
         return MCPToolError("timeout", "The MCP tool timed out.", retryable=True)
     return MCPToolError("internal_error", "The MCP tool failed unexpectedly.")
-
-
-def _details(value: object) -> dict[str, JsonValue] | None:
-    return cast(dict[str, JsonValue], value) if isinstance(value, dict) else None

@@ -39,6 +39,7 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.resources.sessions import SessionsResource
 from kitaru.server.domain.agent_version import RunSpec
 from kitaru.task import analyzer as analyzer_module
+from kitaru.task import plugins as plugins_module
 from kitaru.task.analyzer import AnalysisError, call_analyzer, run
 from kitaru_test_support import create_agent_task, create_agent_version, create_job
 
@@ -220,7 +221,7 @@ async def test_run_passes_all_session_ids_without_fetching_details(
         assert params == {"field": "answer"}
         return _text_insight("spread", "Spread", str(len(received_ids)))
 
-    monkeypatch.setattr(analyzer_module, "load_source_ref", lambda ref, label: analyze)
+    monkeypatch.setattr(plugins_module, "load_source_ref", lambda ref, label: analyze)
     monkeypatch.setattr(analyzer_module, "write_task_result", captured.append)
 
     await analyzer_module.run(client, str(task_id))
@@ -275,7 +276,7 @@ async def test_run_lists_the_sessions_of_a_session_group(
         received.append(received_ids)
         return []
 
-    monkeypatch.setattr(analyzer_module, "load_source_ref", lambda ref, label: analyze)
+    monkeypatch.setattr(plugins_module, "load_source_ref", lambda ref, label: analyze)
     monkeypatch.setattr(analyzer_module, "write_task_result", lambda result: None)
 
     await analyzer_module.run(client, str(uuid.uuid4()))

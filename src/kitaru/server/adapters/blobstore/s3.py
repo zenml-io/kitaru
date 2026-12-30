@@ -109,11 +109,3 @@ class S3BlobDataStore:
         """
         data = await asyncio.gather(*(self.get(sha256) for sha256 in sha256s))
         return dict(zip(sha256s, data, strict=True))
-
-    async def delete(self, sha256: str) -> None:
-        """Delete content by its hash, idempotent on a missing hash.
-
-        Args:
-            sha256: Content hash.
-        """
-        await obstore.delete_async(self._store, self._key(sha256))

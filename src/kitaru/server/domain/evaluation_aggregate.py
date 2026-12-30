@@ -188,25 +188,6 @@ class EvaluationStats(DomainModel):
         )
 
     @classmethod
-    def aggregate(
-        cls, data_type: EvaluationDataType, evaluations: list[Evaluation]
-    ) -> Self:
-        """Calculate statistics for a group of evaluations.
-
-        Args:
-            data_type: Shared evaluation data type.
-            evaluations: Evaluations to aggregate.
-
-        Returns:
-            Statistics over the evaluations.
-        """
-        return cls._build(
-            data_type,
-            evaluations,
-            count_values=_can_count_values(data_type, evaluations),
-        )
-
-    @classmethod
     def aggregate_pair(
         cls,
         data_type: EvaluationDataType,

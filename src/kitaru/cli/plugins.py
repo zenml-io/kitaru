@@ -55,21 +55,15 @@ def build_plugin_register_parameters(kind: str) -> tuple[ParameterSpec, ...]:
             "DESCRIPTION or the module docstring.",
         ),
         ParameterSpec("--metadata", "JSON object", "option", False, "Parent metadata."),
+        ParameterSpec("--provider", "string", "option", False, "Source provider."),
+        ParameterSpec(
+            "--connection-schema",
+            "path",
+            "option",
+            False,
+            "JSON Schema file describing the connection values.",
+        ),
     ]
-    if kind in {"importer", "analyzer", "evaluator"}:
-        parent.append(
-            ParameterSpec("--provider", "string", "option", False, "Source provider.")
-        )
-    if kind in {"importer", "analyzer", "evaluator"}:
-        parent.append(
-            ParameterSpec(
-                "--connection-schema",
-                "path",
-                "option",
-                False,
-                "JSON Schema file describing the connection values.",
-            )
-        )
     if kind == "evaluator":
         parent.append(
             ParameterSpec(
@@ -192,37 +186,6 @@ def build_plugin_update_request(
     return registration.get_plugin_update_request_type(kind)(**fields)
 
 
-async def update_plugin(
-    client: Any,
-    *,
-    kind: str,
-    reference: str,
-    description: str | None,
-    clear_description: bool,
-    logo_url: str | None,
-    clear_logo_url: bool,
-    metadata: str | None,
-    connection_schema: Path | None,
-    clear_connection_schema: bool,
-) -> CommandResult:
-    """Update explicitly selected fields on one exact plugin parent."""
-    request = build_plugin_update_request(
-        kind,
-        description=description,
-        clear_description=clear_description,
-        logo_url=logo_url,
-        clear_logo_url=clear_logo_url,
-        metadata=metadata,
-        connection_schema=connection_schema,
-        clear_connection_schema=clear_connection_schema,
-    )
-    resource = registration.get_plugin_resource(client, kind)
-    parent = await registration.resolve_asset(resource, reference, kind.title())
-    registration.reject_builtin_plugin(parent, kind)
-    updated = await resource.update(parent.id, request)
-    return CommandResult(item=updated.model_dump(mode="json"))
-
-
 async def register_plugin_command(
     kind: str,
     name: str,
@@ -302,19 +265,22 @@ async def update_plugin_command(
     clear_connection_schema: bool,
 ) -> CommandResult:
     """Update explicitly selected fields on one plugin parent."""
+    request = build_plugin_update_request(
+        kind,
+        description=description,
+        clear_description=clear_description,
+        logo_url=logo_url,
+        clear_logo_url=clear_logo_url,
+        metadata=metadata,
+        connection_schema=connection_schema,
+        clear_connection_schema=clear_connection_schema,
+    )
     async with invocation_context.open_asset_client() as client:
-        return await update_plugin(
-            client,
-            kind=kind,
-            reference=reference,
-            description=description,
-            clear_description=clear_description,
-            logo_url=logo_url,
-            clear_logo_url=clear_logo_url,
-            metadata=metadata,
-            connection_schema=connection_schema,
-            clear_connection_schema=clear_connection_schema,
-        )
+        resource = registration.get_plugin_resource(client, kind)
+        parent = await registration.resolve_asset(resource, reference, kind.title())
+        registration.reject_builtin_plugin(parent, kind)
+        updated = await resource.update(parent.id, request)
+        return CommandResult(item=updated.model_dump(mode="json"))
 
 
 async def register_plugin_version_command(

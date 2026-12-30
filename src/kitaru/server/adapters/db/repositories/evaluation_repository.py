@@ -234,20 +234,33 @@ class SQLEvaluationRepository(BaseSQLRepository[EvaluationORM]):
             evaluation_filter,
             IdOrder(EvaluationORM.id, evaluation_filter.sort),
         )
+        return await self._hydrate_evaluators(rows), next_cursor
+
+    async def _hydrate_evaluators(
+        self, rows: Sequence[EvaluationORM]
+    ) -> list[EvaluationWithEvaluator]:
+        """Pair evaluation rows with their evaluator name and version.
+
+        Args:
+            rows: Evaluation ORM rows to convert.
+
+        Returns:
+            Evaluations paired with evaluator name and version, preserving
+            row order.
+        """
         version_ids = {
             row.evaluator_version_id
             for row in rows
             if row.evaluator_version_id is not None
         }
         evaluators = await self._load_evaluators(version_ids)
-        items = [
+        return [
             EvaluationWithEvaluator(
                 row.to_domain(),
                 *evaluators.get(row.evaluator_version_id, (None, None)),
             )
             for row in rows
         ]
-        return items, next_cursor
 
     async def create_session_evaluations(
         self, session_id: uuid.UUID, evaluations: list[Evaluation]
@@ -431,21 +444,10 @@ class SQLEvaluationRepository(BaseSQLRepository[EvaluationORM]):
             .order_by(ReplayEvaluationORM.replay_id, EvaluationORM.id)
         )
         rows = (await self._session.execute(statement)).all()
-        version_ids = {
-            row.evaluator_version_id
-            for _, row in rows
-            if row.evaluator_version_id is not None
-        }
-        evaluators = await self._load_evaluators(version_ids)
+        hydrated = await self._hydrate_evaluators([row for _, row in rows])
         return [
-            (
-                replay_id,
-                EvaluationWithEvaluator(
-                    row.to_domain(),
-                    *evaluators.get(row.evaluator_version_id, (None, None)),
-                ),
-            )
-            for replay_id, row in rows
+            (replay_id, evaluation)
+            for (replay_id, _), evaluation in zip(rows, hydrated, strict=True)
         ]
 
     async def list_by_session_ids(
@@ -468,16 +470,4 @@ class SQLEvaluationRepository(BaseSQLRepository[EvaluationORM]):
             .order_by(EvaluationORM.id.desc())
         )
         rows = (await self._session.scalars(statement)).all()
-        version_ids = {
-            row.evaluator_version_id
-            for row in rows
-            if row.evaluator_version_id is not None
-        }
-        evaluators = await self._load_evaluators(version_ids)
-        return [
-            EvaluationWithEvaluator(
-                row.to_domain(),
-                *evaluators.get(row.evaluator_version_id, (None, None)),
-            )
-            for row in rows
-        ]
+        return await self._hydrate_evaluators(rows)

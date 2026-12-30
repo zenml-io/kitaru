@@ -10,7 +10,12 @@ from pydantic import Field, model_validator
 
 from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.replay_config import ReplayOverride, ToolPolicy
-from kitaru.mcp.models.common import IDEMPOTENCY_KEY_DESCRIPTION, MCPModel
+from kitaru.mcp.models.common import (
+    IDEMPOTENCY_KEY_DESCRIPTION,
+    MCPModel,
+    validate_display_version_update,
+    validate_sparse_update,
+)
 
 
 class EvaluatorSelection(MCPModel):
@@ -47,22 +52,12 @@ class CohortUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "CohortUpdate":
-        if (
-            "description" in self.model_fields_set
-            and self.description is None
-            and not self.clear_description
-        ):
-            raise ValueError("description cannot be null without clear_description")
-        if self.description is not None and self.clear_description:
-            raise ValueError("description and clear_description conflict")
-        for field in ("name", "metadata"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null")
-        if (
-            not ({"name", "description", "metadata"} & self.model_fields_set)
-            and not self.clear_description
-        ):
-            raise ValueError("cohort update must change at least one field")
+        validate_sparse_update(
+            self,
+            resource_label="cohort",
+            clearable=("description",),
+            non_nullable=("name", "metadata"),
+        )
         return self
 
 
@@ -101,10 +96,9 @@ class CohortVersionUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "CohortVersionUpdate":
-        if (self.display_version is None) == (not self.clear_display_version):
-            raise ValueError(
-                "exactly one of display_version or clear_display_version is required"
-            )
+        validate_display_version_update(
+            self.display_version, self.clear_display_version
+        )
         return self
 
 
@@ -148,24 +142,12 @@ class ExperimentUpdate(MCPModel):
 
     @model_validator(mode="after")
     def _validate_update(self) -> "ExperimentUpdate":
-        pairs = (
-            ("description", self.description, self.clear_description),
-            ("override", self.override, self.clear_override),
-            ("tool_policy", self.tool_policy, self.clear_tool_policy),
+        validate_sparse_update(
+            self,
+            resource_label="experiment",
+            clearable=("description", "override", "tool_policy"),
+            non_nullable=("name", "evaluators"),
         )
-        if any(value is not None and clear for _, value, clear in pairs):
-            raise ValueError("a field cannot be set and cleared together")
-        for field, value, clear in pairs:
-            if field in self.model_fields_set and value is None and not clear:
-                raise ValueError(f"{field} cannot be null without clear_{field}")
-        for field in ("name", "evaluators"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null")
-        fields = {"name", "description", "override", "tool_policy", "evaluators"}
-        if not (fields & self.model_fields_set) and not (
-            self.clear_description or self.clear_override or self.clear_tool_policy
-        ):
-            raise ValueError("experiment update must change at least one field")
         return self
 
 

@@ -594,20 +594,6 @@ class FakeReplayRepository:
             for run_id, tally in tallies.items()
         }
 
-    async def exists_for_replay_config(self, replay_config_id: uuid.UUID) -> bool:
-        """Report whether any replay references a replay config.
-
-        Args:
-            replay_config_id: Id of the replay config.
-
-        Returns:
-            Whether a replay references the replay config.
-        """
-        return any(
-            replay.replay_config_id == replay_config_id
-            for replay in self._replays.values()
-        )
-
 
 async def create_replay(
     repository: FakeReplayRepository,

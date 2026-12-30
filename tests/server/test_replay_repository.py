@@ -360,19 +360,3 @@ async def test_query_filters_by_status(setup: Setup) -> None:
     assert next_cursor is None
     assert [replay.id for replay in replays] == [evaluating.id]
     _ = pending
-
-
-async def test_exists_for_replay_config(setup: Setup) -> None:
-    """Report whether any replay references a replay config."""
-    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
-    config_id = await make_config_id()
-    assert await repository.exists_for_replay_config(config_id) is False
-    await repository.create(
-        Replay(
-            owner_id=owner_id,
-            job_id=await make_job_id(),
-            replay_config_id=config_id,
-            baseline_session_id=await make_session_id(),
-        )
-    )
-    assert await repository.exists_for_replay_config(config_id) is True

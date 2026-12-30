@@ -499,8 +499,6 @@ async def _login_local(
         response = await client.auth.login(username, password)
         store.set_token(server_url, ApiToken.from_response(response))
         return "authenticated", "password"
-    if password_stdin:
-        raise CLIError("invalid_arguments", "--password-stdin requires --username.")
     if non_interactive:
         raise CLIError(
             "interaction_required",

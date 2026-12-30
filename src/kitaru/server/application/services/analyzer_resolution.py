@@ -17,7 +17,6 @@ from kitaru.server.application.interfaces.connection_repository import (
     ConnectionRepository,
 )
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
-from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.plugin import AnalyzerConfigInput
 from kitaru.server.application.services.plugin_resolution import (
     check_unique_plugin_versions,
@@ -30,7 +29,6 @@ async def resolve_analyzer_config(
     config: AnalyzerConfigInput,
     plugin_repository: PluginRepository,
     connection_repository: ConnectionRepository,
-    actor: AuthContext | None = None,
 ) -> AnalyzerConfig:
     """Resolve an analyzer config to a concrete plugin version.
 
@@ -40,7 +38,6 @@ async def resolve_analyzer_config(
         config: Analyzer config awaiting resolution.
         plugin_repository: Plugin repository, queried for the analyzer kind.
         connection_repository: Connection repository.
-        actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: No analyzer plugin has this name.
@@ -51,7 +48,6 @@ async def resolve_analyzer_config(
     Returns:
         Resolved analyzer config carrying the concrete version and its id.
     """
-    _ = actor
     resolved = await resolve_plugin_config(
         config.analyzer,
         config.version,
@@ -76,7 +72,6 @@ async def validate_analyzers(
     configs: list[AnalyzerConfigInput],
     plugin_repository: PluginRepository,
     connection_repository: ConnectionRepository,
-    actor: AuthContext | None = None,
 ) -> list[AnalyzerConfig]:
     """Resolve every analyzer config, rejecting a repeated resolved version.
 
@@ -84,7 +79,6 @@ async def validate_analyzers(
         configs: Analyzer configs awaiting resolution.
         plugin_repository: Plugin repository, queried for the analyzer kind.
         connection_repository: Connection repository.
-        actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: A config names an unknown analyzer.
@@ -96,9 +90,7 @@ async def validate_analyzers(
         Resolved analyzer configs.
     """
     resolved = [
-        await resolve_analyzer_config(
-            config, plugin_repository, connection_repository, actor
-        )
+        await resolve_analyzer_config(config, plugin_repository, connection_repository)
         for config in configs
     ]
     check_unique_plugin_versions(resolved, "analyzer")

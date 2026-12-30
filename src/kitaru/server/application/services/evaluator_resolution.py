@@ -19,7 +19,6 @@ from kitaru.server.application.interfaces.connection_repository import (
     ConnectionRepository,
 )
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
-from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.plugin import EvaluatorConfigInput
 from kitaru.server.application.services.plugin_resolution import (
     check_unique_plugin_versions,
@@ -62,7 +61,6 @@ async def resolve_evaluator_config(
     plugin_repository: PluginRepository,
     connection_repository: ConnectionRepository,
     agent_id: uuid.UUID | None,
-    actor: AuthContext | None = None,
 ) -> EvaluatorConfig:
     """Resolve an evaluator config to a concrete plugin version.
 
@@ -74,7 +72,6 @@ async def resolve_evaluator_config(
         connection_repository: Connection repository.
         agent_id: Caller's agent context, must match a scoped evaluator's
             agent id.
-        actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: No evaluator plugin has this name.
@@ -86,7 +83,6 @@ async def resolve_evaluator_config(
     Returns:
         Resolved evaluator config carrying the concrete version and its id.
     """
-    _ = actor
     resolved = await resolve_plugin_config(
         config.evaluator,
         config.version,
@@ -116,7 +112,6 @@ async def validate_evaluators(
     plugin_repository: PluginRepository,
     connection_repository: ConnectionRepository,
     agent_id: uuid.UUID | None,
-    actor: AuthContext | None = None,
 ) -> list[EvaluatorConfig]:
     """Resolve every evaluator config, rejecting a repeated resolved version.
 
@@ -126,7 +121,6 @@ async def validate_evaluators(
         connection_repository: Connection repository.
         agent_id: Caller's agent context, must match a scoped evaluator's
             agent id.
-        actor: Caller context, unused, ownership is provenance only.
 
     Raises:
         PluginNotFound: A config names an unknown evaluator.
@@ -140,7 +134,7 @@ async def validate_evaluators(
     """
     resolved = [
         await resolve_evaluator_config(
-            config, plugin_repository, connection_repository, agent_id, actor
+            config, plugin_repository, connection_repository, agent_id
         )
         for config in configs
     ]

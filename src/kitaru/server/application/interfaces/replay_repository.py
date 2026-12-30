@@ -195,14 +195,3 @@ class ReplayRepository(Protocol):
             counts.
         """
         ...
-
-    async def exists_for_replay_config(self, replay_config_id: uuid.UUID) -> bool:
-        """Report whether any replay references a replay config.
-
-        Args:
-            replay_config_id: Id of the replay config.
-
-        Returns:
-            Whether a replay references the replay config.
-        """
-        ...
